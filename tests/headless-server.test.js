@@ -104,6 +104,25 @@ test('Linux private storage rejects permissive modes, symlinks and hardlinks', {
   fs.chmodSync(root, 0o700);
 });
 
+test('storage under a symlinked ancestor works while a linked storage directory is rejected', context => {
+  const base = directory(context);
+  const real = path.join(base, 'real');
+  fs.mkdirSync(real);
+  const link = path.join(base, 'link');
+  // macOS resolves /tmp and /var under /private, so parent components of a data
+  // directory are routinely symlinks; only the storage directory itself must be real.
+  fs.symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir');
+  const storage = path.join(link, 'camellia-server');
+  assert.equal(privateDirectory(storage), storage);
+  const key = networkKey(storage);
+  assert.equal(networkKey(storage), key);
+  const release = acquireLock(storage);
+  release();
+  const linkedDir = path.join(base, 'self-link');
+  fs.symlinkSync(storage, linkedDir, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(() => privateDirectory(linkedDir), /symbolic/);
+});
+
 test('headless host starts offline and retains workspaces and independent conversations across restart', async context => {
   const { host, hosts, dataDir, driverFactory, networkFactory } = harness(context);
   assert.equal((await host.command('state')).result.enabled, false);
@@ -128,7 +147,9 @@ test('headless host starts offline and retains workspaces and independent conver
   assert.equal(fs.existsSync(folder), true);
   assert.ok((await reopened.command('conversations')).result.every(item => item.workspaceId === null));
   const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'conversations', chat.result.id + '.json'), 'utf8'));
-  assert.equal(saved.cwd, folder);
+  // Workspaces are stored by canonical path, and on macOS the temp directory is
+  // reached through /var, which resolves to /private/var.
+  assert.equal(saved.cwd, fs.realpathSync(folder));
 });
 
 test('headless network pairing requires local approval and revoked clients lose access', async context => {

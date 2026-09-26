@@ -61,6 +61,12 @@ test('the CLI devices page is ordinary DOM with prefixed ids and scoped styles',
   assert.match(script, /const bridge = window\.camelliaDevices \|\| window\.dshDesktop\?\.camelliaDevices/);
   assert.match(script, /if \(embedded\) window\.cliDevicesUI = \{/);
   assert.doesNotMatch(script, /document\.querySelectorAll\('\[data-copy\]'\)/);
+  // Classic scripts share one global scope in the settings document, so this file
+  // must not declare anything at top level besides its IIFE.
+  // Checkouts may use either line ending, so match both without assuming one.
+  assert.match(script, /^'use strict';\r?\n\r?\n\/\/[\s\S]*?\(function \(\) \{\r?\n/);
+  assert.match(script, /\r?\n\}\)\(\);\r?\n$/);
+  assert.equal([...script.matchAll(/^\(function \(\) \{/gm)].length, 1);
 });
 
 test('CLI devices panel shares the mobile-access Tailscale identity and offers no duplicate disconnect', () => {
