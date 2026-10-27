@@ -13,6 +13,7 @@ const { startApiRouter } = require('../src/api/api-router');
 const { normalizeConfig, writeConfig } = require('../src/api/api-router-config');
 const { frame } = require('../src/api/api-protocol');
 const { ENGINES, runEngine, isolatedEnvironment } = require('../src/benchmark/engines');
+const { GROK_STARTUP_TIMEOUT_MS } = require('../src/engines/grok-session');
 const { TASKS, prepareTask, verifyTask } = require('../src/benchmark/tasks');
 const { createLibraryManager } = require('../src/benchmark/libraries');
 const { verifyPythonTask } = require('../src/benchmark/python-verifier');
@@ -27,7 +28,9 @@ async function main() {
   const task = scientific ? library.resolve('ds1000-quick').tasks.find(t => t.category === 'Numpy') : TASKS.find(t => t.id === 'reconcile');
   let router;
   const contexts = new Map(), arrived = new Set(), allStarted = Promise.withResolvers(), stopAll = new AbortController();
+  let firstFailure;
   const diagnostics = [];
+  const requestTimeoutMs = GROK_STARTUP_TIMEOUT_MS + 30000;
   const server = http.createServer(async (req, res) => {
     if (require('./model-metadata-fixture.cjs')(req, res)) return;
     try {
@@ -100,14 +103,16 @@ async function main() {
     baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1', protocol: 'openai', enabled: true,
     models: [{ id: 'bench-model', upstream: 'fixture-upstream' }], keys: [{ id: 'fixture-key', key: 'loopback-only', enabled: true }] }] }));
   try {
-    router = startApiRouter({ configPath: file, timeoutMs: 30000 }); await router.ready;
+    // The overlap barrier waits for every CLI's cold native startup before
+    // replying, so its deadline must exceed the native initialization budget.
+    router = startApiRouter({ configPath: file, timeoutMs: requestTimeoutMs }); await router.ready;
     const results = await Promise.allSettled(ENGINES.map(async engine => {
       const runtime = runtimes.locate(engine, 'api');
       assert.ok(runtime, `Run npm run setup:${engine} first`);
       const cwd = path.join(root, engine, 'Project With Spaces'), home = path.join(root, engine, 'profile');
       prepareTask(task, cwd); contexts.set(engine, { engine, cwd });
       const usage = [], events = [];
-      const control = new AbortController(), timer = setTimeout(() => control.abort('Native smoke timed out'), 60000);
+      const control = new AbortController(), timer = setTimeout(() => control.abort('Native smoke timed out'), requestTimeoutMs + 30000);
       const route = router.createScope({ model: 'bench-model', providerId: 'fixture', onUsage: record => usage.push(record) });
       console.log('Running ' + engine);
       let result;
@@ -122,7 +127,13 @@ async function main() {
       diagnostics.push({ engine, result, verdict, usage, events });
       assert.equal(result.ok, true, JSON.stringify(result));
       assert.equal(verdict.passed, true, engine + ': ' + JSON.stringify({ verdict, result, requests: diagnostics.filter(d => d.error || d.engine === engine).slice(-3) }));
-      assert.ok(usage.length >= 2 && usage.every(r => r.tokens.input === 50 * (ENGINES.indexOf(engine) + 1) && r.tokens.output === 10));
+      const completedUsage = usage.filter(record => record.outcome === 'success');
+      assert.ok(completedUsage.length >= 2 && completedUsage.every(r => r.tokens.input === 50 * (ENGINES.indexOf(engine) + 1) && r.tokens.output === 10));
+      // Closing the native process can cancel a background reply summary.
+      // Main tool requests must finish; unreported auxiliary cancellations do
+      // not represent generated tokens and remain visible in diagnostics.
+      assert.ok(usage.every(record => record.outcome === 'success'
+        || record.outcome === 'cancelled' && record.hasTools === false && record.tokens.reported === false));
       console.log('PASS ' + engine + ': native tool write, independent grader, scoped model and token usage');
 
       // A stopped native process must not keep its upstream request alive.
@@ -131,7 +142,7 @@ async function main() {
       contexts.set(engine, { engine, cwd, waiting: true, onRequest: reached });
       const cancel = new AbortController();
       const stopRoute = router.createScope({ model: 'bench-model', providerId: 'fixture' });
-      const deadline = setTimeout(() => cancel.abort('Cancellation fixture timed out'), 30000);
+      const deadline = setTimeout(() => cancel.abort('Cancellation fixture timed out'), requestTimeoutMs);
       try {
         const pending = runEngine({ engine, runtime, node: process.execPath, cwd, home: home + '-cancel', model: 'bench-model', route: stopRoute,
           prompt: 'BENCH_FIXTURE_' + engine + '_ BENCH_WAIT: Wait for a response from the local fixture.',
@@ -143,7 +154,11 @@ async function main() {
         assert.equal(stopRoute.scope.closed, true);
         console.log('PASS ' + engine + ': cancellation closes the native process and upstream request');
       } finally { clearTimeout(deadline); await stopRoute.close(); }
-    }).map(pending => pending.catch(error => { stopAll.abort('Parallel smoke failed'); allStarted.resolve(); throw error; })));
+    }).map(pending => pending.catch(error => {
+      if (!stopAll.signal.aborted) firstFailure = error;
+      stopAll.abort('Parallel smoke failed'); allStarted.resolve(); throw error;
+    })));
+    if (firstFailure) throw firstFailure;
     const failure = results.find(result => result.status === 'rejected');
     if (failure) throw failure.reason;
     assert.equal(arrived.size, ENGINES.length);
