@@ -212,7 +212,7 @@ class Application:
             for page in self.context.pages:
                 self.observe(page)
             self.home = self.wait_page("home/home.html")
-            self.home.wait_for_function("typeof window.dshDesktop?.workbenchSettings === 'function'")
+            assert self.home.evaluate("typeof window.dshDesktop?.workbenchSettings === 'function'")
             state = ipc(self.home, "workbenchSettings")
             assert Path(state["dataPath"]).resolve() == self.profile.resolve(), state
             settings = ipc(self.home, "getSettings")
@@ -268,7 +268,13 @@ class Application:
         while time.monotonic() < deadline:
             for page in self.context.pages:
                 if not page.is_closed() and suffix in page.url:
-                    page.wait_for_load_state("networkidle")
+                    # CDP can attach while a file-backed Electron page is
+                    # loading and miss earlier request events. Its network-idle
+                    # bookkeeping can then stall after the page has rendered.
+                    # Await the document's load event, which also avoids
+                    # wait_for_function's eval on pages with a strict CSP.
+                    # Callers additionally await their UI elements/IPC state.
+                    page.wait_for_load_state("load")
                     assert "/app.asar/src/renderer/" in unquote(page.url).replace("\\", "/"), page.url
                     assert self.resources.as_posix().lower() in unquote(page.url).lower(), page.url
                     return page
@@ -387,7 +393,7 @@ def run_scenario(playwright, executable, resources, output, scenario, shortcut, 
             home.locator("#openConfig").click()
             settings = application.wait_page("settings/api-settings.html")
             expect(settings.locator("#generalPage")).to_be_visible()
-            settings.locator("#theme").select_option("dark")
+            settings.locator('[data-theme-choice="dark"]').click()
             wait_value(settings, "workbenchSettings", lambda state: state["theme"] == "dark")
             settings.locator('[data-view="data"]').click()
             expect(settings.locator("#dataPath")).to_have_text(str(profile))
@@ -415,7 +421,8 @@ def run_scenario(playwright, executable, resources, output, scenario, shortcut, 
             result["runtime"] = {key: runtime.get(key) for key in ["file", "version", "status", "source"]}
             result["checks"].append("real Grok Build download with bundled Node/npm; other engines remain uninstalled")
             application.screenshot(settings, "runtime")
-            settings.close()
+            with settings.expect_event("close"):
+                settings.locator("#closeSettings").click()
             home.locator("#enterGrok").click()
             chat = application.wait_page("chat/claude.html")
             expect(chat.locator("body > .app > .main #input")).to_be_visible()
