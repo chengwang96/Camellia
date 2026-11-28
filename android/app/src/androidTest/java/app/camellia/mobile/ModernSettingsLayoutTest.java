@@ -58,13 +58,13 @@ public class ModernSettingsLayoutTest extends InstrumentationTestCase {
                 assertEquals("Settings must not reserve an opaque footer outside scrolling content", 0, page.getPaddingBottom());
                 assertEquals("The settings body must reach the actual window bottom", page.getHeight(), viewport.getBottom());
                 LinearLayout content = (LinearLayout) scroll.getChildAt(0);
-                TextView note = (TextView) content.getChildAt(content.getChildCount() - 1);
+                View tail = content.getChildAt(content.getChildCount() - 1);
                 android.graphics.Rect visible = new android.graphics.Rect();
-                assertTrue("The final explanatory note is reachable", note.getGlobalVisibleRect(visible));
-                assertEquals("Every line of the final note is visible after scrolling to the end", note.getHeight(), visible.height());
+                assertTrue("The final content block is reachable", tail.getGlobalVisibleRect(visible));
+                assertEquals("The final content block is fully visible after scrolling to the end", tail.getHeight(), visible.height());
                 int[] noteOrigin = new int[2], viewOrigin = new int[2];
-                note.getLocationOnScreen(noteOrigin); scroll.getLocationOnScreen(viewOrigin);
-                assertTrue("The note clears the real bottom inset", noteOrigin[1] + note.getHeight()
+                tail.getLocationOnScreen(noteOrigin); scroll.getLocationOnScreen(viewOrigin);
+                assertTrue("The final block clears the real bottom inset", noteOrigin[1] + tail.getHeight()
                     <= viewOrigin[1] + scroll.getHeight() - scroll.getPaddingBottom());
                 assertTrue("Bottom clearance lives inside the scrolling area", scroll.getPaddingBottom() >= dp(20));
                 assertEquals(Color.TRANSPARENT, activity.getWindow().getNavigationBarColor());

@@ -2351,7 +2351,8 @@ class SharedConversations {
     if (!internal && !continuation && !retryOnly && !promptFits(prompt, promptCap)) {
       // Give automatic compaction one chance before refusing to send; a huge
       // new message is beyond what compaction can help with.
-      if (this.busy(c.id) && !controlStart) throw new Error('The conversation is too large to send. Stop the current work and compact it from the engine menu. Nothing was sent.');
+      if (this.busy(c.id) && !((facade || controlStart) && !this.active.has(c.id) && !this.switching.has(c.id)))
+        throw new Error('The conversation is too large to send. Stop the current work and compact it from the engine menu. Nothing was sent.');
       const trigger = { reason: 'replayed-prompt', source: 'estimate', used: prompt.length / 3, cap: promptCap };
       if (inputCharLimit(engine)) trigger.chars = { length: prompt.length, limit: inputCharLimit(engine) };
       if (byteLimited) trigger.bytes = { length: inputBytes(prompt), limit: SUBSCRIPTION_PROMPT_BYTES };

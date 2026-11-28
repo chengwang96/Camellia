@@ -79,6 +79,10 @@ const guardInfo = JSON.parse(fs.readFileSync(path.join(resources, 'runtime/remot
 assert.deepEqual(guardInfo, { protocol: 1, platform: runtimeInfo.platform, arch: runtimeInfo.arch });
 assert.match(fs.readFileSync(path.join(resources, 'runtime/REMOTE-GUARD-NOTICES.txt'), 'utf8'), /Go runtime and standard library:/);
 assert.ok(asar.listPackage(archive).some(file => file.includes('smol-toml')));
+assert.ok(asar.listPackage(archive).some(file => /[\\/]src[\\/]main[\\/]remote[\\/]feishu[\\/]index\.js$/.test(file)),
+  'Feishu channel must be packaged');
+assert.ok(asar.listPackage(archive).some(file => /[\\/]@larksuiteoapi[\\/]node-sdk[\\/]lib[\\/]index\.js$/.test(file)),
+  'Feishu SDK must be packaged');
 
 const sdkDir = path.join(resources, 'runtimes/antigravity');
 for (const file of ['runtime.json', 'requirements.lock']) {

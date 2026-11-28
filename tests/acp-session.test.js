@@ -54,6 +54,27 @@ test('Antigravity native ACP mounts MCP on new and resumed conversations by dura
   assert.deepEqual(resume.params.mcpServers, requests[1].params.mcpServers);
 });
 
+test('Antigravity full access uses a supported ACP mode instead of Auto', async t => {
+  const { proc, session } = fixture(t, AntigravityNativeAcp);
+  const nativeId = 'c147f9cc-fd5b-468c-a091-f3b53b3a5e52';
+  const requests = [];
+  session.settings.permissionMode = 'bypassPermissions';
+  session.spec.modeEngine = 'antigravity';
+  session.spec.home = session.history.root;
+  session.onEvent = () => {};
+  session.onSessionId = () => {};
+  proc.stdin.on('data', chunk => {
+    const request = JSON.parse(String(chunk));
+    requests.push(request);
+    const result = request.method === 'initialize' ? { agentCapabilities: {} }
+      : /^session\/(new|resume)$/.test(request.method) ? { sessionId: nativeId } : {};
+    proc.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
+  });
+  await session.open();
+  const mode = requests.find(request => request.method === 'session/set_mode');
+  assert.equal(mode.params.modeId, 'accept-edits');
+});
+
 test('Kimi idle task follow-up streams and saves a result without a new user message', async t => {
   const { session } = fixture(t), events = [];
   session.sessionId = 'kimi-background'; session.spec.modeEngine = 'kimi';

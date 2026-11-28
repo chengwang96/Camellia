@@ -239,7 +239,7 @@ test('web surface creates a private view, extracts independent history and persi
     assert.equal((await fixture.manager.command('content-width', { width: 20 })).ok, false);
     const providerMenu = await fixture.manager.command('provider-menu', { x: 400, y: 60 });
     assert.equal(providerMenu.ok, true);
-    assert.deepEqual(fixture.menuTemplates[0].map(item => item.label), ['DeepSeek Web', 'Kimi Web']);
+    assert.deepEqual(fixture.menuTemplates[0].map(item => item.label), ['DeepSeek Web', 'Kimi Web', 'Doubao Web']);
     assert.equal(fixture.menuTemplates[0][0].checked, true);
     assert.equal((await fixture.manager.command('session-action', {
       sessionId: 'current', action: 'share',
@@ -535,7 +535,7 @@ test('switching to an already-preloaded provider is immediate', async () => {
   const fixture = harness();
   try {
     fixture.manager.preload();
-    await until(() => fixture.window.contentView.children.length === 2);
+    await until(() => fixture.window.contentView.children.length === 3);
     await new Promise(resolve => setTimeout(resolve, 350));
     const shown = await fixture.manager.command('show', {
       provider: 'kimi',
@@ -638,18 +638,18 @@ test('opening a web provider starts at the new-conversation page instead of the 
   }
 });
 
-test('preload opens both provider home pages hidden without changing the active provider', async () => {
+test('preload opens every provider home page hidden without changing the active provider', async () => {
   const fixture = harness();
   try {
     const result = fixture.manager.preload();
     assert.equal(result.ok, true);
-    assert.deepEqual(result.providers, ['deepseek', 'kimi']);
-    assert.equal(fixture.window.contentView.children.length, 2);
+    assert.deepEqual(result.providers, ['deepseek', 'kimi', 'doubao']);
+    assert.equal(fixture.window.contentView.children.length, 3);
     assert.equal(fixture.window.contentView.children.every(view => view.visible === false), true);
     assert.equal(fixture.manager.publicState().provider, 'deepseek');
     assert.deepEqual(
       fixture.window.contentView.children.map(view => view.webContents.url),
-      ['https://chat.deepseek.com/', 'https://www.kimi.com/'],
+      ['https://chat.deepseek.com/', 'https://www.kimi.com/', 'https://www.doubao.com/chat/'],
     );
   } finally {
     fixture.manager.dispose();
@@ -688,7 +688,7 @@ test('provider menu capture does not navigate the provider page', async () => {
   }
 });
 
-test('preload verifies both providers while the current Web page is visible', async () => {
+test('preload verifies every provider while the current Web page is visible', async () => {
   const fixture = harness();
   try {
     await fixture.manager.command('show', {
@@ -698,14 +698,15 @@ test('preload verifies both providers while the current Web page is visible', as
     await until(() => fixture.window.contentView.children[0].visible === true);
     const result = fixture.manager.preload();
     assert.equal(result.ok, true);
-    assert.deepEqual(result.providers, ['deepseek', 'kimi']);
-    assert.equal(fixture.window.contentView.children.length, 2);
+    assert.deepEqual(result.providers, ['deepseek', 'kimi', 'doubao']);
+    assert.equal(fixture.window.contentView.children.length, 3);
     assert.equal(fixture.window.contentView.children[0].visible, true);
     assert.equal(fixture.window.contentView.children[1].visible, false);
+    assert.equal(fixture.window.contentView.children[2].visible, false);
     assert.equal(fixture.manager.publicState().provider, 'deepseek');
     assert.deepEqual(
       fixture.window.contentView.children.map(view => view.webContents.url),
-      ['https://chat.deepseek.com/', 'https://www.kimi.com/'],
+      ['https://chat.deepseek.com/', 'https://www.kimi.com/', 'https://www.doubao.com/chat/'],
     );
   } finally {
     fixture.manager.dispose();
@@ -717,15 +718,15 @@ test('preload retries only a provider whose first load failed', async () => {
   const fixture = harness({ failFirstLoadPartitions: ['persist:camellia-web-kimi'] });
   try {
     const first = fixture.manager.preload();
-    assert.deepEqual(first.providers, ['deepseek', 'kimi']);
-    await until(() => fixture.window.contentView.children.length === 2);
+    assert.deepEqual(first.providers, ['deepseek', 'kimi', 'doubao']);
+    await until(() => fixture.window.contentView.children.length === 3);
     const [deepseek, kimi] = fixture.window.contentView.children;
     await until(() => kimi.webContents.loadAttempts === 1);
     assert.equal(kimi.webContents.url, 'https://www.kimi.com/');
     assert.equal(deepseek.webContents.loadAttempts, 1);
 
     const second = fixture.manager.preload();
-    assert.deepEqual(second.providers, ['deepseek', 'kimi']);
+    assert.deepEqual(second.providers, ['deepseek', 'kimi', 'doubao']);
     await until(() => kimi.webContents.loadAttempts === 2);
     assert.equal(deepseek.webContents.loadAttempts, 1);
     assert.equal(kimi.webContents.url, 'https://www.kimi.com/');

@@ -427,12 +427,6 @@ public final class SettingsActivity extends Activity {
         settingsStyle.toggle(group, tr("震动效果", "Haptic feedback"), tr("遵循系统触感设置", "Respects system haptic settings"),
             "preference:hapticFeedback", MobileHaptics.enabled(this), (view, checked) ->
                 MobilePreferences.set(this, "hapticFeedback", checked ? "enabled" : "disabled"));
-        // Only what the three labels cannot say. The labels already name each
-        // mode; repeating them here made this the longest text on the page and
-        // pushed everything else down. What they cannot say is which keyboards
-        // actually have the hold gesture.
-        settingsStyle.note(content, tr("回车发送模式会向键盘声明发送键：搜狗等输入法可长按发送键换行，而 Gboard 等没有长按手势的键盘需要改用回车换行并点击发送按钮。", "Enter-sends mode declares a send key. Keyboards such as Sogou insert a newline while it is held; keyboards without a hold gesture, such as Gboard, need newline mode and the send button."));
-        settingsStyle.note(content, tr("以上设置仅作用于这台手机。", "These settings apply to this phone only."));
         downloadSettings();
         LinearLayout remote = settingsStyle.group(content, tr("远程控制", "Remote control"));
         settingsStyle.toggle(remote, tr("短暂离开时保持连接", "Keep connection while away"),
@@ -445,11 +439,6 @@ public final class SettingsActivity extends Activity {
                     requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 73);
                 }
             });
-        // The toggle's own description already says what it does and when it is
-        // useful. This is the consequence of turning it on, which the switch
-        // cannot show — and it leads with "off by default", which the switch
-        // state already says.
-        settingsStyle.note(content, tr("保持期间会显示通知，可能增加耗电；到时自动断开，返回应用后重新连接，系统也可能提前结束后台运行。", "A notification is shown while active, which may use more battery. The connection drops at the limit and reconnects when you return; Android may also end background activity earlier."));
     }
 
     private void downloadSettings() {

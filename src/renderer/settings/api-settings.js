@@ -40,6 +40,7 @@ const titles = {
   network: "Network",
   archived: "Archived",
   mobile: "Mobile access",
+  channels: "Third-party integrations",
   engines: "Engine Settings",
   models: "Model Settings",
 };
@@ -213,6 +214,7 @@ function setView(next, engine, focus) {
   // stored name. Showing the page re-reads it, so a save made in the other
   // window is not shadowed by the value loaded when this page opened.
   if (next === 'mobile' && window.mobileAccessUI?.refresh) void window.mobileAccessUI.refresh();
+  if (next === 'channels') window.feishuChannelUI?.ensure?.();
   if (next === 'usage' && live) { fillUsageFilters(); renderUsage(); }
   if (next === 'providers' || next === 'usage') void loadProviderInsights();
   if (next === 'providers' && live) renderBalances();
@@ -2055,6 +2057,7 @@ window.addEventListener('beforeunload', () => {
 window.addEventListener('camellia:language', () => {
   // This status is rendered by script, not by data-i18n, so it needs an
   // explicit re-render to leave the previous language.
+  $('pageTitle').textContent = titles[view] || titles.general;
   renderShortcuts();
   if (lastNetworkValue) renderNetworkSettings(lastNetworkValue);
   if (dataDirectory && !dataMigrationBusy) renderDataDirectory(dataDirectory);

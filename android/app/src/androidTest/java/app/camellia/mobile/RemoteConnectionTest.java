@@ -14,6 +14,7 @@ public class RemoteConnectionTest extends InstrumentationTestCase {
             invoke("stopNetwork");
             field("credentials", new JSONObject());
             invoke("pairScreen");
+            activity.getWindow().getDecorView().findViewWithTag("pairManualRow").performClick();
             var addressField = MainActivity.class.getDeclaredField("addressInput"); addressField.setAccessible(true);
             var portField = MainActivity.class.getDeclaredField("portInput"); portField.setAccessible(true);
             var address = (android.widget.EditText) addressField.get(activity);
@@ -25,6 +26,7 @@ public class RemoteConnectionTest extends InstrumentationTestCase {
             assertTrue(port.isShown());
             field("credentials", new JSONObject().put("address", "http://100.80.1.2:43128"));
             invoke("pairScreen");
+            activity.getWindow().getDecorView().findViewWithTag("pairManualRow").performClick();
             assertEquals("100.80.1.2", ((android.widget.EditText) addressField.get(activity)).getText().toString());
             assertEquals("43128", ((android.widget.EditText) portField.get(activity)).getText().toString());
         });

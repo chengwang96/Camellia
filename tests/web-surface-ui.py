@@ -17,6 +17,7 @@ web_bridge = r"""(() => {
   const providers = [
     {id:'deepseek',label:'DeepSeek Web',shortLabel:'DeepSeek',brand:'deepseek'},
     {id:'kimi',label:'Kimi Web',shortLabel:'Kimi',brand:'kimi'},
+    {id:'doubao',label:'Doubao Web',shortLabel:'Doubao',brand:'doubao'},
   ];
   const sessions = {
     deepseek: [
@@ -25,6 +26,9 @@ web_bridge = r"""(() => {
     ],
     kimi: [
       {id:'kimi-active',title:'Kimi active conversation',url:'https://www.kimi.com/chat/kimi-active'},
+    ],
+    doubao: [
+      {id:'doubao-active',title:'Doubao active conversation',url:'https://www.doubao.com/chat/doubao-active'},
     ],
   };
   let state = {
@@ -144,7 +148,7 @@ with sync_playwright() as p:
     expect(page.locator('#webSessionList')).to_be_visible()
     expect(page.locator('#sessionList')).to_be_hidden()
     expect(page.locator('#webSurfaceStage')).to_be_visible()
-    expect(page.locator('#engineSwitch option')).to_have_count(2)
+    expect(page.locator('#engineSwitch option')).to_have_count(3)
     expect(page.locator('#engineSwitch')).to_have_value('deepseek')
     page.mouse.move(1200, 700)
     provider_style = page.evaluate("""() => {
@@ -403,7 +407,13 @@ with sync_playwright() as p:
     assert page.evaluate("document.querySelector('[data-surface-option=web]').scrollHeight") \
         == page.evaluate("document.querySelector('[data-surface-option=web]').clientHeight")
     assert page.evaluate("[...document.querySelectorAll('#engineSwitch option')].map(option => option.textContent)") \
-        == ['DeepSeek Web', 'Kimi Web']
+        == ['DeepSeek Web', 'Kimi Web', '豆包 Web']
+    page.locator('#webProviderButton').click()
+    page.locator('.web-provider-menu-option', has_text='豆包 Web').click()
+    page.wait_for_function("window.webCalls.some(call => call.action === 'provider' && call.payload.provider === 'doubao')")
+    expect(page.locator('#webProviderLabel')).to_have_text('豆包 Web')
+    expect(page.locator('#logoText')).to_have_text('豆包')
+    expect(page.locator('[data-web-session-id="doubao-active"]')).to_contain_text('Doubao active conversation')
     page.screenshot(path=str(preview / 'web-surface-960-dark-zh.png'), animations='disabled')
 
     assert not errors, errors

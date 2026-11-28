@@ -13,6 +13,10 @@ with sync_playwright() as playwright:
       const empty = { ok: true, result: {}, engines: [], providers: [], models: [], config: { providers: [], usage: {}, active: {} }, state: {} };
       window.dshDesktop = new Proxy({}, { get: (_target, name) => {
         if (String(name).startsWith('on')) return () => () => {};
+        if (name === 'remoteControl') return async (action, payload) =>
+          window.feishuRemoteHandler
+            ? window.feishuRemoteHandler(action, payload)
+            : { ...empty };
         if (name === 'workbenchSaveSettings') return async patch => {
           if (window.failPreferences) return {ok:false,error:'Could not save preferences'};
           if (patch.hiddenSubscriptionModels) Object.assign(window.hiddenModels, patch.hiddenSubscriptionModels);
@@ -144,7 +148,165 @@ with sync_playwright() as playwright:
     views = page.locator(".settings-nav nav [data-view]").evaluate_all(
         "els => els.map(el => el.dataset.view)")
     assert views == ["subscriptions", "providers", "usage", "general", "shortcuts", "engines", "models", "network",
-                     "mobile", "data", "archived"], views
+                     "mobile", "channels", "data", "archived"], views
+    page.locator('[data-view=channels]').click()
+    expect(page.locator('#pageTitle')).to_have_text('Third-party integrations')
+    expect(page.locator('#channelsPage')).to_be_visible()
+    available_width = page.locator('.scroll-content').evaluate(
+        "el => el.clientWidth - parseFloat(getComputedStyle(el).paddingLeft) "
+        "- parseFloat(getComputedStyle(el).paddingRight)")
+    sheet_width = page.locator('.feishu-sheet').evaluate("el => el.getBoundingClientRect().width")
+    assert abs(sheet_width - available_width) <= 1, (sheet_width, available_width)
+    expect(page.locator('#feishuStatus')).to_have_text('Not configured')
+    expect(page.locator('#feishuAppSecret')).to_have_attribute('type', 'password')
+    expect(page.locator('#feishuDiagnostics')).to_have_count(0)
+    expect(page.locator('.feishu-help')).to_have_count(0)
+    expect(page.get_by_text('Recent diagnostics', exact=True)).to_have_count(0)
+    expect(page.get_by_text('Feishu setup checklist', exact=True)).to_have_count(0)
+    expect(page.get_by_text(
+        'Use your own Feishu enterprise self-built app. Camellia connects outward; '
+        'no public callback server is required. Messages and files pass through Feishu.',
+        exact=True)).to_have_count(0)
+    expect(page.get_by_text('Only the bound Feishu account can control Camellia.', exact=True)).to_have_count(0)
+    expect(page.get_by_text(
+        'Writes every direct-chat action into three grouped menus: Sessions, Models & queue, '
+        'and More actions. Feishu may take a few minutes to show it.', exact=True)).to_have_count(0)
+    expect(page.get_by_text(
+        'After binding, Camellia sends an action card. Its buttons cover common tasks; '
+        '/menu reopens it.', exact=True)).to_have_count(0)
+    expect(page.get_by_text('Used when a chat creates its first conversation.', exact=True)).to_have_count(0)
+    page.evaluate("""() => {
+      window.feishuRemoteHandler = async action => {
+        if (window.failFeishuMenu && action === 'feishu-configure-menu')
+          return { ok: false, error: 'permission denied' };
+        if (action === 'feishu-state') return { ok: true, result: {
+          configured: true, enabled: true, state: 'connected', appId: 'cli_a1b2c3d4',
+          bindings: { users: [{ openId: 'ou_12345678', name: 'Me', boundAt: Date.now() }] },
+          preferences: {}, workspaces: [], diagnostics: []
+        } };
+        if (action === 'feishu-configure-menu') return { ok: true, result: {
+          configured: true, enabled: true, state: 'connected', appId: 'cli_a1b2c3d4', openId: 'ou_12345678',
+          bindings: { users: [{ openId: 'ou_12345678', name: 'Me', boundAt: Date.now() }] },
+          preferences: {}, workspaces: [], diagnostics: []
+        } };
+        return { ok: true, result: {} };
+      };
+      feishuChannelUI.refresh();
+    }""")
+    expect(page.locator('#feishuStatus')).to_have_text('Connected')
+    page.locator('#feishuMenu').click()
+    expect(page.locator('#feishuMenuStatus')).to_contain_text('Chat menu written')
+    expect(page.locator('#feishuFeedback')).to_contain_text('Chat menu written')
+    assert page.evaluate("document.querySelectorAll('#feishuMenuStatus').length") == 1
+    assert page.evaluate("document.querySelector('#feishuMenuStatus').tagName") == 'P'
+    assert page.evaluate("document.querySelector('#feishuMenuStatus').previousElementSibling.classList.contains('feishu-row')")
+    page.evaluate("CamelliaI18n.setLanguage('zh-CN')")
+    expect(page.locator('#pageTitle')).to_have_text('第三方接入')
+    expect(page.locator('.settings-nav nav [data-view="channels"]')).to_have_text('第三方接入')
+    expect(page.locator('#feishuBindingTitle')).to_have_text('绑定账号')
+    expect(page.locator('#feishuSaveDefaults')).to_have_text('保存默认设置')
+    expect(page.locator('#feishuMenuStatus')).to_contain_text('聊天菜单已写入')
+    expect(page.locator('#feishuFeedback')).to_contain_text('聊天菜单已写入')
+    page.evaluate("CamelliaI18n.setLanguage('en')")
+    expect(page.locator('#pageTitle')).to_have_text('Third-party integrations')
+    page.evaluate('window.failFeishuMenu = true')
+    page.locator('#feishuMenu').click()
+    expect(page.locator('#feishuMenuStatus')).to_have_text('permission denied')
+    assert page.locator('#feishuMenuStatus').evaluate("el => el.classList.contains('error')")
+    page.evaluate("""() => {
+      window.failFeishuMenu = false;
+      window.feishuGate = null;
+      window.feishuRemoteHandler = async action => {
+        const view = () => ({ configured: true, enabled: true, state: 'connected', appId: 'cli_a1b2c3d4',
+          bindings: { users: [{ openId: 'ou_12345678', name: 'Me', boundAt: Date.now() }] },
+          preferences: { engine: 'codex', workspaceId: '' }, workspaces: [], diagnostics: [] });
+        if (window.feishuGate) await window.feishuGate.promise;
+        if (action === 'feishu-bind-code') return { ok: true, result: { code: '123456', expiresAt: Date.now() + 60000, ...view() } };
+        return { ok: true, result: view() };
+      };
+    }""")
+
+    checks = [
+        ('#feishuSave', '#feishuCredentialStatus', 'Saving…', 'Feishu channel enabled.'),
+        ('#feishuVerify', '#feishuCredentialStatus', 'Verifying…', 'Feishu connection verified.'),
+        ('#feishuProbe', '#feishuBindingStatus', 'Sending…', 'Test message sent.'),
+        ('#feishuGenerateCode', '#feishuBindingStatus', 'Generating…', 'Binding code generated.'),
+        ('#feishuSaveDefaults', '#feishuDefaultsStatus', 'Saving…', 'Defaults saved.'),
+        ('#feishuRemove', '#feishuRemoveStatus', 'Removing…', 'Credentials removed.'),
+    ]
+    for selector, status_selector, pending_text, done_text in checks:
+        page.evaluate("""async () => {
+          let release;
+          const promise = new Promise(resolve => { release = resolve; });
+          window.feishuGate = { promise, release };
+          await new Promise(resolve => requestAnimationFrame(() => resolve()));
+        }""")
+        page.locator(selector).click()
+        expect(page.locator(status_selector)).to_have_text(pending_text, timeout=10000)
+        page.wait_for_timeout(120)
+        # Switching language while a request is in flight must translate the
+        # progress label instead of leaving an English fragment behind.
+        page.evaluate("CamelliaI18n.setLanguage('zh-CN')")
+        expect(page.locator(status_selector)).to_contain_text({
+            'Saving…': '正在保存', 'Verifying…': '正在核查', 'Sending…': '发送中',
+            'Generating…': '正在生成', 'Removing…': '正在移除',
+        }[pending_text])
+        page.evaluate("CamelliaI18n.setLanguage('en')")
+        expect(page.locator(status_selector)).to_have_text(pending_text)
+        page.evaluate('window.feishuGate && window.feishuGate.release()')
+        page.evaluate('window.feishuGate = null')
+        expect(page.locator(status_selector)).to_contain_text(done_text)
+
+    page.evaluate("""() => {
+      let release;
+      const promise = new Promise(resolve => { release = resolve; });
+      window.feishuGate = { promise, release };
+    }""")
+    page.locator('.feishu-switch').click()
+    expect(page.locator('#feishuToggleStatus')).to_have_text('Disconnecting…')
+    page.evaluate('window.feishuGate.release()')
+    page.evaluate('window.feishuGate = null')
+    expect(page.locator('#feishuToggleStatus')).to_contain_text('Feishu channel disabled.')
+
+    page.evaluate("""() => {
+      let release;
+      const promise = new Promise(resolve => { release = resolve; });
+      window.feishuGate = { promise, release };
+    }""")
+    page.locator('#feishuUsers [data-unbind]').first.click()
+    expect(page.locator('#feishuBindingStatus')).to_have_text('Removing…')
+    page.evaluate('window.feishuGate.release()')
+    page.evaluate('window.feishuGate = null')
+    expect(page.locator('#feishuBindingStatus')).to_contain_text('Binding removed.')
+
+    page.evaluate("""() => {
+      let release;
+      const promise = new Promise(resolve => { release = resolve; });
+      window.feishuGate = { promise, release };
+    }""")
+    page.locator('#feishuSaveDefaults').click()
+    expect(page.locator('#feishuDefaultsStatus')).to_have_text('Saving…')
+    page.evaluate("CamelliaI18n.setLanguage('zh-CN')")
+    expect(page.locator('#feishuDefaultsStatus')).to_have_text('正在保存…')
+    page.evaluate('window.feishuGate.release()')
+    page.evaluate('window.feishuGate = null')
+    expect(page.locator('#feishuDefaultsStatus')).to_contain_text('默认设置已保存')
+    page.evaluate("CamelliaI18n.setLanguage('en')")
+    page.set_viewport_size({"width": 1180, "height": 820})
+    engine_box = page.locator('#feishuEngine').bounding_box()
+    workspace_box = page.locator('#feishuWorkspace').bounding_box()
+    assert engine_box and workspace_box
+    assert abs(engine_box['y'] - workspace_box['y']) <= 1, (engine_box, workspace_box)
+    assert workspace_box['x'] >= engine_box['x'] + engine_box['width'], (engine_box, workspace_box)
+    for width in [1180, 700, 390, 320]:
+        page.set_viewport_size({"width": width, "height": 820})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (width, 'channels')
+    page.set_viewport_size({"width": 390, "height": 820})
+    engine_box = page.locator('#feishuEngine').bounding_box()
+    workspace_box = page.locator('#feishuWorkspace').bounding_box()
+    assert workspace_box['y'] >= engine_box['y'] + engine_box['height'], (engine_box, workspace_box)
+    page.set_viewport_size({"width": 1180, "height": 820})
+    page.locator('[data-view=general]').click()
     nav = page.locator(".settings-nav nav")
     page.set_viewport_size({"width": 1180, "height": 520})
     assert nav.evaluate("el => el.scrollHeight > el.clientHeight")

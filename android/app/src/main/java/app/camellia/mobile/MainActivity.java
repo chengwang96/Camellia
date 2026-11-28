@@ -30,6 +30,7 @@ import java.util.Locale;
 import java.util.TreeMap;
 import java.util.LinkedHashMap;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -173,8 +174,8 @@ public final class MainActivity extends Activity {
     private LanDiscovery lanDiscovery;
     private TailnetDiscovery tailnetDiscovery;
     private final ArrayList<TailnetDiscovery.Candidate> tailnetCandidates = new ArrayList<>();
-    private LinearLayout tailnetPairList;
-    private TextView tailnetScanStatus;
+    private LinearLayout tailnetPairList, discoveryList, manualForm;
+    private TextView tailnetScanStatus, discoveryStatus, discoveryCount;
     private boolean tailnetScanning, tailnetBusy;
     private String tailnetScanError = "", tailnetStatusMessage = "";
     private JSONObject tailnetPairing;
@@ -1215,6 +1216,7 @@ public final class MainActivity extends Activity {
         pages.show(page, screen, depth, destinationSwitch || tabletShell); page.requestApplyInsets();
         if (settingsPage) {
             root.addView(screen.equals("settings") || tabletNetworkCategory ? settingsStyle.header(title)
+                : screen.equals("pair") ? settingsStyle.compactHeader(title, tr("返回上一级", "Back"), this::onBackPressed)
                 : settingsStyle.header(title, tr("返回上一级", "Back"), this::onBackPressed));
         } else if (screen.equals("computers") && !tabletShell) {
             LinearLayout header = settingsStyle.topLevelHeader(title);
@@ -2003,7 +2005,7 @@ public final class MainActivity extends Activity {
         settingsStyle.row(summary, "key", tr("模型服务", "Model services"),
             tr("API、订阅与 Key", "APIs & keys"), "settings:summaryModels", () -> openSettingsSection("providers"));
         settingsStyle.row(summary, "archive", tr("额度与用量", "Quota & usage"),
-            tr("查看电脑端订阅与 API", "Desktop subscriptions & APIs"), "settings:usage", () -> openAccountUsage(null));
+            tr("订阅与 API 用量", "Usage & APIs"), "settings:usage", () -> openAccountUsage(null));
         settingsStyle.row(summary, "phone", tr("手机访问", "Mobile access"), mobileAccessState(), "settings:network", this::showNetwork);
         settingsRowMobileAccess = (LinearLayout) summary.findViewWithTag("settings:network");
 
@@ -2011,14 +2013,11 @@ public final class MainActivity extends Activity {
         settingsStyle.row(application, "settings", tr("通用与外观", "General & appearance"), "", "settings:general",
             () -> openSettingsSection("general"));
         settingsStyle.row(application, "file", tr("阅读与显示", "Reading & display"),
-            tr("字号、代码与过程", "Text, code & process"), "settings:reading", () -> openSettingsSection("reading"));
+            tr("字号、代码与过程", "Text & code"), "settings:reading", () -> openSettingsSection("reading"));
         settingsStyle.row(application, "settings", tr("通知控制", "Notifications"), "", "settings:notifications",
             () -> openSettingsSection("notifications"));
         settingsStyle.row(application, "phone", tr("本机名称", "Phone name"), MobilePreferences.deviceName(this),
             "settings:deviceName", this::editDeviceName);
-        settingsStyle.info(application, tr("会话权限", "Conversation permissions"),
-            tr("模型、思考等级和权限在会话内调整，沿用电脑端授权范围。", "Model, thinking level and permissions are adjusted inside a conversation within the desktop's authorized scope."));
-
         LinearLayout data = settingsStyle.group(content, tr("数据与诊断", "Data & diagnostics"));
         settingsStyle.row(data, "download", tr("已下载产物", "Downloaded files"), "", "settings:downloads",
             () -> openSettingsSection("downloads"));
@@ -2030,6 +2029,14 @@ public final class MainActivity extends Activity {
         try { version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
         catch (Exception ignored) { version = ""; }
         settingsStyle.valueRow(about, "file", tr("Camellia 版本", "Version"), version, "settings:about");
+        // This destination page has no NavigationDockLayout, so it does not
+        // inherit the floating navigation's scroll clearance. Reserve the
+        // same space here; the navigation component itself is untouched.
+        View dockSpace = new View(this);
+        dockSpace.setTag("settingsDockSpace");
+        dockSpace.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        content.addView(dockSpace, new LinearLayout.LayoutParams(-1, dp(
+            WorkbenchNavigation.HEIGHT_DP + NavigationDockLayout.BOTTOM_GAP_DP + WorkbenchNavigation.CONTENT_GAP_DP + 8)));
         status.setVisibility(View.GONE);
     }
 
@@ -2091,6 +2098,17 @@ public final class MainActivity extends Activity {
     }
 
     private void editDeviceName() {
+        editDeviceName(null);
+    }
+
+    /**
+     * Edits the phone's own name.
+     *
+     * @param afterSave optional page to rebuild after the name changes; the
+     *     pairing page passes itself so its new header label is repainted in
+     *     place rather than leaving a stale name until the next visit.
+     */
+    private void editDeviceName(Runnable afterSave) {
         SettingsStyle style = new SettingsStyle(this);
         LinearLayout panel = computerDialogPanel(tr("本机名称", "This phone name"),
             tr("其他已配对电脑会自动更新这个名称；电脑端不会修改它。最多 80 个字符。", "Paired computers update this name automatically and cannot change it. Up to 80 characters."), "phone");
@@ -2120,7 +2138,8 @@ public final class MainActivity extends Activity {
             if (value.isEmpty() || value.length() > 80) { ((SettingsField) name.getParent()).showError(tr("请输入 1–80 个字符的名称。", "Enter a name of 1–80 characters.")); return; }
             MobilePreferences.set(this, "deviceName", value);
             EmbeddedNetwork.setNodeHostname(value);
-            dialog.dismiss(); settingsScreen();
+            dialog.dismiss();
+            if (afterSave == null) settingsScreen(); else afterSave.run();
             pushDeviceName(value);
         });
         name.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
@@ -2744,58 +2763,120 @@ public final class MainActivity extends Activity {
         syncLanDiscoveryForScreen();
         networkScreen = false;
         conversationId = null;
-        shell(tr("配对电脑", "Pair computer"), "");
+        shell(tr("添加电脑", "Add computer"), "");
         root.setFocusableInTouchMode(true); root.requestFocus();
         SettingsStyle style = new SettingsStyle(this);
-        TextView intro = text(tr("选择发现的电脑，或扫描二维码、填写配对码。",
-            "Choose a discovered computer, scan its QR code, or use a pairing code."),
-            Palette.TEXT_BODY, style.secondary);
-        intro.setPadding(dp(4), 0, dp(4), dp(12));
-        content.addView(intro);
+        // The phone owns this name; paired computers only receive it.
+        LinearLayout self = style.group(content, tr("本机", "This phone"));
+        LinearLayout selfRow = new LinearLayout(this);
+        selfRow.setGravity(Gravity.CENTER_VERTICAL);
+        selfRow.setMinimumHeight(dp(64));
+        selfRow.setPadding(dp(16), dp(12), dp(16), dp(12));
+        ImageView phoneIcon = new ImageView(this);
+        phoneIcon.setImageDrawable(new LineIcon("phone", style.secondary));
+        phoneIcon.setBackground(style.round(style.palette().controlFill, 11));
+        phoneIcon.setPadding(dp(9), dp(9), dp(9), dp(9));
+        phoneIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        selfRow.addView(phoneIcon, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        LinearLayout selfCopy = column();
+        selfCopy.setPadding(dp(12), 0, 0, 0);
+        TextView selfName = text(MobilePreferences.deviceName(this), Palette.TEXT_ROW_STRONG, style.ink);
+        selfName.setTag("pairSelfName");
+        selfName.setMaxLines(1);
+        selfName.setSingleLine(true);
+        selfName.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        selfCopy.addView(selfName);
+        TextView selfNote = text(tr("本机名称 · 在其他电脑上显示", "Shown on your other computers"),
+            Palette.TEXT_SMALL, style.secondary);
+        selfNote.setSingleLine(true);
+        selfNote.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        selfCopy.addView(selfNote);
+        selfRow.addView(selfCopy, new LinearLayout.LayoutParams(0, -2, 1));
+        Button editName = compactButton(tr("修改", "Change"), false);
+        selfRow.removeView(editName);
+        LinearLayout change = textAction(tr("修改", "Change"), null);
+        change.setTag("pairEditName");
+        change.setOnClickListener(view -> editDeviceName(this::pairScreen));
+        selfRow.addView(change);
+        self.addView(selfRow);
 
-        LinearLayout tailscale = pairingCardBody(style, content, "shield",
-            tr("Tailnet 自动发现", "Tailnet discovery"),
-            tr("同网络电脑；首次连接由电脑确认",
-                "Computers on your tailnet; the first connection is approved on the computer"));
-        LinearLayout networkRow = new LinearLayout(this);
-        networkRow.setGravity(Gravity.CENTER_VERTICAL);
-        networkRow.setMinimumHeight(dp(48));
-        networkRow.setFocusable(true);
-        networkRow.setTag("pairNetwork");
-        networkRow.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_CARD),
-            null, style.round(Color.WHITE, 10)));
-        networkRow.setOnClickListener(view -> showNetwork());
-        TextView networkLabel = text(tr("连接状态", "Connection status"), Palette.TEXT_BODY, style.ink);
-        networkLabel.setPadding(0, 0, dp(12), 0);
-        networkRow.addView(networkLabel, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout discoveryHeader = new LinearLayout(this);
+        discoveryHeader.setGravity(Gravity.CENTER_VERTICAL);
+        discoveryHeader.setPadding(dp(4), dp(10), dp(4), dp(2));
+        TextView discoveryLabel = text(tr("发现电脑", "Discover computers"), Palette.TEXT_NOTE, style.secondary);
+        discoveryLabel.setTag("pairDiscoveryLabel");
+        discoveryHeader.addView(discoveryLabel, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout rescan = textAction(tr("重新扫描", "Rescan"), "refresh");
+        rescan.setTag("pairRescan");
+        rescan.setOnClickListener(view -> {
+            startTailnetDiscovery();
+            if (!lanPairScanning) startLanPairScan(); else if (lanDiscovery != null) lanDiscovery.restart(true);
+        });
+        discoveryHeader.addView(rescan);
+        content.addView(discoveryHeader);
+
+        LinearLayout discovery = style.group(content, "");
+        LinearLayout discoveryStatusRow = new LinearLayout(this);
+        discoveryStatusRow.setGravity(Gravity.CENTER_VERTICAL);
+        discoveryStatusRow.setPadding(dp(16), dp(12), dp(16), dp(8));
+        discoveryStatusRow.setTag("pairNetwork");
+        discoveryStatusRow.setOnClickListener(view -> showNetwork());
+        View statusDot = new View(this);
+        statusDot.setBackground(style.round(!EmbeddedNetwork.enabled() ? style.palette().faint
+            : EmbeddedNetwork.online() ? Palette.ONLINE : style.palette().warning, 4));
+        LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(dp(7), dp(7));
+        dotParams.setMarginEnd(dp(7));
+        discoveryStatusRow.addView(statusDot, dotParams);
         pairNetworkValue = text(mobileAccessState(), Palette.TEXT_SMALL, style.secondary);
         pairNetworkValue.setTag("pairNetworkValue");
-        networkRow.addView(pairNetworkValue);
-        ImageView networkArrow = new ImageView(this);
-        networkArrow.setImageDrawable(new LineIcon("right", style.secondary));
-        networkArrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout.LayoutParams networkArrowParams = new LinearLayout.LayoutParams(dp(18), dp(18));
-        networkArrowParams.setMarginStart(dp(8));
-        networkRow.addView(networkArrow, networkArrowParams);
-        tailscale.addView(networkRow);
-        TextView networkNote = text(tr("手机与电脑需登录同一个 Tailscale 网络。",
-            "Sign into the same Tailscale network on both devices."), Palette.TEXT_SMALL, style.secondary);
-        networkNote.setPadding(0, dp(8), 0, 0);
-        tailscale.addView(networkNote);
-        tailnetScanStatus = text(tr("正在发现 Tailnet 电脑…", "Discovering Tailnet computers…"),
-            Palette.TEXT_SMALL, style.secondary);
-        tailnetScanStatus.setPadding(0, dp(10), 0, 0);
-        tailnetScanStatus.setTag("pairTailnetStatus");
-        tailscale.addView(tailnetScanStatus);
-        tailnetPairList = column();
-        tailnetPairList.setPadding(0, dp(4), 0, 0);
-        tailnetPairList.setTag("pairTailnetList");
-        tailscale.addView(tailnetPairList);
+        discoveryStatusRow.addView(pairNetworkValue, new LinearLayout.LayoutParams(0, -2, 1));
+        discoveryCount = text("", Palette.TEXT_SMALL, style.ink);
+        discoveryCount.setTag("pairDiscoveryCount");
+        discoveryCount.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        discoveryStatusRow.addView(discoveryCount);
+        ImageView statusArrow = new ImageView(this);
+        statusArrow.setImageDrawable(new LineIcon("right", style.secondary));
+        statusArrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        discoveryStatusRow.addView(statusArrow, new LinearLayout.LayoutParams(dp(16), dp(16)));
+        discovery.addView(discoveryStatusRow);
+        discoveryStatus = text(tr("正在发现电脑…", "Discovering computers…"), Palette.TEXT_SMALL, style.secondary);
+        discoveryStatus.setTag("pairTailnetStatus");
+        discoveryStatus.setPadding(dp(16), 0, dp(16), dp(6));
+        discovery.addView(discoveryStatus);
+        discoveryList = column();
+        discoveryList.setTag("pairDiscoveryList");
+        discovery.addView(discoveryList);
+        tailnetPairList = discoveryList;
+        renderDiscoveryList();
 
-        LinearLayout lan = pairingCardBody(style, content, "wifi",
-            tr("同一 Wi-Fi 直连", "Same Wi-Fi direct"),
-            tr("局域网发现，速度更快；首次输入电脑端的 6 位 PIN",
-                "Faster on this Wi-Fi; enter the computer's six-digit PIN once"));
+        LinearLayout methodsHeader = new LinearLayout(this);
+        methodsHeader.setPadding(dp(4), dp(12), dp(4), dp(6));
+        methodsHeader.addView(text(tr("其他添加方式", "Other ways to add"), Palette.TEXT_NOTE, style.secondary));
+        content.addView(methodsHeader);
+
+        LinearLayout methods = style.group(content, "");
+        LinearLayout qrRow = methodRow("camera", tr("扫码连接", "Scan QR code"),
+            tr("自动填入地址和一次性配对码", "Fills in the address and one-time code"));
+        qrRow.setTag("pairScan");
+        qrRow.setOnClickListener(view -> scanPairingCode());
+        methods.addView(qrRow);
+        methodDivider(methods, style);
+
+        LinearLayout lanRow = methodRow("wifi", tr("同一 Wi-Fi 输入 PIN", "Same Wi-Fi with PIN"),
+            tr("比 Tailscale 更快；需要电脑端 6 位 PIN", "Faster than Tailscale; needs the desktop's 6-digit PIN"));
+        lanRow.setTag("pairLanRow");
+        methods.addView(lanRow);
+        LinearLayout lanPanel = column();
+        lanPanel.setTag("pairLanPanel");
+        lanPanel.setVisibility(View.GONE);
+        lanPanel.setPadding(dp(16), 0, dp(16), dp(12));
+        lanRow.setOnClickListener(view -> {
+            if (lanPanel.getVisibility() != View.VISIBLE) {
+                lanPanel.setVisibility(View.VISIBLE);
+                startLanPairScan();
+            } else if (lanPairScanning) stopLanPairScan();
+            else startLanPairScan();
+        });
         LinearLayout lanScanRow = new LinearLayout(this);
         lanScanRow.setGravity(Gravity.CENTER_VERTICAL);
         lanScanRow.setMinimumHeight(dp(48));
@@ -2811,57 +2892,75 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams lanScanButtonParams = new LinearLayout.LayoutParams(-2, -2);
         lanScanButtonParams.setMarginStart(dp(12));
         lanScanRow.addView(lanScanButton, lanScanButtonParams);
-        lan.addView(lanScanRow);
+        lanPanel.addView(lanScanRow);
         lanNetworkHint = text(lanNetworkSummary(), Palette.TEXT_SMALL, style.secondary);
-        lanNetworkHint.setPadding(0, dp(8), 0, 0);
-        lan.addView(lanNetworkHint);
-        lanPairList = column();
-        lanPairList.setPadding(0, dp(10), 0, 0);
-        lanPairList.setTag("pairLanList");
-        lan.addView(lanPairList);
-        renderLanPairList();
+        lanNetworkHint.setPadding(0, dp(6), 0, 0);
+        lanPanel.addView(lanNetworkHint);
+        methods.addView(lanPanel);
+        methodDivider(methods, style);
 
-        LinearLayout qr = pairingCardBody(style, content, "camera",
-            tr("扫码配对", "Scan to pair"),
-            tr("扫描电脑端二维码，自动填入地址和一次性码",
-                "Scan the computer's QR to fill in its address and one-time code"));
-        scanButton = button(tr("扫描二维码", "Scan QR code"), this::scanPairingCode, false);
-        scanButton.setTag("pairScan"); qr.addView(scanButton);
+        LinearLayout manualRow = methodRow("edit", tr("手动输入地址", "Enter address manually"),
+            tr("Tailscale IP 或域名", "Tailscale IP or hostname"));
+        manualRow.setTag("pairManualRow");
+        methods.addView(manualRow);
+        manualForm = column();
+        manualForm.setTag("pairManualForm");
+        manualForm.setVisibility(View.GONE);
+        manualRow.setOnClickListener(view -> manualForm.setVisibility(
+            manualForm.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
+        methods.addView(manualForm);
 
-        LinearLayout fields = pairingCardBody(style, content, "edit",
-            tr("手动配对", "Pair manually"),
-            tr("填写 Tailscale 地址、端口和一次性码",
-                "Enter the Tailscale address, port and one-time code"));
         Endpoint savedEndpoint = credentials.has("address") ? new Endpoint(credentials.optString("address")) : null;
         LinearLayout endpointRow = new LinearLayout(this); endpointRow.setGravity(Gravity.TOP);
         LinearLayout host = column(), port = column();
         LinearLayout.LayoutParams hostParams = new LinearLayout.LayoutParams(0, -2, 1); hostParams.setMarginEnd(dp(12));
-        endpointRow.addView(host, hostParams); endpointRow.addView(port, new LinearLayout.LayoutParams(dp(96), -2)); fields.addView(endpointRow);
+        endpointRow.setPadding(dp(16), dp(12), dp(16), 0);
+        endpointRow.addView(host, hostParams);
+        endpointRow.addView(port, new LinearLayout.LayoutParams(dp(96), -2));
+        manualForm.addView(endpointRow);
         addressInput = input(host, tr("电脑 IP（Tailscale）", "Computer IP (Tailscale)"), savedEndpoint == null ? "" : savedEndpoint.host(), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         addressInput.setTag("pairAddress");
         addressInput.setHint("100.x.y.z");
         portInput = input(port, tr("端口", "Port"), savedEndpoint == null ? "43127" : savedEndpoint.port(), InputType.TYPE_CLASS_NUMBER);
         portInput.setTag("pairPort");
         portInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(5)});
-        codeInput = input(fields, tr("一次性配对码", "One-time pairing code"), "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        LinearLayout codeHost = column();
+        codeHost.setPadding(dp(16), 0, dp(16), 0);
+        manualForm.addView(codeHost);
+        codeInput = input(codeHost, tr("一次性配对码", "One-time pairing code"), "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         codeInput.setTag("pairCode"); codeInput.setHint(tr("24 位配对码", "24-character code"));
         codeInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(24)});
-        nameInput = input(fields, tr("本机名称", "This phone's name"), MobilePreferences.deviceName(this), InputType.TYPE_CLASS_TEXT);
+        // Kept for the existing pairing state machine and tests. The visible
+        // editor is the top row, because the name is global to the phone.
+        nameInput = new EditText(this);
+        nameInput.setText(MobilePreferences.deviceName(this));
+        nameInput.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        nameInput.setVisibility(View.GONE);
         nameInput.setTag("pairName"); nameInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(80)});
+        manualForm.addView(nameInput, new LinearLayout.LayoutParams(0, 0));
         if (pairingDraft != null) {
             addressInput.setText(pairingDraft.getString("address", "")); portInput.setText(pairingDraft.getString("port", "43127"));
             codeInput.setText(pairingDraft.getString("code", ""));
             if (pairingDraft.getBoolean("customName", false)) nameInput.setText(pairingDraft.getString("name", MobilePreferences.deviceName(this)));
+            // A saved draft is only useful if its fields are on screen.
+            manualForm.setVisibility(View.VISIBLE);
         }
         TextView manualNote = text(tr("请求发出后，在电脑端确认授权即可连接。",
             "After sending the request, approve it on your computer to connect."), Palette.TEXT_SMALL, style.secondary);
-        manualNote.setPadding(0, dp(10), 0, 0);
-        fields.addView(manualNote);
+        manualNote.setPadding(dp(16), dp(10), dp(16), 0);
+        manualForm.addView(manualNote);
         status.setTextSize(Palette.TEXT_NOTE); status.setTextColor(style.secondary); status.setPadding(dp(8), dp(8), dp(8), dp(4));
         pairButton = button(tr("请求配对", "Request pairing"), () -> {
             if (credentials.has("claim") && codeInput.getText().toString().trim().isEmpty()) waitForApproval(); else requestPairing();
         }, true);
-        pairButton.setTag("pairRequest"); root.addView(pairButton);
+        pairButton.setTag("pairRequest");
+        LinearLayout pairActionHost = column();
+        pairActionHost.setPadding(dp(16), dp(12), dp(16), dp(0));
+        LinearLayout.LayoutParams pairParams = new LinearLayout.LayoutParams(-1, -2);
+        pairParams.setMargins(0, dp(8), 0, dp(8));
+        pairButton.setLayoutParams(pairParams);
+        pairActionHost.addView(pairButton);
+        manualForm.addView(pairActionHost);
         codeInput.addTextChangedListener(new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence value, int start, int before, int count) { setPairingBusy(pairingBusy); }
@@ -2869,6 +2968,74 @@ public final class MainActivity extends Activity {
         });
         setPairingBusy(false);
         startTailnetDiscovery();
+    }
+
+    private LinearLayout methodRow(String icon, String title, String subtitle) {
+        SettingsStyle style = new SettingsStyle(this);
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(62));
+        row.setPadding(dp(16), dp(10), dp(16), dp(10));
+        row.setFocusable(true);
+        row.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_CARD),
+            null, new android.graphics.drawable.ColorDrawable(Color.WHITE)));
+        ImageView iconView = new ImageView(this);
+        iconView.setImageDrawable(new LineIcon(icon, style.accent));
+        iconView.setBackground(style.round(style.palette().controlFill, 11));
+        iconView.setPadding(dp(9), dp(9), dp(9), dp(9));
+        iconView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.addView(iconView, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        LinearLayout copy = column();
+        copy.setPadding(dp(12), 0, 0, 0);
+        TextView name = text(title, Palette.TEXT_ROW, ink);
+        name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        copy.addView(name);
+        copy.addView(text(subtitle, Palette.TEXT_SMALL, style.secondary));
+        row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+        ImageView chevron = new ImageView(this);
+        chevron.setImageDrawable(new LineIcon("right", style.secondary));
+        chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.addView(chevron, new LinearLayout.LayoutParams(dp(18), dp(18)));
+        return row;
+    }
+
+    private void methodDivider(LinearLayout group, SettingsStyle style) {
+        View line = new View(this);
+        line.setBackgroundColor(style.divider);
+        line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, Math.max(1, dp(1) / 2));
+        params.setMargins(dp(16), 0, dp(16), 0);
+        group.addView(line, params);
+    }
+
+    /**
+     * A compact text action. The pairing page's secondary controls are words,
+     * not outlined buttons: at 104dp minimum the old buttons took the width a
+     * computer name needed and made every header feel like a form.
+     */
+    private LinearLayout textAction(String label, String icon) {
+        SettingsStyle style = new SettingsStyle(this);
+        LinearLayout action = new LinearLayout(this);
+        action.setGravity(Gravity.CENTER_VERTICAL);
+        action.setMinimumHeight(dp(44));
+        action.setFocusable(true);
+        action.setContentDescription(label);
+        action.setPadding(dp(6), dp(6), dp(6), dp(6));
+        action.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_PAGE),
+            null, style.round(Color.WHITE, 9)));
+        if (icon != null) {
+            ImageView glyph = new ImageView(this);
+            glyph.setImageDrawable(new LineIcon(icon, style.accent));
+            glyph.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams glyphParams = new LinearLayout.LayoutParams(dp(15), dp(15));
+            glyphParams.setMarginEnd(dp(5));
+            action.addView(glyph, glyphParams);
+        }
+        TextView labelView = text(label, Palette.TEXT_NOTE, style.accent);
+        labelView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        labelView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        action.addView(labelView);
+        return action;
     }
 
     private void addComputer() {
@@ -2933,6 +3100,10 @@ public final class MainActivity extends Activity {
         pairButton.setText(busy ? waiting ? tr("等待电脑确认…", "Waiting for approval…") : tr("正在请求配对…", "Requesting pairing…")
             : waiting ? tr("继续等待电脑确认", "Resume pairing request") : tr("请求配对", "Request pairing"));
         if (scanButton != null) scanButton.setEnabled(!busy);
+        if (root != null) {
+            View scanRow = root.findViewWithTag("pairScan");
+            if (scanRow != null) scanRow.setEnabled(!busy);
+        }
         if (lanScanButton != null) lanScanButton.setEnabled(!busy);
         for (EditText field : new EditText[]{addressInput, portInput, nameInput, codeInput}) if (field != null) field.setEnabled(!busy);
     }
@@ -2953,6 +3124,7 @@ public final class MainActivity extends Activity {
         Endpoint endpoint = new Endpoint(address);
         if (code == null || !code.matches("[a-fA-F0-9]{24}")) throw new IllegalArgumentException("Invalid pairing code");
         if (!screen.equals("pair")) pairScreen();
+        if (manualForm != null) manualForm.setVisibility(View.VISIBLE);
         // The QR carries an origin, while the form and Endpoint(ip, port) need
         // only the host here. Otherwise submission builds http://http://…:port:port.
         addressInput.setText(endpoint.host()); portInput.setText(endpoint.port());
@@ -2992,68 +3164,159 @@ public final class MainActivity extends Activity {
     }
 
     private void renderTailnetCandidates() {
+        renderDiscoveryList();
+    }
+
+    private void renderDiscoveryList() {
+        if (discoveryList == null) return;
         String status;
-        if (tailnetScanning) {
-            status = tr("正在发现 Tailnet 电脑…", "Discovering Tailnet computers…");
+        if (tailnetScanning || lanPairScanning) {
+            status = tr("正在发现电脑…", "Discovering computers…");
         } else if (!tailnetStatusMessage.isEmpty()) {
             status = tailnetStatusMessage;
         } else if (!tailnetScanError.isEmpty()) {
-            status = tr("未能发现：", "Discovery failed: ") + tailnetScanError;
+            status = tr("Tailnet 未能发现：", "Tailnet discovery failed: ") + tailnetScanError;
         } else {
-            int found = 0;
-            try {
-                for (TailnetDiscovery.Candidate candidate : tailnetCandidates) {
-                    if (store.findByComputerId(candidate.computerId) == null) found++;
-                }
-            } catch (Exception ignored) { }
-            status = found == 0
-                ? tr("未发现新的 Tailnet 电脑。", "No new Tailnet computers found.")
-                : tr("已发现 " + found + " 台电脑", "Found " + found + " computers");
+            status = tr("Tailscale 与同一 Wi-Fi 的电脑会显示在这里。",
+                "Computers on Tailscale or this Wi-Fi appear here.");
         }
-        if (tailnetScanStatus != null) tailnetScanStatus.setText(status);
-        renderTailnetList(tailnetPairList);
-    }
+        if (discoveryStatus != null) discoveryStatus.setText(status);
 
-    private void renderTailnetList(LinearLayout list) {
-        if (list == null) return;
-        list.removeAllViews();
+        java.util.Set<String> paired = new java.util.HashSet<>();
         try {
-            for (TailnetDiscovery.Candidate candidate : tailnetCandidates) {
-                if (store.findByComputerId(candidate.computerId) != null) continue;
-                list.addView(tailnetCandidateRow(candidate));
+            for (JSONObject computer : store.all()) {
+                if (computer.has("token") && !computer.optString("computerId").isEmpty()) {
+                    paired.add(computer.optString("computerId"));
+                }
+            }
+            for (JSONObject computer : store.all()) {
+                if (!computer.has("token") || computer.optString("address").isEmpty()) continue;
+                // A paired desktop is opened from Computers; this page is for
+                // adding a new one. The path is still used to re-enable LAN
+                // from the PIN row below, where its fingerprint matters.
             }
         } catch (Exception error) {
-            list.addView(text(ErrorDetails.withSummary(tr("无法读取电脑列表。", "Could not read computers."), error),
-                Palette.TEXT_SMALL, muted));
+            paired.clear();
         }
+        List<PairingDiscovery.Row> rows;
+        try {
+            rows = PairingDiscovery.merge(tailnetCandidates, lanServices, paired);
+        } catch (Exception error) {
+            rows = new java.util.ArrayList<>();
+        }
+        List<PairingDiscovery.Row> unpaired = new java.util.ArrayList<>();
+        for (PairingDiscovery.Row row : rows) if (!row.paired) unpaired.add(row);
+        if (discoveryCount != null) {
+            discoveryCount.setText(unpaired.isEmpty() ? "" : tr("已发现 " + unpaired.size() + " 台",
+                "Found " + unpaired.size()));
+        }
+        discoveryList.removeAllViews();
+        boolean first = true;
+        for (PairingDiscovery.Row row : unpaired) {
+            if (!first) methodDivider(discoveryList, new SettingsStyle(this));
+            discoveryList.addView(discoveryRow(row));
+            first = false;
+        }
+        try {
+            for (LanDiscovery.Service service : lanServices) {
+                JSONObject existing = store.findByComputerId(service.computerId);
+                if (existing == null || !existing.has("token")) continue;
+                if (!first) methodDivider(discoveryList, new SettingsStyle(this));
+                discoveryList.addView(pairedLanRow(existing, service));
+                first = false;
+            }
+        } catch (Exception ignored) { }
     }
 
-    private LinearLayout tailnetCandidateRow(TailnetDiscovery.Candidate candidate) {
+    /**
+     * A paired desktop found on this Wi-Fi. It is not a new computer, so it
+     * sits under discovery only to offer the one action that matters here:
+     * trust this LAN certificate and switch routes to direct.
+     */
+    private LinearLayout pairedLanRow(JSONObject paired, LanDiscovery.Service service) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(9), 0, dp(9));
+        row.setPadding(dp(16), dp(10), dp(16), dp(10));
+        LinearLayout copy = column();
+        TextView title = text(service.name.isEmpty() ? service.computerId : service.name,
+            Palette.TEXT_ROW_STRONG, ink);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        copy.addView(title);
+        copy.addView(text(tr("已配对 · 同一 Wi-Fi", "Paired · same Wi-Fi"), Palette.TEXT_SMALL, muted));
+        row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+        boolean willEnableLan = !ComputerRoutes.prefersLan(paired);
+        Button verify = compactButton(willEnableLan ? tr("启用直连", "Use direct") : tr("直连", "Connect"), false);
+        verify.setTag("lanConnect:" + service.computerId);
+        verify.setOnClickListener(view -> connectScannedLan(paired, service));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
+        params.setMarginStart(dp(10));
+        row.addView(verify, params);
+        return row;
+    }
+
+    private LinearLayout discoveryRow(PairingDiscovery.Row candidate) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(16), dp(10), dp(16), dp(10));
         LinearLayout copy = column();
         TextView title = text(candidate.name, Palette.TEXT_ROW_STRONG, ink);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         title.setMaxLines(1);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         copy.addView(title);
-        StringBuilder meta = new StringBuilder(candidate.os == null || candidate.os.isEmpty() ? "Camellia" : candidate.os);
-        meta.append(tr(" · 在线", " · Online"));
-        if (!candidate.loginName.isEmpty()) meta.append(" · ").append(candidate.loginName);
-        if (candidate.hasLan()) meta.append(tr(" · 局域网可用", " · LAN available"));
-        TextView detail = text(meta.toString(), Palette.TEXT_SMALL, muted);
-        detail.setMaxLines(2);
+        String os = candidate.tailnet != null && candidate.tailnet.os != null && !candidate.tailnet.os.isEmpty()
+            ? candidate.tailnet.os : tr("电脑", "Computer");
+        String paths = candidate.hasTailnet() && candidate.hasLan()
+            ? tr("Tailnet · 同一 Wi-Fi", "Tailnet · same Wi-Fi")
+            : candidate.hasTailnet() ? tr("仅 Tailnet", "Tailnet only")
+                : candidate.lan != null && !candidate.lan.joinable ? tr("Wi-Fi · 未允许加入", "Wi-Fi · joining off")
+                    : tr("仅同一 Wi-Fi", "Same Wi-Fi only");
+        TextView detail = text(os + " · " + paths, Palette.TEXT_SMALL, muted);
+        detail.setMaxLines(1);
         copy.addView(detail);
+        LinearLayout pathsRow = new LinearLayout(this);
+        pathsRow.setPadding(0, dp(3), 0, 0);
+        if (candidate.hasTailnet()) pathsRow.addView(pathChip(tr("Tailnet", "Tailnet"), true));
+        if (candidate.hasLan()) {
+            if (pathsRow.getChildCount() > 0) {
+                LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-2, -2);
+                gap.setMarginStart(dp(5));
+                pathsRow.addView(pathChip(tr("Wi-Fi", "Wi-Fi"), false), gap);
+            } else pathsRow.addView(pathChip(tr("Wi-Fi", "Wi-Fi"), false));
+        }
+        copy.addView(pathsRow);
         row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
         Button connect = compactButton(tr("连接", "Connect"), false);
         connect.setTag("tailnetConnect:" + candidate.computerId);
         connect.setEnabled(!pairingBusy && !tailnetBusy);
-        connect.setOnClickListener(view -> requestTailnetCandidate(candidate));
+        if (tailnetPairing != null && tailnetPairing.optJSONObject("candidate") != null
+                && candidate.computerId.equals(tailnetPairing.optJSONObject("candidate").optString("computerId"))) {
+            connect.setText(tailnetBusy ? tr("等待中", "Waiting") : tr("继续", "Continue"));
+            connect.setEnabled(false);
+        }
+        boolean lanOnly = !candidate.hasTailnet() && candidate.hasLan() && candidate.lan.joinable;
+        if (lanOnly) {
+            connect.setOnClickListener(view -> promptLanPin(candidate.lan));
+        } else if (candidate.hasTailnet()) {
+            connect.setOnClickListener(view -> requestTailnetCandidate(candidate.tailnet));
+        } else {
+            connect.setEnabled(false);
+        }
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
         params.setMarginStart(dp(10));
         row.addView(connect, params);
         return row;
+    }
+
+    private TextView pathChip(String label, boolean accent) {
+        SettingsStyle style = new SettingsStyle(this);
+        TextView chip = text(label, Palette.TEXT_TINY,
+            accent ? style.accent : style.palette().secondary);
+        chip.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        chip.setBackground(style.round(accent ? 0x114D6BFE : style.palette().controlFill, 6));
+        chip.setPadding(dp(6), dp(2), dp(6), dp(2));
+        chip.setIncludeFontPadding(false);
+        return chip;
     }
 
     private void requestTailnetCandidate(TailnetDiscovery.Candidate candidate) {
@@ -3247,11 +3510,9 @@ public final class MainActivity extends Activity {
     }
 
     private void renderLanPairList() {
-        if (lanPairList == null) return;
-        lanPairList.removeAllViews();
         if (lanScanButton != null) {
             lanScanButton.setText(lanPairScanning ? tr("停止扫描", "Stop scanning")
-                : lanServices.isEmpty() ? tr("开始扫描", "Start scanning") : tr("重新扫描", "Scan again"));
+                : lanServices.isEmpty() ? tr("开始扫描", "Start scanning") : tr("重新扫描", "Rescan"));
             lanScanButton.setContentDescription(lanScanButton.getText());
         }
         if (lanNetworkHint != null) lanNetworkHint.setText(lanNetworkSummary());
@@ -3275,49 +3536,7 @@ public final class MainActivity extends Activity {
                     : tr("已发现 " + lanServices.size() + " 台电脑", "Found " + lanServices.size() + " computers"));
             }
         }
-        if (lanServices.isEmpty()) {
-            return;
-        }
-        try {
-            for (LanDiscovery.Service service : lanServices) {
-                JSONObject paired = store.findByComputerId(service.computerId);
-                boolean hasPairing = paired != null && !paired.optString("token").isEmpty();
-                LinearLayout row = new LinearLayout(this);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(0, dp(10), 0, dp(10));
-                LinearLayout copy = column();
-                TextView title = text(service.name.isEmpty() ? service.computerId : service.name, Palette.TEXT_ROW_STRONG, ink);
-                title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-                copy.addView(title);
-                TextView meta = text(service.url + (hasPairing ? tr(" · 已配对", " · Paired") : ""),
-                    Palette.TEXT_SMALL, muted);
-                copy.addView(meta);
-                row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
-                if (hasPairing) {
-                    boolean willEnableLan = !ComputerRoutes.prefersLan(paired);
-                    Button verify = compactButton(willEnableLan ? tr("启用自动直连", "Enable LAN direct") : tr("直连", "Connect"), false);
-                    verify.setTag("lanConnect:" + service.computerId);
-                    verify.setOnClickListener(view -> connectScannedLan(paired, service));
-                    LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
-                    params.setMarginStart(dp(10));
-                    row.addView(verify, params);
-                } else if (!service.joinable) {
-                    TextView locked = text(tr("未允许加入", "Joining off"), Palette.TEXT_SMALL, muted);
-                    locked.setPadding(dp(8), 0, 0, 0);
-                    row.addView(locked);
-                } else {
-                    Button connect = compactButton(tr("连接", "Connect"), false);
-                    connect.setOnClickListener(view -> promptLanPin(service));
-                    LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
-                    params.setMarginStart(dp(10));
-                    row.addView(connect, params);
-                }
-                lanPairList.addView(row);
-            }
-        } catch (Exception error) {
-            lanPairList.addView(text(ErrorDetails.withSummary(tr("无法读取电脑列表。", "Could not read computers."), error),
-                Palette.TEXT_SMALL, muted));
-        }
+        renderDiscoveryList();
     }
 
     private void connectScannedLan(JSONObject paired, LanDiscovery.Service service) {

@@ -45,9 +45,10 @@ public class MobileDeviceTest extends InstrumentationTestCase {
                 root.findViewWithTag("nav:computers").performClick();
                 root.findViewWithTag("addComputer").performClick();
                 root = activity.getWindow().getDecorView();
-                assertTrue(hasText(root, "Pair computer", "配对电脑"));
-                assertTrue(hasText(root, "Request pairing", "请求配对"));
+                assertTrue(hasText(root, "Add computer", "添加电脑"));
                 assertEquals(0, activity.getWindow().getAttributes().flags & android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                root.findViewWithTag("pairManualRow").performClick();
+                assertTrue(hasText(root, "Request pairing", "请求配对"));
                 View button = findText(root, "Request pairing", "请求配对");
                 button.performClick();
                 TextView status;
@@ -205,6 +206,11 @@ public class MobileDeviceTest extends InstrumentationTestCase {
             getInstrumentation().runOnMainSync(() -> {
                 try {
                     activity.getPreferences(Activity.MODE_PRIVATE).edit().clear().commit();
+                    var credentials = MainActivity.class.getDeclaredField("credentials");
+                    credentials.setAccessible(true);
+                    credentials.set(activity, new JSONObject()
+                        .put("address", "http://100.80.1.2:43127")
+                        .put("token", "a".repeat(43)));
                     var list = MainActivity.class.getDeclaredMethod("listScreen"); list.setAccessible(true); list.invoke(activity);
                     var apply = MainActivity.class.getDeclaredMethod("applyConversationPage", JSONObject.class, boolean.class); apply.setAccessible(true);
                     JSONObject research = new JSONObject().put("id", "research").put("title", "Review experiment results").put("workspaceId", "workspace").put("workspaceName", "Research").put("engine", "codex").put("activity", "running");

@@ -8996,6 +8996,34 @@ test('goal rounds pre-compact oversized history and rebuild the goal prompt from
   assert.notEqual(f.goal.timer, null);
 });
 
+test('goal final prompt pressure triggers compaction instead of conflicting with itself', async t => {
+  const f = fixture(t, { modelContextWindow: () => 20000 });
+  const { sessionId } = await f.manager.command('claude', 'goal-start', { objective: 'Finish the experiment' });
+  const goal = f.manager.goalFor(sessionId);
+  goal.cancelTimer();
+  const conversation = f.manager.get(sessionId);
+  f.manager.append(conversation, { role: 'tool', text: 'OLD_CONTEXT_' + 'x'.repeat(52000) });
+  const contextPressure = f.manager.contextPressure.bind(f.manager);
+  f.manager.contextPressure = (...args) => ({ ...contextPressure(...args), source: 'usage', used: 0 });
+  f.manager.contextEstimate = () => 0;
+  goal.drive(); await f.flush();
+  const facade = f.manager.facades.get(sessionId);
+  assert.equal(goal.goal.phase, 'active');
+  assert.equal(f.sent.length, 1);
+  while (/compact working context/.test(f.sent.at(-1).prompt)) {
+    f.finish('claude', 'success', 'Summary: experiment in progress'); await f.flush();
+  }
+  assert.equal(conversation.lastCompaction.triggerReason, 'replayed-prompt');
+  assert.equal(conversation.lastCompaction.automatic, true);
+  assert.match(f.sent.at(-1).prompt, /Summary: experiment/);
+  assert.doesNotMatch(f.sent.at(-1).prompt, /OLD_CONTEXT_/);
+  assert.equal(goal.ownedSession(), facade);
+  assert.equal(goal.goal.roundsStarted, 1);
+  f.finish('claude', 'success', 'Progress');
+  assert.equal(goal.goal.phase, 'active');
+  assert.notEqual(goal.timer, null);
+});
+
 test('pausing a goal during pre-send compaction never sends the goal request', async t => {
   const f = fixture(t, { modelContextWindow: () => 20000 });
   const { sessionId } = await f.manager.command('claude', 'goal-start', { objective: 'Finish' });

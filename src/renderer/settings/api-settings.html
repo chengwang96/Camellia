@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="./engine-settings.css">
 <link rel="stylesheet" href="../shared/engine-brand.css">
 <link rel="stylesheet" href="./settings-groups.css">
+<link rel="stylesheet" href="./feishu-settings.css">
 <link rel="stylesheet" href="../remote/diagnostics.css">
 <link rel="stylesheet" href="./device-settings.css">
 <link rel="stylesheet" href="./settings-surface.css">
@@ -28,6 +29,7 @@
     <div class="nav-divider"></div>
     <button data-view="network" data-i18n><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18Z"/></svg>Network</button>
     <button data-view="mobile" data-i18n><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10 5h4m-3 13.5h2"/></svg>Mobile access</button>
+    <button data-view="channels" data-i18n><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16v11H8l-4 4V5Z"/><path d="M8 9h8M8 12h5"/></svg>Third-party integrations</button>
     <div class="nav-divider"></div>
     <button data-view="data" data-i18n><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 16h.01M2.212 11.577a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zM21.946 12.013H2.054M6 16h.01"/></svg>Data &amp; backups</button>
     <button data-view="archived" data-i18n><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/></svg>Archived</button>
@@ -150,7 +152,7 @@
     <section id="modelsPage" class="page" hidden>
       <section class="section" aria-labelledby="webPagesTitle">
         <h2 id="webPagesTitle" data-i18n>Web pages</h2>
-        <div class="setting-row"><div><h2 data-i18n>Preload web pages at startup</h2><p class="hint" data-i18n>Keep DeepSeek Web and Kimi Web ready in the background. This uses additional memory and network at launch.</p></div><input id="preloadWebProviders" type="checkbox" role="switch" aria-label="Preload web pages at startup" data-i18n-attrs="aria-label"></div>
+        <div class="setting-row"><div><h2 data-i18n>Preload web pages at startup</h2><p class="hint" data-i18n>Keep DeepSeek Web, Kimi Web and Doubao Web ready in the background. This uses additional memory and network at launch.</p></div><input id="preloadWebProviders" type="checkbox" role="switch" aria-label="Preload web pages at startup" data-i18n-attrs="aria-label"></div>
       </section>
       <section id="webToolsSection" class="section web-tools-section" aria-labelledby="webToolsTitle">
         <div class="setting-row"><div><h2 id="webToolsTitle" data-i18n>Web search and fetch</h2><p id="webToolsHint" class="hint" aria-live="polite"></p></div><select id="webToolsProvider" disabled aria-label="Web search and fetch" aria-describedby="webToolsHint" data-i18n-attrs="aria-label"><option value="native" data-i18n>Engine default</option></select></div>
@@ -311,6 +313,127 @@
       <p id="mobile-error" class="device-feedback" role="alert"></p>
       <div class="mobile-page-actions"><button id="mobile-retry" hidden data-copy="retry">重试</button><button id="mobile-openPanel" hidden data-copy="openPanel">打开独立手机访问面板</button></div>
     </section>
+    <section id="channelsPage" class="page device-settings feishu-page" hidden>
+      <div class="feishu-sheet">
+        <header class="feishu-pagehead">
+          <div class="feishu-titleblock">
+            <span class="feishu-kicker" data-i18n>Integration</span>
+            <div class="feishu-titleline"><h1 id="feishuTitle" data-i18n>Feishu</h1></div>
+          </div>
+          <span id="feishuStatus" class="device-status feishu-status" role="status" data-i18n>Not configured</span>
+        </header>
+
+        <section class="feishu-summary" aria-label="Feishu channel summary">
+          <div class="feishu-summary-logo" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 3v-3.2A2.5 2.5 0 0 1 4 13.5v-7Z"/><path d="M8 8.5h8M8 11.5h5"/></svg>
+          </div>
+          <div class="feishu-summary-copy">
+            <strong id="feishuSummaryTitle" data-i18n>Feishu channel</strong>
+            <span id="feishuSummaryMeta" data-i18n>Enterprise self-built app · long connection</span>
+            <small id="feishuToggleStatus" class="feishu-summary-status" role="status" aria-live="polite"></small>
+          </div>
+          <label class="feishu-switch" aria-label="Enable Feishu channel" data-i18n-attrs="aria-label">
+            <input id="feishuEnabled" type="checkbox" role="switch"><span></span>
+          </label>
+        </section>
+
+        <div class="feishu-steps" aria-label="Feishu setup steps">
+          <div class="feishu-step" data-step="credentials">
+            <span class="feishu-step-num" id="feishuStepCredential">01</span>
+            <span class="feishu-step-copy"><b data-i18n>Application credentials</b><small data-i18n>Stored locally, encrypted</small></span>
+          </div>
+          <div class="feishu-step" data-step="binding">
+            <span class="feishu-step-num" id="feishuStepBinding">02</span>
+            <span class="feishu-step-copy"><b data-i18n>Bound account</b><small id="feishuStepBindingMeta" data-i18n>No bound account</small></span>
+          </div>
+          <div class="feishu-step" data-step="usage">
+            <span class="feishu-step-num">03</span>
+            <span class="feishu-step-copy"><b data-i18n>Use in Feishu</b><small data-i18n>Messages, files and approvals</small></span>
+          </div>
+        </div>
+
+        <p id="feishuFeedback" class="hint feishu-feedback" role="status" aria-live="polite"></p>
+
+        <section class="feishu-block" aria-labelledby="feishuCredentialTitle">
+          <div class="feishu-block-head">
+            <span class="feishu-block-num" aria-hidden="true">01</span>
+            <div><h2 id="feishuCredentialTitle" data-i18n>Application credentials</h2>
+              <p data-i18n>Saved only on this computer with encrypted storage.</p></div>
+            <span id="feishuCredentialBadge" class="feishu-badge" data-i18n>Not saved</span>
+          </div>
+          <div class="feishu-fields feishu-fields-pair">
+            <div class="feishu-field">
+              <label for="feishuAppId" data-i18n>App ID</label><input id="feishuAppId" type="text" autocomplete="off" spellcheck="false" placeholder="cli_…">
+            </div>
+            <div class="feishu-field">
+              <label for="feishuAppSecret" data-i18n>App Secret</label><input id="feishuAppSecret" type="password" autocomplete="new-password" spellcheck="false" placeholder="Never shown after saving" data-i18n-attrs="placeholder">
+            </div>
+          </div>
+          <div class="feishu-row">
+            <button id="feishuSave" class="primary" data-i18n>Save and connect</button>
+            <button id="feishuConnect" data-i18n>Connect</button>
+            <button id="feishuVerify" data-i18n>Verify connection</button>
+            <button id="feishuDisconnect" class="feishu-link" data-i18n>Disconnect</button>
+          </div>
+          <p id="feishuCredentialStatus" class="feishu-action-status" role="status" aria-live="polite"></p>
+        </section>
+
+        <section class="feishu-block" aria-labelledby="feishuBindingTitle">
+          <div class="feishu-block-head">
+            <span class="feishu-block-num" aria-hidden="true">02</span>
+            <div><h2 id="feishuBindingTitle" data-i18n>Bound account</h2></div>
+            <span id="feishuBindingSummary" class="feishu-badge"></span>
+          </div>
+          <div id="feishuUsers" class="feishu-users"></div>
+          <div class="feishu-row">
+            <code id="feishuBindCode" class="device-address" data-i18n>No active code</code>
+            <button id="feishuGenerateCode" data-i18n>Generate code</button>
+            <button id="feishuProbe" data-i18n>Send test message</button>
+          </div>
+          <p id="feishuBindingStatus" class="feishu-action-status" role="status" aria-live="polite"></p>
+          <p class="hint feishu-block-note" data-i18n>Generate a one-time code, then send /bind CODE to the bot in a direct chat.</p>
+        </section>
+
+        <section class="feishu-block" aria-labelledby="feishuUsageTitle">
+          <div class="feishu-block-head">
+            <span class="feishu-block-num" aria-hidden="true">03</span>
+            <div><h2 id="feishuUsageTitle" data-i18n>Use in Feishu</h2></div>
+          </div>
+          <div class="feishu-row">
+            <button id="feishuMenu" data-i18n>Install chat menu</button>
+            <span class="feishu-optional" data-i18n>Optional</span>
+          </div>
+          <p id="feishuMenuStatus" class="feishu-action-status" role="status" aria-live="polite"></p>
+        </section>
+
+        <section class="feishu-block feishu-block-compact" aria-labelledby="feishuDefaultsTitle">
+          <div class="feishu-block-head">
+            <span class="feishu-block-num" aria-hidden="true">04</span>
+            <div><h2 id="feishuDefaultsTitle" data-i18n>New conversation defaults</h2></div>
+          </div>
+          <div class="feishu-defaults">
+            <div class="feishu-default-field">
+              <label for="feishuEngine" data-i18n>Engine</label>
+              <select id="feishuEngine"><option value="claude">Claude Code</option><option value="codex">Codex CLI</option><option value="dsh">DeepSeek Harness</option><option value="kimi">Kimi Code</option><option value="antigravity">Antigravity</option><option value="grok">Grok Build</option></select>
+            </div>
+            <div class="feishu-default-field">
+              <label for="feishuWorkspace" data-i18n>Workspace</label>
+              <select id="feishuWorkspace"><option value="" data-i18n>Independent conversation</option></select>
+            </div>
+          </div>
+          <div class="feishu-row"><button id="feishuSaveDefaults" data-i18n>Save defaults</button></div>
+          <p id="feishuDefaultsStatus" class="feishu-action-status" role="status" aria-live="polite"></p>
+        </section>
+
+        <footer class="feishu-footer">
+          <span class="feishu-transport" data-i18n>Messages and files are transported by Feishu.</span>
+          <div class="feishu-remove-action">
+            <p id="feishuRemoveStatus" class="feishu-action-status" role="status" aria-live="polite"></p>
+            <button id="feishuRemove" class="danger" data-i18n>Remove credentials</button>
+          </div>
+        </footer>
+      </div>
+    </section>
     <section id="enginesPage" class="page" hidden>
       <div class="engine-tabs" role="tablist" aria-label="Engine" data-i18n-attrs="aria-label"><button role="tab" data-engine="claude">Claude Code</button><button role="tab" data-engine="codex">Codex CLI</button><button role="tab" data-engine="dsh">DeepSeek Harness</button><button role="tab" data-engine="kimi">Kimi Code</button><button role="tab" data-engine="antigravity">Antigravity</button><button role="tab" data-engine="grok">Grok Build</button></div>
       <section class="engine-runtime" aria-label="Engine installation" data-i18n-attrs="aria-label">
@@ -454,6 +577,7 @@
 <script src="../../shared/i18n.js"></script>
 <script src="../shared/i18n.js"></script>
 <script src="../remote/diagnostics.js"></script>
+<script src="./feishu-settings.js"></script>
 <script src="./settings-charts.js"></script><script src="./subscription-cards.js"></script><script src="./codex-reset-ui.js"></script><script src="./engine-settings-ui.js"></script><script src="../remote/remote.js"></script><script src="../shared/network-notice.js"></script><script src="../../shared/shortcuts.js"></script><script src="./api-settings.js"></script>
 <script src="./settings-groups.js"></script>
 </body></html>

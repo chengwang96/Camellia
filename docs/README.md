@@ -31,6 +31,7 @@ These explain current structures and past decisions. Check the guide and current
 | Official web surfaces | [DeepSeek/Kimi embedding, isolated sign-in, independent history and layout repair](design/web-surface.md). |
 | Discussion groups | [Coordinator design](design/group-chat-discussion.md), [implementation and acceptance](design/group-chat-implementation-plan.md), [rich interaction](design/group-chat-rich-interaction-plan.md), [capability and isolation audit](design/group-chat-capabilities.md). |
 | Engines and settings | [Unified settings](design/unified-settings.md), [harness integration](design/harness-integration.md), [provider balances](design/provider-balances.md). |
+| External chat channels | [Feishu channel plan](design/feishu-channel.md): bot binding, long-connection lifecycle, conversation mapping, rich messages, approvals, security and staged acceptance. |
 
 ## Dated investigations
 

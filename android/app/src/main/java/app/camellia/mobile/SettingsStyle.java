@@ -192,6 +192,43 @@ final class SettingsStyle {
         return header;
     }
 
+    /**
+     * A compact, centred page bar with a back control on the left.
+     *
+     * <p>Pairing is a short task, not a settings category. The large
+     * {@link #header(String, String, Runnable)} title reads as a document
+     * heading and pushes the first actionable card down; this bar keeps the
+     * title aligned with the phone's own top controls.
+     */
+    LinearLayout compactHeader(String title, String backLabel, Runnable back) {
+        LinearLayout header = new LinearLayout(context);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setTag("compactHeader");
+        header.setBackgroundColor(background);
+        header.setClipChildren(false);
+        header.setClipToPadding(false);
+        header.setPadding(0, dp(2), 0, dp(6));
+        ChatStyle chat = new ChatStyle(context);
+        ImageButton button = chat.backButton(backLabel, back);
+        button.setTag("settingsBack");
+        button.setBackground(new android.graphics.drawable.RippleDrawable(
+            ColorStateList.valueOf(Palette.RIPPLE_ON_PAGE), null,
+            round(Color.WHITE, 12)));
+        header.addView(button, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        TextView heading = new TextView(context);
+        heading.setText(title);
+        heading.setTextSize(Palette.TEXT_CARD);
+        heading.setTextColor(ink);
+        heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        heading.setGravity(Gravity.CENTER);
+        heading.setTag("settingsTitle");
+        if (android.os.Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        View balance = new View(context);
+        header.addView(balance, new LinearLayout.LayoutParams(dp(44), 1));
+        return header;
+    }
+
     LinearLayout topLevelHeader(String title) {
         LinearLayout header = new LinearLayout(context);
         header.setBackgroundColor(background);
@@ -231,16 +268,28 @@ final class SettingsStyle {
             java.util.function.Consumer<String> choose) {
         separator(group);
         LinearLayout section = new LinearLayout(context); section.setOrientation(LinearLayout.VERTICAL);
-        section.setPadding(dp(16), dp(14), dp(16), dp(16)); section.setTag("preference:theme");
+        section.setPadding(dp(16), dp(12), dp(16), dp(14)); section.setTag("preference:theme");
         TextView heading = label(title, Palette.TEXT_ROW_STRONG, ink);
         section.addView(heading);
-        LinearLayout choices = new LinearLayout(context); choices.setPadding(0, dp(10), 0, 0);
+        // A three-way choice is a segmented control, not a row of cards. The
+        // old 68dp tiles occupied half the page for one preference and pushed
+        // every following row below the fold.
+        LinearLayout choices = new LinearLayout(context);
+        choices.setPadding(dp(3), dp(3), dp(3), dp(3));
+        choices.setTag("appearanceSegments");
+        choices.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.TRANSPARENT),
+            round(palette.controlFill, Palette.RADIUS_SETTINGS_CONTROL), round(Color.WHITE, Palette.RADIUS_SETTINGS_CONTROL)));
+        LinearLayout.LayoutParams choicesParams = new LinearLayout.LayoutParams(-1, -2);
+        choicesParams.topMargin = dp(9);
         String[] values = {"system", "light", "dark"};
-        String[] icons = {"computer", "appearance", "moon"};
         for (int index = 0; index < values.length; index++) {
             String value = values[index]; boolean active = value.equals(selected);
-            LinearLayout button = new LinearLayout(context); button.setOrientation(LinearLayout.VERTICAL);
-            button.setGravity(Gravity.CENTER); button.setMinimumHeight(dp(68)); button.setPadding(dp(4), dp(10), dp(4), dp(10));
+            TextView button = new TextView(context);
+            button.setText(labels[index]);
+            button.setTextSize(Palette.TEXT_NOTE);
+            button.setGravity(Gravity.CENTER);
+            button.setMinHeight(dp(48));
+            button.setPadding(dp(4), dp(12), dp(4), dp(12));
             button.setTag("appearance:" + value); button.setSelected(active); button.setFocusable(true);
             button.setContentDescription(labels[index]);
             button.setAccessibilityDelegate(new View.AccessibilityDelegate() {
@@ -249,25 +298,20 @@ final class SettingsStyle {
                     info.setClassName("android.widget.RadioButton"); info.setCheckable(true); info.setChecked(view.isSelected());
                 }
             });
-            GradientDrawable face = round(active ? palette.controlFill : card, Palette.RADIUS_SETTINGS_CARD);
-            face.setStroke(dp(1), active ? palette.selectedBorder : palette.cardBorder);
+            GradientDrawable face = round(active ? card : Color.TRANSPARENT, 9);
             button.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_CARD), face,
-                round(Color.WHITE, Palette.RADIUS_SETTINGS_CARD)));
-            button.setElevation(dp(1));
-            if (android.os.Build.VERSION.SDK_INT >= 28) {
-                button.setOutlineAmbientShadowColor(0x10000000); button.setOutlineSpotShadowColor(0x1c000000);
+                round(Color.WHITE, 9)));
+            button.setTextColor(active ? ink : secondary);
+            button.setTypeface(Typeface.create(active ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
+            if (active && android.os.Build.VERSION.SDK_INT >= 28) {
+                button.setElevation(dp(1));
+                button.setOutlineAmbientShadowColor(0x0c000000); button.setOutlineSpotShadowColor(0x18000000);
             }
-            ImageView icon = new ImageView(context); icon.setImageDrawable(new LineIcon(icons[index], ink));
-            icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            button.addView(icon, new LinearLayout.LayoutParams(dp(20), dp(20)));
-            TextView name = label(labels[index], Palette.TEXT_NOTE, ink); name.setGravity(Gravity.CENTER);
-            name.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            LinearLayout.LayoutParams text = new LinearLayout.LayoutParams(-1, -2); text.topMargin = dp(6); button.addView(name, text);
             button.setOnClickListener(view -> { if (!button.isSelected()) choose.accept(value); });
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -1, 1); if (index > 0) params.setMarginStart(dp(6));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1); if (index > 0) params.setMarginStart(dp(3));
             choices.addView(button, params);
         }
-        section.addView(choices); group.addView(section);
+        section.addView(choices, choicesParams); group.addView(section);
     }
 
     void row(LinearLayout group, String iconName, String title, String value, String tag, Runnable action) {
@@ -349,8 +393,11 @@ final class SettingsStyle {
     private TextView valueView() {
         TextView current = new TextView(context);
         current.setTextSize(Palette.TEXT_SMALL); current.setTextColor(secondary);
-        current.setMaxWidth(dp(100)); current.setGravity(Gravity.END);
-        current.setMaxLines(1); current.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        // Two lines are deliberately allowed: a word cut in the middle
+        // ("Desktop subscrip…") communicates less than a wrapped value, and
+        // call sites still prefer short labels where the meaning permits.
+        current.setMaxWidth(dp(140)); current.setGravity(Gravity.END);
+        current.setMaxLines(2); current.setEllipsize(android.text.TextUtils.TruncateAt.END);
         current.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         // Tagged so a caller can update it in place. The alternative is
         // rebuilding the whole group, which is how a row showing live state ends
@@ -582,8 +629,40 @@ final class SettingsStyle {
 
     TextView note(LinearLayout parent, String value) {
         TextView note = new TextView(context); note.setText(value); note.setTextSize(Palette.TEXT_NOTE); note.setTextColor(palette.faint);
-        note.setPadding(dp(16), 0, dp(16), dp(18)); note.setLineSpacing(dp(3), 1); parent.addView(note);
+        note.setPadding(dp(16), 0, dp(16), dp(14)); note.setLineSpacing(dp(2), 1); parent.addView(note);
         return note;
+    }
+
+    /**
+     * A one-line hint that still expands to the full explanation.
+     *
+     * <p>Several settings have a paragraph of genuinely useful caveat text.
+     * Printed in full, two of them push the remaining controls below the fold;
+     * removed, the caveat is lost. The summary is the sentence a reader needs
+     * before changing the setting, and the details stay one tap away.
+     */
+    void expandableNote(LinearLayout parent, String summary, String details, String tag) {
+        TextView note = new TextView(context);
+        note.setTextSize(Palette.TEXT_NOTE);
+        note.setTextColor(palette.faint);
+        note.setPadding(dp(16), dp(2), dp(16), dp(10));
+        note.setLineSpacing(dp(2), 1);
+        note.setTag(tag);
+        note.setText(summary + "  ▾");
+        note.setFocusable(true);
+        note.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View view, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(view, info);
+                info.setClassName("android.widget.Button");
+                info.setClickable(true);
+            }
+        });
+        note.setOnClickListener(view -> {
+            boolean expanded = details.contentEquals(note.getText());
+            note.setText(expanded ? summary + "  ▾" : details);
+            view.announceForAccessibility(expanded ? summary : details);
+        });
+        parent.addView(note);
     }
 
     android.widget.ProgressBar progressBar() {

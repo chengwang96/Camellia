@@ -48,11 +48,22 @@ function extractionScript(provider, profileValue = null, options = {}) {
       anchors = [];
     }
     if (rootHiddenBeforeMeasure) root.setAttribute('data-camellia-web-hide-site-sidebar', '');
+    const urlFor = node => {
+      const href = node.getAttribute('href');
+      if (href) {
+        try { return new URL(href, location.href); } catch { return null; }
+      }
+      const idValue = cfg.history.idAttribute
+        ? String(node.getAttribute(cfg.history.idAttribute) || '').trim() : '';
+      if (!idValue || !cfg.history.urlTemplate) return null;
+      try {
+        return new URL(cfg.history.urlTemplate.replace('{id}', encodeURIComponent(idValue)), location.href);
+      } catch { return null; }
+    };
     const rows = [], seen = new Set();
     for (const anchor of anchors) {
-      let url;
-      try { url = new URL(anchor.href, location.href); } catch { continue; }
-      if (url.protocol !== 'https:') continue;
+      const url = urlFor(anchor);
+      if (!url || url.protocol !== 'https:') continue;
       const titleNode = titleSelector ? anchor.querySelector(titleSelector) : null;
       const title = clean(titleNode?.textContent || anchor.getAttribute('aria-label') || anchor.textContent);
       if (!title) continue;
@@ -182,6 +193,8 @@ function sessionActionScript(provider, { sessionId, action, value = '', autoConf
   const config = JSON.stringify({
     anchorSelector: provider.history.anchorSelector,
     idPattern: provider.history.idPattern,
+    idAttribute: provider.history.idAttribute,
+    urlTemplate: provider.history.urlTemplate,
     moreSelector: provider.sessionActions.moreSelector,
     labels,
     action,
@@ -206,9 +219,22 @@ function sessionActionScript(provider, { sessionId, action, value = '', autoConf
       return null;
     };
     try {
-      const anchor = [...document.querySelectorAll(cfg.anchorSelector)].find(node => {
+      const urlFor = node => {
+        const href = node.getAttribute('href');
+        if (href) {
+          try { return new URL(href, location.href); } catch { return null; }
+        }
+        const idValue = cfg.idAttribute ? String(node.getAttribute(cfg.idAttribute) || '').trim() : '';
+        if (!idValue || !cfg.urlTemplate) return null;
         try {
-          const match = new RegExp(cfg.idPattern).exec(new URL(node.href, location.href).pathname);
+          return new URL(cfg.urlTemplate.replace('{id}', encodeURIComponent(idValue)), location.href);
+        } catch { return null; }
+      };
+      const anchor = [...document.querySelectorAll(cfg.anchorSelector)].find(node => {
+        const url = urlFor(node);
+        if (!url) return false;
+        try {
+          const match = new RegExp(cfg.idPattern).exec(url.pathname);
           return match && match[1] === cfg.sessionId;
         } catch { return false; }
       });

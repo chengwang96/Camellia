@@ -11,6 +11,7 @@ const { TailscaleAPI } = require('./tailscale-api');
 const { TailnetTrust } = require('./tailnet-trust');
 const { tailscaleHostname } = require('./embedded-network');
 const { LanAccess, LanDiscovery, LanIdentity, addressSignature, chooseLanAddress } = require('./lan');
+const { FeishuChannel } = require('./feishu');
 
 function createRemoteService({ dataDir, manager, networkFactory, apiRoutes = null, desktopRestart = null, getDiscussions = null, accountUsage = null,
   guard = null, lanFirewall = null, macLanPermissions = null, preferences = () => ({}), setComputerName = () => '', saveTailscaleFollow = () => {}, safeStorage = null, openExternal = null, log = () => {} }) {
@@ -19,6 +20,7 @@ function createRemoteService({ dataDir, manager, networkFactory, apiRoutes = nul
   let lanFirewallStatus = '';
   let startupChecked = false, monitor = null, attachmentMaintenance = null, retryDelay = 1000, retryAt = 0;
   let recovering = null, diagnosing = false, sourceDeviceId = '', sourceAddress = '';
+  let feishu = null, feishuCommands = null;
   const tailscale = new TailscaleAPI({ file: path.join(dataDir, 'remote', 'tailscale-oauth.json'), safeStorage, openExternal });
   const tailnetTrust = new TailnetTrust({ file: path.join(dataDir, 'remote', 'tailnet-trust.json') });
   const messageQueue = new RemoteMessageQueue({
@@ -197,16 +199,30 @@ function createRemoteService({ dataDir, manager, networkFactory, apiRoutes = nul
     if (enabled && guard?.enabled() && hasTrustedDevices()) startGuard();
     else guard?.pause();
   }
-  function initialize() {
-    if (gateway) return;
+  function initializeShared() {
+    if (access && feishuCommands) return;
     access = new RemoteAccess({ file: path.join(dataDir, 'remote', 'devices.json'),
       onRevoke: id => { gateway?.revoke(id); lanGateway?.revoke(id); }, tailnetTrust });
-    lanAccess = new LanAccess({ file: path.join(dataDir, 'remote', 'lan-access.json'), access, safeStorage, log });
-    lanIdentity = new LanIdentity({ file: path.join(dataDir, 'remote', 'lan-identity.json'), log, computerId: lanAccess.computerId() });
-    lanDiscovery = new LanDiscovery({ log });
     const commands = new RemoteCommands({ file: path.join(dataDir, 'remote', 'commands.json'), reader, access, queue: messageQueue,
       managedRoot: dataDir,
       publish: () => { publishAll(); attachmentMaintenance?.markDirty(); } });
+    feishuCommands = commands;
+    if (!feishu) {
+      feishu = new FeishuChannel({ dataDir, manager, access, commands, safeStorage,
+        preferences: () => ({
+          feishuWorkspaceId: typeof preferences().feishuWorkspaceId === 'string' ? preferences().feishuWorkspaceId : null,
+          feishuEngine: preferences().feishuEngine || 'dsh',
+        }), log });
+      feishu.setInstance(randomBytes(16).toString('hex'));
+    }
+  }
+  function initialize() {
+    if (gateway) return;
+    initializeShared();
+    lanAccess = new LanAccess({ file: path.join(dataDir, 'remote', 'lan-access.json'), access, safeStorage, log });
+    lanIdentity = new LanIdentity({ file: path.join(dataDir, 'remote', 'lan-identity.json'), log, computerId: lanAccess.computerId() });
+    lanDiscovery = new LanDiscovery({ log });
+    const commands = feishuCommands;
     const discussions = getDiscussions ? new (require('./discussions').RemoteDiscussions)({
       file: path.join(dataDir, 'remote', 'discussion-commands.json'), getService: getDiscussions, access,
       publish: () => { publishAll(); attachmentMaintenance?.markDirty(); } }) : null;
@@ -222,7 +238,10 @@ function createRemoteService({ dataDir, manager, networkFactory, apiRoutes = nul
       retryAt = Date.now() + retryDelay;
       scheduleMonitor();
     }, hostname: () => preferences().tailscaleFollow === false ? null : tailscaleHostname(preferences().computerName) }); }
-    catch (error) { gateway = null; access = null; throw error; }
+    // Do not drop the shared stores when only the embedded-network helper
+    // failed to construct. The Feishu channel can keep working without
+    // Tailscale, and a later retry reuses the same access/command objects.
+    catch (error) { gateway = null; throw error; }
   }
   function state() {
     const view = access.view();
@@ -233,6 +252,7 @@ function createRemoteService({ dataDir, manager, networkFactory, apiRoutes = nul
       diagnosticsAvailable: typeof network.diagnosePeer === 'function',
       ...(guard ? { guard: guard.view() } : {}),
       ...(tailscaleView ? { tailscale: tailscaleView } : {}),
+      ...(feishu ? { feishu: feishu.view() } : {}),
       devices: view.devices.map(device => ({ ...device, peerAddress: gateway.peerAddresses.get(device.id) || null })) };
   }
   async function refreshNetwork() {
@@ -348,6 +368,65 @@ function createRemoteService({ dataDir, manager, networkFactory, apiRoutes = nul
     setSourceDeviceId,
     async command(action, payload) {
       if (closed) return { ok: false, error: 'Camellia is closing' };
+      if (action?.startsWith('feishu-')) {
+        try {
+          // Feishu does not require Tailscale or a LAN listener. Build only
+          // the shared stores and command channel when the user opens its
+          // settings page for the first time.
+          initializeShared();
+          if (action === 'feishu-state') {
+            return { ok: true, result: feishu.view() };
+          }
+          if (action === 'feishu-verify') {
+            return { ok: true, result: { ...feishu.view(), verification: await feishu.verify({ probeDirectChat: payload?.probeDirectChat === true }) } };
+          }
+          if (action === 'feishu-configure-menu') {
+            return { ok: true, result: { ...await feishu.configureBotMenu({ openId: payload?.openId }), ...feishu.view() } };
+          }
+          if (action === 'feishu-save') {
+            await feishu.configure(payload || {});
+            return { ok: true, result: feishu.view() };
+          }
+          if (action === 'feishu-enable') {
+            await feishu.enable();
+            return { ok: true, result: feishu.view() };
+          }
+          if (action === 'feishu-disable') {
+            await feishu.disable();
+            return { ok: true, result: feishu.view() };
+          }
+          if (action === 'feishu-remove') {
+            await feishu.remove();
+            return { ok: true, result: feishu.view() };
+          }
+          if (action === 'feishu-bind-code') {
+            const result = feishu.bindings.generateCode();
+            return { ok: true, result: { ...result, ...feishu.view() } };
+          }
+          if (action === 'feishu-unbind') {
+            if (typeof payload?.openId !== 'string') throw new Error('Feishu user is required');
+            feishu.bindings.unbind(payload.openId);
+            return { ok: true, result: feishu.view() };
+          }
+          if (action === 'feishu-allow-group') {
+            if (typeof payload?.openId !== 'string' || typeof payload?.chatId !== 'string')
+              throw new Error('Feishu user and group are required');
+            feishu.bindings.allowGroup({ openId: payload.openId, chatId: payload.chatId });
+            return { ok: true, result: feishu.view() };
+          }
+          if (action === 'feishu-remove-group') {
+            if (typeof payload?.openId !== 'string' || typeof payload?.chatId !== 'string')
+              throw new Error('Feishu user and group are required');
+            feishu.bindings.removeGroup({ openId: payload.openId, chatId: payload.chatId });
+            return { ok: true, result: feishu.view() };
+          }
+          if (action === 'feishu-set-engine') {
+            feishu.savePreferences({ engine: payload?.engine, workspaceId: payload?.workspaceId });
+            return { ok: true, result: feishu.view() };
+          }
+          throw new Error('Unsupported Feishu action');
+        } catch (error) { return { ok: false, error: error.message }; }
+      }
       if (action === 'lan-open-mac-settings') {
         if (!macLanPermissions) return { ok: false, error: 'This action requires macOS' };
         try {
@@ -552,6 +631,13 @@ function createRemoteService({ dataDir, manager, networkFactory, apiRoutes = nul
     async startTrustedDevices() {
       if (startupChecked || closed) return;
       startupChecked = true;
+      // Feishu is independent from Tailscale and LAN. Start it here even when
+      // no phone is paired; the old placement after the trusted-device check
+      // silently skipped it on a desktop that only used a chat channel.
+      try {
+        initializeShared();
+        if (feishu) void feishu.startIfEnabled().catch(error => log('Feishu auto-start failed: ' + error.message));
+      } catch (error) { log('Feishu initialization failed: ' + error.message); }
       if (busy || enabled) return;
       busy = true;
       let firewallCheck;
@@ -591,10 +677,13 @@ function createRemoteService({ dataDir, manager, networkFactory, apiRoutes = nul
     },
     publish(update) {
       reader.observeCompaction(update); publishAll(update);
+      try { feishu?.onEvent?.(update); }
+      catch (error) { log('Feishu event dispatch failed: ' + error.message); }
       if (!update || update.type?.startsWith('conversation:')) attachmentMaintenance?.markDirty();
     },
     async close() {
       closed = true; enabled = false; clearTimeout(monitor); clearInterval(lanMonitor);
+      await feishu?.close();
       guard?.pause();
       await attachmentMaintenance?.close();
       try { await network?.stop(); }

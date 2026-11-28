@@ -183,6 +183,77 @@ const PROVIDERS = Object.freeze({
       `,
     }),
   }),
+  doubao: Object.freeze({
+    id: 'doubao',
+    label: 'Doubao Web',
+    shortLabel: 'Doubao',
+    brand: 'doubao',
+    startUrl: 'https://www.doubao.com/chat/',
+    partition: 'persist:camellia-web-doubao',
+    navigationHosts: [
+      'doubao.com', 'douyin.com', 'weixin.qq.com', 'graph.qq.com',
+      'ptlogin2.qq.com', 'appleid.apple.com', 'feishu.cn',
+    ],
+    history: Object.freeze({
+      // The conversation row is a container with a stable test id. Some builds
+      // wrap it in a link, so both shapes are accepted and resolved below.
+      anchorSelector: '[data-testid="conversation-list-v2-item"][data-conversation-id]'
+        + ', a[href*="/chat/"]:has([data-testid="conversation-list-v2-item"])',
+      titleSelector: 'span.block.overflow-hidden.whitespace-nowrap',
+      idPattern: '^/chat/([0-9][^/?#]*|local_[^/?#]+)',
+      idAttribute: 'data-conversation-id',
+      urlTemplate: '/chat/{id}',
+    }),
+    sessionActions: Object.freeze({
+      moreSelector: '[data-sidebar-item-actions] button, button[aria-label*="更多"], button[aria-label*="More"]',
+      labels: Object.freeze({
+        rename: ['重命名', '重命名对话', 'Rename'],
+        pin: ['置顶', '取消置顶', 'Pin', 'Unpin'],
+        share: ['分享', '分享对话', 'Share'],
+        delete: ['删除', '删除对话', 'Delete'],
+      }),
+    }),
+    layout: Object.freeze({
+      sidebarSelectors: [
+        'div:has(> nav[data-testid="chat_route_layout_leftside_nav"])',
+        '#flow_chat_sidebar',
+      ],
+      readySelectors: ['#input-engine-container', '#flow-chat-guidance-page', '.tiptap.ProseMirror'],
+      promoSelectors: [
+        '#activity-entrance-popup-root',
+        'div:has(> [data-testid="chat_header_download_client"])',
+        '[data-testid="chat_header_download_client"]',
+        '[class*="download-client"]', '[class*="download-guide"]', '[class*="download-banner"]',
+      ],
+      promoText: [
+        '下载电脑版', '下载豆包', '下载客户端', '获取客户端', '立即下载', '新用户领',
+        '开通会员', '会员权益', '升级会员', '邀请有奖',
+        'Download desktop', 'Download the app', 'Download app', 'Get the app',
+        'Upgrade to', 'Membership', 'Invite friends',
+      ],
+      css: `
+        ${COMMON_LAYOUT_CSS}
+        [data-camellia-web-site-sidebar] { display: none !important; }
+        [data-camellia-web-hidden] { display: none !important; }
+        html[data-camellia-web-hide-site-sidebar]
+          div:has(> nav[data-testid="chat_route_layout_leftside_nav"]) { display: none !important; }
+        #chat-route-main { --content-max-width: var(--camellia-chat-content-width, 768px); }
+        #flow-chat-guidance-page {
+          --content-max-width: var(--camellia-chat-content-width, 768px) !important;
+        }
+        #input-engine-container {
+          box-sizing: border-box !important;
+          width: min(100%, var(--camellia-chat-content-width, 768px)) !important;
+          margin-left: auto !important;
+          margin-right: auto !important;
+        }
+        html, body {
+          background-color: light-dark(#fff, #151517) !important;
+          overscroll-behavior: none;
+        }
+      `,
+    }),
+  }),
 });
 
 const PROVIDER_LIST = Object.freeze(Object.values(PROVIDERS));
