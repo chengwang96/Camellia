@@ -532,7 +532,7 @@ async function main() {
     })()`);
     assert.ok(webSurface, 'The Web surface did not become visible');
     assert.equal(webSurface.state.provider, 'deepseek');
-    assert.deepEqual(webSurface.options.map(option => option[0]), ['deepseek', 'kimi']);
+    assert.deepEqual(webSurface.options.map(option => option[0]), ['deepseek', 'kimi', 'doubao']);
     assert.equal(await home.webContents.executeJavaScript("document.querySelector('#engineSwitch').hidden"), true);
     assert.equal(await home.webContents.executeJavaScript("document.querySelector('#webProviderButton').hidden"), false);
     assert.equal(await home.webContents.executeJavaScript("document.querySelector('#webProviderLabel').textContent"), 'DeepSeek Web');

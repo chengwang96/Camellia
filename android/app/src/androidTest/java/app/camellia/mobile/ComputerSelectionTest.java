@@ -143,9 +143,8 @@ public class ComputerSelectionTest extends InstrumentationTestCase {
             assertNull("Tailnet discovery belongs in the add-computer flow, not on the computer list",
                 root().findViewWithTag("tailnetComputerGroup"));
             root().findViewWithTag("addComputer").performClick(); assertEquals("pair", field("screen"));
-            assertNotNull("The add-computer flow keeps the LAN and Tailnet candidates",
-                root().findViewWithTag("pairTailnetList"));
-            assertNotNull(root().findViewWithTag("pairLanList"));
+            assertNotNull("The add-computer flow keeps one merged discovery list",
+                root().findViewWithTag("pairDiscoveryList"));
         });
     }
 

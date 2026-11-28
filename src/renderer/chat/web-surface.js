@@ -60,7 +60,7 @@
   let multiSelectMode = false;
   let renamingWebSessionId = null;
   const selectedWebSessionIds = new Set();
-  const webListScroll = { deepseek: 0, kimi: 0 };
+  const webListScroll = { deepseek: 0, kimi: 0, doubao: 0 };
   let renderedProvider = null;
 
   function command(action, payload = {}) {
@@ -68,8 +68,12 @@
   }
 
   function providerInfo(id = provider) {
-    return webState?.providers?.find(item => item.id === id)
-      || { id, label: id === 'kimi' ? 'Kimi Web' : 'DeepSeek Web', shortLabel: id === 'kimi' ? 'Kimi' : 'DeepSeek', brand: id };
+    const fallback = {
+      deepseek: { label: 'DeepSeek Web', shortLabel: 'DeepSeek' },
+      kimi: { label: 'Kimi Web', shortLabel: 'Kimi' },
+      doubao: { label: 'Doubao Web', shortLabel: 'Doubao' },
+    }[id] || { label: id, shortLabel: id };
+    return webState?.providers?.find(item => item.id === id) || { id, brand: id, ...fallback };
   }
 
   function currentTitle() {
@@ -83,7 +87,8 @@
     logoImage.src = '../../../assets/brands/' + info.brand + '.svg';
     logoImage.alt = '';
     if (logoMark) logoMark.dataset.engine = info.brand;
-    logoText.textContent = info.shortLabel || info.label;
+    const name = info.shortLabel || info.label;
+    logoText.textContent = t(name, name);
     logoBadge.textContent = 'WEB';
   }
 
@@ -123,6 +128,7 @@
     const providers = webState?.providers?.length ? webState.providers : [
       { id: 'deepseek', label: 'DeepSeek Web' },
       { id: 'kimi', label: 'Kimi Web' },
+      { id: 'doubao', label: 'Doubao Web' },
     ];
     engineSwitch.replaceChildren(...providers.map(item => {
       const option = document.createElement('option');
@@ -841,6 +847,7 @@
     const options = (webState?.providers?.length ? webState.providers : [
       { id: 'deepseek', label: 'DeepSeek Web' },
       { id: 'kimi', label: 'Kimi Web' },
+      { id: 'doubao', label: 'Doubao Web' },
     ]).map(item => {
       const option = document.createElement('button');
       option.type = 'button';
@@ -1128,6 +1135,11 @@
     }
   });
   window.addEventListener('beforeunload', () => { void command('hide'); });
+  window.addEventListener('camellia:language', () => {
+    if (surface !== 'web') return;
+    populateWebProviders();
+    updateWebChrome();
+  });
   api.onWebSurfaceState?.(handleState);
   api.onChatContentWidthChanged?.(() => {
     sentContentWidth = null;

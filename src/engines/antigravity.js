@@ -75,7 +75,9 @@ class AntigravityNativeAcp extends AcpSession {
       delete params.nativeHistoryCheckpoint;
     }
     if (method === 'session/set_mode') params = { ...params, modeId: {
-      acceptEdits: 'accept-edits', bypassPermissions: 'auto',
+      // CLI 1.5.18 rejects "auto" when its OS terminal sandbox is unavailable.
+      // Full access is already carried by --dangerously-skip-permissions.
+      acceptEdits: 'accept-edits', bypassPermissions: 'accept-edits',
     }[params.modeId] || params.modeId };
     let result;
     try { result = await super.request(method, params, timeout); }

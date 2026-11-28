@@ -184,11 +184,25 @@ function renameSession(id, title) {
 // Archived sessions are hidden from listSessions; the settings window lists
 // them here so they can be restored or permanently deleted.
 async function listArchived() {
-  const entries = await history.list();
-  const byId = new Map(entries.map(entry => [entry.id, entry]));
   const meta = sessionMeta();
+  const archived = Object.entries(meta.archived);
+  if (!archived.length) return [];
+  // Locate only the archived transcripts. Scanning the complete engine history
+  // here makes Settings feel frozen when a large unrelated history exists.
+  const byId = new Map();
+  for (const [id] of archived) {
+    let file;
+    try {
+      file = history.find(id);
+      if (!file) continue;
+      const stat = await fs.promises.stat(file);
+      if (stat.isFile()) byId.set(id, { file, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size });
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+    }
+  }
   const sessions = [];
-  for (const [id, archivedAt] of Object.entries(meta.archived)) {
+  for (const [id, archivedAt] of archived) {
     const entry = byId.get(id);
     let head = { summary: '', title: '' };
     if (entry) {

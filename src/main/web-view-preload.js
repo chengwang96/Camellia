@@ -9,7 +9,9 @@ const { webFrame } = require('electron');
 const BOOT_CSS = `
   html:not([data-camellia-web-site-sidebar-visible]) .dc04ec1d,
   html:not([data-camellia-web-site-sidebar-visible]) ._4cbcd96,
-  html:not([data-camellia-web-site-sidebar-visible]) .sidebar-slot {
+  html:not([data-camellia-web-site-sidebar-visible]) .sidebar-slot,
+  html:not([data-camellia-web-site-sidebar-visible])
+    div:has(> nav[data-testid="chat_route_layout_leftside_nav"]) {
     display: none !important;
   }
 `;

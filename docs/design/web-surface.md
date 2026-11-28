@@ -1,14 +1,15 @@
 # Web Surface
 
-The Web surface embeds the official DeepSeek and Kimi web applications in the
-desktop workbench. It does not proxy model requests or copy conversations back
-into Camellia history.
+The Web surface embeds the official DeepSeek, Kimi and Doubao web applications
+in the desktop workbench. It does not proxy model requests or copy conversations
+back into Camellia history.
 
 ## Interaction
 
 - The header switch selects `Agent` or `Web` without changing the active native
   conversation.
-- The selector changes to `DeepSeek Web` or `Kimi Web` while `Web` is active.
+- The selector changes to `DeepSeek Web`, `Kimi Web` or `Doubao Web` while
+  `Web` is active.
 - Web history shortcuts follow browser semantics without leaving the Web
   surface: `Alt+Left`/`Alt+Right` navigate the embedded provider, and
   `Ctrl+R`/`Cmd+R`, `Ctrl+Shift+R`/`Cmd+Shift+R` and `F5` reload it. The same
@@ -34,10 +35,10 @@ into Camellia history.
 - Conversation pages show the cached conversation title in the Camellia header,
   keeping it aligned with the selected row in the Web sidebar instead of using
   the provider's generic document title.
-- Model Settings → Web pages can preload DeepSeek Web and Kimi Web in hidden
-  views at launch. This is opt-in because it uses additional memory and
-  network; when the user opens Web, the already-laid-out provider page can be
-  shown immediately.
+- Model Settings → Web pages can preload DeepSeek Web, Kimi Web and Doubao Web
+  in hidden views at launch. This is opt-in because it uses additional memory
+  and network; when the user opens Web, the already-laid-out provider page can
+  be shown immediately.
 - The left sidebar changes to a separate web conversation list. Agent
   workspaces, discussions, drafts and scroll positions remain mounted and are
   restored when `Agent` is selected again.
@@ -86,7 +87,8 @@ into Camellia history.
 ## Isolation
 
 - Each provider uses a dedicated persistent Chromium partition:
-  `persist:camellia-web-deepseek` or `persist:camellia-web-kimi`.
+  `persist:camellia-web-deepseek`, `persist:camellia-web-kimi` or
+  `persist:camellia-web-doubao`.
 - The embedded pages have no Node integration, no Camellia preload bridge and
   no shared renderer session.
 - Login, QR codes, cookies and site storage remain inside the provider
@@ -125,6 +127,15 @@ into Camellia history.
   then disappear while the application boots.
 - Kimi uses its stable `data-testid` and BEM selectors. DeepSeek uses structural
   anchors and link-path patterns because most class names are build hashes.
+  Doubao also uses stable `data-testid` markers: its conversation rows are
+  containers with `data-conversation-id` rather than links, so history
+  extraction resolves the row id into the official `/chat/<id>` URL when an
+  anchor has no `href`. The `/chat/new`, `/chat/workspace`, `/chat/profile` and
+  related static routes are excluded by the session-id pattern.
+- Doubao's site navigation and the page column are addressed through the
+  `chat_route_layout_leftside_nav` test id and its direct parent, so build-hash
+  class names never enter the profile. Its header keeps the official sign-in
+  control; only the `chat_header_download_client` promotion is hidden.
 - Kimi desktop-download promotions are covered by both the live
   `.desktop-download-entry` selector and short-label rules for
   `获取应用程序`, `下载桌面端`, `客户端限时优惠` and related English labels.
@@ -133,7 +144,7 @@ into Camellia history.
   covered directly so icon buttons cannot bypass text-only filtering.
 - Promotional controls for membership, discounts and referral rewards are
   hidden only in page chrome. Conversation content is never filtered by text.
-- Layout profiles normalize both provider conversation columns to the Agent
+- Layout profiles normalize the provider conversation columns to the Agent
   width at runtime. The renderer measures the Agent conversation column after
   the configured standard, wide or full setting and current window width are
   applied, then sends the exact numeric width to the embedded page. Provider
@@ -145,15 +156,18 @@ into Camellia history.
   Kimi's composer matches the Agent input card's 126px minimum height. Its home
   hero is offset by 123px at the real Web stage size so the provider composer
   and brand region share the Agent empty-state vertical rhythm while retaining
-  Kimi's tool tray and footer. Both providers' redundant site headers are
-  removed so there is only the Camellia workbench header; Kimi's main content
-  expands into the reclaimed height. DeepSeek's chat composer rail is centered
-  on the same 816px outer and 768px inner column as the Agent conversation
-  column. The light and dark page bases, dark composer surface, border and
-  focus treatment follow the desktop workbench; the native view background
-  switches with the app theme so loading never flashes the previous theme.
-  Scrollbar and selection styling also follow the desktop workbench rather than
-  each site theme.
+  Kimi's tool tray and footer. DeepSeek's and Kimi's redundant site headers are
+  removed so there is only the Camellia workbench header, and Kimi's main
+  content expands into the reclaimed height. DeepSeek's chat composer rail is
+  centered on the same 816px outer and 768px inner column as the Agent
+  conversation column. Doubao publishes its column width through
+  `--content-max-width` and a fixed-width composer wrapper, so both the home
+  suggestions and the composer are centered on the Agent column while the
+  official sign-in header stays available. The light and dark page bases, dark
+  composer surface, border and focus treatment follow the desktop workbench;
+  the native view background switches with the app theme so loading never
+  flashes the previous theme. Scrollbar and selection styling also follow the
+  desktop workbench rather than each site theme.
 - Closing a settings or layout overlay always re-show the Web view with the
   current Agent column width, including when the width preference changed
   while the embedded page was hidden.

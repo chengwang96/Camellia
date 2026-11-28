@@ -60,6 +60,11 @@ public class PairingFlowTest extends InstrumentationTestCase {
         activity = (MainActivity) getInstrumentation().startActivitySync(new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         ui(() -> invoke("pairScreen"));
         getInstrumentation().waitForIdleSync();
+        ui(() -> {
+            View manual = activity.getWindow().getDecorView().findViewWithTag("pairManualRow");
+            if (manual != null) manual.performClick();
+        });
+        getInstrumentation().waitForIdleSync();
         // The first launch can be idle before the emulator gives the activity
         // focus. Pairing is deliberately ignored while it is in the background.
         await(() -> Boolean.TRUE.equals(field(activity, "foreground")) && activity.hasWindowFocus());
@@ -240,8 +245,14 @@ public class PairingFlowTest extends InstrumentationTestCase {
 
     public void testPairingPageUsesSettingsSurfaceAndVisibleAction() throws Exception {
         getInstrumentation().waitForIdleSync();
-        // Main-thread idleness does not mean the page transition and layout
-        // have completed. Check visibility after the real button is laid out.
+        // The submit action belongs to the manual form, so this test opens it
+        // before checking that the action is laid out and reachable.
+        ui(() -> {
+            View form = activity.getWindow().getDecorView().findViewWithTag("pairManualForm");
+            if (form != null && form.getVisibility() != View.VISIBLE) form.setVisibility(View.VISIBLE);
+            action().requestRectangleOnScreen(new android.graphics.Rect(
+                0, 0, action().getWidth(), Math.max(1, action().getHeight())), true);
+        });
         await(() -> {
             android.graphics.Rect visible = new android.graphics.Rect();
             return action().isLaidOut() && action().getHeight() > 0

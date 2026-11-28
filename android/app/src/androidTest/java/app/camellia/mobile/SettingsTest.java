@@ -529,6 +529,15 @@ public class SettingsTest extends InstrumentationTestCase {
                     assertEquals(header.getWidth() / 2f, title.getLeft() + title.getWidth() / 2f, 1f);
                     assertNull("The Settings destination uses the bottom navigation, not a header back button",
                         root.findViewWithTag("settingsBack"));
+                    // The settings destination is outside NavigationDockLayout, so it
+                    // must reserve the floating dock's height itself. Without this
+                    // the last row ("Archived") sat under the navigation.
+                    View dockSpace = root.findViewWithTag("settingsDockSpace");
+                    assertNotNull("Settings keeps clearance for the unchanged bottom navigation", dockSpace);
+                    assertTrue(dockSpace.getLayoutParams().height >=
+                        Math.round(64 * activity.getResources().getDisplayMetrics().density));
+                    assertNotNull("The bottom navigation remains the existing component",
+                        root.findViewWithTag("nav:settings"));
                 });
                 android.graphics.Bitmap screenshot = getInstrumentation().getUiAutomation().takeScreenshot();
                 try (var output = new java.io.FileOutputStream(new java.io.File(activity.getExternalCacheDir(), "settings-grouped-" + theme + ".png"))) {

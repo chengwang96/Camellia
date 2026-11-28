@@ -23,8 +23,8 @@ function findResult(result) {
 }
 
 class RemoteCommands {
-  constructor({ file, reader, access, publish = () => {}, queue = null, managedRoot = null }) {
-    Object.assign(this, { file, reader, access, publish, managedRoot });
+  constructor({ file, reader, access, publish = () => {}, queue = null, managedRoot = null, resolveDevice = null }) {
+    Object.assign(this, { file, reader, access, publish, managedRoot, resolveDevice });
     this.entries = readJson(file, []);
     this.pending = new Map();
     this.pendingAttachments = new Map();
@@ -63,7 +63,7 @@ class RemoteCommands {
     return true;
   }
   receipt(device, requestId) {
-    const current = this.access.devices.find(item => item.id === device.id);
+    const current = this.device(device.id);
     if (!current || current.permission !== 'control') fail(403, 'Control permission required');
     const key = device.id + ':' + requestId;
     const entry = this.entries.find(item => item.key === key);
@@ -91,13 +91,17 @@ class RemoteCommands {
       })]);
     } finally { clearTimeout(timer); }
   }
+  device(id) {
+    return this.access.devices.find(device => device.id === id)
+      || (typeof this.resolveDevice === 'function' ? this.resolveDevice(id) : null);
+  }
   authorize(deviceId, id) {
-    const device = this.access.devices.find(device => device.id === deviceId);
+    const device = this.device(deviceId);
     if (!device || device.permission !== 'control') fail(403, 'Control permission required');
     return this.reader.conversation(device, id);
   }
   authorizeCreate(deviceId, workspaceId) {
-    const device = this.access.devices.find(item => item.id === deviceId);
+    const device = this.device(deviceId);
     if (!device || device.permission !== 'control') fail(403, 'Control permission required');
     if (workspaceId !== null && typeof workspaceId !== 'string') fail(400, 'Invalid workspace');
     if (workspaceId === null) {
@@ -105,7 +109,7 @@ class RemoteCommands {
     } else if (!this.reader.workspaces().some(item => item.id === workspaceId) || !device.allWorkspaces && !device.workspaceIds.includes(workspaceId)) fail(403, 'Workspace is not authorized');
   }
   authorizeArchive(deviceId, id) {
-    const device = this.access.devices.find(item => item.id === deviceId);
+    const device = this.device(deviceId);
     if (!device || device.permission !== 'control') fail(403, 'Control permission required');
     const conversation = this.reader.manager.items.get(id);
     const meta = this.reader.manager.workspaces.sessionMeta();
@@ -119,7 +123,7 @@ class RemoteCommands {
   // conversation must be archived right now, and its sequence is checked by
   // perform() exactly as before. All other archived writes stay refused.
   authorizeRestore(deviceId, id, requestId = null) {
-    const device = this.access.devices.find(item => item.id === deviceId);
+    const device = this.device(deviceId);
     if (!device || device.permission !== 'control') fail(403, 'Control permission required');
     const conversation = this.reader.manager.items.get(id);
     const meta = this.reader.manager.workspaces.sessionMeta();
@@ -142,11 +146,11 @@ class RemoteCommands {
     return conversation;
   }
   authorizeWorkspace(deviceId) {
-    const device = this.access.devices.find(item => item.id === deviceId);
+    const device = this.device(deviceId);
     if (!device || device.permission !== 'control' || device.allWorkspaces !== true) fail(403, 'Creating workspaces requires control of all workspaces');
   }
   authorizeReset(deviceId, id) {
-    const device = this.access.devices.find(item => item.id === deviceId);
+    const device = this.device(deviceId);
     if (!device || device.permission !== 'control' || device.allWorkspaces !== true) fail(403, 'Full-device control permission required');
     return this.authorize(deviceId, id);
   }
@@ -188,7 +192,7 @@ class RemoteCommands {
         || new Set(payload.targets.map(target => target?.id)).size !== payload.targets.length
         || payload.targets.some(target => !target || typeof target.id !== 'string' || !Number.isSafeInteger(target.seq) || Object.keys(target).some(key => !['id', 'seq'].includes(key)))) fail(400, 'Invalid targets');
       const prior = this.entries.find(entry => entry.key === device.id + ':' + requestId);
-      const current = this.access.devices.find(item => item.id === device.id);
+      const current = this.device(device.id);
       if (!current || current.permission !== 'control') fail(403, 'Control permission required');
       for (const target of payload.targets) {
         if (action === 'delete' && prior?.scopes && !this.reader.manager.items.has(target.id) && Object.hasOwn(prior.scopes, target.id)) {
