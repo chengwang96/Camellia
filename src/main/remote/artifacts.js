@@ -16,6 +16,10 @@ function files(reader, device, conversationId, selection) {
   const result = new Map();
   const turns = [];
   const userTimes = new Map();
+  const selectedSeqs = selection
+    ? new Set([...(Array.isArray(selection.seqs) ? selection.seqs : []),
+      ...(Number.isSafeInteger(selection.seq) ? [selection.seq] : [])])
+    : null;
   // A turn's tool events live in their own rows, so replay them to recover the
   // directories its commands ran in; the desktop resolves the same way. A turn
   // starts at its user row and its roots belong to every reply it produced.
@@ -43,7 +47,7 @@ function files(reader, device, conversationId, selection) {
   turns.sort((first, second) => (second.row.at || 0) - (first.row.at || 0)
     || (second.row.seq || 0) - (first.row.seq || 0));
   for (const { row, roots, cwd, managedConversationId } of turns) {
-    if (selection && (row.seq !== selection.seq || row.subagentId)) continue;
+    if (selectedSeqs && (!selectedSeqs.has(row.seq) || row.subagentId)) continue;
     const text = Array.isArray(row.outputBlocks) ? row.outputBlocks.filter(block => block.phase === 'final_answer').map(block => block.text || '').join('\n') : row.text;
     const artifacts = Array.isArray(row.artifacts) ? row.artifacts : [];
     const named = new Set(referencedArtifacts(artifacts, text, process.platform));
@@ -54,7 +58,8 @@ function files(reader, device, conversationId, selection) {
     const explicitPaths = [...(Array.isArray(row.explicitArtifacts) ? row.explicitArtifacts : []),
       ...retained.filter(file => file?.explicitDelivery === true)]
       .map(file => file?.path).filter(file => typeof file === 'string');
-    for (const file of resolveArtifacts({ paths, explicitPaths, text, cwd, roots, reference: selection?.reference })) {
+    for (const file of resolveArtifacts({ paths, explicitPaths, text, cwd, roots,
+      ...(selection?.reference ? { reference: selection.reference } : {}) })) {
       try {
         const canonical = fs.realpathSync.native(file.path);
         const key = process.platform === 'win32' ? canonical.toLowerCase() : canonical;
@@ -70,10 +75,11 @@ function files(reader, device, conversationId, selection) {
   return [...result.values()];
 }
 
-function listArtifacts(reader, device, conversationId, offset = 0, selection) {
+function listArtifacts(reader, device, conversationId, offset = 0, selection, limit = 100) {
   const entries = files(reader, device, conversationId, selection);
-  return { artifacts: entries.slice(offset, offset + 100).map(({ canonical, managedConversationId, ...file }) => file),
-    nextOffset: entries.length > offset + 100 ? offset + 100 : null };
+  const size = Number.isSafeInteger(limit) && limit > 0 ? limit : 100;
+  return { artifacts: entries.slice(offset, offset + size).map(({ canonical, managedConversationId, ...file }) => file),
+    nextOffset: entries.length > offset + size ? offset + size : null };
 }
 
 async function openArtifact(reader, device, conversationId, id) {

@@ -201,25 +201,23 @@ final class SettingsStyle {
      * title aligned with the phone's own top controls.
      */
     LinearLayout compactHeader(String title, String backLabel, Runnable back) {
+        PairingStyle pairing = new PairingStyle(context);
         LinearLayout header = new LinearLayout(context);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setTag("compactHeader");
-        header.setBackgroundColor(background);
         header.setClipChildren(false);
         header.setClipToPadding(false);
-        header.setPadding(0, dp(2), 0, dp(6));
+        header.setMinimumHeight(dp(60));
+        header.setPadding(0, 0, 0, dp(7));
         ChatStyle chat = new ChatStyle(context);
         ImageButton button = chat.backButton(backLabel, back);
+        button.setImageDrawable(new LineIcon("back", pairing.blue));
         button.setTag("settingsBack");
         button.setBackground(new android.graphics.drawable.RippleDrawable(
             ColorStateList.valueOf(Palette.RIPPLE_ON_PAGE), null,
             round(Color.WHITE, 12)));
         header.addView(button, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        TextView heading = new TextView(context);
-        heading.setText(title);
-        heading.setTextSize(Palette.TEXT_CARD);
-        heading.setTextColor(ink);
-        heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        TextView heading = pairing.label(title, 21, pairing.ink, 680);
         heading.setGravity(Gravity.CENTER);
         heading.setTag("settingsTitle");
         if (android.os.Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);

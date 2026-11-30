@@ -13,6 +13,7 @@ const COMMAND_GROUPS = [
       { command: '/list', zh: '会话列表', en: 'Conversations' },
       { command: '/open', zh: '打开会话', en: 'Open conversation', picker: 'conversation' },
       { command: '/history', zh: '加载历史消息', en: 'Load history' },
+      { command: '/files', zh: '本轮产物', en: 'This turn\'s artifacts' },
       { command: '/status', zh: '当前状态', en: 'Current status' },
       { command: '/stop', zh: '停止当前', en: 'Stop current' },
     ],

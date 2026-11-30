@@ -5,6 +5,7 @@
 // text autofit, so those are resolved locally instead of dropping the content.
 
 const path = require('node:path');
+const { renderOmml } = require('./omml');
 
 const MAX_SLIDES = 100;
 const MAX_SHAPES_PER_SLIDE = 900;
@@ -23,8 +24,30 @@ const attr = (node, name) => node?.getAttribute(name) ?? '';
 const has = (node, name) => node?.getAttribute(name) !== null && node?.getAttribute(name) !== undefined;
 const number = (value, fallback = 0) => Number.isFinite(Number(value)) && value !== '' && value !== null && value !== undefined ? Number(value) : fallback;
 const escape = value => String(value ?? '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
-const flag = (node, fallback = false) => node ? !['0', 'false', 'off'].includes(String(attr(node, 'val') || '1').toLowerCase()) : fallback;
+const flag = (value, fallback = false) => value === '' || value === null || value === undefined
+  ? fallback : !['0', 'false', 'off'].includes(String(value).toLowerCase());
 const round = value => Math.round(value * 10000) / 10000;
+
+// DrawingML preset dashes are defined in multiples of the line width.
+const DASH_PATTERNS = {
+  dash: [4, 3], dashDot: [4, 3, 1, 3], dot: [1, 3], lgDash: [8, 3],
+  lgDashDot: [8, 3, 1, 3], lgDashDotDot: [8, 3, 1, 3, 1, 3], sysDash: [3, 1],
+  sysDashDot: [3, 1, 1, 1], sysDashDotDot: [3, 1, 1, 1, 1, 1], sysDot: [1, 1],
+};
+
+function dashValue(line) {
+  const preset = attr(child(line, 'prstDash'), 'val');
+  if (DASH_PATTERNS[preset]) return DASH_PATTERNS[preset];
+  const custom = first(line, 'custDash');
+  if (!custom) return null;
+  const stops = children(custom, 'ds').slice(0, 8).flatMap(stop => {
+    const length = Math.max(1, round(number(attr(stop, 'd'), 100000) / 1000));
+    return attr(stop, 'sp') === '1' ? [length, 1] : [length];
+  });
+  return stops.length ? stops : null;
+}
+
+const dashArray = (pattern, scale) => pattern.map(length => round(Math.max(0.05, length * scale))).join(' ');
 
 // ---------------------------------------------------------------------------
 // Colours
@@ -200,6 +223,14 @@ function positionStyle(rect, frame) {
   return styles.join(';');
 }
 
+function roundRectRadius(geometry, rect) {
+  if (!rect) return 0;
+  const adjustment = child(child(geometry, 'avLst'), 'gd');
+  const raw = attr(adjustment, 'fmla').replace(/^val\s+/, '');
+  const value = /^\d+(?:\.\d+)?$/.test(raw) ? number(raw) / 100000 : 0.16667;
+  return Math.max(0, Math.min(0.5, value)) * Math.min(rect.w, rect.h);
+}
+
 // ---------------------------------------------------------------------------
 // Theme
 // ---------------------------------------------------------------------------
@@ -238,9 +269,15 @@ async function loadTheme(reader) {
 
 function fontFamily(typeface, ctx) {
   if (!typeface) return '';
-  if (typeface === '+mj-lt') return ctx.theme.fonts.major.latin || '';
-  if (typeface === '+mn-lt') return ctx.theme.fonts.minor.latin || '';
+  const alias = /^\+(mj|mn)-(lt|ea|cs)$/.exec(typeface);
+  if (alias) return ctx.theme.fonts[alias[1] === 'mj' ? 'major' : 'minor'][alias[2]] || '';
   return typeface;
+}
+
+function fontStack(fonts = {}) {
+  return [...new Set(['latin', 'ea', 'cs']
+    .map(script => String(fonts[script] || '').replace(/["'\\,;&{}<>]/g, '').trim())
+    .filter(Boolean))].join(',');
 }
 
 // ---------------------------------------------------------------------------
@@ -250,15 +287,19 @@ function fontFamily(typeface, ctx) {
 function mergeRunProperties(target, source, ctx) {
   if (!source) return target;
   if (has(source, 'sz')) target.size = number(attr(source, 'sz')) / 100;
-  if (has(source, 'b')) target.bold = flag(source);
-  if (has(source, 'i')) target.italic = flag(source);
+  if (has(source, 'b')) target.bold = flag(attr(source, 'b'));
+  if (has(source, 'i')) target.italic = flag(attr(source, 'i'));
   if (has(source, 'u')) target.underline = !['none', '0', 'false'].includes(String(attr(source, 'u')).toLowerCase());
   if (has(source, 'strike')) target.strike = !['noStrike', 'none', '0'].includes(attr(source, 'strike'));
   if (has(source, 'spc')) target.spacing = number(attr(source, 'spc')) / 100;
   const color = colorOf(first(source, 'solidFill'), ctx);
   if (color) target.color = cssColor(color);
-  const font = fontFamily(attr(first(source, 'latin'), 'typeface'), ctx);
-  if (font) target.font = font;
+  const fonts = {};
+  for (const script of ['latin', 'ea', 'cs']) {
+    const font = fontFamily(attr(first(source, script), 'typeface'), ctx);
+    if (font) fonts[script] = font;
+  }
+  if (Object.keys(fonts).length) target.fonts = { ...target.fonts, ...fonts };
   return target;
 }
 
@@ -291,7 +332,7 @@ function mergeParagraphProperties(target, source, ctx) {
 // Placeholder text styles cascade master -> layout -> shape -> paragraph -> run.
 function textDefaults(ctx, shape, level) {
   const levelName = 'lvl' + (level + 1) + 'pPr';
-  const defaults = { size: null, bold: false, italic: false, underline: false, color: '', font: '', align: '', bullet: undefined, margin: null, indent: null, level };
+  const defaults = { size: null, bold: false, italic: false, underline: false, color: '', fonts: {}, align: '', bullet: undefined, margin: null, indent: null, level };
   const placeholder = first(shape, 'ph');
   const bucket = /^(title|ctrTitle)$/.test(attr(placeholder, 'type') || '') ? 'titleStyle' : /^(body|subTitle|obj)$/.test(attr(placeholder, 'type') || '') ? 'bodyStyle' : 'otherStyle';
   const masterStyles = first(ctx.masterSheet, bucket);
@@ -309,6 +350,45 @@ function bulletText(bullet, index) {
 
 function alignment(value, fallback) {
   return { l: 'left', ctr: 'center', r: 'right', just: 'justify', dist: 'justify', thaiDist: 'justify' }[value || fallback] || 'left';
+}
+
+function inlineRunStyles(run, ctx) {
+  const styles = [];
+  if (run.bold) styles.push('font-weight:700');
+  if (run.italic) styles.push('font-style:italic');
+  if (run.underline) styles.push('text-decoration:underline');
+  if (run.strike) styles.push('text-decoration:line-through');
+  if (run.size > 0) styles.push(`font-size:${round(Math.min(run.size, 400) * ctx.autofit * 100 / ctx.widthPoints)}cqw`);
+  if (run.color) styles.push(`color:${run.color}`);
+  const fonts = fontStack(run.fonts);
+  if (fonts) styles.push(`font-family:${fonts},Arial,sans-serif`);
+  if (run.spacing) styles.push(`letter-spacing:${round(run.spacing * 100 / ctx.widthPoints)}cqw`);
+  return styles;
+}
+
+function inlineRunHtml(node, ctx, defaults) {
+  const run = mergeRunProperties({ ...defaults }, child(node, 'rPr'), ctx);
+  let content = '';
+  for (const text of children(node)) {
+    if (text.localName === 't') content += escape(text.textContent);
+    else if (text.localName === 'tab') content += '&#8195;';
+    else if (text.localName === 'br') content += '<br>';
+  }
+  if (node.localName === 'fld') {
+    const type = attr(node, 'type');
+    if (type === 'slidenum') content = String(ctx.slideNumber);
+    else content = content.replace(/[‹«]?#[›»]?/g, '');
+  }
+  return `<span style="${inlineRunStyles(run, ctx).join(';')}">${content}</span>`;
+}
+
+function mathHtml(node, ctx, defaults) {
+  const properties = descendants(node, 'rPr').find(item => item.prefix === 'a'
+    || /drawingml\/2006\/main/.test(item.namespaceURI || ''));
+  const run = mergeRunProperties({ ...defaults }, properties, ctx);
+  const html = renderOmml(node);
+  if (!html) return '';
+  return `<span class="office-math" style="${inlineRunStyles(run, ctx).join(';')}">${html}</span>`;
 }
 
 function paragraphHtml(node, ctx, defaults, index, widthEmu) {
@@ -332,28 +412,18 @@ function paragraphHtml(node, ctx, defaults, index, widthEmu) {
     if (item.localName === 'br') { parts.push('<br>'); continue; }
     if (item.localName === 'tab') { parts.push('&#8195;'); continue; }
     if (item.localName === 'r' || item.localName === 'fld') {
-      const run = mergeRunProperties({ ...levelDefaults }, child(item, 'rPr'), ctx);
-      const runStyles = [];
-      if (run.bold) runStyles.push('font-weight:700');
-      if (run.italic) runStyles.push('font-style:italic');
-      if (run.underline) runStyles.push('text-decoration:underline');
-      if (run.strike) runStyles.push('text-decoration:line-through');
-      if (run.size > 0) runStyles.push(`font-size:${round(Math.min(run.size, 400) * ctx.autofit * 100 / ctx.widthPoints)}cqw`);
-      if (run.color) runStyles.push(`color:${run.color}`);
-      if (run.font) runStyles.push(`font-family:${String(run.font).replace(/"/g, '')},Arial,sans-serif`);
-      if (run.spacing) runStyles.push(`letter-spacing:${round(run.spacing * 100 / ctx.widthPoints)}cqw`);
-      let content = '';
-      for (const text of children(item)) {
-        if (text.localName === 't') content += escape(text.textContent);
-        else if (text.localName === 'tab') content += '&#8195;';
-        else if (text.localName === 'br') content += '<br>';
+      parts.push(inlineRunHtml(item, ctx, levelDefaults));
+      continue;
+    }
+    if (['AlternateContent', 'm', 'oMath', 'oMathPara'].includes(item.localName)) {
+      const mathNode = ['oMath', 'oMathPara'].includes(item.localName)
+        ? item : first(item, 'oMath') || first(item, 'oMathPara');
+      const formula = mathNode && mathHtml(mathNode, ctx, levelDefaults);
+      if (formula) { parts.push(formula); continue; }
+      const fallback = child(item, 'Fallback');
+      for (const run of children(fallback)) {
+        if (run.localName === 'r' || run.localName === 'fld') parts.push(inlineRunHtml(run, ctx, levelDefaults));
       }
-      if (item.localName === 'fld') {
-        const type = attr(item, 'type');
-        if (type === 'slidenum') content = String(ctx.slideNumber);
-        else content = content.replace(/[‹«]?#[›»]?/g, '');
-      }
-      parts.push(`<span style="${runStyles.join(';')}">${content}</span>`);
       continue;
     }
     if (item.localName === 'endParaRPr') continue;
@@ -424,6 +494,7 @@ function lineValue(properties, owner, ctx) {
   if (line && child(line, 'noFill')) return null;
   const color = colorOf(child(line, 'solidFill'), ctx);
   let width = number(attr(line, 'w'), 0);
+  const dash = dashValue(line);
   if (!color) {
     const reference = child(first(owner, 'style'), 'lnRef');
     const index = number(attr(reference, 'idx'), 0);
@@ -432,10 +503,11 @@ function lineValue(properties, owner, ctx) {
       if (entry && first(entry, 'noFill')) return null;
       const styleColor = colorOf(first(entry, 'solidFill'), ctx) || colorElement(children(reference)[0], ctx);
       if (!styleColor) return null;
-      return { color: cssColor(styleColor), emu: number(attr(first(entry, 'ln'), 'w'), 12700) };
+      const styleLine = first(entry, 'ln');
+      return { color: cssColor(styleColor), emu: number(attr(styleLine, 'w'), 12700), dash: dash || dashValue(styleLine) };
     });
   }
-  return { color: cssColor(color), emu: width || 12700 };
+  return { color: cssColor(color), emu: width || 12700, dash };
 }
 
 async function pictureSource(blipFill, ctx) {
@@ -555,10 +627,92 @@ function connectorHtml(node, ctx, frame) {
   if (!rect) return '';
   const line = lineValue(properties, node, ctx);
   if (!line) return '';
-  const x1 = rect.flipH ? 0 : 100, x2 = rect.flipH ? 100 : 0;
-  const y1 = rect.flipV ? 0 : 100, y2 = rect.flipV ? 100 : 0;
-  const svg = `<svg viewBox="0 0 100 100" preserveAspectRatio="none" style="width:100%;height:100%;overflow:visible"><line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${line.color}" stroke-width="${Math.max(1, round(line.emu / 12700))}" vector-effect="non-scaling-stroke"/></svg>`;
-  return `<div class="connector" style="${positionStyle(rect, frame)}">${svg}</div>`;
+  const x1 = rect.flipH ? 100 : 0, x2 = rect.flipH ? 0 : 100;
+  const y1 = rect.flipV ? 100 : 0, y2 = rect.flipV ? 0 : 100;
+  const lineProperties = child(properties, 'ln');
+  const head = attr(child(lineProperties, 'headEnd'), 'type');
+  const tail = attr(child(lineProperties, 'tailEnd'), 'type');
+  const id = `line-${ctx.slideNumber}-${String(attr(first(node, 'cNvPr'), 'id') || ctx.count).replace(/[^\w-]/g, '')}`;
+  const marker = (name, path, reference) => head || tail
+    ? `<marker id="${id}-${name}" viewBox="0 0 10 10" refX="${reference}" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto" markerUnits="strokeWidth"><path d="${path}" fill="${line.color}"/></marker>`
+    : '';
+  const defs = head || tail ? `<defs>${marker('head', 'M10 0 L0 5 L10 10 Z', 0)}${marker('tail', 'M0 0 L10 5 L0 10 Z', 10)}</defs>` : '';
+  const markerStart = head ? ` marker-start="url(#${id}-head)"` : '';
+  const markerEnd = tail ? ` marker-end="url(#${id}-tail)"` : '';
+  const strokeWidth = Math.max(0.05, line.emu / ctx.widthEmu * 100);
+  // PowerPoint defines preset dashes as multiples of the stroke width. The
+  // SVG uses a 0..100 viewBox stretched to the frame, so convert EMU to those
+  // viewBox units before scaling by the pattern.
+  const dash = line.dash ? dashArray(line.dash, Math.max(0.05, line.emu / Math.min(rect.w || frame.w, frame.w) * 100)) : '';
+  const stroke = `stroke="${line.color}" stroke-width="${round(strokeWidth)}cqw"${dash ? ` stroke-dasharray="${dash}"` : ''} vector-effect="non-scaling-stroke"`;
+  const styles = [`left:${percent(rect.x, frame.x, frame.w)}`, `top:${percent(rect.y, frame.y, frame.h)}`];
+  let startX = x1, startY = y1, endX = x2, endY = y2;
+  if (rect.h === 0 && rect.w > 0) {
+    const thickness = Math.max(1.2, line.emu / ctx.widthEmu * 100);
+    styles.push(`width:${round(rect.w / frame.w * 100)}%`, `height:${round(thickness)}cqw`, 'transform:translateY(-50%)');
+    startY = endY = 50;
+  } else if (rect.w === 0 && rect.h > 0) {
+    const thickness = Math.max(1.2, line.emu / ctx.widthEmu * 100);
+    styles.push(`width:${round(thickness)}cqw`, `height:${round(rect.h / frame.h * 100)}%`, 'transform:translateX(-50%)');
+    startX = endX = 50;
+  } else if (rect.w > 0 && rect.h > 0) {
+    styles.push(`width:${round(rect.w / frame.w * 100)}%`, `height:${round(rect.h / frame.h * 100)}%`);
+  } else {
+    return '';
+  }
+  const svg = `<svg viewBox="0 0 100 100" preserveAspectRatio="none" style="width:100%;height:100%;overflow:visible">${defs}<line x1="${startX}" y1="${startY}" x2="${endX}" y2="${endY}" ${stroke}${markerStart}${markerEnd}/></svg>`;
+  return `<div class="connector" style="${styles.join(';')}">${svg}</div>`;
+}
+
+function pathPoint(command) {
+  const point = child(command, 'pt');
+  return point ? [number(attr(point, 'x')), number(attr(point, 'y'))] : [0, 0];
+}
+
+function customPathData(path, rect) {
+  const scaleX = rect.w / Math.max(1, number(attr(path, 'w'), rect.w));
+  const scaleY = rect.h / Math.max(1, number(attr(path, 'h'), rect.h));
+  const point = command => pathPoint(command).map((value, index) => round(value * (index ? scaleY : scaleX)));
+  const commands = [];
+  for (const command of children(path)) {
+    if (command.localName === 'moveTo') {
+      const [x, y] = point(command);
+      commands.push(`M${x} ${y}`);
+    } else if (command.localName === 'lnTo') {
+      const [x, y] = point(command);
+      commands.push(`L${x} ${y}`);
+    } else if (command.localName === 'cubicBezTo') {
+      const points = children(command, 'pt').map(item => [number(attr(item, 'x')) * scaleX, number(attr(item, 'y')) * scaleY]);
+      if (points.length >= 3) commands.push(`C${points.slice(0, 3).map(([x, y]) => `${round(x)} ${round(y)}`).join(' ')}`);
+    } else if (command.localName === 'quadBezTo') {
+      const points = children(command, 'pt').map(item => [number(attr(item, 'x')) * scaleX, number(attr(item, 'y')) * scaleY]);
+      if (points.length >= 2) commands.push(`Q${points.slice(0, 2).map(([x, y]) => `${round(x)} ${round(y)}`).join(' ')}`);
+    } else if (command.localName === 'close') {
+      commands.push('Z');
+    }
+  }
+  return commands.join(' ');
+}
+
+function customGeometryHtml(geometry, text, fill, stroke, rect, frame) {
+  const list = first(geometry, 'pathLst');
+  const paths = children(list, 'path');
+  if (!paths.length) return '';
+  const fillStyle = fill?.background && /^(?:#|rgba?\()/i.test(fill.background) ? fill.background : 'none';
+  const strokeStyle = stroke?.color || 'none';
+  const strokeWidth = stroke ? Math.max(0.5, stroke.emu) : 0;
+  const content = paths.map(path => {
+    const data = customPathData(path, rect);
+    if (!data) return '';
+    const pathFill = attr(path, 'fill') === 'none' || fillStyle === 'transparent' ? 'none' : fillStyle;
+    const pathStroke = attr(path, 'stroke') === 'false' || !stroke ? 'none' : strokeStyle;
+    const dash = stroke?.dash ? dashArray(stroke.dash, Math.max(0.5, stroke.emu / Math.max(1, attr(path, 'w') || rect.w))) : '';
+    return `<path d="${data}" fill="${escape(pathFill)}" stroke="${escape(pathStroke)}" stroke-width="${round(strokeWidth)}"${dash ? ` stroke-dasharray="${dash}"` : ''} stroke-linejoin="round" stroke-linecap="round"/>`;
+  }).join('');
+  if (!content) return '';
+  const overlay = text?.html
+    ? `<div class="shape-text" style="${text.css}">${text.html}</div>` : '';
+  return `<div class="shape custom-geometry" style="${positionStyle(rect, frame)};overflow:visible"><svg viewBox="0 0 ${round(rect.w)} ${round(rect.h)}" preserveAspectRatio="none">${content}</svg>${overlay}</div>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -614,11 +768,14 @@ async function shapeHtml(node, ctx, frame, depth = 0) {
   const fill = fillValue(properties, node, ctx) || fillValue(first(inherited, 'spPr'), inherited, ctx);
   const stroke = lineValue(properties, node, ctx) || lineValue(first(inherited, 'spPr'), inherited, ctx);
   const text = shapeText(node, ctx, inherited);
+  const custom = first(properties, 'custGeom') || first(first(inherited, 'spPr'), 'custGeom');
+  const customShape = custom && rect ? customGeometryHtml(custom, text, fill, stroke, rect, frame) : '';
+  if (customShape) return customShape;
   const styles = [positionStyle(rect, frame).replace(/;$/, ''), 'overflow:visible'];
   if (fill?.background) styles.push(`background:${fill.background}`);
-  if (stroke) styles.push(`border:${Math.max(0.4, round(stroke.emu / ctx.widthEmu * 100))}cqw solid ${stroke.color}`);
+  if (stroke) styles.push(`border:${Math.max(0.4, round(stroke.emu / ctx.widthEmu * 100))}cqw ${stroke.dash ? 'dashed' : 'solid'} ${stroke.color}`);
   if (geometry === 'ellipse') styles.push('border-radius:50%');
-  else if (geometry === 'roundRect') styles.push('border-radius:8px');
+  else if (geometry === 'roundRect') styles.push(`border-radius:${round(roundRectRadius(first(properties, 'prstGeom') || first(first(inherited, 'spPr'), 'prstGeom'), rect) / ctx.widthEmu * 100)}cqw`);
   if (text?.css) styles.push(text.css.replace(/;$/, ''));
   return `<div class="shape" style="${styles.join(';')}">${text?.html || ''}</div>`;
 }
@@ -753,7 +910,7 @@ async function renderSlides(reader, sections) {
     // two use different indices.
     const layoutTypes = new Set([...layoutKeys].map(key => key.split(':')[0]));
     const pieces = [];
-    const showMasterShapes = flag(first(content, 'showMasterSp'), true) && flag(first(layout.sheet, 'showMasterSp'), true);
+    const showMasterShapes = flag(attr(content, 'showMasterSp'), true) && flag(attr(layout.sheet, 'showMasterSp'), true);
     const frame = { x: 0, y: 0, w: widthEmu, h: heightEmu };
     if (showMasterShapes && master.sheet) {
       const masterRelations = await reader.relationships(master.target, true);

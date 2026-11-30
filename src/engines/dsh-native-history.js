@@ -64,7 +64,7 @@ const handlers = `
 function patchDshHistory(source, hostFile, version = '0.2.1-rc.2') {
   const apply = '\tconst implementation = {';
   const chain = 'agent({ name: "deepseek-harness-acp" })';
-  const parentFilters = version !== '0.2.2-rc.1';
+  const parentFilters = !['0.2.2-rc.1', '0.2.2-rc.5'].includes(version);
   const resume = parentFilters ? 'persisted.origin === "subagent" || persisted.parentSession !== void 0' : 'persisted.origin === "subagent"';
   const listing = parentFilters ? 'header.origin === "subagent" || header.parentSession !== void 0' : 'header.origin === "subagent"';
   const capability = '\t\t\t\t\t\tresume: {}';
@@ -97,7 +97,7 @@ function prepareDshHistory(runtime) {
     const hostFile = requireNative.resolve('@deepseek-ai/dsh-api-session-controller');
     const metadata = file => JSON.parse(fs.readFileSync(path.resolve(path.dirname(file), '../package.json'), 'utf8'));
     const version = metadata(acpFile).version;
-    if (!['0.2.1-rc.2', '0.2.2-rc.1'].includes(version) || metadata(hostFile).version !== version) return null;
+    if (!['0.2.1-rc.2', '0.2.2-rc.1', '0.2.2-rc.5'].includes(version) || metadata(hostFile).version !== version) return null;
     const stats = [acpFile, hostFile].map(file => { const s = fs.statSync(file); return file + ':' + s.size + ':' + s.mtimeMs; }).join('|');
     if (cache.has(stats) && fs.existsSync(cache.get(stats))) return cache.get(stats);
     const host = fs.readFileSync(hostFile, 'utf8');

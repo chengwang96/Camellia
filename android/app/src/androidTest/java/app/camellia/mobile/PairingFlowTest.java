@@ -265,9 +265,75 @@ public class PairingFlowTest extends InstrumentationTestCase {
             android.graphics.Rect visible = new android.graphics.Rect(); assertTrue(action().getGlobalVisibleRect(visible));
             assertEquals(action().getHeight(), visible.height());
         });
-        android.os.SystemClock.sleep(400);
+        capturePairingPage("pairing-page.png");
+    }
+
+    public void testPortraitShowsDiscoveryThenAllPairingMethods() throws Exception {
+        ui(() -> {
+            View root = activity.getWindow().getDecorView();
+            root.findViewWithTag("pairManualRow").performClick();
+            String[] names = {"CUHK", "Mac", "MacBook", "ROG"};
+            var candidates = new java.util.ArrayList<TailnetDiscovery.Candidate>();
+            for (int i = 0; i < names.length; i++) {
+                String name = names[i];
+                candidates.add(new TailnetDiscovery.Candidate("preview-" + name, name, ADDRESS, "", "", name,
+                    i == 0 || i == 3 ? "windows" : "macOS", "", "", ""));
+            }
+            ((TailnetDiscovery) field(activity, "tailnetDiscovery")).cancel();
+            var statusMessage = MainActivity.class.getDeclaredField("tailnetStatusMessage");
+            statusMessage.setAccessible(true);
+            statusMessage.set(activity, "");
+            var onCandidates = MainActivity.class.getDeclaredMethod("onTailnetCandidates", java.util.List.class, String.class);
+            onCandidates.setAccessible(true);
+            onCandidates.invoke(activity, candidates, "");
+            ((PageTransitions) field(activity, "pages")).finishTransition();
+        });
+        getInstrumentation().waitForIdleSync();
+        ui(() -> {
+            View root = activity.getWindow().getDecorView();
+            View banner = root.findViewWithTag("pairNetwork");
+            View discovery = root.findViewWithTag("pairDiscoveryList");
+            View qr = root.findViewWithTag("pairScan");
+            View lan = root.findViewWithTag("pairLanRow");
+            View manual = root.findViewWithTag("pairManualRow");
+            assertEquals(left((View) banner.getParent()), left(discovery));
+            assertEquals(left((View) qr.getParent()), left(discovery));
+            assertEquals(left(qr), left(lan));
+            assertEquals(left(lan), left(manual));
+            assertTrue(top(banner) < top(discovery) && top(discovery) < top(qr) && top(qr) < top(lan) && top(lan) < top(manual));
+            assertFalse("Request pairing is inside the collapsed manual form", action().isShown());
+            for (String name : new String[]{"CUHK", "Mac", "MacBook", "ROG"}) {
+                View connect = root.findViewWithTag("tailnetConnect:preview-" + name);
+                assertNotNull(connect);
+                assertTrue(connect.isEnabled());
+                assertTrue(connect.getHeight() >= new SettingsStyle(activity).dp(44));
+            }
+            var config = activity.getResources().getConfiguration();
+            if (config.screenHeightDp >= 740 && config.fontScale <= 1.05f) {
+                android.graphics.Rect visible = new android.graphics.Rect();
+                assertTrue(manual.getGlobalVisibleRect(visible));
+                assertEquals("All pairing methods fit on a tall Android phone", manual.getHeight(), visible.height());
+            }
+        });
+        capturePairingPage("pairing-portrait.png");
+    }
+
+    private int left(View view) {
+        int[] position = new int[2]; view.getLocationOnScreen(position); return position[0];
+    }
+
+    private int top(View view) {
+        int[] position = new int[2]; view.getLocationOnScreen(position); return position[1];
+    }
+
+    private void capturePairingPage(String filename) throws Exception {
+        ui(() -> ((PageTransitions) field(activity, "pages")).finishTransition());
+        getInstrumentation().waitForIdleSync();
+        // The screenshot comes from the compositor, which can still have the
+        // outgoing page (or the previous test's activity) after the UI thread is idle.
+        getInstrumentation().getUiAutomation().waitForIdle(400, 4000);
         android.graphics.Bitmap bitmap = getInstrumentation().getUiAutomation().takeScreenshot(); assertNotNull(bitmap);
-        try (var output = new java.io.FileOutputStream(new java.io.File(activity.getExternalCacheDir(), "pairing-page.png"))) {
+        try (var output = new java.io.FileOutputStream(new java.io.File(activity.getExternalCacheDir(), filename))) {
             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output);
         } finally { bitmap.recycle(); }
     }

@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Readable } = require('node:stream');
-const { FeishuMediaStore, validate, imageSignature, outgoing, readLimited, downloadMany } = require('../src/main/remote/feishu/media');
+const { FeishuMediaStore, validate, imageSignature, outgoing, artifactIndex, readLimited, downloadMany } = require('../src/main/remote/feishu/media');
 const { messageEvent } = require('../src/main/remote/feishu/events');
 const { removeTree } = require('./test-fs.cjs');
 
@@ -95,14 +95,33 @@ test('Feishu message events expose image and file keys', () => {
   assert.deepEqual(file.media, [{ kind: 'file', key: 'file_v2_1', name: 'report.pdf' }]);
 });
 
-test('outgoing media only returns artifacts explicitly referenced by the answer', () => {
+test('outgoing media uploads only explicit inline previews', () => {
   const root = path.resolve('work');
   const artifacts = ['chart.png', 'notes.txt', 'secret.env'].map(name => {
     const file = path.join(root, name);
     return { path: file, canonicalPath: file };
   });
   assert.deepEqual(outgoing(artifacts, '![chart](chart.png)'), [artifacts[0].path]);
-  assert.deepEqual(outgoing(artifacts, '[notes](notes.txt) and [chart](chart.png)'),
-    [artifacts[0].path, artifacts[1].path]);
+  assert.deepEqual(outgoing(artifacts, '[notes](notes.txt) and [chart](chart.png)'), []);
   assert.deepEqual(outgoing(artifacts, 'See ' + artifacts[2].path), []);
+});
+
+test('artifact indexes retain only display metadata', () => {
+  const files = [{ id: 'a'.repeat(64), name: 'report.pdf', kind: 'document', extension: 'PDF', size: 2048,
+    canonical: 'C:/private/report.pdf' }];
+  assert.deepEqual(artifactIndex(files), [{ id: 'a'.repeat(64), name: 'report.pdf',
+    kind: 'document', extension: 'PDF', size: 2048, seq: undefined }]);
+});
+
+test('Feishu artifact pages are numbered and bounded', () => {
+  const { page, formatFileSize, summaryText } = require('../src/main/remote/feishu/artifacts');
+  const entries = Array.from({ length: 10 }, (_, index) => ({ name: `f${index}.png`, size: index * 1024 }));
+  const first = page(entries, 0, 4);
+  assert.deepEqual(first.entries.map(entry => entry.number), [1, 2, 3, 4]);
+  assert.equal(first.nextOffset, 4);
+  const last = page(entries, 8, 4);
+  assert.deepEqual(last.entries.map(entry => entry.number), [9, 10]);
+  assert.equal(last.nextOffset, null);
+  assert.equal(formatFileSize(2048), '2 KB');
+  assert.match(summaryText(entries), /10 个产物/);
 });
