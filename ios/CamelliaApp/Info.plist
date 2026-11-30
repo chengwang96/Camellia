@@ -123,5 +123,7 @@
 	-->
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>仅在你同意时，为本次问题获取一次大致位置（约 2 公里精度）并发送给所选电脑或 API 服务商；不做后台定位。</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>用于将你选择的定时任务添加到手机日历。</string>
 </dict>
 </plist>

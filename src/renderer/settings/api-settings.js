@@ -39,6 +39,7 @@ const titles = {
   data: "Data & backups",
   network: "Network",
   archived: "Archived",
+  calendar: "Calendar",
   mobile: "Mobile access",
   channels: "Third-party integrations",
   engines: "Engine Settings",
@@ -226,6 +227,7 @@ function setView(next, engine, focus) {
   if (next === 'general') void engineUI.pythonPage();
   if (next === 'models') void renderModelSettings();
   if (next === 'archived') void renderArchived();
+  if (next === 'calendar') void calendarUI.refresh(focus);
   if (next === 'network') void loadDownloadSettings(focus);
   if (next === 'data' && focus) requestAnimationFrame(() => {
     if (view === 'data' && $(focus)?.closest('#dataPage')) $(focus).scrollIntoView({ block: 'center' });
@@ -236,6 +238,10 @@ function navigateSettings(target = {}) {
   setView(target.subscriptionId ? 'subscriptions' : target.page || 'general', target.engine, target.subscriptionId ? 'kimi' : target.focus);
 }
 const engineUI = window.createEngineSettingsUI({ api, status, navigate: navigateSettings });
+const calendarUI = createCalendarUI($('calendarPage'), api, {
+  createCollection: createCalendarSettingsCollection,
+});
+api.onCalendarChanged(() => { if (view === 'calendar') void calendarUI.refresh(); });
 api.onSettingsNavigate(navigateSettings);
 // The main process downgrades a stale system proxy in the background; surface
 // the same notice here even when the network page is not open.
@@ -1136,6 +1142,13 @@ function renderWebToolsSettings() {
     $(prefix + 'FetchMode').disabled = !config || saving || unavailable;
     $(prefix + 'FetchHint').textContent = fetchHint;
   }
+  const networkStatus = $('networkWebToolsStatus');
+  if (networkStatus) {
+    networkStatus.textContent = unavailable ? t('DeepSeek (unavailable)')
+      : settings.provider === 'deepseek' ? `DeepSeek · ${t('Takes effect next message')}`
+        : t('Engine default');
+    networkStatus.classList.toggle('bad', unavailable);
+  }
 }
 for (const prefix of ['webTools', 'networkWebTools']) {
   $(prefix + 'Provider').addEventListener('change', () => {
@@ -1586,33 +1599,67 @@ function renderNetworkSettings(value) {
   $('systemProxyStatus').textContent = status + (value.degraded || value.autoFallback ? (value.detectedUrl ? ' · ' + value.detectedUrl : '') : '');
   $('systemProxyStatus').classList.toggle('bad', Boolean(environmentStale || value.degraded || value.error));
   $('networkReapply').classList.toggle('primary', environmentStale);
+  const connectionState = $('networkConnectionState');
+  connectionState.textContent = environmentStale ? t('Needs reapply')
+    : value.degraded || value.error ? t('Proxy unavailable')
+      : $('networkMode').selectedOptions[0]?.textContent || '';
+  connectionState.classList.toggle('bad', Boolean(environmentStale || value.degraded || value.error));
   renderNetworkModeHint(value);
 }
+let lastConnectivityResult = null;
 function renderConnectivity(result) {
   const t = window.CamelliaI18n.t;
   const container = $('networkResults');
-  if (!result) { container.innerHTML = ''; return; }
-  if (result.ok === false) { container.innerHTML = `<p class="connectivity-summary bad">${esc(t(result.error || 'The connectivity test failed.'))}</p>`; return; }
+  lastConnectivityResult = result;
+  if (!result) {
+    container.innerHTML = `<p class="network-empty">${esc(t('Not tested yet'))}</p>`;
+    return;
+  }
+  if (result.ok === false) {
+    container.innerHTML = `<p class="network-error">${esc(t(result.error || 'The connectivity test failed.'))}</p>`;
+    return;
+  }
   const { summary = {}, results = [] } = result;
-  // A tick or cross is unambiguous in every language; the words only repeated
-  // "Direct"/"Proxy" under a header that already said which column it was.
-  const check = ok => `<span class="route-mark ${ok ? 'good' : 'bad'}" aria-hidden="true">${ok ? '✓' : '✕'}</span>`;
-  const summaryText = summary.total === 0
+  const total = Math.max(0, Number(summary.total) || 0);
+  const direct = Math.max(0, Number(summary.direct) || 0);
+  const proxy = Math.max(0, Number(summary.proxy) || 0);
+  const unreachable = Array.isArray(summary.unreachable) ? summary.unreachable : [];
+  const summaryText = total === 0
     ? t('No configured provider hosts or added subscriptions to test yet.')
-    : `${summary.direct} / ${summary.total} ${t('reachable directly')} · ${summary.proxy} / ${summary.total} ${t('reachable through the proxy')}` +
-      (summary.unreachable?.length ? ` · ${t('No route to')}: ${summary.unreachable.join(', ')}` : '');
+    : `${direct} / ${total} ${t('reachable directly')} · ${proxy} / ${total} ${t('reachable through the proxy')}` +
+      (unreachable.length ? ` · ${t('No route to')}: ${unreachable.join(', ')}` : '');
+  if (!results.length) {
+    container.innerHTML = `<p class="network-empty">${esc(summaryText)}</p>`;
+    return;
+  }
+  const routeMark = (ok, label) => `<span class="route-mark ${ok ? 'good' : 'bad'}" role="img" aria-label="${esc(t(label))}: ${esc(t(ok ? 'Reachable' : 'Unreachable'))}">${ok ? '✓' : '—'}</span>`;
   const rows = results.map(row => {
     const label = row.label || row.host;
     const models = (row.models || []).slice(0, 4).map(model => `<span class="model-chip">${esc(model)}</span>`).join('');
-    return `<div class="connectivity-row">
-      <div class="connectivity-target"><strong>${esc(label)}</strong><small>${esc(row.host)}:${esc(String(row.port))}</small>${row.kind === 'subscription' ? `<small>${esc(t('Subscription sign-in'))}</small>` : ''}</div>
-      <div class="connectivity-route"><small class="route-label">${esc(t('Direct'))}</small>${check(row.direct)}</div>
-      <div class="connectivity-route"><small class="route-label">${esc(t('Proxy'))}</small>${check(row.proxy)}</div>
-      <div class="connectivity-models">${models}</div>
-    </div>`;
+    return `<tr class="connectivity-row">
+      <th scope="row"><div class="connectivity-target">
+        <strong>${esc(label)}</strong>
+        <small class="connectivity-host">${esc(row.host)}:${esc(String(row.port))}</small>
+        ${row.kind === 'subscription' ? `<span class="connectivity-kind">${esc(t('Subscription sign-in'))}</span>` : ''}
+        ${models ? `<div class="connectivity-models">${models}</div>` : ''}
+      </div></th>
+      <td>${routeMark(row.direct, 'Direct')}</td>
+      <td>${routeMark(row.proxy, 'Proxy')}</td>
+    </tr>`;
   }).join('');
-  container.innerHTML = `<p class="connectivity-summary${summary.unreachable?.length ? ' bad' : ''}">${esc(summaryText)}</p>` +
-    (rows ? `<div class="connectivity-head"><span>${esc(t('Target'))}</span><span>${esc(t('Direct'))}</span><span>${esc(t('Proxy'))}</span><span>${esc(t('Models'))}</span></div>${rows}` : '');
+  const alert = unreachable.length
+    ? `<p class="network-error">${esc(t('No route to'))}: ${esc(unreachable.join(', '))}</p>`
+    : '';
+  container.innerHTML = `<table class="connectivity-table">
+    <caption class="sr-only">${esc(summaryText)}</caption>
+    <colgroup><col><col class="route-col"><col class="route-col"></colgroup>
+    <thead><tr>
+      <th scope="col">${esc(t('Service'))}</th>
+      <th scope="col">${esc(t('Direct'))}<small>${direct} / ${total}</small></th>
+      <th scope="col">${esc(t('Proxy'))}<small>${proxy} / ${total}</small></th>
+    </tr></thead>
+    <tbody>${rows}</tbody>
+  </table>${alert}`;
 }
 let lastNetworkValue = null;
 async function loadDownloadSettings(focus) {
@@ -1633,13 +1680,14 @@ $('networkTest').onclick = async () => {
   const t = window.CamelliaI18n.t;
   networkTesting = true;
   $('networkTest').disabled = true;
-  $('networkResults').innerHTML = `<p class="connectivity-summary">${esc(t('Testing connections…'))}</p>`;
+  lastConnectivityResult = null;
+  $('networkResults').innerHTML = `<div class="network-loading">${esc(t('Testing connections…'))}</div>`;
   try {
     const result = await api.networkTest();
     if (!result.ok) throw new Error(result.error);
     renderConnectivity(result);
   } catch (error) {
-    $('networkResults').innerHTML = `<p class="connectivity-summary bad">${esc(error.message)}</p>`;
+    renderConnectivity({ ok: false, error: error.message });
   } finally { networkTesting = false; $('networkTest').disabled = false; }
 };
 $('networkMode').onchange = () => {
@@ -2060,6 +2108,7 @@ window.addEventListener('camellia:language', () => {
   $('pageTitle').textContent = titles[view] || titles.general;
   renderShortcuts();
   if (lastNetworkValue) renderNetworkSettings(lastNetworkValue);
+  if (lastConnectivityResult) renderConnectivity(lastConnectivityResult);
   if (dataDirectory && !dataMigrationBusy) renderDataDirectory(dataDirectory);
   if (!dataMigrationBusy) renderPluginCacheMaintenance(pluginCacheState);
   if (!live) return;

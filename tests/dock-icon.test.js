@@ -19,6 +19,7 @@ const dockStartup = source.slice(readyStart + readyMarker.length, startupEnd);
 function runDockStartup(context) {
   return vm.runInNewContext('(async () => {' + dockStartup + '\n})()', {
     backgroundLaunch: false,
+    startCalendarReminders() {},
     networkSettings: () => ({ initialize: async () => {} }),
     settingsWindowSizes: { start() {} },
     windowChrome: { start() {} },

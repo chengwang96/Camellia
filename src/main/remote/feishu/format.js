@@ -59,7 +59,7 @@ function richContent(text) {
 }
 
 function safeError(error) {
-  const value = String(error?.message || error || 'Feishu request failed');
+  const value = String(error?.message || error || '飞书请求失败');
   return value
     .replace(/cli_[A-Za-z0-9_-]{8,}/g, 'cli_***')
     .replace(/[A-Za-z0-9_-]{24,}/g, '***')

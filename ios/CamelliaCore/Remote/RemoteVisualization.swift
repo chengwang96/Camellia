@@ -33,7 +33,7 @@ public struct RemoteVisualization: Sendable, Identifiable, Hashable {
     }
 
     public func path(conversationId: String, dark: Bool) -> String {
-        "/v1/conversations/\(conversationId)/visualizations/\(id)?theme=\(dark ? "dark" : "light")"
+        "/v1/conversations/\(conversationId)/visualizations/\(id)?theme=\(dark ? "dark" : "light")&revision=\(revision)"
     }
 
     var weight: Int { 80 + id.utf16.count + title.utf16.count + summary.utf16.count }

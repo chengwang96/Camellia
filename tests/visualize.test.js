@@ -241,6 +241,29 @@ test('the card index tracks revisions and drops deleted entries', async t => {
   assert.equal(fs.existsSync(path.join(root, 'conversation-1', first.cardId + '.revisions')), false);
 });
 
+test('getAt resolves the live card for its own revision and flags older snapshots', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-visualize-getat-'));
+  t.after(() => removeTree(root));
+  const store = createVisualizeStore({ dir: root });
+  const card = store.create('conversation-1', { title: 'Pinned', fragment: '<div>one</div>' });
+  store.update('conversation-1', card.cardId, { oldStr: 'one', newStr: 'two' });
+  store.setState('conversation-1', card.cardId, { selected: 'coast' });
+  const latest = store.getAt('conversation-1', card.cardId, 2);
+  assert.equal(latest.revision, 2);
+  assert.match(latest.html, /two/);
+  assert.deepEqual(latest.state, { selected: 'coast' });
+  assert.equal(latest.historical, undefined);
+  const current = store.getAt('conversation-1', card.cardId);
+  assert.match(current.html, /two/);
+  const old = store.getAt('conversation-1', card.cardId, 1);
+  assert.equal(old.historical, true);
+  assert.match(old.html, /one/);
+  assert.equal(old.state, undefined);
+  assert.throws(() => store.getAt('conversation-1', card.cardId, 77), /unavailable/);
+  assert.throws(() => store.getAt('conversation-1', card.cardId, 0), /Invalid visualization revision/);
+  await store.remove('conversation-1');
+});
+
 test('an external edit to a card file is reported instead of hidden', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-visualize-external-'));
   t.after(() => removeTree(root));

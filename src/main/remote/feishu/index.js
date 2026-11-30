@@ -15,11 +15,13 @@ const { RemoteReadModel } = require('../read-model');
 const { settingsView } = require('../settings');
 const { approval } = require('../approvals');
 const { FeishuStreamCard, FeishuNativeStreamCard } = require('./streaming');
+const { CARD_BODY_CHARS, cardTitle, fullTextName, progressLine, splitForCard, turnSummary } = require('./progress');
+const { mobileTurnDetails } = require('../../../shared/mobile-turn-details');
 const { FeishuMediaStore, imageForAttachment, outgoing: outgoingMedia, artifactIndex, downloadMany } = require('./media');
 const { PAGE_SIZE, displayName, page: artifactPage, summaryText: artifactSummary, listLines: artifactLines } = require('./artifacts');
 const { FeishuOutbox } = require('./outbox');
 const { FeishuActionStore } = require('./action-store');
-const { classifyError } = require('./connection');
+const { classifyError, missingScope } = require('./connection');
 const { botMenuPayload: buildBotMenu, menuSelection } = require('./menu');
 const { listArtifacts, openArtifact } = require('../artifacts');
 
@@ -48,9 +50,20 @@ function cleanText(value, limit = 20_000) {
   return String(value || '').replace(/\r\n?/g, '\n').slice(0, limit);
 }
 
+// Identifies one engine run so the watcher can tell a continuation from a new
+// queued turn. The facade generation is unique per run; the fallbacks keep
+// older/partial active records usable.
+function turnKeyOf(active) {
+  if (!active) return '';
+  const gen = active.facade?.gen;
+  if (gen !== undefined && gen !== null && gen !== '') return 'run:' + gen;
+  if (active.startedAt) return 'start:' + active.startedAt;
+  return 'active';
+}
+
 class FeishuChannel {
-  constructor({ dataDir, manager, access, commands, safeStorage, preferences = () => ({}), log = () => {} }) {
-    Object.assign(this, { dataDir, manager, access, commands, safeStorage, preferences, log });
+  constructor({ dataDir, manager, access, commands, safeStorage, preferences = () => ({}), log = () => {}, onChange = () => {} }) {
+    Object.assign(this, { dataDir, manager, access, commands, safeStorage, preferences, log, onChange });
     this.directory = path.join(dataDir, 'remote', 'feishu');
     this.credentials = new FeishuCredentials({ file: path.join(this.directory, 'credentials.json'), safeStorage });
     this.bindings = new FeishuBindings({ file: path.join(this.directory, 'bindings.json') });
@@ -88,6 +101,10 @@ class FeishuChannel {
     this.questionRequests = new Map();
     this.streamCards = new Map();
     this.nativeStreaming = true;
+    // Set when CardKit rejects the app for a missing `cardkit:card:write`
+    // scope. The card path then stays on plain interactive messages, which use
+    // only the message scope, and Settings explains how to enable streaming.
+    this.cardkitScope = null;
     this.queueLists = new Map();
     // Artifact pickers are short-lived lists scoped to one direct chat. The
     // entry stores the verified artifact id, never a filesystem path.
@@ -105,16 +122,34 @@ class FeishuChannel {
     return { enabled: this.enabled, state: this.state, error: this.error, appId: credential.appId,
       configured: credential.configured, credentialError: credential.error,
       connected: this.state === 'connected', lastEventAt: this.lastEventAt,
+      cardkit: { native: this.nativeStreaming && !this.cardkitScope,
+        ...(this.cardkitScope || {}) },
       diagnostics: this.diagnostics.slice(-10),
       bindings: this.bindings.view(), mappings: this.maps.view(), preferences: this.prefs.view(),
       workspaces: this.reader.workspaces() };
   }
 
+  // Settings keeps a copy of this view. Binding happens from a Feishu message,
+  // not from that window, so every user-visible change has to be pushed. Each
+  // assignment goes through setState so a reconnect or a new binding reaches an
+  // open settings page without the user pressing Verify connection.
+  setState(state, error = this.error) {
+    if (this.state === state && this.error === error) return;
+    this.state = state;
+    this.error = error;
+    this.notify();
+  }
+
+  notify() {
+    if (this.closed) return;
+    try { this.onChange(this.view()); }
+    catch (error) { this.log('Feishu state listener: ' + safeError(error)); }
+  }
+
   async configure({ appId, appSecret }) {
     if (this.state === 'connecting' || this.state === 'connected') await this.disconnect();
     const saved = this.credentials.save({ appId, appSecret });
-    this.error = '';
-    this.state = 'configured';
+    this.setState('configured', '');
     return { ...saved, ...this.view() };
   }
 
@@ -123,7 +158,10 @@ class FeishuChannel {
     this.credentials.remove();
     this.enabled = false;
     this.prefs.save({ enabled: false });
-    this.state = 'disabled';
+    this.setState('disabled');
+    // Removing credentials changes `configured` and the App ID without moving
+    // the state away from `disabled`, so push explicitly.
+    this.notify();
     return this.view();
   }
 
@@ -134,6 +172,7 @@ class FeishuChannel {
     this.started = true;
     this.prefs.save({ enabled: true });
     await this.connect();
+    this.notify();
     return this.view();
   }
 
@@ -145,14 +184,13 @@ class FeishuChannel {
       await this.connect();
       this.recoverMappings();
     } catch (error) {
-      this.state = 'error';
-      this.error = safeError(error);
+      this.setState('error', safeError(error));
     }
     return this.view();
   }
 
   async verify({ probeDirectChat = false } = {}) {
-    if (!this.client) throw new Error('Feishu is not connected');
+    if (!this.client) throw new Error('飞书未连接');
     const started = Date.now();
     const response = await this.client.request({ url: '/open-apis/bot/v3/info', method: 'GET' });
     const botOpenId = response?.bot?.open_id;
@@ -183,7 +221,7 @@ class FeishuChannel {
   }
 
   async configureBotMenu({ openId } = {}) {
-    if (!this.client) throw new Error('Feishu is not connected');
+    if (!this.client) throw new Error('飞书未连接');
     const bindings = this.bindings.view().users;
     const binding = openId ? bindings.find(user => user.openId === openId) : bindings[0];
     if (!binding) throw new Error('尚未绑定飞书账号');
@@ -231,8 +269,7 @@ class FeishuChannel {
     this.enabled = false;
     this.prefs.save({ enabled: false });
     await this.disconnect();
-    this.state = 'disabled';
-    this.error = '';
+    this.setState('disabled', '');
     return this.view();
   }
 
@@ -240,7 +277,11 @@ class FeishuChannel {
     if (this.closed || !this.enabled) return;
     const credentials = this.credentials.read();
     await this.disconnectClient();
-    this.state = 'connecting'; this.error = '';
+    this.setState('connecting', '');
+    // Re-probe CardKit on every connection so granting the scope (or removing
+    // it) takes effect after a reconnect instead of at the next app launch.
+    this.nativeStreaming = true;
+    this.cardkitScope = null;
     try {
       const client = new lark.Client({ appId: credentials.appId, appSecret: credentials.appSecret,
         loggerLevel: lark.LoggerLevel.error });
@@ -269,31 +310,32 @@ class FeishuChannel {
         loggerLevel: lark.LoggerLevel.error,
         autoReconnect: true, handshakeTimeoutMs: 20_000, wsConfig: { pingTimeout: 90 },
         onReady: () => {
-          this.state = 'connected'; this.error = '';
+          this.setState('connected', '');
           this.reconnectAttempt = 0;
           void this.flushOutbox().catch(error => this.log('Feishu outbox flush failed: ' + safeError(error)));
         },
-        onReconnecting: () => { this.state = 'reconnecting'; },
+        onReconnecting: () => { this.setState('reconnecting'); },
         onReconnected: () => {
-          this.state = 'connected'; this.error = '';
+          this.setState('connected', '');
           this.reconnectAttempt = 0;
           void this.flushOutbox().catch(error => this.log('Feishu outbox flush failed: ' + safeError(error)));
         },
         onError: error => {
           const classified = classifyError(error);
-          this.state = classified.kind === 'network' ? 'degraded' : 'error';
-          this.error = classified.message;
+          // Record the diagnostic before publishing so the settings page shows
+          // the newest entry in the same update as the new state.
           this.diagnostics.push({ at: Date.now(), kind: classified.kind, message: classified.message });
           if (this.diagnostics.length > 20) this.diagnostics.splice(0, this.diagnostics.length - 20);
+          this.setState(classified.kind === 'network' ? 'degraded' : 'error', classified.message);
         } });
       this.client = client; this.ws = ws;
-      this.state = 'connecting';
+      this.setState('connecting');
       void ws.start({ eventDispatcher: dispatcher }).catch(error => {
         if (this.closed) return;
-        this.state = 'error'; this.error = safeError(error);
+        this.setState('error', safeError(error));
       });
     } catch (error) {
-      this.state = 'error'; this.error = safeError(error);
+      this.setState('error', safeError(error));
       throw error;
     }
   }
@@ -308,11 +350,11 @@ class FeishuChannel {
 
   async disconnect() {
     await this.disconnectClient();
-    this.state = 'disabled';
+    this.setState('disabled');
   }
 
   async sendText(chatId, text, { idempotencyKey = '' } = {}) {
-    if (!this.client) throw new Error('Feishu is not connected');
+    if (!this.client) throw new Error('飞书未连接');
     const chunks = splitText(text);
     for (const [index, chunk] of chunks.entries()) {
       const uuid = idempotencyKey ? dedupeUuid(idempotencyKey, String(index)) : undefined;
@@ -331,14 +373,14 @@ class FeishuChannel {
   }
 
   async sendCard(chatId, card, { idempotencyKey = '' } = {}) {
-    if (!this.client) throw new Error('Feishu is not connected');
+    if (!this.client) throw new Error('飞书未连接');
     return this.client.im.message.create({ params: { receive_id_type: 'chat_id' },
       data: { receive_id: chatId, msg_type: 'interactive', content: JSON.stringify(card),
         ...(idempotencyKey ? { uuid: dedupeUuid(idempotencyKey) } : {}) } });
   }
 
   async sendMediaFile(chatId, text, file, { idempotencyKey = '', asFile = false } = {}) {
-    if (!this.client) throw new Error('Feishu is not connected');
+    if (!this.client) throw new Error('飞书未连接');
     const stat = await fs.promises.stat(file);
     if (!stat.isFile() || stat.size > 20 * 1024 * 1024) throw new Error('附件超过 20 MB');
     const name = path.basename(file);
@@ -442,7 +484,7 @@ class FeishuChannel {
       value: { camelliaMenu: `${turnSeq ? 'turnfiles:' + turnSeq : 'files'}:0` } });
     if (navigation.length) elements.push({ tag: 'action', actions: navigation });
     elements.push({ tag: 'note', elements: [{ tag: 'plain_text',
-      content: '点按钮下载；也可发送 /file 序号。文件会作为飞书文件消息发送。' }] });
+      content: '点按钮下载；也可发送 /file 编号。文件会作为飞书文件消息发送。' }] });
     return { config: { wide_screen_mode: true },
       header: { template: 'blue', title: { tag: 'plain_text', content: turnSeq ? '本轮产物' : '全部产物' } }, elements };
   }
@@ -467,7 +509,7 @@ class FeishuChannel {
         value: { camelliaMenu: 'files:0' } },
     ] });
     elements.push({ tag: 'note', elements: [{ tag: 'plain_text',
-      content: '点按钮或发送 /file 序号获取；文件会作为飞书文件消息发送。' }] });
+      content: '点按钮或发送 /file 编号获取；文件会作为飞书文件消息发送。' }] });
     return { config: { wide_screen_mode: true },
       header: { template: 'blue', title: { tag: 'plain_text', content: '本轮产物' } }, elements };
   }
@@ -491,7 +533,7 @@ class FeishuChannel {
 
   async sendArtifactList(event, offset = 0, turnSeq = null) {
     const conversation = await this.conversation(event);
-    if (!conversation) return this.answer(event.chatId, 'No active conversation. Send /new first.');
+    if (!conversation) return this.answer(event.chatId, '当前没有进行中的会话。发送 /new 新建一个，或发送 /list 打开已有会话。');
     // The number the user sees is the global index in this view, not the
     // position inside the current page. Remember it for /file NUMBER.
     this.artifactViews.set(event.chatId, { conversationId: conversation.id, turnSeq });
@@ -504,16 +546,16 @@ class FeishuChannel {
         turnSeq ? '本轮没有可下载的产物。' : '当前会话没有可下载的产物。');
       await this.answer(event.chatId, `${turnSeq ? '本轮' : '全部'}共 ${cached.artifacts.length} 个产物：\n`
         + artifactLines(artifactPage(cached.artifacts, 0, PAGE_SIZE).entries)
-        + '\n\n发送 /file 序号 获取文件。');
+        + '\n\n发送 /file 编号 获取文件。');
     }
   }
 
   async sendArtifactNumber(event, value) {
     const conversation = await this.conversation(event);
-    if (!conversation) return this.answer(event.chatId, 'No active conversation. Send /new first.');
+    if (!conversation) return this.answer(event.chatId, '当前没有进行中的会话。发送 /new 新建一个，或发送 /list 打开已有会话。');
     const numbers = [...new Set(String(value || '').match(/\d{1,4}/g) || [])].map(Number);
     if (!numbers.length || numbers.some(number => number < 1 || number > 1000))
-      return this.answer(event.chatId, '格式：/file 序号，或 /file 3 5 一次获取多个。');
+      return this.answer(event.chatId, '格式：/file 编号，或 /file 3 5 一次获取多个。');
     const picker = this.artifactPickers.get(event.chatId);
     if (!picker || picker.conversationId !== conversation.id || picker.expiresAt <= Date.now())
       return this.answer(event.chatId, '产物列表已过期，请先发送 /files。');
@@ -550,7 +592,7 @@ class FeishuChannel {
 
   async sendArtifactChoice(event) {
     const conversation = await this.conversation(event);
-    if (!conversation) return this.answer(event.chatId, 'No active conversation. Send /new first.');
+    if (!conversation) return this.answer(event.chatId, '当前没有进行中的会话。发送 /new 新建一个，或发送 /list 打开已有会话。');
     const id = String(event.artifactChoice || '');
     const picker = this.artifactPickers.get(event.chatId);
     if (!picker || picker.conversationId !== conversation.id || picker.expiresAt <= Date.now())
@@ -575,13 +617,13 @@ class FeishuChannel {
   }
 
   async updateCard(messageId, card) {
-    if (!this.client) throw new Error('Feishu is not connected');
+    if (!this.client) throw new Error('飞书未连接');
     return this.client.im.message.patch({ path: { message_id: messageId },
       data: { content: JSON.stringify(card) } });
   }
 
   async createStreamingCard(card) {
-    if (!this.client) throw new Error('Feishu is not connected');
+    if (!this.client) throw new Error('飞书未连接');
     const result = await this.client.cardkit.v1.card.create({
       data: { type: 'card_json', data: JSON.stringify(card) } });
     const cardId = result?.data?.card_id;
@@ -590,7 +632,7 @@ class FeishuChannel {
   }
 
   async sendStreamingCard(chatId, cardId) {
-    if (!this.client) throw new Error('Feishu is not connected');
+    if (!this.client) throw new Error('飞书未连接');
     const result = await this.client.im.message.create({ params: { receive_id_type: 'chat_id' },
       data: { receive_id: chatId, msg_type: 'interactive',
         content: JSON.stringify({ type: 'card', data: { card_id: cardId } }) } });
@@ -598,13 +640,13 @@ class FeishuChannel {
   }
 
   async updateStreamingContent(cardId, elementId, content, sequence) {
-    if (!this.client) throw new Error('Feishu is not connected');
+    if (!this.client) throw new Error('飞书未连接');
     return this.client.cardkit.v1.cardElement.content({ path: { card_id: cardId, element_id: elementId },
       data: { content, sequence, uuid: dedupeUuid('c' + cardId, String(sequence)) } });
   }
 
   async finishStreamingCard(cardId, sequence, summary) {
-    if (!this.client) throw new Error('Feishu is not connected');
+    if (!this.client) throw new Error('飞书未连接');
     return this.client.cardkit.v1.card.settings({ path: { card_id: cardId },
       data: { settings: JSON.stringify({ config: { streaming_mode: false,
         summary: { content: summary } } }), sequence, uuid: dedupeUuid('s' + cardId, String(sequence)) } });
@@ -941,7 +983,7 @@ class FeishuChannel {
       // Do not reveal whether a conversation exists or whether the code is
       // valid. A direct chat is the only surface for first binding.
       if (event.chatType === 'p2p' && event.text.startsWith('/bind ')) return this.bind(event);
-      if (event.chatType === 'p2p') await this.answer(event.chatId, 'Send /bind CODE from the code shown in Camellia Settings → Connections.');
+      if (event.chatType === 'p2p') await this.answer(event.chatId, '请发送 /bind 验证码。验证码在电脑上的 Camellia「设置 → 第三方集成」中生成。');
       return;
     }
     if (!this.bindings.permitted({ openId: event.senderOpenId, chatId: event.chatId })) return;
@@ -950,7 +992,10 @@ class FeishuChannel {
       if (event.media?.length) await this.mediaMessage(event);
       else await this.dispatch(event);
     }
-    catch (error) { await this.answer(event.chatId, 'Feishu command failed: ' + safeError(error)); }
+    catch (error) {
+      await this.answer(event.chatId, '操作失败：' + safeError(error)
+        + '\n可以重发一次；如果一直失败，请到电脑上的 Camellia 查看连接诊断。');
+    }
   }
 
   async mediaMessage(event) {
@@ -963,7 +1008,10 @@ class FeishuChannel {
     const code = event.text.slice('/bind '.length).trim();
     try {
       const binding = this.bindings.bind({ code, openId: event.senderOpenId, chatId: event.chatId });
-      await this.answer(event.chatId, 'Camellia is connected. Send a message, or use /new, /status, /stop or /help.');
+      // The settings page cannot observe a binding created by a Feishu message,
+      // so publish before the chat replies below start their own work.
+      this.notify();
+      await this.answer(event.chatId, 'Camellia 已连接。直接发送文字即可提问，或发送 /menu 打开操作卡片。');
       await this.sendControlCard(event.chatId);
       this.log('Feishu binding created for ' + binding.openId);
     } catch (error) { await this.answer(event.chatId, safeError(error)); }
@@ -1057,25 +1105,29 @@ class FeishuChannel {
 
   async sendHelp(event) {
     await this.answer(event.chatId, [
-      'Send text to the active Camellia conversation.',
-      '/menu — 点击常用操作卡片，不需要记指令',
-      '/list — workspaces and recent conversations',
-      '/history — recent messages in the active conversation',
-      '/files — list this turn\'s artifacts and download them on demand',
-      '/file NUMBER — send one artifact by number; multiple numbers are allowed',
-      '/open NUMBER — continue a conversation from /list',
-      '/resume ID — switch by the first 8 characters of an ID',
-      '/new — create a conversation',
-      '/status — active conversation and workspace',
-      '/stop — stop the current run',
-      '/models — list engines and their available models',
-      '/model NUMBER — choose a model from /models',
-      '/harness NAME — switch harness (or /harness to list)',
-      '/queue — show queued messages',
-      '/queue-remove NUMBER — remove one queued message',
-      '/queue-edit NUMBER TEXT — edit one queued message',
-      '/queue-pause / /queue-resume — pause or resume the queue',
-      '/answer TEXT — answer a pending question',
+      '**直接发送文字**就是向当前会话提问；下面的指令用于查看和切换。',
+      '',
+      '**会话**',
+      '/menu — 打开操作卡片，不用记指令',
+      '/new — 新建会话',
+      '/list — 按 workspace 列出最近会话',
+      '/open 编号 — 打开 /list 中的会话',
+      '/resume ID前8位 — 按会话 ID 切换',
+      '/history — 查看当前会话最近 20 条消息',
+      '/status — 当前会话状态',
+      '',
+      '**运行**',
+      '/stop — 停止当前回复',
+      '/queue — 查看排队消息',
+      '/queue-remove 编号 — 移除一条排队消息',
+      '/queue-edit 编号 新内容 — 修改一条排队消息',
+      '/queue-pause、/queue-resume — 暂停或继续队列',
+      '/answer 内容 — 回答待答问题；多个问题用 JSON',
+      '',
+      '**模型与产物**',
+      '/models — 查看可用模型，用 /model 编号 切换',
+      '/harness — 查看可用引擎，用 /harness codex 切换',
+      '/files — 查看本轮产物，用 /file 编号 获取文件',
     ].join('\n'));
     await this.sendControlCard(event.chatId);
   }
@@ -1083,9 +1135,9 @@ class FeishuChannel {
   async newConversation(event) {
     const result = await this.port.execute({ openId: event.senderOpenId, deviceId: this.deviceId(event.senderOpenId), action: 'create', instanceId: this.instanceId,
       payload: { workspaceId: this.prefs.view().workspaceId, engine: this.prefs.view().engine } });
-    if (!result.ok) throw new Error(result.error || 'Could not create conversation');
+    if (!result.ok) throw new Error(result.error || '无法新建会话');
     this.maps.set(event.chatId, result.conversation.id);
-    await this.answer(event.chatId, 'New conversation: ' + result.conversation.title + '\nID: ' + result.conversation.id.slice(0, 8));
+    await this.answer(event.chatId, `已新建会话「${result.conversation.title}」\nID：${result.conversation.id.slice(0, 8)}。直接发送文字即可开始。`);
   }
 
   async conversation(event) {
@@ -1110,14 +1162,20 @@ class FeishuChannel {
 
   async status(event) {
     const conversation = await this.conversation(event);
-    if (!conversation) return this.answer(event.chatId, 'No active conversation. Send /new first.');
+    if (!conversation) return this.answer(event.chatId, '当前没有进行中的会话。发送 /new 新建一个，或发送 /list 打开已有会话。');
     const snapshot = this.reader.snapshot({ id: 'feishu:' + event.senderOpenId, permission: 'control', allWorkspaces: true, includeUnassigned: true }, conversation.id);
     const summary = this.reader.summary(conversation);
-    const lines = ['**' + conversation.title + '**', 'Workspace: ' + (summary.workspaceName || 'Independent conversation'),
-      'Engine: ' + conversation.currentEngine,
-      'ID: ' + conversation.id.slice(0, 8),
-      'State: ' + (snapshot.live ? 'running' : 'idle'), 'Queued: ' + (snapshot.queue?.entries?.length || 0),
-      'Pending approvals: ' + (snapshot.live?.pendingApprovals || 0)];
+    const lines = ['**' + conversation.title + '**',
+      'workspace：' + (summary.workspaceName || '独立会话'),
+      '引擎：' + (ENGINE_NAMES[conversation.currentEngine] || conversation.currentEngine),
+      '会话 ID：' + conversation.id.slice(0, 8),
+      '状态：' + (snapshot.live ? '运行中' : '空闲'),
+      '排队：' + (snapshot.queue?.entries?.length || 0) + ' 条',
+      '待审批：' + (snapshot.live?.pendingApprovals || 0) + ' 个'];
+    if (snapshot.context?.cap > 0) {
+      const percent = Math.min(999, Math.round((snapshot.context.used / snapshot.context.cap) * 100));
+      lines.push(`上下文：${percent}%${snapshot.context.compacting ? '（正在压缩）' : ''}`);
+    }
     await this.answer(event.chatId, lines.join('\n'));
   }
 
@@ -1125,7 +1183,7 @@ class FeishuChannel {
   // list respects enabled routes, signed-in subscriptions and hidden models.
   async models(event) {
     const conversation = await this.conversation(event);
-    if (!conversation) return this.answer(event.chatId, 'No active conversation. Send /new first.');
+    if (!conversation) return this.answer(event.chatId, '当前没有进行中的会话。发送 /new 新建一个，或发送 /list 打开已有会话。');
     const view = settingsView(this.manager, conversation);
     this.modelEntries = this.modelEntries || new Map();
     const entries = view.models.map((model, index) => ({ ...model, number: index + 1 }));
@@ -1136,14 +1194,14 @@ class FeishuChannel {
       + `${model.id === view.model && model.connection === view.connection ? ' · 当前' : ''}`);
     const text = [`**${ENGINE_NAMES[view.engine] || view.engine}**`,
       `当前模型：${shortModelName(current?.name || view.modelName || view.model)}`,
-      ...(rows.length ? rows : ['该 harness 当前没有可用模型。']), '',
-      '用 /model 序号 切换。harness 本身用 /harness 名称 切换。'].join('\n');
+      ...(rows.length ? rows : ['该引擎当前没有可用模型。']), '',
+      '用 /model 编号 切换模型；切换引擎用 /harness 名称。'].join('\n');
     await this.answer(event.chatId, text);
   }
 
   async harnesses(event) {
     const conversation = await this.conversation(event);
-    if (!conversation) return this.answer(event.chatId, 'No active conversation. Send /new first.');
+    if (!conversation) return this.answer(event.chatId, '当前没有进行中的会话。发送 /new 新建一个，或发送 /list 打开已有会话。');
     const available = this.manager.remoteEngines || Object.keys(ENGINE_NAMES);
     const text = ['可切换的 harness：',
       ...available.map(engine => `${ENGINE_NAMES[engine] || engine}${engine === conversation.currentEngine ? ' · 当前' : ''}`),
@@ -1153,7 +1211,7 @@ class FeishuChannel {
 
   async switchHarness(event, value) {
     const conversation = await this.conversation(event);
-    if (!conversation) return this.answer(event.chatId, 'No active conversation. Send /new first.');
+    if (!conversation) return this.answer(event.chatId, '当前没有进行中的会话。发送 /new 新建一个，或发送 /list 打开已有会话。');
     const engine = ENGINE_ALIASES[String(value).toLowerCase()];
     if (!engine) return this.answer(event.chatId, '未知 harness。发送 /harness 查看可用名称。');
     if (this.manager.busy(conversation.id)) return this.answer(event.chatId, '请先 /stop，等待当前回复结束后再切换 harness。');
@@ -1166,9 +1224,9 @@ class FeishuChannel {
 
   async chooseModel(event, value) {
     const conversation = await this.conversation(event);
-    if (!conversation) return this.answer(event.chatId, 'No active conversation. Send /new first.');
+    if (!conversation) return this.answer(event.chatId, '当前没有进行中的会话。发送 /new 新建一个，或发送 /list 打开已有会话。');
     const entry = (this.modelEntries?.get(event.chatId) || []).find(model => model.number === Number(value));
-    if (!entry) return this.answer(event.chatId, '先发送 /models，再用 /model 序号 选择。');
+    if (!entry) return this.answer(event.chatId, '先发送 /models，再用 /model 编号 选择。');
     const view = settingsView(this.manager, conversation);
     const payload = { settings: { model: entry.id, connection: entry.connection }, expectedSettings: view.version };
     const result = await this.port.execute({ openId: event.senderOpenId, deviceId: this.deviceId(event.senderOpenId),
@@ -1193,7 +1251,7 @@ class FeishuChannel {
 
   async queueView(event) {
     const found = this.queueEntries(event);
-    if (!found) return this.answer(event.chatId, 'No active conversation. Send /new first.');
+    if (!found) return this.answer(event.chatId, '当前没有进行中的会话。发送 /new 新建一个，或发送 /list 打开已有会话。');
     if (!found.entries.length) return this.answer(event.chatId, '队列为空。');
     const lines = found.entries.map((entry, index) => `${index + 1}. ${entry.state === 'paused' ? '已暂停' : entry.state === 'failed' ? '失败' : '等待中'} · ${entry.source === 'desktop' ? '桌面' : '手机'} · ${shortModelName(entry.text, 100)}`);
     await this.answer(event.chatId, lines.join('\n') + '\n\n可从底部菜单移除或编辑排队消息。');
@@ -1207,9 +1265,9 @@ class FeishuChannel {
 
   async queueRemove(event, value) {
     const found = { conversation: this.conversationSync(event), entries: this.queueLists?.get(event.chatId) || [] };
-    if (!found.conversation) return this.answer(event.chatId, 'No active conversation. Send /new first.');
+    if (!found.conversation) return this.answer(event.chatId, '当前没有进行中的会话。发送 /new 新建一个，或发送 /list 打开已有会话。');
     const entry = this.queueIndex(event, value);
-    if (!entry) return this.answer(event.chatId, '先发送 /queue，再用 /queue-remove 序号。');
+    if (!entry) return this.answer(event.chatId, '先发送 /queue，再用 /queue-remove 编号。');
     if (!this.manager.remoteQueue.entries.some(item => item.id === entry.id && item.conversationId === found.conversation.id))
       return this.answer(event.chatId, '这条消息已被处理，重新发送 /queue 查看队列。');
     const result = this.manager.remoteQueue.remove(found.conversation.id, entry.id);
@@ -1218,11 +1276,11 @@ class FeishuChannel {
 
   async queueEdit(event, value) {
     const match = /^(\d+)\s+([\s\S]+)$/.exec(value);
-    if (!match) return this.answer(event.chatId, '格式：/queue-edit 序号 新内容');
+    if (!match) return this.answer(event.chatId, '格式：/queue-edit 编号 新内容');
     const found = { conversation: this.conversationSync(event), entries: this.queueLists?.get(event.chatId) || [] };
-    if (!found.conversation) return this.answer(event.chatId, 'No active conversation. Send /new first.');
+    if (!found.conversation) return this.answer(event.chatId, '当前没有进行中的会话。发送 /new 新建一个，或发送 /list 打开已有会话。');
     const entry = this.queueIndex(event, match[1]);
-    if (!entry) return this.answer(event.chatId, '先发送 /queue，再用 /queue-edit 序号 新内容。');
+    if (!entry) return this.answer(event.chatId, '先发送 /queue，再用 /queue-edit 编号 新内容。');
     if (!this.manager.remoteQueue.entries.some(item => item.id === entry.id && item.conversationId === found.conversation.id))
       return this.answer(event.chatId, '这条消息已被处理，重新发送 /queue 查看队列。');
     const result = this.manager.remoteQueue.edit(found.conversation.id, entry.id, match[2].trim(), entry.text);
@@ -1240,14 +1298,14 @@ class FeishuChannel {
 
   async queuePause(event) {
     const found = this.queueEntries(event);
-    if (!found) return this.answer(event.chatId, 'No active conversation. Send /new first.');
+    if (!found) return this.answer(event.chatId, '当前没有进行中的会话。发送 /new 新建一个，或发送 /list 打开已有会话。');
     this.manager.remoteQueue.pause(found.conversation.id, 'Paused from Feishu.');
     await this.answer(event.chatId, '队列已暂停。');
   }
 
   async queueResume(event) {
     const found = this.queueEntries(event);
-    if (!found) return this.answer(event.chatId, 'No active conversation. Send /new first.');
+    if (!found) return this.answer(event.chatId, '当前没有进行中的会话。发送 /new 新建一个，或发送 /list 打开已有会话。');
     this.manager.remoteQueue.resume(found.conversation.id);
     await this.answer(event.chatId, '队列已继续。');
   }
@@ -1284,32 +1342,43 @@ class FeishuChannel {
 
   async stop(event) {
     const conversation = await this.conversation(event);
-    if (!conversation) return this.answer(event.chatId, 'No active conversation. Send /new first.');
+    if (!conversation) return this.answer(event.chatId, '当前没有进行中的会话。发送 /new 新建一个，或发送 /list 打开已有会话。');
     const active = this.manager.active.get(conversation.id) || this.manager.recovering.get(conversation.id);
-    if (!active) return this.answer(event.chatId, 'Nothing is running.');
+    if (!active) return this.answer(event.chatId, '当前没有正在运行的回复。');
     const result = await this.port.execute({ openId: event.senderOpenId, deviceId: this.deviceId(event.senderOpenId), conversationId: conversation.id,
       action: 'stop', instanceId: this.instanceId, payload: { runId: active.facade.gen } });
-    await this.answer(event.chatId, result.ok ? 'Stop requested.' : (result.error || 'Could not stop the run.'));
+    await this.answer(event.chatId, result.ok ? '已请求停止当前回复。' : (result.error || '停止失败，请稍后重试。'));
   }
 
   async list(event) {
     const device = this.principalFor(event);
     const list = this.reader.list(device, 0, 60);
-    if (!list.conversations.length) return this.answer(event.chatId, 'No conversations yet. Send /new first.');
+    if (!list.conversations.length) return this.answer(event.chatId, '还没有会话。发送 /new 新建一个。');
     this.listEntries = this.listEntries || new Map();
+    // Group first, number second. Numbering before grouping produced scattered
+    // numbers (2, 4, 6 …) because the reader interleaves workspaces, and the
+    // printed blocks then looked out of order and duplicated.
     const groups = new Map();
-    const entries = [];
     for (const item of list.conversations) {
       const key = item.workspaceId || '';
-      const name = item.workspaceName || 'Independent conversation';
-      if (!groups.has(key)) groups.set(key, { name, items: [] });
-      const number = entries.length + 1;
-      entries.push(item);
-      groups.get(key).items.push(`${number}. ${item.title}  (${item.engine}${item.activity === 'running' ? ', running' : ''})`);
+      if (!groups.has(key)) groups.set(key, { name: item.workspaceName || '独立会话', items: [] });
+      groups.get(key).items.push(item);
+    }
+    const entries = [];
+    const blocks = [];
+    for (const group of groups.values()) {
+      const lines = ['**' + group.name + '**'];
+      for (const item of group.items) {
+        entries.push(item);
+        // Avoid Markdown ordered-list syntax: Feishu renumbers `1.` lists and
+        // drops the explicit index, which is what made the list look shuffled.
+        lines.push(`${entries.length} · ${item.title}（${item.engine}${item.activity === 'running' ? ' · 运行中' : ''}）`);
+      }
+      blocks.push(lines.join('\n'));
     }
     this.listEntries.set(event.chatId, entries);
-    const text = [...groups.values()].map(group => '**' + group.name + '**\n' + group.items.join('\n')).join('\n\n')
-      + '\n\nContinue with /open NUMBER, or /resume ID.';
+    const text = blocks.join('\n\n')
+      + '\n\n发送 /open 编号 继续某个会话，或 /resume ID前8位 按 ID 切换。';
     await this.answer(event.chatId, text);
   }
 
@@ -1354,21 +1423,22 @@ class FeishuChannel {
   async resume(event, prefix) {
     if (/^\d{1,3}$/.test(prefix)) {
       const entry = (this.listEntries?.get(event.chatId) || [])[Number(prefix) - 1];
-      if (!entry) return this.answer(event.chatId, 'Send /list first, then /open its number.');
+      if (!entry) return this.answer(event.chatId, '先发送 /list，再用 /open 编号 打开。');
       try { this.reader.conversation(this.principalFor(event), entry.id); }
-      catch { return this.answer(event.chatId, 'Conversation not found.'); }
+      catch { return this.answer(event.chatId, '会话不存在，或你无权访问。发送 /list 重新选择。'); }
       this.maps.set(event.chatId, entry.id);
       await this.answer(event.chatId, `已切换到「${entry.title}」。发送“加载历史消息”查看最近对话。`);
       return;
     }
-    if (!/^[a-f0-9-]{8,36}$/i.test(prefix)) return this.answer(event.chatId, 'Send the first 8 characters of a conversation ID.');
+    if (!/^[a-f0-9-]{8,36}$/i.test(prefix)) return this.answer(event.chatId, '请发送会话 ID 的前 8 位字符。');
     const device = this.principalFor(event);
     const matches = [...this.manager.items.values()].filter(item => {
       if (!item.id.startsWith(prefix.toLowerCase()) && !item.id.startsWith(prefix)) return false;
       try { this.reader.conversation(device, item.id); return true; }
       catch { return false; }
     });
-    if (matches.length !== 1) return this.answer(event.chatId, matches.length ? 'That ID is ambiguous.' : 'Conversation not found.');
+    if (matches.length !== 1) return this.answer(event.chatId,
+      matches.length ? '这个 ID 匹配到多个会话，请多发送几位。' : '会话不存在，或你无权访问。');
     this.maps.set(event.chatId, matches[0].id);
     await this.answer(event.chatId, `已切换到「${matches[0].title}」。发送“加载历史消息”查看最近对话。`);
   }
@@ -1395,7 +1465,7 @@ class FeishuChannel {
     if (!conversation) {
       const created = await this.port.execute({ openId: event.senderOpenId, deviceId: this.deviceId(event.senderOpenId), action: 'create', instanceId: this.instanceId,
         payload: { workspaceId: this.prefs.view().workspaceId, engine: this.prefs.view().engine } });
-      if (!created.ok) throw new Error(created.error || 'Could not create conversation');
+      if (!created.ok) throw new Error(created.error || '无法新建会话');
       conversation = this.reader.manager.items.get(created.conversation.id);
       this.maps.set(event.chatId, conversation.id);
     }
@@ -1409,45 +1479,92 @@ class FeishuChannel {
       const created = await this.port.execute({ openId: event.senderOpenId,
         deviceId: this.deviceId(event.senderOpenId), action: 'create', instanceId: this.instanceId,
         payload: { workspaceId: this.prefs.view().workspaceId, engine: this.prefs.view().engine } });
-      if (!created.ok) throw new Error(created.error || 'Could not create conversation');
+      if (!created.ok) throw new Error(created.error || '无法新建会话');
       this.maps.set(event.chatId, created.conversation.id);
       return this.sendMedia(event, prompt, attachments);
     }
-    if (!result.ok) throw new Error(result.error || 'Send failed');
+    if (!result.ok) throw new Error(result.error || '发送失败');
     this.maps.markDelivered(event.chatId, expectedSeq);
     // Remember which conversation this chat asked into. The chat may switch
     // away before the turn ends; recovery must still resume the answer for the
     // original conversation instead of the newly selected one.
     this.maps.setPending(event.chatId, conversation.id, expectedSeq);
-    this.watch(conversation.id, event.chatId, expectedSeq);
+    this.watch(conversation.id, event.chatId, expectedSeq, queued);
     if (queued) await this.answer(event.chatId, '已加入队列，当前任务结束后继续。');
   }
 
   // One watcher per conversation reports every new assistant row to every
   // Feishu chat that sent into that turn. Comparing sequence numbers avoids
   // repeating an older answer when a turn ends without new text.
-  watch(conversationId, chatId, afterSeq) {
-    const existing = this.watchers.get(conversationId);
+  watch(conversationId, chatId, afterSeq, queued = false) {
+    let existing = this.watchers.get(conversationId);
+    if (existing?.closed) { this.watchers.delete(conversationId); existing = null; }
     if (existing) {
+      // A queued message was accepted while an earlier turn is still running.
+      // Remember that a reply is owed so the watcher survives the gap between
+      // the current turn ending and the queued turn actually starting.
       existing.chats.add(chatId);
+      if (queued) existing.expectQueued = (existing.expectQueued || 0) + 1;
+      existing.lastProgressAt = Date.now();
+      existing.idleTicks = 0;
       this.maps.setPending(chatId, conversationId, afterSeq);
+      if (!existing.timer) this.scheduleWatch(conversationId, existing, 0);
       return;
     }
     const watcher = { chats: new Set([chatId]), lastSeq: afterSeq, idleTicks: 0, startedAt: Date.now(),
-      streams: new Map(), timer: null };
+      streams: new Map(), timer: null, expectQueued: queued ? 1 : 0,
+      lastProgressAt: Date.now(), closed: false, running: false };
     this.watchers.set(conversationId, watcher);
     const finish = async () => {
       if (this.closed || this.watchers.get(conversationId) !== watcher) return;
       watcher.timer = null;
       const conversation = this.manager.items.get(conversationId);
-      if (!conversation) { this.watchers.delete(conversationId); return; }
-      if (Date.now() - watcher.startedAt > 60 * 60_000) { this.watchers.delete(conversationId); return; }
+      if (!conversation) { watcher.closed = true; this.watchers.delete(conversationId); return; }
+      if (Date.now() - watcher.startedAt > 60 * 60_000) {
+        watcher.closed = true;
+        this.watchers.delete(conversationId);
+        return;
+      }
       const busy = this.manager.busy(conversationId);
       const queued = (this.manager.remoteQueue?.view?.(conversationId) || []).length;
       const active = this.manager.active.get(conversationId) || this.manager.recovering.get(conversationId);
-      if (busy && active) {
-        const text = this.reader.activeOutput(active)?.text || active.text || active.assistant?.join('\n\n') || '';
+      // `busy` also covers the reservation placed before an engine exists. Show
+      // "starting" instead of letting the card look stalled.
+      const starting = !active && Boolean(this.manager.controlStarts?.has?.(conversationId));
+      if (busy || queued) { watcher.lastProgressAt = Date.now(); watcher.idleTicks = 0; }
+      // Consume one owed queued reply only when work actually starts, not on
+      // every tick of the same turn. A handoff without an idle tick keeps the
+      // count until the five-minute bound releases it.
+      const wasBusy = watcher.busy === true;
+      watcher.busy = busy;
+      if (busy && !wasBusy) watcher.expectQueued = Math.max(0, (watcher.expectQueued || 0) - 1);
+      if (busy && (active || starting)) {
+        const key = starting ? 'starting' : turnKeyOf(active);
+        // `starting` becomes the real run without a new turn. Any other key
+        // change means the queue started the next turn while we were still
+        // busy, so the previous card must be closed and delivered first.
+        const continues = watcher.turnKey === key || (watcher.turnKey === 'starting' && !starting);
+        if (watcher.turnKey && !continues) {
+          if (!await this.deliverTurn(watcher, conversation)) {
+            for (const stream of watcher.streams.values())
+              await stream.finish('已完成，但本轮没有可显示的文本。', 'completed');
+            watcher.streams.clear();
+          }
+        }
+        watcher.turnKey = key;
+        const output = active ? this.reader.activeOutput(active) : null;
+        const text = active ? (output?.text || active.text || active.assistant?.join('\n\n') || '') : '';
+        // The progress line is the only signal a Feishu user has that a long
+        // turn is still moving; it comes from the same read-model projection
+        // the phone uses for its process timeline.
+        const meta = { title: cardTitle(conversation.title),
+          progress: starting ? '正在启动引擎' : progressLine({ process: output?.process,
+            startedAt: active?.startedAt, hasText: Boolean(String(text).trim()) }) };
         for (const target of watcher.chats) {
+          // A stream that already ended must never be reused for the next turn:
+          // its update() is a no-op and the answer would silently disappear.
+          const current = watcher.streams.get(target);
+          if (current && (current.closed === true || current.failed === true)) watcher.streams.delete(target);
           if (!watcher.streams.has(target) && this.client) {
             const legacy = () => new FeishuStreamCard({ sendCard: (id, card) => this.sendCard(id, card),
               updateCard: (id, card) => this.updateCard(id, card) });
@@ -1459,12 +1576,25 @@ class FeishuChannel {
               finishCard: (cardId, sequence, summary) => this.finishStreamingCard(cardId, sequence, summary),
               onFallback: error => {
                 this.nativeStreaming = false;
-                this.log('Feishu native streaming unavailable; using legacy cards: ' + safeError(error));
+                const scope = missingScope(error, 'cardkit:card:write');
+                if (scope) {
+                  const appId = this.credentials.status().appId || '';
+                  this.cardkitScope = { missing: true, scope,
+                    applyUrl: appId
+                      ? `https://open.feishu.cn/app/${appId}/auth?q=${encodeURIComponent(scope)}&op_from=openapi&token_type=tenant`
+                      : 'https://open.feishu.cn/app' };
+                  this.diagnostics.push({ at: Date.now(), kind: 'scope',
+                    message: `飞书应用缺少 ${scope}，流式卡片已降级为普通卡片。` });
+                  if (this.diagnostics.length > 20) this.diagnostics.splice(0, this.diagnostics.length - 20);
+                  this.log(`Feishu CardKit scope missing (${scope}); using legacy cards`);
+                } else {
+                  this.log('Feishu native streaming unavailable; using legacy cards: ' + safeError(error));
+                }
               },
             }) : legacy();
             watcher.streams.set(target, stream);
             try {
-              const messageId = await stream.start(target, text);
+              const messageId = await stream.start(target, text, meta);
               // A native stream that could not create its card has already
               // recorded the fallback; retry with the legacy card so this turn
               // still shows progress in place.
@@ -1472,90 +1602,32 @@ class FeishuChannel {
                 watcher.streams.delete(target);
                 const fallback = legacy();
                 watcher.streams.set(target, fallback);
-                await fallback.start(target, text);
+                await fallback.start(target, text, meta);
               }
             } catch (error) {
               watcher.streams.delete(target);
               this.log('Feishu stream start failed: ' + safeError(error));
             }
-          } else watcher.streams.get(target)?.update(text);
+          } else watcher.streams.get(target)?.update(text, meta);
         }
       }
+      // Deliver at a turn boundary, not only when the whole conversation goes
+      // idle. A queued prompt can start before the previous turn is ever
+      // observed as idle; without this both answers merge into the first card.
       const rows = busy ? [] : this.manager.messages(conversation)
         .filter(row => row.seq > watcher.lastSeq && !row.internal && row.role === 'assistant' && row.text);
       if (!busy) {
-        if (rows.length) {
-          const text = rows.map(row => row.text).join('\n\n');
-          // Without a client, nothing was delivered. Do not advance the
-          // durable cursor; a reconnect or restart must retry this answer.
-          if (!this.client) {
-            this.scheduleWatch(conversationId, watcher);
-            return;
-          }
-          for (const target of watcher.chats) {
-            const stream = watcher.streams.get(target);
-            let overflow = stream ? await stream.finish(text) : '';
-            // Native streaming returns the complete answer when its final
-            // update failed, so the text still arrives instead of a frozen card.
-            const streamed = Boolean(stream) && !stream.failed;
-            const finalText = streamed ? overflow : (stream?.failed ? overflow || text : text);
-            if (finalText) {
-              this.outbox.enqueue({ chatId: target, kind: 'text', conversationId,
-                id: this.outboxId(conversationId, target, watcher.lastSeq, rows.at(-1).seq),
-                payload: { text: finalText } });
-            }
-          }
-          const last = rows.at(-1);
-          const files = outgoingMedia(last.artifacts, last.text);
-          for (const file of files) {
-            for (const target of watcher.chats) {
-              const alt = this.mediaCaption(file, last.text);
-              this.outbox.enqueue({ chatId: target, kind: 'media', conversationId,
-                id: this.outboxId(conversationId, target, watcher.lastSeq, rows.at(-1).seq) + ':media:' + path.basename(file),
-                payload: { path: file, text: alt } });
-            }
-          }
-          // A turn can produce many files. Send its compact artifact index
-          // instead of every artifact; previews above remain explicit, while
-          // other files are fetched through /files or a card button.
-          {
-            const artifacts = this.turnArtifacts(conversation, rows.at(-1).seq);
-            if (artifacts.length) {
-              for (const target of watcher.chats)
-                this.artifactViews.set(target, { conversationId, turnSeq: rows.at(-1).seq });
-              for (const target of watcher.chats) {
-                this.artifactPickers.set(target, { conversationId,
-                  turnSeq: rows.at(-1).seq, ids: artifacts.map(file => file.id),
-                  expiresAt: Date.now() + 30 * 60_000 });
-              }
-              const cached = this.artifactCache({ chatId: [...watcher.chats][0],
-                senderOpenId: 'system', conversationId }, conversation, 0, rows.at(-1).seq);
-              for (const target of watcher.chats) {
-                const id = this.artifactOutboxId(conversationId, target, watcher.lastSeq, rows.at(-1).seq);
-                this.outbox.enqueue({ chatId: target, kind: 'card', conversationId, id,
-                  payload: { card: this.artifactSummaryCard(conversation, artifacts, cached, rows.at(-1).seq) } });
-              }
-            }
-          }
-          const delivered = await this.flushOutbox(conversationId);
-          if (!delivered) {
-            // Keep the durable cursor where it was. The queued answer is sent
-            // after the next reconnect or restart instead of being lost.
-            this.scheduleWatch(conversationId, watcher);
-            return;
-          }
-          watcher.streams.clear();
-          watcher.lastSeq = rows.at(-1).seq;
-          for (const target of watcher.chats) {
-            this.maps.markDelivered(target, watcher.lastSeq);
-            this.maps.clearPending(target);
-          }
+        const delivered = await this.deliverTurn(watcher, conversation, rows);
+        if (delivered) {
           watcher.idleTicks = 0;
-        } else if (!queued && ++watcher.idleTicks >= 2) {
+        } else if (!queued && !this.awaitsQueued(watcher) && ++watcher.idleTicks >= 2) {
           for (const stream of watcher.streams.values()) await stream.finish('已完成，但本轮没有可显示的文本。', 'completed');
           watcher.streams.clear();
           for (const target of watcher.chats) this.maps.clearPending(target);
+          watcher.closed = true;
           this.watchers.delete(conversationId);
+          if (watcher.expectQueued > 0)
+            this.log(`Feishu watcher released with ${watcher.expectQueued} queued request(s) never started`);
           return;
         }
       } else watcher.idleTicks = 0;
@@ -1565,9 +1637,168 @@ class FeishuChannel {
     this.scheduleWatch(conversationId, watcher);
   }
 
+  // Send one turn's answer and advance the cursor past it. Called when the
+  // conversation goes idle and again when a queued turn starts without an idle
+  // tick, so each turn owns its own card and message.
+  async deliverTurn(watcher, conversation, providedRows = null) {
+    const conversationId = conversation.id;
+    const rows = providedRows || this.manager.messages(conversation)
+      .filter(row => row.seq > watcher.lastSeq && !row.internal && row.role === 'assistant' && row.text);
+    const pending = this.outbox.pending().some(entry => entry.conversationId === conversationId);
+    if (!rows.length) {
+      // Retry durable sends left over from a failed delivery or a restart.
+      if (pending) { await this.flushOutbox(conversationId); return true; }
+      return false;
+    }
+    const text = rows.map(row => row.text).join('\n\n');
+    // Without a client, nothing can be delivered. Keep the cursor where it is;
+    // a reconnect must retry this answer.
+    if (!this.client) return true;
+    const last = rows.at(-1);
+    const artifacts = this.turnArtifacts(conversation, last.seq);
+    const details = mobileTurnDetails(last);
+    // A stopped or failed turn must never be labelled as finished. The row's
+    // terminal result is authoritative; turnDetails only fills in timing.
+    const state = last.runResult?.subtype === 'stopped' || details?.state === 'stopped' ? 'stopped'
+      : last.runResult?.is_error || last.runResult?.subtype === 'error_max_turns' || details?.state === 'error' ? 'error'
+        : 'completed';
+    const truncated = text.length > CARD_BODY_CHARS;
+    // One closing line: how long the turn took, what it cost, and how much of
+    // the context window is now in use.
+    const summary = turnSummary({ details, context: this.contextFor(conversation),
+      artifactCount: artifacts.length, state }) + (truncated ? ' · 全文见附件' : '');
+    const meta = { title: cardTitle(conversation.title), progress: summary };
+    let spill = false;
+    for (const target of watcher.chats) {
+      const stream = watcher.streams.get(target);
+      const overflow = stream ? await stream.finish(text, state, meta) : '';
+      // Native streaming returns the complete answer when its final update
+      // failed, so the text still arrives instead of a frozen card.
+      const streamed = Boolean(stream) && !stream.failed;
+      if (streamed) {
+        if (overflow) spill = true;
+      } else {
+        const parts = splitForCard(text, CARD_BODY_CHARS);
+        spill = Boolean(parts.rest);
+        const visible = parts.rest
+          ? parts.head + '\n\n（全文较长，完整内容见附件）' : parts.head;
+        if (visible) {
+          this.outbox.enqueue({ chatId: target, kind: 'text', conversationId,
+            id: this.outboxId(conversationId, target, watcher.lastSeq, last.seq),
+            payload: { text: visible } });
+        }
+      }
+    }
+    // A long answer used to be truncated at the card cap and then repeated as
+    // several 12K text messages. Deliver the whole answer once as Markdown
+    // instead; the card already shows the opening.
+    if (spill) {
+      try {
+        const file = await this.writeFullText(text, conversation, last.seq);
+        for (const target of watcher.chats) {
+          this.enqueueOptional({ chatId: target, kind: 'media', conversationId,
+            id: this.fullTextOutboxId(conversationId, target, watcher.lastSeq, last.seq),
+            payload: { path: file, text: `全文 ${text.length} 字`, asFile: true } });
+        }
+      } catch (error) {
+        this.log('Feishu full-text file failed: ' + safeError(error));
+        // Do not lose the tail of an answer because the disk refused a file;
+        // fall back to text delivery of only the unshown remainder.
+        const tail = splitForCard(text, CARD_BODY_CHARS).rest || text;
+        for (const target of watcher.chats) {
+          this.enqueueOptional({ chatId: target, kind: 'text', conversationId,
+            id: this.outboxId(conversationId, target, watcher.lastSeq, last.seq) + '_rest',
+            payload: { text: tail } });
+        }
+      }
+    }
+    const files = outgoingMedia(last.artifacts, last.text);
+    for (const file of files) {
+      for (const target of watcher.chats) {
+        const alt = this.mediaCaption(file, last.text);
+        this.enqueueOptional({ chatId: target, kind: 'media', conversationId,
+          id: this.mediaOutboxId(conversationId, target, watcher.lastSeq, last.seq, file),
+          payload: { path: file, text: alt } });
+      }
+    }
+    // A turn can produce many files. Send its compact artifact index instead
+    // of every artifact; previews above remain explicit, while other files are
+    // fetched through /files or a card button.
+    if (artifacts.length) {
+      try {
+        for (const target of watcher.chats)
+          this.artifactViews.set(target, { conversationId, turnSeq: last.seq });
+        for (const target of watcher.chats) {
+          this.artifactPickers.set(target, { conversationId,
+            turnSeq: last.seq, ids: artifacts.map(file => file.id),
+            expiresAt: Date.now() + 30 * 60_000 });
+        }
+        const cached = this.artifactCache({ chatId: [...watcher.chats][0],
+          senderOpenId: 'system', conversationId }, conversation, 0, last.seq);
+        for (const target of watcher.chats) {
+          const id = this.artifactOutboxId(conversationId, target, watcher.lastSeq, last.seq);
+          this.enqueueOptional({ chatId: target, kind: 'card', conversationId, id,
+            payload: { card: this.artifactSummaryCard(conversation, artifacts, cached, last.seq) } });
+        }
+      } catch (error) {
+        // The text answer must still go out even if the index cannot be built.
+        this.log('Feishu artifact summary failed: ' + safeError(error));
+      }
+    }
+    // Advance the in-memory cursor even if a send fails: the outbox owns the
+    // retry and re-delivering these rows would merge them into the next turn.
+    watcher.streams.clear();
+    watcher.lastSeq = last.seq;
+    watcher.turnKey = '';
+    watcher.lastProgressAt = Date.now();
+    const delivered = await this.flushOutbox(conversationId);
+    if (delivered) {
+      for (const target of watcher.chats) {
+        this.maps.markDelivered(target, watcher.lastSeq);
+        this.maps.clearPending(target);
+      }
+    } else {
+      this.log('Feishu delivery deferred; the outbox will retry after reconnect');
+    }
+    return true;
+  }
+
+  // A queued prompt is accepted before its turn exists. Keep the watcher alive
+  // through the gap between the previous turn finishing and the queued turn
+  // starting; otherwise the second answer has no delivery path and disappears.
+  // The five-minute bound stops a cancelled queue entry from leaking a watcher.
+  awaitsQueued(watcher) {
+    return watcher.expectQueued > 0 && Date.now() - watcher.lastProgressAt < 5 * 60_000;
+  }
+
   scheduleWatch(conversationId, watcher, delay = 1200) {
     if (this.closed || this.watchers.get(conversationId) !== watcher || watcher.timer) return;
-    watcher.timer = setTimeout(() => { void watcher.finish?.(); }, delay);
+    watcher.timer = setTimeout(() => {
+      watcher.timer = null;
+      // A live engine event can wake the watcher while a delivery is still
+      // awaiting the network. Never run two ticks at once; try again shortly.
+      if (watcher.running) { this.scheduleWatch(conversationId, watcher, 250); return; }
+      watcher.running = true;
+      // An exception inside one tick used to kill the watcher silently and stop
+      // every later answer for that conversation. Log it and keep polling with
+      // a growing delay so a deterministic failure cannot flood the log.
+      let failed = false;
+      Promise.resolve()
+        .then(() => watcher.finish?.())
+        .catch(error => {
+          failed = true;
+          watcher.failures = (watcher.failures || 0) + 1;
+          if (watcher.failures === 1 || watcher.failures % 10 === 0)
+            this.log(`Feishu watcher failed (${watcher.failures}): ` + safeError(error));
+          if (!this.closed && this.watchers.get(conversationId) === watcher)
+            this.scheduleWatch(conversationId, watcher,
+              Math.min(4000 * Math.pow(2, Math.min(watcher.failures - 1, 4)), 60_000));
+        })
+        .finally(() => {
+          watcher.running = false;
+          if (!failed) watcher.failures = 0;
+        });
+    }, delay);
     watcher.timer.unref?.();
   }
 
@@ -1581,6 +1812,60 @@ class FeishuChannel {
   artifactOutboxId(conversationId, chatId, fromSeq, toSeq) {
     return 'artifacts-' + createHash('sha1')
       .update(`${conversationId}:${chatId}:${fromSeq}:${toSeq}`).digest('hex').slice(0, 32);
+  }
+
+  fullTextOutboxId(conversationId, chatId, fromSeq, toSeq) {
+    return 'fulltext-' + createHash('sha1')
+      .update(`${conversationId}:${chatId}:${fromSeq}:${toSeq}`).digest('hex').slice(0, 32);
+  }
+
+  // Outbox ids accept only [A-Za-z0-9_-]. A file name contains a dot and the
+  // previous suffix also embedded ":media:", so any answer with an explicit
+  // image threw "Invalid Feishu outbox entry" and blocked the whole turn.
+  mediaOutboxId(conversationId, chatId, fromSeq, toSeq, file) {
+    return this.outboxId(conversationId, chatId, fromSeq, toSeq) + '_media_'
+      + createHash('sha1').update(String(file)).digest('hex').slice(0, 12);
+  }
+
+  // Optional attachments must never take the text answer down with them.
+  enqueueOptional(entry) {
+    try { this.outbox.enqueue(entry); }
+    catch (error) { this.log('Feishu outbox entry skipped: ' + safeError(error)); }
+  }
+
+  // Context pressure is cheap to read but must never break delivery; a missing
+  // value only omits the context share from the closing line.
+  contextFor(conversation) {
+    try {
+      const settings = this.manager.settings?.(conversation.currentEngine, conversation.id) || {};
+      const pressure = this.manager.contextPressure?.(conversation, conversation.currentEngine, settings);
+      return pressure && Number.isFinite(pressure.cap) && pressure.cap > 0 ? pressure : null;
+    } catch { return null; }
+  }
+
+  // A long answer is copied to a channel-owned file and sent as an attachment.
+  // This copy is transport, not a deliverable, so it never enters the artifact
+  // index and is pruned after a week.
+  async writeFullText(text, conversation, seq) {
+    const directory = path.join(this.directory, 'fulltext');
+    await fs.promises.mkdir(directory, { recursive: true, mode: 0o700 });
+    const file = path.join(directory, fullTextName(conversation?.title, seq));
+    await fs.promises.writeFile(file, text, { mode: 0o600 });
+    void this.pruneFullText(directory);
+    return file;
+  }
+
+  async pruneFullText(directory) {
+    const now = Date.now();
+    if (this.fullTextPrunedAt && now - this.fullTextPrunedAt < 60 * 60_000) return;
+    this.fullTextPrunedAt = now;
+    try {
+      for (const name of await fs.promises.readdir(directory)) {
+        const file = path.join(directory, name);
+        const stat = await fs.promises.stat(file).catch(() => null);
+        if (stat && now - stat.mtimeMs > 7 * 86400_000) await fs.promises.rm(file, { force: true });
+      }
+    } catch {}
   }
 
   mediaCaption(file, text) {

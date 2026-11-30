@@ -204,6 +204,9 @@ for path in [
     "/v1/conversations/\(uuid)/attachments/999999999999/19",
     "/v1/conversations/\(uuid)/visualizations/\(uuid)?theme=light",
     "/v1/conversations/\(uuid)/visualizations/\(uuid)?theme=dark",
+    "/v1/conversations/\(uuid)/visualizations/\(uuid)?theme=light&revision=2",
+    "/v1/conversations/\(uuid)/visualizations/\(uuid)?theme=dark&revision=12",
+    "/v1/conversations/\(uuid)/visualizations/\(uuid)?theme=light&revision=1",
     "/v1/conversations/\(uuid)?before=42",
 ] {
     check(endpoint.isAllowed(path: path), "allow \(path)")
@@ -231,6 +234,9 @@ for path in [
     "/v1/conversations/\(uuid)/visualizations/not-a-card?theme=light",
     "/v1/conversations/\(uuid)/visualizations/\(uuid)?theme=sepia",
     "/v1/conversations/\(uuid)/visualizations/\(uuid)?theme=light&x=1",
+    "/v1/conversations/\(uuid)/visualizations/\(uuid)?theme=light&revision=abc",
+    "/v1/conversations/\(uuid)/visualizations/\(uuid)?theme=light&revision=0",
+    "/v1/conversations/\(uuid)/visualizations/\(uuid)?theme=light&revision=-1",
     "/v1/conversations?offset=1234567890123",          // offset is at most 12 digits
     "/v1/conversations?after=1",                       // only offset and before
     "/v1/conversations/\(uuid)/artifacts?x=1",
@@ -1022,6 +1028,19 @@ do {
     checkEqual(dailyTask.canPause, false, "a stopping check has no pause action")
     checkEqual(RemoteTask(JSONObject(dictionary: ["intervalMinutes": 10])).scheduleLabel(chinese: false), "Every 10 min", "old hosts retain interval labels")
 
+    let formatter = ISO8601DateFormatter()
+    let now = formatter.date(from: "2026-11-30T05:00:00Z")!
+    let once = RemoteTask(JSONObject(dictionary: ["id": "calendar-once", "status": "paused", "instruction": "带上代金券",
+        "schedule": ["type": "once", "at": "2026-12-01T12:00:00.000Z"]]))
+    checkEqual(TaskCalendarDraft(task: once, now: now)?.start, formatter.date(from: "2026-12-01T12:00:00Z"),
+               "paused one-time calendar drafts use the configured instant")
+    let daily = RemoteTask(JSONObject(dictionary: ["id": "calendar-daily", "status": "paused", "instruction": "陪小鼠玩\n周一、周三和周五也给小猫刷牙",
+        "runs": 3, "maxRuns": 5, "schedule": ["type": "daily", "time": "20:00", "timeZone": "Asia/Hong_Kong"]]))
+    let draft = TaskCalendarDraft(task: daily, now: now)
+    checkEqual(draft?.start, formatter.date(from: "2026-11-30T12:00:00Z"), "daily calendar drafts use the task's time zone")
+    checkEqual(draft?.repeatUntil, formatter.date(from: "2026-12-01T12:00:00Z"), "daily calendar drafts stop at the remaining check limit")
+    checkEqual(draft?.notes, daily.instruction, "calendar notes preserve the full task instruction")
+
     transcript.reset()
     checkEqual(transcript.showsGoal, false, "resetting clears the goal")
     checkEqual(transcript.canQueue, false, "resetting clears the queue capability")
@@ -1078,7 +1097,10 @@ do {
     check(RemoteVisualization(JSONObject(dictionary: ["cardId": uuid.uppercased()])) == nil, "card ids keep the lowercase endpoint grammar")
     let card = cards[0]
     checkEqual(card.path(conversationId: uuid, dark: true),
-               "/v1/conversations/\(uuid)/visualizations/\(uuid)?theme=dark", "cards use the authenticated scoped endpoint")
+               "/v1/conversations/\(uuid)/visualizations/\(uuid)?theme=dark&revision=3", "cards open the pinned transcript revision")
+    let first = RemoteVisualization(JSONObject(dictionary: ["cardId": uuid, "title": "Card", "revision": 1]))!
+    checkEqual(first.path(conversationId: uuid, dark: false),
+               "/v1/conversations/\(uuid)/visualizations/\(uuid)?theme=light&revision=1", "the first revision stays pinned too")
     let plain = RemoteMessage(seq: 1, role: .assistant, text: "Reply", at: 0)
     let withCard = RemoteMessage(seq: 1, role: .assistant, text: "Reply", at: 0, visualizations: cards)
     check(RemoteHistoryPage.weight(withCard) > RemoteHistoryPage.weight(plain), "card metadata counts against the history memory budget")

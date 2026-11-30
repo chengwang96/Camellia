@@ -5,6 +5,28 @@ function createScheduledTasksUI({ $, context, setStatus }) {
   let sessionId = null, editing = null, pending = false, refreshSequence = 0, toggleSessionId = null;
   const translate = text => window.CamelliaI18n.t(text);
   const scheduling = window.CamelliaTaskSchedule;
+  const calendar = createCalendarUI($('tasksCalendar'), window.dshDesktop, {
+    createButton: $('calendarCreate'), sessionId: () => context.sessionId,
+  });
+  function tab(showCalendar) {
+    $('tasksCalendar').hidden = !showCalendar; $('monitorPanel').hidden = showCalendar;
+    $('monitorCreate').hidden = showCalendar;
+    $('calendarCreate').hidden = !showCalendar;
+    $('monitorTab').setAttribute('aria-pressed', String(!showCalendar));
+    $('calendarTab').setAttribute('aria-pressed', String(showCalendar));
+    if (showCalendar) void calendar.refresh();
+  }
+  $('monitorTab').addEventListener('click', () => tab(false));
+  $('calendarTab').addEventListener('click', () => tab(true));
+  window.dshDesktop.onCalendarChanged?.(() => {
+    if (dialog.open && !$('tasksCalendar').hidden) void calendar.refresh();
+    void refresh().catch(error => { if (dialog.open) $('tasksError').textContent = error.message; else setStatus(error.message); });
+  });
+  $('monitorCreate').addEventListener('click', () => {
+    if (editor.hidden || editing) resetForm();
+    editor.hidden = false; $('taskInstruction').focus();
+    $('taskInstruction').scrollIntoView({ block: 'center' });
+  });
   $('taskHours').max = scheduling.MAX_TASK_HOURS;
   const localInput = at => {
     const value = new Date(at);
@@ -21,6 +43,7 @@ function createScheduledTasksUI({ $, context, setStatus }) {
   }
   function updateScheduleFields() {
     const type = $('taskSchedule').value;
+    $('taskSchedule').parentElement.hidden = !editingTask || type === 'interval';
     for (const [field, input, visible] of [['taskIntervalField', 'taskInterval', type === 'interval'],
       ['taskOnceField', 'taskRunAt', type === 'once'], ['taskDailyField', 'taskDailyTime', type === 'daily'],
       ['taskZoneField', 'taskZone', type === 'daily']]) {
@@ -57,14 +80,14 @@ function createScheduledTasksUI({ $, context, setStatus }) {
     return node;
   }
   function resetForm() {
-    editing = null; editingTask = null; $('tasksForm').reset(); $('taskSave').textContent = $('taskEditorTitle').textContent = translate('Create task');
+    editing = null; editingTask = null; $('tasksForm').reset(); $('taskSave').textContent = translate('Create task');
+    $('taskEditorTitle').textContent = translate('New monitor');
     $('taskZone').value = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
     $('taskRunAt').value = localInput(Date.now() + 3600000); updateScheduleFields();
-    $('taskEditCancel').hidden = true;
   }
   const date = at => new Date(at).toLocaleString(window.CamelliaI18n.locale);
   function setPending(value) {
-    $('taskSave').disabled = cancel.disabled = toggle.disabled = value;
+    $('taskSave').disabled = cancel.disabled = $('monitorCreate').disabled = toggle.disabled = value;
     dialog.querySelectorAll('.task-actions button, #tasksForm input, #tasksForm textarea, #tasksForm select, #taskEditCancel').forEach(node => { node.disabled = value; });
   }
   async function refresh() {
@@ -73,9 +96,17 @@ function createScheduledTasksUI({ $, context, setStatus }) {
     if (toggleSessionId !== currentSessionId) controls.hidden = true;
     toggleSessionId = currentSessionId;
     if (!currentSessionId) { controls.hidden = true; return; }
-    const result = await call('list', { sessionId: currentSessionId });
+    const [result, calendarResult] = await Promise.all([
+      call('list', { sessionId: currentSessionId }),
+      window.dshDesktop.calendarCommand
+        ? window.dshDesktop.calendarCommand('list', { sessionId: currentSessionId }).catch(error => ({ ok: false, error: error.message }))
+        : Promise.resolve({ ok: false, error: 'Calendar is unavailable' }),
+    ]);
     if (sequence !== refreshSequence || currentSessionId !== context.sessionId) return;
-    controls.hidden = !result.tasks.some(task => task.stopping || ['scheduled', 'running', 'paused'].includes(task.status));
+    const calendarKnown = calendarResult?.ok === true;
+    const calendarItems = calendarKnown && Array.isArray(calendarResult.items) ? calendarResult.items : [];
+    controls.hidden = !result.tasks.length && !calendarItems.length && calendarKnown;
+    cancel.hidden = !result.tasks.some(task => task.stopping || ['scheduled', 'running', 'paused'].includes(task.status));
     if (!dialog.open || sessionId !== currentSessionId) return;
     const expanded = new Set([...list.querySelectorAll('details[open]')].map(node => node.id));
     $('tasksConflict').hidden = result.waitingFor !== 'goal';
@@ -87,30 +118,35 @@ function createScheduledTasksUI({ $, context, setStatus }) {
     } : null;
     list.replaceChildren();
     if (!result.tasks.length) {
-      const empty = element('p', 'No scheduled tasks in this conversation.', true); empty.className = 'tasks-empty'; list.append(empty);
+      const empty = element('p', 'No monitors in this conversation', true); empty.className = 'tasks-empty'; list.append(empty);
     }
-    for (const task of result.tasks) {
+    const rank = { running: 0, scheduled: 1, paused: 2, complete: 3, cancelled: 3 };
+    for (const task of [...result.tasks].sort((a, b) => rank[a.status] - rank[b.status]
+      || (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity))) {
       const card = element('section', ''); card.className = 'task-card'; card.dataset.status = task.status; card.dataset.taskId = task.id;
-      const status = { scheduled: 'Scheduled', running: 'Checking', paused: 'Paused', complete: 'Completed', cancelled: 'Cancelled' }[task.status] || task.status;
+      const status = { scheduled: 'Scheduled', running: 'Checking', paused: task.pauseReason === 'restart' ? 'Paused after restart' : 'Paused', complete: 'Completed', cancelled: 'Cancelled' }[task.status] || task.status;
       const heading = element('div', ''); heading.className = 'task-heading';
       const badge = element('span', task.stopping ? 'Stopping check…' : status, true); badge.className = 'task-status';
       const counts = element('span', `${task.runs}/${task.maxRuns} ${translate('checks')} · ${task.repairs}/${task.maxRepairs} ${translate('recoveries')}`); counts.className = 'task-counts';
-      heading.append(badge, counts); card.append(heading);
-      const schedule = element('div', scheduling.scheduleLabel(task, window.CamelliaI18n.locale)); schedule.className = 'task-schedule'; card.append(schedule);
+      heading.append(badge); card.append(heading);
+      const scheduleLabel = scheduling.scheduleLabel(task, window.CamelliaI18n.locale);
+      const schedule = element('div', task.status === 'scheduled' && task.nextRunAt
+        ? translate('Next check') + ' · ' + date(task.nextRunAt) : scheduleLabel);
+      schedule.className = 'task-schedule'; heading.append(schedule);
       const instruction = element('details', ''); instruction.className = 'task-instruction'; instruction.id = 'task-instruction-' + task.id;
       const summary = element('summary', '');
       const preview = element('span', task.instruction); preview.className = 'task-preview';
       const label = element('span', 'What to check', true); label.className = 'task-instruction-label';
       summary.append(preview, label); instruction.append(summary);
-      const full = element('p', task.instruction); full.className = 'task-instruction-full'; instruction.append(full); card.append(instruction);
+      const full = element('p', task.instruction); full.className = 'task-instruction-full'; instruction.append(full, counts); card.append(instruction);
       const timing = element('div', ''); timing.className = 'task-timing';
-      if (task.nextRunAt) timing.append(element('span', translate('Next check') + ': ' + date(task.nextRunAt)));
-      timing.append(element('span', translate('Deadline') + ': ' + date(task.expiresAt))); card.append(timing);
-      const notice = scheduling.taskNotice(task, window.CamelliaI18n.locale);
-      if (notice) { const message = element('p', notice); message.className = 'task-notice'; card.append(message); }
-      if (task.lastResult) { const result = element('p', task.lastResult); result.className = 'task-result'; card.append(result); }
+      if (task.status === 'scheduled' && task.nextRunAt) timing.append(element('span', scheduleLabel));
+      timing.append(element('span', translate('Deadline') + ': ' + date(task.expiresAt))); instruction.append(timing);
+      const notice = task.pauseReason === 'restart' ? '' : scheduling.taskNotice(task, window.CamelliaI18n.locale);
+      if (notice) { const message = element('p', notice); message.className = 'task-notice'; instruction.append(message); }
+      if (task.lastResult) { const result = element('p', task.lastResult); result.className = 'task-result'; instruction.append(result); }
       if (task.lastCheck?.summary && task.lastCheck.summary !== task.lastResult) {
-        const evidence = element('p', translate('Last check result') + ': ' + task.lastCheck.summary); evidence.className = 'task-result'; card.append(evidence);
+        const evidence = element('p', translate('Last check result') + ': ' + task.lastCheck.summary); evidence.className = 'task-result'; instruction.append(evidence);
       }
       const actions = element('div', ''); actions.className = 'task-actions';
       function button(label, handler) {
@@ -134,7 +170,7 @@ function createScheduledTasksUI({ $, context, setStatus }) {
           if (schedule.type === 'daily') { $('taskDailyTime').value = schedule.time; $('taskZone').value = schedule.timeZone; }
           updateScheduleFields();
           $('taskSave').textContent = translate('Save task'); $('taskEditorTitle').textContent = translate('Edit task');
-          $('taskEditCancel').hidden = false; editor.open = true;
+          editor.hidden = false;
         });
       }
       if (!task.stopping && !['complete', 'cancelled'].includes(task.status)) button('Cancel task', () => call('cancel', { id: task.id }));
@@ -149,7 +185,7 @@ function createScheduledTasksUI({ $, context, setStatus }) {
           row.append(element('p', entry.message)); records.append(row);
         }
         details.append(records);
-        card.append(details);
+        instruction.append(details);
       }
       list.append(card);
     }
@@ -171,16 +207,16 @@ function createScheduledTasksUI({ $, context, setStatus }) {
   }
   async function reveal() {
     if (!context.sessionId) { setStatus('Open a conversation before scheduling a task.'); return; }
-    sessionId = context.sessionId; resetForm(); editor.open = false; $('tasksError').textContent = ''; list.replaceChildren();
+    sessionId = context.sessionId; tab(false); resetForm(); editor.hidden = true; $('tasksError').textContent = ''; list.replaceChildren();
     if (!dialog.open) dialog.showModal();
     await perform(async () => {});
-    if (dialog.open) { editor.open = !list.querySelector('.task-card'); dialog.querySelector('.tasks-body').scrollTop = 0; }
+    if (dialog.open) dialog.querySelector('.tasks-body').scrollTop = 0;
   }
   $('tasksForm').addEventListener('submit', event => {
     event.preventDefault();
     void perform(async () => {
       await call(editing ? 'update' : 'create', { id: editing, ...formOptions() });
-      resetForm(); editor.open = false;
+      resetForm(); editor.hidden = true;
     });
   });
   controls.hidden = true;
@@ -201,12 +237,12 @@ function createScheduledTasksUI({ $, context, setStatus }) {
     void perform(async () => {
       await call('cancel-all', { sessionId: targetSessionId });
       if (context.sessionId === targetSessionId) {
-        resetForm(); setStatus('Scheduled tasks cancelled.'); $('input').focus();
+        resetForm(); editor.hidden = true; setStatus('Scheduled tasks cancelled.'); $('input').focus();
       }
     });
   });
   $('tasksClose').addEventListener('click', () => dialog.close());
-  $('taskEditCancel').addEventListener('click', () => { resetForm(); editor.open = false; $('taskEditorTitle').focus(); });
+  $('taskEditCancel').addEventListener('click', () => { resetForm(); editor.hidden = true; $('monitorCreate').focus(); });
   // A press must start and end outside: selecting text or dragging from the
   // panel onto the backdrop must not dismiss the dialog.
   let backdropPress = false;

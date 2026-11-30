@@ -744,8 +744,10 @@ public struct RemoteTask: Sendable, Identifiable, Equatable {
     public let status: String
     public let intervalMinutes: Int
     public let scheduleType: String
+    public let runAt: String
     public let dailyTime: String
     public let timeZone: String
+    public let pauseReason: String
     public let notice: String
     public let noticeZh: String
     public let stopping: Bool
@@ -765,8 +767,10 @@ public struct RemoteTask: Sendable, Identifiable, Equatable {
         intervalMinutes = json.int("intervalMinutes")
         let schedule = json.object("schedule")
         scheduleType = schedule?.text("type", fallback: "interval") ?? "interval"
+        runAt = schedule?.text("at") ?? ""
         dailyTime = schedule?.text("time") ?? ""
         timeZone = schedule?.text("timeZone") ?? ""
+        pauseReason = json.text("pauseReason")
         notice = json.text("notice")
         noticeZh = json.text("noticeZh")
         stopping = json.bool("stopping")

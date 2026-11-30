@@ -120,8 +120,9 @@ async function main() {
     // DSH reports its permission options as unavailable on macOS CI, so the
     // macOS assertion checks that the controls remain present and selectable
     // after reload instead of pinning a value that belongs to DSH's runtime.
+    // The permission control may settle on its explicit "Unavailable" state.
     const saved = process.platform === 'darwin'
-      ? `[...document.querySelectorAll('${dropdowns}')].length === ${dropdownCount} && [...document.querySelectorAll('${dropdowns}')].every(button => !button.disabled)`
+      ? `[...document.querySelectorAll('${dropdowns}')].length === ${dropdownCount} && [...document.querySelectorAll('${dropdowns}')].every(button => !button.disabled || button.textContent.trim() === 'Unavailable')`
       : `JSON.stringify([...document.querySelectorAll('${dropdowns}')].map(button => button.textContent.trim())) === ${JSON.stringify(JSON.stringify(selections))}`;
     await wait(() => native.executeJavaScript(saved), 'saved native controls', 15000).catch(async error => {
       throw new Error(error.message + '\n' + JSON.stringify({ expected: selections,

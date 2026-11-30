@@ -12,6 +12,8 @@ public class EndpointTest {
         for (String theme : new String[]{"light", "dark"}) {
             String path = base + "?theme=" + theme;
             assertEquals(endpoint.origin() + path, endpoint.uri(path).toString());
+            assertEquals(endpoint.origin() + path + "&revision=1", endpoint.uri(path + "&revision=1").toString());
+            assertEquals(endpoint.origin() + path + "&revision=2", endpoint.uri(path + "&revision=2").toString());
         }
     }
 
@@ -22,6 +24,8 @@ public class EndpointTest {
         for (String path : new String[]{
                 base, base + "/", base + "?theme=sepia", base + "?theme=", base + "?theme=LIGHT",
                 base + "?theme=light&theme=dark", base + "?theme=dark&token=secret",
+                base + "?theme=light&revision=abc", base + "?theme=light&revision=0",
+                base + "?theme=light&revision=-1", base + "?theme=light&revision=2&token=secret",
                 base + "?theme=light#fragment", base + "?theme=light/extra",
                 "/v1/visualizations/" + id + "?theme=light",
                 "/v1/conversations/not-an-id/visualizations/" + id + "?theme=light",

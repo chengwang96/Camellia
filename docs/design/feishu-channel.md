@@ -52,6 +52,26 @@ application configuration. Camellia should guide the user with copyable
 permission lists and exact console steps rather than hiding the process behind
 an opaque "connect" button.
 
+### Required scopes
+
+Add these under **Permissions & Scopes** in the Feishu developer console, then
+create and publish a new app version. A self-built app's admin must approve the
+release before the scopes take effect.
+
+| Scope | Needed for | Without it |
+| --- | --- | --- |
+| `im:message:send_as_bot` | Sending every reply, card, image and file as the bot. | Nothing can be delivered. |
+| `im:message` or `im:message:readonly` | Downloading images, files and video the user sends to the bot. | Inbound attachments fail with `99991672`. |
+| `cardkit:card:write` | Native CardKit streaming cards (`cardkit.v1.card.create`). | Camellia degrades to ordinary interactive cards; replies still work, only the token-by-token card effect is lost. |
+| `application:bot.menu:write` | Writing the per-user bot menu. | The menu action fails; slash commands and the control card keep working. |
+
+A `99991672` response means the app is missing one of the scopes above. The
+error message names the missing scope and includes an apply link of the form
+`https://open.feishu.cn/app/<app_id>/auth?q=<scope>&op_from=openapi&token_type=tenant`.
+Camellia classifies this case explicitly instead of logging a raw 400: CardKit
+degradation is recorded in diagnostics, shown in Settings, and re-probed on the
+next reconnect so a newly granted scope takes effect without an app restart.
+
 ## Non-goals
 
 - No personal WeChat support. Personal WeChat has no supported bot API.
@@ -234,7 +254,11 @@ Commands:
 - `/stop` stops the current run.
 - `/help` shows the supported commands and the current binding.
 - `/list` groups a bounded set of recent Camellia conversations by workspace,
-  numbers them, and marks running turns.
+  numbers them, and marks running turns. Numbers are assigned **after**
+  grouping, so each workspace block runs 1, 2, 3… in printed order; numbering
+  the reader's interleaved order first produced scattered indices (2, 4, 6…).
+  Items use `N ·` rather than `N.` because Feishu renumbers Markdown ordered
+  lists and drops the explicit index.
 - `/open NUMBER` continues the conversation at that list position.
 - `/history` shows the last 20 user/assistant messages of the active
   conversation, including a truncated in-flight answer when it has started.
@@ -819,6 +843,36 @@ Implemented on this branch:
   `cardElement.content`, increasing `sequence`) and fall back to full-card
   updates or plain rich posts when CardKit is unavailable. New engine events
   wake the watcher immediately; the 1.2-second poll remains a safety net.
+- The live card carries the conversation title in its header and one progress
+  line under the answer (`正在执行 · Bash · 已 42 秒`, `正在生成回复`, `等待模型`,
+  `上一步失败`), built from the same `process` projection the phone renders.
+  A turn that produces no tool step for 20 seconds says it is waiting instead
+  of pretending to work. `progress.js` keeps these helpers pure and tested.
+- A queued prompt is accepted before its turn exists. The watcher now counts an
+  owed queued reply and refuses to idle out between the previous turn ending
+  and the queued turn starting, so a second answer cannot silently disappear.
+  A closed or failed stream is never reused for the next turn, and an exception
+  inside one polling tick is logged and retried instead of stopping delivery
+  for that conversation permanently.
+- Delivery is per turn, not per idle conversation. When a queued turn starts
+  while the previous turn was never observed as idle, the watcher closes the
+  previous card with that turn's own answer and advances the cursor before
+  streaming the new turn into a fresh card. Otherwise both answers merge into
+  the first turn's card and appear at the wrong place in the chat.
+- Outbox ids only accept `[A-Za-z0-9_-]`. Media ids are a stable hash of the
+  file path, never a file name: an embedded `.png` or `:media:` suffix made
+  `enqueue()` throw, which blocked every answer that referenced an image.
+  Optional attachments (preview images, full-text files, artifact cards) are
+  enqueued best-effort so one bad attachment cannot take the text answer down.
+- The finished card closes with one line from `turnDetails` and the context
+  projection: state (完成 / 出错 / 已停止), duration, tokens, cost, context
+  share, and artifact count. A stopped or failed turn is never labelled as
+  complete.
+- Card body copy is capped at 6000 characters, which stays under Feishu's
+  ~30 KB card limit for CJK text. A longer answer keeps its opening on the card
+  and is delivered once as a `.md` attachment from the channel's `fulltext/`
+  directory (pruned after seven days), instead of being cut at the card cap and
+  repeated as several 12K text messages.
 - Inbound images, files and video are downloaded with a running size limit,
   stored under the channel directory and validated before the engine sees
   them. A single unconvertible attachment is skipped with a visible notice

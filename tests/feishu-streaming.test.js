@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { FeishuStreamCard, FeishuNativeStreamCard, streamingCard } = require('../src/main/remote/feishu/streaming');
+const { FeishuStreamCard, FeishuNativeStreamCard, streamingCard, MAX_CARD_TEXT } = require('../src/main/remote/feishu/streaming');
 
 function harness({ intervalMs = 0 } = {}) {
   let now = 1000;
@@ -43,18 +43,40 @@ test('stream card caps very long text and does not send after close', async () =
   h.stream.update('ignored');
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(h.sent.length, 1);
-  assert.ok(h.patched.at(-1).card.elements[0].text.content.length <= 18_100);
+  assert.ok(h.patched.at(-1).card.elements[0].text.content.length <= MAX_CARD_TEXT);
   assert.equal(h.patched.at(-1).card.elements[0].text.content, 'done');
 });
 
 test('stream card returns the overflow after the capped card text', async () => {
   const h = harness({ intervalMs: 100000 });
-  const text = 'a'.repeat(18_000) + 'CONTINUED';
+  const text = 'a'.repeat(MAX_CARD_TEXT) + 'CONTINUED';
   await h.stream.start('oc_chat', 'short');
   const overflow = await h.stream.finish(text);
   assert.equal(overflow, 'CONTINUED');
-  assert.equal(h.patched.at(-1).card.elements[0].text.content.length, 18_000);
-  assert.equal(h.patched.at(-1).card.elements[0].text.content, 'a'.repeat(18_000));
+  assert.equal(h.patched.at(-1).card.elements[0].text.content.length, MAX_CARD_TEXT);
+  assert.equal(h.patched.at(-1).card.elements[0].text.content, 'a'.repeat(MAX_CARD_TEXT));
+});
+
+test('stream card carries the conversation title and the progress line', async () => {
+  const h = harness({ intervalMs: 0 });
+  await h.stream.start('oc_chat', 'first', { title: '发布前检查', progress: '正在执行 · Bash · 已 12 秒' });
+  assert.equal(h.sent[0].card.header.title.content, '发布前检查');
+  assert.equal(h.sent[0].card.elements[1].elements[0].content, '正在执行 · Bash · 已 12 秒');
+  h.stream.update('first second', { title: '发布前检查', progress: '正在生成回复 · 已 20 秒' });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(h.patched.at(-1).card.elements[1].elements[0].content, '正在生成回复 · 已 20 秒');
+  await h.stream.finish('first second done', 'completed', { title: '发布前检查', progress: '已完成 · 21 秒' });
+  assert.equal(h.patched.at(-1).card.header.title.content, '发布前检查');
+  assert.equal(h.patched.at(-1).card.elements[1].elements[0].content, '已完成 · 21 秒');
+});
+
+test('progress-only changes still update a card whose answer has not grown', async () => {
+  const h = harness({ intervalMs: 0 });
+  await h.stream.start('oc_chat', 'same text', { progress: '正在执行 · Read' });
+  h.stream.update('same text', { progress: '正在生成回复' });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(h.patched.length >= 1);
+  assert.equal(h.patched.at(-1).card.elements[1].elements[0].content, '正在生成回复');
 });
 
 test('native stream cards create one card entity, send it once, and use increasing sequences', async () => {
@@ -189,10 +211,13 @@ test('a live conversation event wakes its watcher without waiting for the pollin
   const conversationId = 'conversation-1';
   channel.watchers.set(conversationId, watcher);
   let woken = 0;
-  watcher.finish = async () => { woken++; };
+  let timerAtCall = 'unset';
+  // The timer slot must be cleared before finish runs, so a watcher can
+  // reschedule itself from inside its own tick.
+  watcher.finish = async () => { woken++; timerAtCall = watcher.timer; };
   channel.streamUpdate(conversationId);
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(woken, 1);
-  assert.notEqual(watcher.timer, null);
+  assert.equal(timerAtCall, null);
   clearTimeout(watcher.timer);
 });

@@ -318,7 +318,22 @@ function createVisualizeStore({ dir, log = () => {} }) {
       if (!saved) throw new Error('Card version is unavailable');
       const html = fs.readFileSync(path.join(revisionDir(conversationId, cardId), saved.contentHash + '.html'), 'utf8');
       if (sha256(html) !== saved.contentHash) throw new Error('Card version is unavailable');
-      return { ...saved, html, networkApproved: false };
+      return { ...saved, html, networkApproved: false, historical: true };
+    },
+    /**
+     * Read the document pinned by a transcript row. A missing or current
+     * revision resolves to the live card (with its shared interaction state);
+     * an older revision returns the recorded snapshot, flagged as historical so
+     * the host does not write shared state back from it.
+     */
+    getAt(conversationId, cardId, revision) {
+      if (revision === undefined || revision === null) return this.get(conversationId, cardId);
+      if (!Number.isSafeInteger(revision) || revision < 1) throw new Error('Invalid visualization revision');
+      const current = readJson(cardFile(conversationId, cardId), null);
+      if (!current || current.version !== 1 || current.conversationId !== conversationId || current.cardId !== cardId)
+        throw new Error('Visualization card not found');
+      if (revision === current.revision) return this.get(conversationId, cardId);
+      return this.getRevision(conversationId, cardId, revision);
     },
     cards(conversationId, { includeRevisions = false } = {}) {
       conversationDir(conversationId);

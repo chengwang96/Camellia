@@ -22,7 +22,9 @@ public class ArtifactDownloadsTest extends InstrumentationTestCase {
                     JSONObject apk = new JSONObject().put("name", "phone.apk").put("id", "a".repeat(64)).put("size", 100).put("extension", "APK");
                     JSONObject doc = new JSONObject().put("name", "report.md").put("id", "b".repeat(64)).put("size", 30).put("extension", "MD");
                     org.json.JSONArray files = new org.json.JSONArray().put(apk);
-                    if (!path.contains("&reference=")) files.put(doc);
+                    if (!path.contains("&reference=")) files.put(doc)
+                        .put(new JSONObject().put("name", "central128_iso.png").put("id", "c".repeat(64))
+                            .put("size", 267_000).put("extension", "PNG"));
                     return new JSONObject().put("artifacts", files).put("nextOffset", JSONObject.NULL);
                 } catch (Exception error) { throw new java.io.IOException(error); }
             }
@@ -75,6 +77,19 @@ public class ArtifactDownloadsTest extends InstrumentationTestCase {
             awaitFile(downloads, "b".repeat(64));
             assertEquals("/v1/conversations/" + conversation + "/artifacts?offset=0", requested.get());
             screenshot(activity, "artifact-all-files");
+            getInstrumentation().runOnMainSync(() -> {
+                try {
+                    View root = artifactSheet(downloads).getWindow().getDecorView();
+                    View preview = root.findViewWithTag("artifactPreview:" + "c".repeat(64));
+                    View save = root.findViewWithTag("artifactDownload:" + "c".repeat(64));
+                    assertNotNull(preview); assertNotNull(save);
+                    assertSame("Preview and download are exposed in the same file row", preview.getParent(), save.getParent());
+                    int touch = new SettingsStyle(activity).dp(44);
+                    assertTrue(preview.getWidth() >= touch && preview.getHeight() >= touch);
+                    assertTrue(save.getWidth() >= touch && save.getHeight() >= touch);
+                    assertNull(root.findViewWithTag("artifactPreview:" + "b".repeat(64)));
+                } catch (Exception error) { throw new AssertionError(error); }
+            });
         } finally { downloadState.set(null, previousState); getInstrumentation().runOnMainSync(() -> { downloads.close(); activity.finish(); }); }
     }
 
@@ -193,10 +208,10 @@ public class ArtifactDownloadsTest extends InstrumentationTestCase {
                 View root = artifactSheet(downloads).getWindow().getDecorView();
                 View open = root.findViewWithTag("artifactOpen:" + artifact);
                 assertNotNull("A completed artifact must offer Open on every reopen", open);
-                String action = ((TextView) open).getText().toString();
-                assertTrue(action.equals("打开") || action.equals("Open"));
+                String action = open.getContentDescription().toString();
+                assertTrue(action.startsWith("打开 ") || action.startsWith("Open "));
                 assertNull("A completed artifact must not offer Download again", root.findViewWithTag("artifactDownload:" + artifact));
-                assertNotNull("The detail sheet must keep its Done action", root.findViewWithTag("artifactDone"));
+                assertNotNull("The file sheet must keep its close action", root.findViewWithTag("artifactDone"));
             } catch (Exception error) {
                 throw new AssertionError(error);
             }

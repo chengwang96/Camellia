@@ -141,6 +141,11 @@ final class LineIcon extends Drawable {
                 path.moveTo(8, 5); path.lineTo(19, 12); path.lineTo(8, 19); path.close();
                 canvas.drawPath(path, paint); break;
             case "back": path.moveTo(15, 4); path.lineTo(7, 12); path.lineTo(15, 20); canvas.drawPath(path, paint); break;
+            case "calendar-add":
+                canvas.drawRoundRect(3, 5, 21, 21, 2, 2, paint);
+                canvas.drawLine(7, 3, 7, 7, paint); canvas.drawLine(17, 3, 17, 7, paint);
+                canvas.drawLine(3, 10, 21, 10, paint);
+                canvas.drawLine(12, 13, 12, 18, paint); canvas.drawLine(9.5f, 15.5f, 14.5f, 15.5f, paint); break;
             case "search": canvas.drawCircle(10.5f, 10.5f, 6.5f, paint); canvas.drawLine(16, 16, 21, 21, paint); break;
             case "folder":
                 path.moveTo(3, 18); path.lineTo(3, 7); path.quadTo(3, 5.2f, 5, 5.2f); path.lineTo(10, 5.2f); path.lineTo(13, 7.8f); path.lineTo(19, 7.8f); path.quadTo(21, 7.8f, 21, 9.5f);
@@ -156,6 +161,15 @@ final class LineIcon extends Drawable {
                 path.moveTo(5, 2); path.lineTo(14, 2); path.lineTo(20, 8); path.lineTo(20, 22); path.lineTo(5, 22); path.close();
                 path.moveTo(14, 2); path.lineTo(14, 8); path.lineTo(20, 8); path.moveTo(8, 13); path.lineTo(16, 13);
                 path.moveTo(8, 17); path.lineTo(14, 17); canvas.drawPath(path, paint); break;
+            case "eye":
+                path.moveTo(2, 12); path.quadTo(12, 0, 22, 12);
+                path.quadTo(12, 24, 2, 12); path.close();
+                canvas.drawPath(path, paint); canvas.drawCircle(12, 12, 2.8f, paint); break;
+            case "open-file":
+                path.moveTo(13, 4); path.lineTo(20, 4); path.lineTo(20, 11);
+                path.moveTo(20, 4); path.lineTo(10, 14);
+                path.moveTo(9, 5); path.lineTo(4, 5); path.lineTo(4, 20);
+                path.lineTo(19, 20); path.lineTo(19, 15); canvas.drawPath(path, paint); break;
             case "image":
                 canvas.drawRoundRect(3, 4, 21, 20, 2.5f, 2.5f, paint);
                 canvas.drawCircle(8.5f, 9, 1.6f, paint);

@@ -24,7 +24,7 @@ tool_output = json.dumps({'content': [{'type': 'text', 'text': json.dumps({
         'mode': 'wide',
         'style': 'paper',
         'summary': 'Slides survive history reload.',
-        'revision': 1,
+        'revision': 2,
     },
 })}], 'structuredContent': None, '_meta': None})
 process = [
@@ -55,11 +55,13 @@ messages = [
 fixture = dict(scope['fixture'])
 fixture['messages'] = messages
 bridge = scope['bridge'].replace(json.dumps(scope['fixture']), json.dumps(fixture))
+bridge = bridge.replace('  window.dshDesktop = {', '  window.visualizeRequests = [];\n  window.dshDesktop = {')
 bridge = bridge.replace(
     "previewFile:async()=>({ok:false,error:'fixture'}),",
     "previewFile:async()=>({ok:false,error:'fixture'}),"
-    'visualizeGet:async({cardId})=>({ok:true,card:{cardId,title:"PPT card",mode:"wide",style:"paper",'
-    'html:"<div class=\\"slide\\">Slide one</div>",state:{}}}),'
+    'visualizeGet:async(request)=>{window.visualizeRequests.push(request);'
+    'return {ok:true,card:{cardId:"' + card_id + '",title:"PPT card",mode:"wide",style:"paper",'
+    'revision:request.revision||1,html:"<div class=\\"slide\\">Slide rev "+(request.revision||1)+"</div>",state:{}}};},'
     'visualizeState:async()=>({ok:true}),',
 )
 
@@ -72,7 +74,11 @@ with sync_playwright() as playwright:
         page.add_init_script(bridge)
         page.goto((repo / 'src/renderer/chat/workbench.html').as_uri() + '?harness=codex',
                   wait_until='networkidle')
-        page.wait_for_function('uiReady')
+        try:
+            page.wait_for_function('uiReady')
+        except Exception:
+            print('PAGE ERRORS:', errors)
+            raise
         page.locator('[data-sid="shared-fixture"]').click()
 
         turn = page.locator('.turn').last
@@ -81,6 +87,9 @@ with sync_playwright() as playwright:
         expect(turn.locator('.visualize-block .visualize-title')).to_have_text('PPT card')
         expect(turn.locator('.visualize-block iframe')).to_have_count(1)
         expect(turn.locator('.visualize-block iframe')).to_be_visible()
+        requests = page.evaluate('window.visualizeRequests')
+        assert requests and requests[-1].get('revision') == 2, requests
+        expect(page.frame_locator('.visualize-frame').locator('.slide')).to_have_text('Slide rev 2')
 
         page.locator('[data-sid="another-session"]').click()
         page.locator('[data-sid="shared-fixture"]').click()
@@ -88,6 +97,9 @@ with sync_playwright() as playwright:
         expect(turn.locator('.execution-process')).not_to_have_attribute('open', '')
         expect(turn.locator('.visualize-block')).to_be_visible()
         expect(turn.locator('.visualize-block iframe')).to_have_count(1)
+        requests = page.evaluate('window.visualizeRequests')
+        assert requests and requests[-1].get('revision') == 2, requests
+        expect(page.frame_locator('.visualize-frame').locator('.slide')).to_have_text('Slide rev 2')
         assert not errors, errors
     finally:
         browser.close()

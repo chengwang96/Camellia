@@ -25,6 +25,13 @@ function createRemoteDesktop({ app, BrowserWindow, ipcMain, nativeTheme, windowC
     lanFirewall: createLanFirewall(),
     macLanPermissions: createMacLanPermissions({ openExternal: url => require('electron').shell.openExternal(url) }),
     safeStorage: require('electron').safeStorage, openExternal: url => require('electron').shell.openExternal(url),
+    // Feishu bindings are created from a chat message, so the settings page has
+    // no request to attach a reply to. Push the channel view instead.
+    onFeishuState: view => {
+      for (const window of [getMainWindow(), getSettingsWindow()]) {
+        if (window && !window.isDestroyed()) window.webContents.send('dsh:feishu-state', view);
+      }
+    },
     preferences: () => ({ closeToTray: loadConfig().closeToTray === true, theme: loadConfig().theme || 'system', language: loadConfig().language || 'zh-CN',
       computerName: computerName(), tailscaleFollow: tailscaleFollow() }),
     saveTailscaleFollow,

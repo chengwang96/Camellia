@@ -14,7 +14,7 @@ const { LanAccess, LanDiscovery, LanIdentity, addressSignature, chooseLanAddress
 const { FeishuChannel } = require('./feishu');
 
 function createRemoteService({ dataDir, manager, networkFactory, apiRoutes = null, desktopRestart = null, getDiscussions = null, accountUsage = null,
-  guard = null, lanFirewall = null, macLanPermissions = null, preferences = () => ({}), setComputerName = () => '', saveTailscaleFollow = () => {}, safeStorage = null, openExternal = null, log = () => {} }) {
+  guard = null, lanFirewall = null, macLanPermissions = null, preferences = () => ({}), setComputerName = () => '', saveTailscaleFollow = () => {}, safeStorage = null, openExternal = null, onFeishuState = null, log = () => {} }) {
   let gateway = null, lanGateway = null, access = null, network = null, busy = false, enabled = false, closed = false;
   let lanAccess = null, lanIdentity = null, lanDiscovery = null, lanRuntime = null, lanMonitor = null, lanSignature = '';
   let lanFirewallStatus = '';
@@ -199,6 +199,19 @@ function createRemoteService({ dataDir, manager, networkFactory, apiRoutes = nul
     if (enabled && guard?.enabled() && hasTrustedDevices()) startGuard();
     else guard?.pause();
   }
+  let lastFeishuPush = '';
+  function publishFeishu(view) {
+    if (!onFeishuState) return;
+    // The channel reports every transition and every new binding. Skip updates
+    // that would render identically in Settings; lastEventAt changes with each
+    // message and is deliberately excluded so traffic cannot repaint the page.
+    const key = JSON.stringify({ enabled: view.enabled, state: view.state, error: view.error,
+      appId: view.appId, configured: view.configured, credentialError: view.credentialError,
+      cardkit: view.cardkit, users: view.bindings?.users, bindCode: view.bindings?.bindCode });
+    if (key === lastFeishuPush) return;
+    lastFeishuPush = key;
+    onFeishuState(view);
+  }
   function initializeShared() {
     if (access && feishuCommands) return;
     access = new RemoteAccess({ file: path.join(dataDir, 'remote', 'devices.json'),
@@ -209,6 +222,7 @@ function createRemoteService({ dataDir, manager, networkFactory, apiRoutes = nul
     feishuCommands = commands;
     if (!feishu) {
       feishu = new FeishuChannel({ dataDir, manager, access, commands, safeStorage,
+        onChange: view => publishFeishu(view),
         preferences: () => ({
           feishuWorkspaceId: typeof preferences().feishuWorkspaceId === 'string' ? preferences().feishuWorkspaceId : null,
           feishuEngine: preferences().feishuEngine || 'dsh',
@@ -406,6 +420,7 @@ function createRemoteService({ dataDir, manager, networkFactory, apiRoutes = nul
           if (action === 'feishu-unbind') {
             if (typeof payload?.openId !== 'string') throw new Error('Feishu user is required');
             feishu.bindings.unbind(payload.openId);
+            feishu.notify();
             return { ok: true, result: feishu.view() };
           }
           if (action === 'feishu-allow-group') {

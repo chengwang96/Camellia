@@ -20,4 +20,30 @@ function retryDelay(attempt, { base = 1000, max = 30_000 } = {}) {
   return Math.min(max, base * Math.pow(2, Math.min(value, 8)));
 }
 
-module.exports = { classifyError, retryDelay };
+// Feishu answers a missing application scope with 99991672 and, depending on
+// the endpoint, a structured violation list, a JSON string body, or only the
+// message text. Extract the scope name from any of those shapes so the channel
+// can degrade deliberately instead of logging an opaque 400.
+function scopeErrorBody(error) {
+  let body = error?.response?.data ?? error?.response ?? error?.body ?? null;
+  if (Buffer.isBuffer(body)) body = body.toString('utf8');
+  if (typeof body === 'string') {
+    try { body = JSON.parse(body); } catch { return null; }
+  }
+  return body && typeof body === 'object' ? body : null;
+}
+
+function missingScope(error, scope = '') {
+  const body = scopeErrorBody(error);
+  const code = body?.code ?? error?.code;
+  const message = String(error?.message || '');
+  if (Number(code) !== 99991672 && !/99991672/.test(message)) return '';
+  const list = body?.error?.permission_violations || body?.permission_violations || [];
+  const subjects = (Array.isArray(list) ? list : [])
+    .map(item => item?.subject).filter(value => typeof value === 'string');
+  if (!scope) return subjects[0] || '';
+  if (subjects.length) return subjects.includes(scope) ? scope : '';
+  return message.includes(scope) ? scope : '';
+}
+
+module.exports = { classifyError, retryDelay, missingScope };

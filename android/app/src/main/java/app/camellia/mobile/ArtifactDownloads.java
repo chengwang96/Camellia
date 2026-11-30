@@ -66,34 +66,59 @@ final class ArtifactDownloads {
         selectedReference = reference; selectedSeq = seq;
         int ticket = generation;
         RemoteApi request = apiFactory.apply(address); client = request;
-        dialog = new ArtifactSheet(activity, reference == null ? tr("会话产物", "Conversation files") : tr("文件详情", "File details"),
-            reference == null ? tr("电脑上的成果，随身带走。", "Take your work with you.") : "");
+        dialog = new ArtifactSheet(activity, reference == null ? tr("会话产物", "Conversation files")
+            : tr("文件详情", "File"), "", true);
         ArtifactSheet sheet = dialog;
         if (reference == null && !ArtifactDownloadService.snapshot().phase.equals("idle")) {
             LinearLayout task = sheet.style.group(sheet.content, tr("下载任务", "Download"));
             sheet.style.action(task, ArtifactDownloadService.snapshot().name, tr("查看进度与结果", "View progress and result"), "artifactCurrentTask", false, this::showProgress);
         }
-        TextView status = label(tr("正在读取产物…", "Loading files…"), 13); status.setTextColor(sheet.style.secondary);
+        TextView status = label(tr("正在读取产物…", "Loading files…"), 13); status.setTextColor(sheet.muted);
         status.setTag("artifactStatus"); sheet.content.addView(status);
-        LinearLayout rows = sheet.column(); sheet.content.addView(rows);
-        TextView more = sheet.action(tr("加载更多", "Load more"), false, () -> {}); more.setVisibility(View.GONE); sheet.content.addView(more);
-        if (reference != null) {
-            TextView all = sheet.action(tr("查看全部产物", "View all files"), false,
-                () -> show(address, token, conversation, discussion, 0, null));
-            all.setTag("artifactViewAll");
-            LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
-            layout.bottomMargin = style.dp(10);
-            sheet.actions.addView(all, layout);
+        LinearLayout rows = sheet.column();
+        var frame = sheet.rounded(android.graphics.Color.TRANSPARENT, 16);
+        frame.setStroke(sheet.dp(1), sheet.border);
+        rows.setBackground(frame); rows.setClipToOutline(true);
+        rows.setPadding(sheet.dp(1), sheet.dp(1), sheet.dp(1), sheet.dp(1));
+        rows.setVisibility(View.GONE);
+        sheet.content.addView(rows);
+        TextView more = sheet.action(tr("加载更多", "Load more"), false, () -> {});
+        more.setVisibility(View.GONE); sheet.content.addView(more);
+        LinearLayout destination = sheet.column();
+        destination.setVisibility(View.GONE);
+        if (DownloadDirectory.forAutomaticSave(activity) != null) {
+            LinearLayout location = new LinearLayout(activity);
+            location.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            location.setMinimumHeight(sheet.dp(35));
+            location.setPaddingRelative(sheet.dp(9), sheet.dp(5), sheet.dp(9), sheet.dp(5));
+            location.setBackground(sheet.rounded(sheet.canvas, 9));
+            android.widget.ImageView folder = new android.widget.ImageView(activity);
+            folder.setImageDrawable(new LineIcon("folder", sheet.muted));
+            folder.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            location.addView(folder, new LinearLayout.LayoutParams(sheet.dp(15), sheet.dp(15)));
+            TextView path = sheet.compactText(tr("保存到 ", "Save to ") + DownloadDirectory.label(activity), 12, sheet.muted);
+            path.setPaddingRelative(sheet.dp(7), 0, 0, 0);
+            location.addView(path, new LinearLayout.LayoutParams(0, -2, 1));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+            params.topMargin = sheet.dp(8);
+            destination.addView(location, params);
         }
-        TextView done = sheet.action(tr("完成", "Done"), false, sheet::dismiss); done.setTag("artifactDone");
-        sheet.actions.addView(done);
+        sheet.content.addView(destination);
+        if (reference != null) {
+            TextView all = sheet.compactText(tr("查看全部产物", "View all files"), 14, sheet.accent);
+            all.setTag("artifactViewAll"); all.setMinimumHeight(sheet.dp(44));
+            all.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            all.setPaddingRelative(sheet.dp(4), 0, sheet.dp(4), 0);
+            all.setOnClickListener(view -> show(address, token, conversation, discussion, 0, null));
+            sheet.content.addView(all);
+        }
         dialog.setOnDismissListener(ignored -> { if (ticket == generation) { request.cancel(); client = null; generation++; } });
         dialog.show();
-        loadPage(request, address, token, conversation, 0, ticket, rows, status, more);
+        loadPage(request, address, token, conversation, 0, ticket, rows, status, more, destination);
     }
 
     private void loadPage(RemoteApi request, String address, String token, String conversation, long offset, int ticket,
-                          LinearLayout rows, TextView status, TextView more) {
+                          LinearLayout rows, TextView status, TextView more, View destination) {
         more.setEnabled(false);
         String route = "/v1/" + (discussion ? "discussions/" : "conversations/") + conversation + "/artifacts?offset=" + offset
             + (selectedReference == null ? "" : "&seq=" + selectedSeq + "&reference=" + ArtifactReferences.query(selectedReference));
@@ -119,43 +144,24 @@ final class ArtifactDownloads {
                         if (file == null) continue;
                         ArtifactSheet sheet = dialog;
                         ArtifactDownloadHistory.Entry saved = savedById.get(file.optString("id"));
-                        LinearLayout row = sheet.style.group(rows, ""); row.setTag("artifactFile:" + file.optString("id")); row.setPadding(style.dp(16), style.dp(16), style.dp(16), style.dp(14));
-                        TextView type = sheet.text(file.optString("extension") + "  ·  " + android.text.format.Formatter.formatFileSize(activity, file.optLong("size"))
-                            + (saved == null ? "" : "  ·  " + tr("已下载", "Saved")), Palette.TEXT_SMALL, sheet.style.secondary);
-                        row.addView(type);
-                        TextView name = sheet.text(file.optString("name"), Palette.TEXT_ROW_STRONG, sheet.style.ink); name.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
-                        name.setMaxLines(2); name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE); name.setPadding(0, style.dp(8), 0, style.dp(16)); row.addView(name);
-                        if (saved == null) {
-                            TextView download = sheet.action(tr("下载到手机", "Save to phone"), true, () -> choose(file, address, token, conversation));
-                            download.setTag("artifactDownload:" + file.optString("id"));
-                            download.setContentDescription(file.optString("name") + " · " + download.getText());
-                            row.addView(download);
-                        } else {
-                            String openName = saved.name == null || saved.name.isEmpty() ? file.optString("name") : saved.name;
-                            TextView open = sheet.action(tr("打开", "Open"), true, () -> {
-                                if (ArtifactOpen.open(activity, saved.destination, openName, chinese)) sheet.dismiss();
-                            });
-                            open.setTag("artifactOpen:" + file.optString("id"));
-                            open.setContentDescription(file.optString("name") + " · " + tr("已下载，打开文件", "Downloaded; open file"));
-                            row.addView(open);
-                        }
-                        if (java.util.Arrays.asList("png", "jpg", "jpeg", "webp", "gif", ".png", ".jpg", ".jpeg", ".webp", ".gif").contains(file.optString("extension").toLowerCase(java.util.Locale.ROOT)) && file.optLong("size") <= 32L * 1024 * 1024) {
-                            TextView preview = sheet.action(tr("查看图片", "View image"), false, () -> preview(request, token, conversation, file, ticket, status));
-                            preview.setTag("artifactPreview:" + file.optString("id")); row.addView(preview);
-                        }
+                        rows.addView(fileRow(sheet, file, saved, rows.getChildCount() > 0,
+                            () -> choose(file, address, token, conversation),
+                            () -> preview(request, token, conversation, file, ticket, status)));
                     }
                     String statusText = rows.getChildCount() == 0 ? selectedReference != null
                         ? tr("此文件不可用，可能已被移动或删除。请更新并重启电脑端后重试。", "This file is unavailable. It may have been moved or deleted. Update and restart the desktop, then retry.")
                         : tr("未找到可下载文件。只显示此会话引用且仍存在的产物（含在其他目录中生成的文件）；若刚生成，请关闭后重新打开，或更新并重启电脑端。", "No downloadable files found. Only files this conversation referenced and that still exist are shown, including ones produced in another directory. Reopen this panel after generation, or update and restart the desktop.")
-                        : DownloadDirectory.forAutomaticSave(activity) != null
-                            ? tr("保存到：", "Save to: ") + DownloadDirectory.label(activity)
-                            : "";
+                        : "";
                     status.setText(statusText);
                     status.setVisibility(statusText.isEmpty() ? View.GONE : View.VISIBLE);
+                    boolean populated = rows.getChildCount() > 0;
+                    rows.setVisibility(populated ? View.VISIBLE : View.GONE);
+                    destination.setVisibility(populated ? View.VISIBLE : View.GONE);
                     long next = result.optLong("nextOffset", -1);
+                    if (selectedReference == null) dialog.fileCount(rows.getChildCount(), next >= 0);
                     more.setText(tr("加载更多", "Load more"));
                     more.setVisibility(next >= 0 ? View.VISIBLE : View.GONE); more.setEnabled(true);
-                    more.setOnClickListener(view -> loadPage(request, address, token, conversation, next, ticket, rows, status, more));
+                    more.setOnClickListener(view -> loadPage(request, address, token, conversation, next, ticket, rows, status, more, destination));
                 });
             } catch (Exception error) {
                 handler.post(() -> {
@@ -165,10 +171,67 @@ final class ArtifactDownloads {
                         : RemoteApi.failureMessage(error, chinese));
                     status.setVisibility(View.VISIBLE);
                     more.setVisibility(View.VISIBLE); more.setEnabled(true); more.setText(tr("重试", "Retry"));
-                    more.setOnClickListener(view -> loadPage(request, address, token, conversation, offset, ticket, rows, status, more));
+                    more.setOnClickListener(view -> loadPage(request, address, token, conversation, offset, ticket, rows, status, more, destination));
                 });
             }
         });
+    }
+
+    private LinearLayout fileRow(ArtifactSheet sheet, JSONObject file, ArtifactDownloadHistory.Entry saved,
+                                 boolean separated, Runnable download, Runnable preview) {
+        String id = file.optString("id"), filename = file.optString("name");
+        String type = file.optString("extension").replaceFirst("^\\.", "").toUpperCase(java.util.Locale.ROOT);
+        boolean image = java.util.Set.of("PNG", "JPG", "JPEG", "WEBP", "GIF").contains(type)
+            && file.optLong("size") <= 32L * 1024 * 1024;
+        LinearLayout entry = sheet.column();
+        entry.setTag("artifactFile:" + id);
+        if (separated) {
+            View divider = new View(activity);
+            divider.setBackgroundColor(sheet.border);
+            LinearLayout.LayoutParams rule = new LinearLayout.LayoutParams(-1, sheet.dp(1));
+            rule.setMarginStart(sheet.dp(52)); rule.setMarginEnd(sheet.dp(12));
+            entry.addView(divider, rule);
+        }
+        LinearLayout row = new LinearLayout(activity);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(sheet.dp(67));
+        row.setPaddingRelative(sheet.dp(10), sheet.dp(8), sheet.dp(6), sheet.dp(8));
+        TextView tile = sheet.compactText(type.isEmpty() ? "—" : type, 9, image ? sheet.accent : sheet.muted);
+        tile.setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD);
+        tile.setGravity(android.view.Gravity.CENTER); tile.setSingleLine(true);
+        tile.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        tile.setBackground(sheet.rounded(image ? sheet.tint : sheet.canvas, 8));
+        tile.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.addView(tile, new LinearLayout.LayoutParams(sheet.dp(34), sheet.dp(39)));
+        LinearLayout copy = sheet.column();
+        copy.setPaddingRelative(sheet.dp(9), 0, sheet.dp(3), 0);
+        TextView name = sheet.compactText(filename, 14, sheet.ink);
+        name.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
+        name.setMaxLines(2); name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        copy.addView(name);
+        String size = android.text.format.Formatter.formatFileSize(activity, file.optLong("size"));
+        TextView metadata = sheet.compactText((type.isEmpty() ? "" : type + " · ") + size
+            + (saved == null ? "" : " · " + tr("已下载", "Saved")), 12, sheet.muted);
+        metadata.setPadding(0, sheet.dp(4), 0, 0);
+        copy.addView(metadata);
+        row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+        if (image) {
+            View button = sheet.iconAction("eye", tr("查看图片 ", "View image ") + filename,
+                sheet.muted, android.graphics.Color.TRANSPARENT, preview);
+            button.setTag("artifactPreview:" + id); row.addView(button);
+        } else {
+            row.addView(new View(activity), new LinearLayout.LayoutParams(sheet.dp(44), 1));
+        }
+        View action = sheet.iconAction(saved == null ? "download" : "open-file",
+            (saved == null ? tr("下载 ", "Download ") : tr("打开 ", "Open ")) + filename,
+            sheet.accent, sheet.tint, saved == null ? download : () -> {
+                String openName = saved.name == null || saved.name.isEmpty() ? filename : saved.name;
+                if (ArtifactOpen.open(activity, saved.destination, openName, chinese)) sheet.dismiss();
+            });
+        action.setTag((saved == null ? "artifactDownload:" : "artifactOpen:") + id);
+        row.addView(action);
+        entry.addView(row);
+        return entry;
     }
 
     private void choose(JSONObject file, String address, String token, String conversation) {
@@ -219,6 +282,7 @@ final class ArtifactDownloads {
 
     private void preview(RemoteApi request, String token, String conversation, JSONObject file, int ticket, TextView status) {
         status.setText(tr("正在读取图片…", "Loading image…"));
+        status.setVisibility(View.VISIBLE);
         String route = "/v1/" + (discussion ? "discussions/" : "conversations/") + conversation + "/artifacts/" + file.optString("id");
         worker.submit(() -> {
             java.io.File temporary = null;
@@ -239,7 +303,7 @@ final class ArtifactDownloads {
                         .setPositiveButton(tr("关闭", "Close"), null).show();
                     imagePreview = preview;
                     preview.setOnDismissListener(ignored -> { image.setImageDrawable(null); bitmap.recycle(); if (imagePreview == preview) imagePreview = null; });
-                    status.setText(tr("可下载后打开或分享。", "Download to open or share."));
+                    status.setVisibility(View.GONE);
                 });
             } catch (Exception error) { handler.post(() -> { if (ticket == generation && !activity.isDestroyed()) status.setText(RemoteApi.failureMessage(error, chinese)); }); }
             finally { if (temporary != null) temporary.delete(); }
