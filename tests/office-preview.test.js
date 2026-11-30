@@ -98,6 +98,71 @@ test('slides render positioned shapes with scaled text and embedded pictures', a
   assert.match(html, /src="data:image\/png;base64,/);
 });
 
+test('slides honor explicit DrawingML false formatting', async t => {
+  const file = archive(t, {
+    'ppt/presentation.xml': '<p:presentation xmlns:p="ppt" xmlns:r="rel"><p:sldSz cx="1000" cy="1000"/><p:sldIdLst><p:sldId r:id="slide"/></p:sldIdLst></p:presentation>',
+    'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="slide" Target="slides/slide1.xml"/></Relationships>',
+    'ppt/slides/slide1.xml': '<p:sld xmlns:p="ppt" xmlns:a="drawing" xmlns:r="rel"><p:cSld><p:spTree><p:sp><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm></p:spPr><p:txBody><a:p><a:r><a:rPr sz="2400" b="1" i="0"><a:latin typeface="Times New Roman"/><a:ea typeface="Microsoft YaHei"/></a:rPr><a:t>Slanted?</a:t></a:r><a:r><a:rPr sz="1200" b="0" i="0"/><a:t>Plain</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
+  });
+  const { html } = await readOfficePreview(file, 'presentation');
+  const title = /<span style="([^"]*)">Slanted\?<\/span>/.exec(html)?.[1] || '';
+  const body = /<span style="([^"]*)">Plain<\/span>/.exec(html)?.[1] || '';
+  assert.match(title, /font-weight:700/);
+  assert.doesNotMatch(title, /font-style:italic/);
+  assert.match(title, /font-family:Times New Roman,Microsoft YaHei,Arial,sans-serif/);
+  assert.doesNotMatch(body, /font-weight:700/);
+  assert.doesNotMatch(body, /font-style:italic/);
+});
+
+test('slides render PowerPoint OMML equations with a plain-text fallback', async t => {
+  const file = archive(t, {
+    'ppt/presentation.xml': '<p:presentation xmlns:p="ppt" xmlns:r="rel"><p:sldSz cx="1000" cy="1000"/><p:sldIdLst><p:sldId r:id="slide"/></p:sldIdLst></p:presentation>',
+    'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="slide" Target="slides/slide1.xml"/></Relationships>',
+    'ppt/slides/slide1.xml': '<p:sld xmlns:p="ppt" xmlns:a="drawing" xmlns:r="rel" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><p:cSld><p:spTree><p:sp><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm></p:spPr><p:txBody><a:p>'
+      + '<mc:AlternateContent><mc:Choice Requires="a14"><a14:m><m:oMath>'
+      + '<m:sSub><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sub><m:r><m:rPr><m:nor/></m:rPr><m:t>imag</m:t></m:r></m:sub></m:sSub>'
+      + '<m:r><m:t> = </m:t></m:r>'
+      + '<m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f>'
+      + '<m:acc><m:accPr><m:chr m:val="&#x302;"/></m:accPr><m:e><m:r><m:t>I</m:t></m:r></m:e></m:acc>'
+      + '</m:oMath></a14:m></mc:Choice><mc:Fallback><a:r><a:t>FALLBACK_FORMULA</a:t></a:r></mc:Fallback></mc:AlternateContent>'
+      + '</a:p><a:p><mc:AlternateContent><mc:Choice Requires="a14"><a14:m/></mc:Choice><mc:Fallback><a:r><a:t>FALLBACK_TEXT</a:t></a:r></mc:Fallback></mc:AlternateContent></a:p>'
+      + '</p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
+  });
+  const { html } = await readOfficePreview(file, 'presentation');
+  assert.match(html, /<span class="office-math"/);
+  assert.match(html, /<math xmlns="http:\/\/www\.w3\.org\/1998\/Math\/MathML" display="inline">/);
+  assert.match(html, /<msub>/);
+  assert.match(html, /<mfrac>/);
+  assert.match(html, /<mover accent="true">/);
+  assert.match(html, />FALLBACK_TEXT</);
+  assert.doesNotMatch(html, /FALLBACK_FORMULA/);
+});
+
+test('slides render custom geometry paths and zero-height connectors', async t => {
+  const file = archive(t, {
+    'ppt/presentation.xml': '<p:presentation xmlns:p="ppt" xmlns:r="rel"><p:sldSz cx="1000" cy="1000"/><p:sldIdLst><p:sldId r:id="slide"/></p:sldIdLst></p:presentation>',
+    'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="slide" Target="slides/slide1.xml"/></Relationships>',
+    'ppt/slides/slide1.xml': '<p:sld xmlns:p="ppt" xmlns:a="drawing" xmlns:r="rel"><p:cSld><p:spTree>'
+      + '<p:sp><p:nvSpPr><p:cNvPr id="1" name="Curve"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></a:xfrm><a:custGeom><a:pathLst><a:path w="100" h="100"><a:moveTo><a:pt x="0" y="100"/></a:moveTo><a:lnTo><a:pt x="50" y="0"/></a:lnTo><a:lnTo><a:pt x="100" y="100"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom><a:noFill/><a:ln w="1000"><a:solidFill><a:srgbClr val="654321"/></a:solidFill><a:prstDash val="dash"/></a:ln></p:spPr><p:txBody><a:p/></p:txBody></p:sp>'
+      + '<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="2" name="Arrow"/><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm><a:off x="100" y="500"/><a:ext cx="300" cy="0"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="10"><a:solidFill><a:srgbClr val="abcdef"/></a:solidFill><a:prstDash val="dash"/><a:tailEnd type="triangle"/></a:ln></p:spPr></p:cxnSp>'
+      + '<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="3" name="Dotted"/><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm><a:off x="100" y="600"/><a:ext cx="300" cy="0"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="10"><a:solidFill><a:srgbClr val="fedcba"/></a:solidFill><a:prstDash val="sysDot"/></a:ln></p:spPr></p:cxnSp>'
+      + '<p:sp><p:nvSpPr><p:cNvPr id="4" name="Dashed frame"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="700"/><a:ext cx="200" cy="100"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln w="1000"><a:solidFill><a:srgbClr val="123456"/></a:solidFill><a:prstDash val="dash"/></a:ln></p:spPr></p:sp>'
+      + '<p:sp><p:nvSpPr><p:cNvPr id="5" name="Rounded frame"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="800"/><a:ext cx="1000" cy="1000"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 15000"/></a:avLst></a:prstGeom><a:noFill/></p:spPr></p:sp>'
+      + '</p:spTree></p:cSld></p:sld>',
+  });
+  const { html } = await readOfficePreview(file, 'presentation');
+  assert.match(html, /class="shape custom-geometry"/);
+  assert.match(html, /<path d="M0 100 L50 0 L100 100 Z" fill="none" stroke="#654321" stroke-width="1000" stroke-dasharray="40 30"/);
+  assert.match(html, /class="connector"[^>]*height:1\.2cqw[^>]*translateY\(-50%\)/);
+  assert.match(html, /<line x1="0" y1="50" x2="100" y2="50"/);
+  assert.match(html, /stroke-dasharray="13\.3333 10"/);
+  assert.match(html, /marker-end="url\(#line-1-2-tail\)"/);
+  assert.match(html, /stroke-dasharray="3\.3333 3\.3333"/);
+  assert.match(html, /border:[^;"]*cqw dashed #123456/);
+  // The roundRect radius follows the shape's adj value and short side.
+  assert.match(html, /border-radius:15cqw/);
+});
+
 test('slide table cells keep noFill transparent when borders have solid fills', async t => {
   const file = archive(t, {
     'ppt/presentation.xml': '<p:presentation xmlns:p="ppt" xmlns:r="rel"><p:sldSz cx="1000" cy="1000"/><p:sldIdLst><p:sldId r:id="slide"/></p:sldIdLst></p:presentation>',

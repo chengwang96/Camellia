@@ -152,7 +152,7 @@
     <div class="input-zone">
       <div class="column">
         <div class="suggestion" id="suggestion"></div>
-        <div class="input-card" id="inputCard">
+        <div class="input-card agent-composer" id="inputCard">
           <div class="goal-chip-row" id="goalChipRow" hidden></div>
           <div class="goal-chip-row" id="findRow" hidden></div>
           <div class="message-queue" id="messageQueue" hidden></div>
@@ -163,8 +163,11 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
             </button>
             <span class="pill-select">
-              <svg class="pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
               <select id="selPermission" aria-label="Permission mode" data-i18n-attrs="aria-label">
+                <button type="button">
+                  <svg class="pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  <selectedcontent data-i18n></selectedcontent>
+                </button>
                 <option value="ask" data-i18n>Ask before acting</option>
                 <option value="auto" data-i18n>Act, ask when risky</option>
                 <option value="full" data-i18n>Allow all tools</option>
@@ -188,14 +191,16 @@
             <button class="fast-mode-toggle" id="fastModeToggle" type="button" hidden aria-label="Fast mode" aria-pressed="false" data-i18n-attrs="aria-label">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13 2-9 12h7l-1 8 10-12h-7l1-8z"/></svg>
             </button>
-            <button class="model-pill" id="modelPill" title="Model · double-click to switch to your model and reasoning default" data-i18n-attrs="title">
-              <span class="model-name" id="modelPillName">Default model</span>
-              <span class="model-level" id="modelPillLevel" data-i18n></span>
-              <svg class="chev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
-            </button>
-            <button class="btn-send" id="send" disabled title="Send" data-i18n-attrs="title">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
-            </button>
+            <div class="input-model-controls">
+              <button class="model-pill" id="modelPill" title="Model · double-click to switch to your model and reasoning default" data-i18n-attrs="title">
+                <span class="model-name" id="modelPillName">Default model</span>
+                <span class="model-level" id="modelPillLevel" data-i18n></span>
+                <svg class="chev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
+              </button>
+              <button class="btn-send" id="send" disabled title="Send" data-i18n-attrs="title">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+              </button>
+            </div>
           </div>
         </div>
         <div class="status-row"><div class="status-line" id="statusLine" data-i18n>Ready</div></div>

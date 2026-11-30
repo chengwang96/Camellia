@@ -24,6 +24,28 @@ final class LineIcon extends Drawable {
             case "refresh":
                 canvas.drawArc(4, 4, 20, 20, 45, 285, false, paint);
                 path.moveTo(20, 3); path.lineTo(20, 9); path.lineTo(14, 9); canvas.drawPath(path, paint); break;
+            case "mesh":
+                paint.setStyle(Paint.Style.FILL);
+                for (int y = 4; y <= 20; y += 8)
+                    for (int x = 4; x <= 20; x += 8) canvas.drawCircle(x, y, 2, paint);
+                paint.setStyle(Paint.Style.STROKE);
+                break;
+            case "laptop":
+                canvas.drawRoundRect(4, 4, 20, 17, 2, 2, paint);
+                canvas.drawLine(1, 20, 23, 20, paint); break;
+            case "scan-qr":
+                path.moveTo(3, 8); path.lineTo(3, 3); path.lineTo(8, 3);
+                path.moveTo(16, 3); path.lineTo(21, 3); path.lineTo(21, 8);
+                path.moveTo(21, 16); path.lineTo(21, 21); path.lineTo(16, 21);
+                path.moveTo(8, 21); path.lineTo(3, 21); path.lineTo(3, 16);
+                canvas.drawPath(path, paint); canvas.drawLine(7, 12, 17, 12, paint); break;
+            case "keypad":
+                canvas.drawRoundRect(2, 5, 22, 19, 3, 3, paint);
+                paint.setStyle(Paint.Style.FILL);
+                for (int y = 9; y <= 15; y += 6)
+                    for (int x = 6; x <= 18; x += 6) canvas.drawCircle(x, y, 1, paint);
+                paint.setStyle(Paint.Style.STROKE);
+                break;
             case "edit":
                 path.moveTo(4, 16); path.lineTo(16, 4); path.lineTo(20, 8); path.lineTo(8, 20); path.lineTo(3, 21); path.close();
                 path.moveTo(14, 6); path.lineTo(18, 10); canvas.drawPath(path, paint); break;

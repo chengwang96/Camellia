@@ -14,8 +14,8 @@ Desktop builds include only download manifests. Opening Antigravity prepares the
 selected connection on demand, without requiring a global CLI or Python install.
 The download prompt uses the device's saved connection preferences.
 
-- SDK: `google-antigravity==0.1.20`; dependencies pinned in `requirements.lock`.
-- CLI: the initial 1.3.5 download URLs and SHA-512 checksums are pinned in
+- SDK: `google-antigravity==0.1.24`; dependencies pinned in `requirements.lock`.
+- CLI: the initial 1.5.20 download URLs and SHA-512 checksums are pinned in
   `runtime.json`. **Check for updates** queries Google's platform release manifest;
   **Update** verifies the checksum, version and transport before replacing the
   executable, retaining the previous version for recovery. Unattended native

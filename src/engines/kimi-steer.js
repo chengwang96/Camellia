@@ -53,6 +53,9 @@ function patchKimiSteer(source) {
     source = patchKimiAcpTurns(source);
     if (!source) return null;
   }
+  // Kimi 2.8 accepts a normalized content entry in sendNow; earlier 2.6/2.7
+  // builds expect the { message, meta } notification envelope.
+  const contentEntrySteer = source.split('this.sendNowEntries(input)').length === 2;
   return source.replace(owner, `
   server.camelliaSteer = async (sessionId, input, expectedTurnId) => {
     const native = getLiveSessionById(core.accessor, sessionId);
@@ -61,10 +64,12 @@ function patchKimiSteer(source) {
     const status = loop?.snapshot();
     if (status?.state !== "running" || status.activeTurnId !== expectedTurnId || status.activePromptId === void 0)
       throw RequestError$1.invalidParams({ sessionId }, "The active turn changed or is unavailable");
-    const instruction = {
+    const instruction = ${contentEntrySteer
+    ? `{ role: "user", content: [...input], attributes: { origin: { kind: "user" } } }`
+    : `{
       message: { role: "user", content: [...input] },
       meta: { origin: { kind: "user" }, tracked: true }
-    };
+    }`};
     const { id } = loop.${modern ? 'sendNow' : 'submit'}(instruction${modern ? '' : ', { steerIfActive: true }'});
     const handle = loop.promptHandle(id);
     if (!handle || ["blocked", "failed", "cancelled"].includes(handle.state))

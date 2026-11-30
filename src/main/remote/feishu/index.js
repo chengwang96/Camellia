@@ -15,11 +15,13 @@ const { RemoteReadModel } = require('../read-model');
 const { settingsView } = require('../settings');
 const { approval } = require('../approvals');
 const { FeishuStreamCard, FeishuNativeStreamCard } = require('./streaming');
-const { FeishuMediaStore, imageForAttachment, outgoing: outgoingMedia, downloadMany } = require('./media');
+const { FeishuMediaStore, imageForAttachment, outgoing: outgoingMedia, artifactIndex, downloadMany } = require('./media');
+const { PAGE_SIZE, displayName, page: artifactPage, summaryText: artifactSummary, listLines: artifactLines } = require('./artifacts');
 const { FeishuOutbox } = require('./outbox');
 const { FeishuActionStore } = require('./action-store');
 const { classifyError } = require('./connection');
 const { botMenuPayload: buildBotMenu, menuSelection } = require('./menu');
+const { listArtifacts, openArtifact } = require('../artifacts');
 
 const ENGINE_NAMES = { claude: 'Claude Code', codex: 'Codex CLI', dsh: 'DeepSeek Harness',
   kimi: 'Kimi Code', antigravity: 'Antigravity', grok: 'Grok Build' };
@@ -87,6 +89,11 @@ class FeishuChannel {
     this.streamCards = new Map();
     this.nativeStreaming = true;
     this.queueLists = new Map();
+    // Artifact pickers are short-lived lists scoped to one direct chat. The
+    // entry stores the verified artifact id, never a filesystem path.
+    this.artifactLists = new Map();
+    this.artifactViews = new Map();
+    this.artifactPickers = new Map();
     this.lastEventAt = 0;
     this.reconnectTimer = null;
     this.reconnectAttempt = 0;
@@ -330,15 +337,15 @@ class FeishuChannel {
         ...(idempotencyKey ? { uuid: dedupeUuid(idempotencyKey) } : {}) } });
   }
 
-  async sendMediaFile(chatId, text, file, { idempotencyKey = '' } = {}) {
+  async sendMediaFile(chatId, text, file, { idempotencyKey = '', asFile = false } = {}) {
     if (!this.client) throw new Error('Feishu is not connected');
     const stat = await fs.promises.stat(file);
     if (!stat.isFile() || stat.size > 20 * 1024 * 1024) throw new Error('附件超过 20 MB');
     const name = path.basename(file);
     const caption = String(text || '').trim().slice(0, 200);
-    const isImage = /\.(?:png|jpe?g|gif|webp|bmp|tiff?)$/i.test(name) && stat.size <= 10 * 1024 * 1024;
-    const isVideo = /\.mp4$/i.test(name) && stat.size <= 20 * 1024 * 1024;
-    const unsupportedVideo = /\.(?:mov|m4v|webm|avi|mkv)$/i.test(name);
+    const isImage = !asFile && /\.(?:png|jpe?g|gif|webp|bmp|tiff?)$/i.test(name) && stat.size <= 10 * 1024 * 1024;
+    const isVideo = !asFile && /\.mp4$/i.test(name) && stat.size <= 20 * 1024 * 1024;
+    const unsupportedVideo = !asFile && /\.(?:mov|m4v|webm|avi|mkv)$/i.test(name);
     if (isImage) {
       const uploaded = await this.client.im.image.create({ data: { image_type: 'message',
         image: fs.createReadStream(file) } });
@@ -359,6 +366,212 @@ class FeishuChannel {
     await this.client.im.message.create({ params: { receive_id_type: 'chat_id' },
       data: { receive_id: chatId, msg_type: isVideo ? 'media' : 'file', content: JSON.stringify({ file_key: fileKey }),
         ...(idempotencyKey ? { uuid: dedupeUuid(idempotencyKey, 'file') } : {}) } });
+  }
+
+  // Artifact delivery is deliberately pull-based. A list sends only names,
+  // kinds and sizes; a selected file is revalidated through openArtifact()
+  // immediately before upload, so a changed or removed file is reported as
+  // stale instead of silently sending different content.
+  artifactDevice(event) {
+    return { id: 'feishu:' + event.senderOpenId, permission: 'read', auth: 'feishu',
+      workspaceIds: [], allWorkspaces: true, includeUnassigned: true };
+  }
+
+  artifactList(event, conversation, offset = 0, turnSeq = null) {
+    if (Number.isSafeInteger(turnSeq) && turnSeq > 0) {
+      return listArtifacts(this.reader, this.artifactDevice(event), conversation.id, offset,
+        { seq: turnSeq }, Number.MAX_SAFE_INTEGER);
+    }
+    return listArtifacts(this.reader, this.artifactDevice(event), conversation.id, offset,
+      undefined, Number.MAX_SAFE_INTEGER);
+  }
+
+  artifactCache(event, conversation, offset = 0, turnSeq = null, base = 0) {
+    const key = event.chatId + ':' + (turnSeq || 'all');
+    const current = this.artifactLists.get(key);
+    if (current && current.conversationId === conversation.id && current.offset === offset
+      && current.turnSeq === turnSeq
+      && current.expiresAt > Date.now()) return current;
+    const result = this.artifactList(event, conversation, Math.max(0, offset - base), turnSeq);
+    const ids = result.artifacts.map(file => file.id).join(',');
+    const entry = { conversationId: conversation.id, offset, turnSeq, base, artifacts: result.artifacts,
+      nextOffset: result.nextOffset, artifactIds: ids, expiresAt: Date.now() + 30 * 60_000 };
+    this.artifactLists.set(key, entry);
+    while (this.artifactLists.size > 30) this.artifactLists.delete(this.artifactLists.keys().next().value);
+    return entry;
+  }
+
+  artifactPicker(event, conversation, turnSeq = null) {
+    const all = this.artifactList(event, conversation, 0, turnSeq).artifacts;
+    const picker = {
+      conversationId: conversation.id,
+      turnSeq,
+      ids: all.map(file => file.id),
+      expiresAt: Date.now() + 30 * 60_000,
+    };
+    this.artifactPickers.set(event.chatId, picker);
+    while (this.artifactPickers.size > 30) this.artifactPickers.delete(this.artifactPickers.keys().next().value);
+    return picker;
+  }
+
+  artifactCard(event, conversation, offset = 0, turnSeq = null) {
+    const picker = this.artifactPicker(event, conversation, turnSeq);
+    const cached = this.artifactCache(event, conversation, offset, turnSeq, 0);
+    const rows = artifactPage(picker.ids.map(id => cached.artifacts.find(file => file.id === id) || { id }),
+      offset, PAGE_SIZE);
+    const elements = [];
+    if (!rows.total) {
+      return { config: { wide_screen_mode: true },
+        header: { template: 'blue', title: { tag: 'plain_text', content: turnSeq ? '本轮产物' : '全部产物' } },
+        elements: [{ tag: 'div', text: { tag: 'lark_md',
+          content: turnSeq ? '本轮没有可下载的产物。' : '当前会话没有可下载的产物。' } }] };
+    }
+    elements.push({ tag: 'div', text: { tag: 'lark_md',
+      content: `${turnSeq ? '本轮' : '全部'}共 ${picker.ids.length} 个${offset ? '（从第 ' + (offset + 1) + ' 个开始）' : ''}：\n${artifactLines(rows.entries)}` } });
+    const buttons = rows.entries.map(entry => ({ tag: 'button', type: 'default',
+      text: { tag: 'plain_text', content: `${entry.number}. ${displayName(entry.name, 28)}`.slice(0, 60) },
+      value: { camelliaArtifact: entry.id } }));
+    for (let index = 0; index < buttons.length; index += 4)
+      elements.push({ tag: 'action', actions: buttons.slice(index, index + 4) });
+    const navigation = [];
+    if (offset + PAGE_SIZE < picker.ids.length) navigation.push({ tag: 'button', type: 'primary',
+      text: { tag: 'plain_text', content: '下一页' },
+      value: { camelliaMenu: `${turnSeq ? 'turnfiles:' + turnSeq : 'files'}:${offset + PAGE_SIZE}` } });
+    if (offset > 0) navigation.push({ tag: 'button', type: 'default',
+      text: { tag: 'plain_text', content: '上一页' },
+      value: { camelliaMenu: `${turnSeq ? 'turnfiles:' + turnSeq : 'files'}:0` } });
+    if (navigation.length) elements.push({ tag: 'action', actions: navigation });
+    elements.push({ tag: 'note', elements: [{ tag: 'plain_text',
+      content: '点按钮下载；也可发送 /file 序号。文件会作为飞书文件消息发送。' }] });
+    return { config: { wide_screen_mode: true },
+      header: { template: 'blue', title: { tag: 'plain_text', content: turnSeq ? '本轮产物' : '全部产物' } }, elements };
+  }
+
+  artifactSummaryCard(conversation, artifacts, cached, turnSeq = null) {
+    const rows = artifactPage(cached.artifacts, cached.offset, PAGE_SIZE);
+    const elements = [{ tag: 'div', text: { tag: 'lark_md', content: artifactSummary(artifacts) } }];
+    if (rows.total) {
+      elements.push({ tag: 'div', text: { tag: 'lark_md', content: artifactLines(rows.entries) } });
+      const buttons = rows.entries.map(entry => ({ tag: 'button', type: 'default',
+        text: { tag: 'plain_text', content: `${entry.number}. ${displayName(entry.name, 28)}`.slice(0, 60) },
+        value: { camelliaArtifact: entry.id } }));
+      for (let index = 0; index < buttons.length; index += 4)
+        elements.push({ tag: 'action', actions: buttons.slice(index, index + 4) });
+    }
+    elements.push({ tag: 'action', actions: [
+      ...(turnSeq ? [{ tag: 'button', type: 'primary',
+        text: { tag: 'plain_text', content: '查看本轮全部' },
+        value: { camelliaMenu: `turnfiles:${turnSeq}:0` } }] : []),
+      { tag: 'button', type: turnSeq ? 'default' : 'primary',
+        text: { tag: 'plain_text', content: '全部产物' },
+        value: { camelliaMenu: 'files:0' } },
+    ] });
+    elements.push({ tag: 'note', elements: [{ tag: 'plain_text',
+      content: '点按钮或发送 /file 序号获取；文件会作为飞书文件消息发送。' }] });
+    return { config: { wide_screen_mode: true },
+      header: { template: 'blue', title: { tag: 'plain_text', content: '本轮产物' } }, elements };
+  }
+
+  turnArtifacts(conversation, seq) {
+    const row = (this.manager.rows ? this.manager.rows(conversation) : this.manager.messages(conversation))
+      .find(item => item?.seq === seq && item.role === 'assistant');
+    if (!row) return [];
+    try {
+      return artifactIndex(listArtifacts(this.reader,
+        { id: 'feishu:system', permission: 'read', allWorkspaces: true, includeUnassigned: true },
+        conversation.id, 0, { seq }, Number.MAX_SAFE_INTEGER).artifacts);
+    } catch { return []; }
+  }
+
+  lastArtifactTurn(event) {
+    const view = this.artifactViews.get(event.chatId);
+    const conversation = this.conversationSync(event);
+    return view && conversation && view.conversationId === conversation.id ? view.turnSeq : null;
+  }
+
+  async sendArtifactList(event, offset = 0, turnSeq = null) {
+    const conversation = await this.conversation(event);
+    if (!conversation) return this.answer(event.chatId, 'No active conversation. Send /new first.');
+    // The number the user sees is the global index in this view, not the
+    // position inside the current page. Remember it for /file NUMBER.
+    this.artifactViews.set(event.chatId, { conversationId: conversation.id, turnSeq });
+    this.artifactPicker(event, conversation, turnSeq);
+    try { await this.sendCard(event.chatId, this.artifactCard(event, conversation, offset, turnSeq)); }
+    catch (error) {
+      this.log('Feishu artifact card failed: ' + safeError(error));
+      const cached = this.artifactCache(event, conversation, offset, turnSeq);
+      if (!cached.artifacts.length) return this.answer(event.chatId,
+        turnSeq ? '本轮没有可下载的产物。' : '当前会话没有可下载的产物。');
+      await this.answer(event.chatId, `${turnSeq ? '本轮' : '全部'}共 ${cached.artifacts.length} 个产物：\n`
+        + artifactLines(artifactPage(cached.artifacts, 0, PAGE_SIZE).entries)
+        + '\n\n发送 /file 序号 获取文件。');
+    }
+  }
+
+  async sendArtifactNumber(event, value) {
+    const conversation = await this.conversation(event);
+    if (!conversation) return this.answer(event.chatId, 'No active conversation. Send /new first.');
+    const numbers = [...new Set(String(value || '').match(/\d{1,4}/g) || [])].map(Number);
+    if (!numbers.length || numbers.some(number => number < 1 || number > 1000))
+      return this.answer(event.chatId, '格式：/file 序号，或 /file 3 5 一次获取多个。');
+    const picker = this.artifactPickers.get(event.chatId);
+    if (!picker || picker.conversationId !== conversation.id || picker.expiresAt <= Date.now())
+      return this.answer(event.chatId, '产物列表已过期，请先发送 /files。');
+    const selected = [];
+    for (const number of numbers) {
+      const id = picker.ids[number - 1];
+      const file = id ? this.artifactById(event, conversation, id) : null;
+      if (!file) return this.answer(event.chatId, `第 ${number} 个产物已不可用，请重新发送 /files。`);
+      if (!selected.some(item => item.id === file.id)) selected.push(file);
+    }
+    await this.answer(event.chatId, selected.length === 1 ? `正在准备：${displayName(selected[0].name)}`
+      : `正在准备 ${selected.length} 个文件。`);
+    await this.queueArtifacts(event, conversation, selected);
+  }
+
+  async queueArtifacts(event, conversation, files) {
+    for (const file of files) {
+      let opened;
+      try {
+        opened = await openArtifact(this.reader, this.artifactDevice(event), conversation.id, file.id);
+        const source = opened.canonical || opened.path;
+        if (!source) throw new Error('文件不可用，请重新发送 /files。');
+        this.outbox.enqueue({ chatId: event.chatId, kind: 'media', conversationId: conversation.id,
+          id: 'artifact-' + createHash('sha1').update(`${event.chatId}:${file.id}:${opened.modifiedAt || ''}`).digest('hex').slice(0, 24),
+          payload: { path: source, text: displayName(file.name, 100), asFile: true } });
+      } catch (error) {
+        await this.answer(event.chatId, `${displayName(file.name)}：${safeError(error)}`);
+      } finally {
+        await opened?.handle?.close?.();
+      }
+    }
+    await this.flushOutbox(conversation.id);
+  }
+
+  async sendArtifactChoice(event) {
+    const conversation = await this.conversation(event);
+    if (!conversation) return this.answer(event.chatId, 'No active conversation. Send /new first.');
+    const id = String(event.artifactChoice || '');
+    const picker = this.artifactPickers.get(event.chatId);
+    if (!picker || picker.conversationId !== conversation.id || picker.expiresAt <= Date.now())
+      return this.answer(event.chatId, '这个产物列表已过期，请重新发送 /files。');
+    const file = this.artifactById(event, conversation, id);
+    if (!file) return this.answer(event.chatId, '这个产物已变化或不可用，请重新发送 /files。');
+    await this.answer(event.chatId, `正在准备：${displayName(file.name)}`);
+    await this.queueArtifacts(event, conversation, [file]);
+  }
+
+  artifactById(event, conversation, id) {
+    const picker = this.artifactPickers.get(event.chatId);
+    if (picker?.conversationId === conversation.id && picker.ids.includes(id)) {
+      const turnSeq = picker.turnSeq;
+      return listArtifacts(this.reader, this.artifactDevice(event), conversation.id, 0,
+        turnSeq ? { seq: turnSeq } : undefined, Number.MAX_SAFE_INTEGER)
+        .artifacts.find(entry => entry.id === id) || null;
+    }
+    return listArtifacts(this.reader, this.artifactDevice(event), conversation.id, 0,
+      undefined, Number.MAX_SAFE_INTEGER)
+      .artifacts.find(entry => entry.id === id) || null;
   }
 
   async updateCard(messageId, card) {
@@ -639,8 +852,17 @@ class FeishuChannel {
   async runControlAction(event) {
     const actions = {
       new: '/new', list: '/list', history: '/history', status: '/status', stop: '/stop',
-      queue: '/queue', models: '/models', harness: '/harness', help: '/help',
+      queue: '/queue', models: '/models', harness: '/harness', help: '/help', files: '/files',
     };
+    if (event.menuAction.startsWith('files:')) {
+      const offset = Number(event.menuAction.slice('files:'.length));
+      return this.sendArtifactList(event, Number.isSafeInteger(offset) && offset > 0 ? offset : 0);
+    }
+    if (event.menuAction.startsWith('turnfiles:')) {
+      const [seq, offset] = event.menuAction.slice('turnfiles:'.length).split(':').map(Number);
+      return this.sendArtifactList(event, Number.isSafeInteger(offset) && offset > 0 ? offset : 0,
+        Number.isSafeInteger(seq) && seq > 0 ? seq : null);
+    }
     const command = actions[event.menuAction];
     if (!command) return this.answer(event.chatId, '未知操作。发送 /menu 重新打开操作卡。');
     const synthetic = {
@@ -803,6 +1025,11 @@ class FeishuChannel {
     }
     if (command === '/menu') return this.sendControlCard(event.chatId);
     if (command === '/help') return this.sendHelp(event);
+    if (command === '/files') return this.sendArtifactList(event, 0, this.lastArtifactTurn(event));
+    if (command === '/files all') return this.sendArtifactList(event, 0, null);
+    if (command === '/files turn') return this.sendArtifactList(event, 0, this.lastArtifactTurn(event));
+    if (/^\/files \d+$/.test(command)) return this.sendArtifactList(event, Number(command.slice('/files '.length).trim()), null);
+    if (command.startsWith('/file ')) return this.sendArtifactNumber(event, command.slice('/file '.length).trim());
     // Natural-language help is the discoverability path for people who have
     // not learned the slash commands yet. Only an exact short intent is
     // matched; ordinary prompts still go to the engine.
@@ -834,6 +1061,8 @@ class FeishuChannel {
       '/menu — 点击常用操作卡片，不需要记指令',
       '/list — workspaces and recent conversations',
       '/history — recent messages in the active conversation',
+      '/files — list this turn\'s artifacts and download them on demand',
+      '/file NUMBER — send one artifact by number; multiple numbers are allowed',
       '/open NUMBER — continue a conversation from /list',
       '/resume ID — switch by the first 8 characters of an ID',
       '/new — create a conversation',
@@ -1286,6 +1515,28 @@ class FeishuChannel {
                 payload: { path: file, text: alt } });
             }
           }
+          // A turn can produce many files. Send its compact artifact index
+          // instead of every artifact; previews above remain explicit, while
+          // other files are fetched through /files or a card button.
+          {
+            const artifacts = this.turnArtifacts(conversation, rows.at(-1).seq);
+            if (artifacts.length) {
+              for (const target of watcher.chats)
+                this.artifactViews.set(target, { conversationId, turnSeq: rows.at(-1).seq });
+              for (const target of watcher.chats) {
+                this.artifactPickers.set(target, { conversationId,
+                  turnSeq: rows.at(-1).seq, ids: artifacts.map(file => file.id),
+                  expiresAt: Date.now() + 30 * 60_000 });
+              }
+              const cached = this.artifactCache({ chatId: [...watcher.chats][0],
+                senderOpenId: 'system', conversationId }, conversation, 0, rows.at(-1).seq);
+              for (const target of watcher.chats) {
+                const id = this.artifactOutboxId(conversationId, target, watcher.lastSeq, rows.at(-1).seq);
+                this.outbox.enqueue({ chatId: target, kind: 'card', conversationId, id,
+                  payload: { card: this.artifactSummaryCard(conversation, artifacts, cached, rows.at(-1).seq) } });
+              }
+            }
+          }
           const delivered = await this.flushOutbox(conversationId);
           if (!delivered) {
             // Keep the durable cursor where it was. The queued answer is sent
@@ -1324,6 +1575,14 @@ class FeishuChannel {
     return `final-${conversationId}-${chatId}-${fromSeq}-${toSeq}`.replace(/[^A-Za-z0-9_-]/g, '_');
   }
 
+  // Outbox ids are capped at 160 characters. A conversation id plus chat id
+  // already approaches that for the final text, so the separate artifact card
+  // uses a stable short hash instead of appending another suffix.
+  artifactOutboxId(conversationId, chatId, fromSeq, toSeq) {
+    return 'artifacts-' + createHash('sha1')
+      .update(`${conversationId}:${chatId}:${fromSeq}:${toSeq}`).digest('hex').slice(0, 32);
+  }
+
   mediaCaption(file, text) {
     const name = path.basename(file);
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -1349,7 +1608,7 @@ class FeishuChannel {
           await this.sendText(claimed.chatId, claimed.payload.text, { idempotencyKey: claimed.id });
         } else if (claimed.kind === 'media') {
           await this.sendMediaFile(claimed.chatId, claimed.payload.text || '', claimed.payload.path,
-            { idempotencyKey: claimed.id });
+            { idempotencyKey: claimed.id, asFile: claimed.payload.asFile === true });
         } else if (claimed.kind === 'card') {
           await this.sendCard(claimed.chatId, claimed.payload.card, { idempotencyKey: claimed.id });
         }
@@ -1389,6 +1648,10 @@ class FeishuChannel {
     if (binding.openId !== event.senderOpenId) return;
     if (event.menuAction) {
       await this.runControlAction(event);
+      return;
+    }
+    if (event.artifactChoice) {
+      await this.sendArtifactChoice(event);
       return;
     }
     const token = event.actionId;

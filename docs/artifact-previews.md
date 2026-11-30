@@ -153,11 +153,14 @@ tables, charts (rendered as their cached data) and pictures are drawn with their
 own relationship set, so a master or layout picture can never borrow a slide's
 image. Placeholder geometry, text styles and bullet levels cascade from master to
 layout to shape, font autofit scaling is honored, and theme fills, gradients,
-colour transforms, rotation, flips and picture crops are approximated. PNG, JPEG,
-GIF, WebP, BMP, SVG and TIFF media are inlined; EMF/WMF media cannot be decoded and
-appear as a labelled placeholder instead of a broken image. Up to 100 slides are
-previewed; animations, transitions, SmartArt, OLE objects, media playback, speaker
-notes and precise text metrics remain unsupported.
+colour transforms, rotation, flips, picture crops, dashed strokes, rounded-corner
+radii and custom vector paths are approximated. PNG, JPEG, GIF, WebP, BMP, SVG and
+TIFF media are inlined; EMF/WMF media cannot be decoded and appear as a labelled
+placeholder instead of a broken image. Up to 100 slides are previewed;
+animations, transitions, SmartArt, OLE objects, media playback, speaker notes and
+precise text metrics remain unsupported. PowerPoint equations stored as OMML are
+converted to native MathML; PowerPoint's plain-text fallback is used when an
+equation cannot be rendered.
 
 ## HTML previews
 

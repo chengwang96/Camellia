@@ -37,10 +37,10 @@ async function run() {
       const hasResponse = body.contents?.slice(userIndex + 1).some(message => message.parts?.some(part => part.functionResponse));
       let parts = [{ text: 'Google CLI fixture reply.' }];
       if (mainRequest && /GOOGLE SMOKE (write|deny|review stop|discussion member)/.test(prompt) && !hasResponse) {
-        const tool = declarations.find(tool => tool.name === 'write_to_file');
+        const tool = declarations.find(tool => tool.name === 'write_file');
         assert.ok(tool, 'The official write tool must be present: ' + declarations.map(tool => tool.name).join(', '));
-        parts = [{ functionCall: { name: tool.name, args: { TargetFile: path.join(cwd, prompt.includes('review stop') ? 'stopped.txt' : prompt.includes('discussion member') ? 'discussion-plan.txt' : prompt.includes('deny') ? 'denied.txt' : 'written.txt'),
-          CodeContent: 'written-by-official-cli', Overwrite: false, Description: 'Local test file', toolAction: 'Testing file edits', toolSummary: 'Write a fixture' } }, thoughtSignature: Buffer.from('fixture-signature').toString('base64') }];
+        parts = [{ functionCall: { name: tool.name, args: { Path: path.join(cwd, prompt.includes('review stop') ? 'stopped.txt' : prompt.includes('discussion member') ? 'discussion-plan.txt' : prompt.includes('deny') ? 'denied.txt' : 'written.txt'),
+          Content: 'written-by-official-cli', Overwrite: false } }, thoughtSignature: Buffer.from('fixture-signature').toString('base64') }];
       }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.end('data: ' + JSON.stringify({ candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }],
@@ -112,8 +112,8 @@ async function run() {
     assert.equal(resumed.session_id, first.session_id);
     assert.equal(fs.readFileSync(path.join(cwd, 'written.txt'), 'utf8').trim(), 'written-by-official-cli');
     assert.ok(events.some(event => event.type === 'gui:tool'));
-    assert.ok(events.some(event => event.type === 'gui:tool' && event.name === 'write_to_file'
-      && event.input?.TargetFile === path.join(cwd, 'written.txt') && event.status === 'completed'));
+    assert.ok(events.some(event => event.type === 'gui:tool' && event.name === 'write_file'
+      && event.input?.Path === path.join(cwd, 'written.txt') && event.status === 'completed'));
     await closeSession();
     fs.writeFileSync(settingsFile, JSON.stringify({ modelProvider: 'gemini', enableTelemetry: false, permissions: { ask: ['write_file(*)'] } }));
     start({ sessionId: first.session_id });

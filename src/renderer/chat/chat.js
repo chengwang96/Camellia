@@ -4850,8 +4850,15 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   $('backToHome').addEventListener('click', () => window.dshDesktop.switchMode('home'));
 
   // Permission select auto-persists (applies to the next run).
-  $('selPermission').addEventListener('change', () => void persistSettings(
-    { permissionMode: $('selPermission').value }, "Permission mode saved. Applies to the next message."));
+  const permissionSelect = $('selPermission');
+  permissionSelect.addEventListener('change', () => void persistSettings(
+    { permissionMode: permissionSelect.value }, "Permission mode saved. Applies to the next message."));
+  window.CamelliaTooltip.bind(permissionSelect, select => {
+    const mode = select.querySelector('selectedcontent').checkVisibility() ? '' : select.selectedOptions[0]?.textContent;
+    const help = googleSubscription()
+      ? window.CamelliaI18n.t('CLI permission rules apply. Camellia asks for your approval when a tool requires review.') : '';
+    return [mode, help].filter(Boolean).join(' · ');
+  });
 
   // ---------- Task questions and tool permissions ----------
   function scheduleTextChoice(block, index) {
@@ -6111,7 +6118,6 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     currentConnection = s.connection || 'api';
     if (harnessId === 'antigravity') {
       $('selPermission').querySelector('[value="ask"]').textContent = googleSubscription() ? 'CLI defaults' : 'Ask before acting';
-      $('selPermission').title = googleSubscription() ? 'CLI permission rules apply. Camellia asks for your approval when a tool requires review.' : '';
     }
     currentPermission = permissionLevel(harnessId, s.permissionMode || chatProfile.permission);
     $('selPermission').value = currentPermission;

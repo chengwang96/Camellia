@@ -10,7 +10,8 @@ function failedToolResult(name, output, explicit = false) {
   if (explicit) return true;
   // SDK 0.1.20 adds a timestamp envelope to native Antigravity results.
   // Remove only that leading envelope, never timestamps in a tool's content.
-  if (['run_command', 'replace_file_content', 'write_to_file', 'view_file', 'find_by_name', 'grep_search', 'list_dir'].includes(name)) {
+  if (['run_command', 'replace_file_content', 'write_to_file', 'view_file', 'find_by_name', 'grep_search', 'list_dir',
+    'read_file', 'write_file', 'edit_file', 'search_web', 'run_workflow', 'manage_task'].includes(name)) {
     const timestamp = '\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})';
     output = output.replace(new RegExp('^Created At: ' + timestamp + '\\r?\\n(?:Completed At: ' + timestamp + '\\r?\\n)?\\s*'), '');
   }

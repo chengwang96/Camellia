@@ -42,15 +42,15 @@ The entry point is `src/main/main.js`; `src/main/preload.js` exposes the rendere
 
 | Component | Pinned package | Interface |
 | --- | --- | --- |
-| Claude Code | `@anthropic-ai/claude-code@2.1.312` | stream-json |
-| Codex CLI | `@openai/codex@0.160.0` | app-server over stdin/stdout |
-| DSH | `@deepseek-ai/dsh@0.2.2-rc.1` | Local web backend and embedded UI; ACP with native Host fork bridge |
-| Kimi Code | `@moonshot-ai/kimi-code@2.4.0` | ACP over stdin/stdout with native undo and mid-turn steering bridges |
-| Antigravity | CLI 1.2.3 on desktop; `google-antigravity==0.1.20`, Python 3.13.14, uv 0.12.15 | CLI connection for Google subscriptions; Python SDK for API routing |
-| Grok Build | `@xai-official/grok@1.0.89` | ACP over stdin/stdout; OAuth subscription or shared API routes |
+| Claude Code | `@anthropic-ai/claude-code@2.1.332` | stream-json |
+| Codex CLI | `@openai/codex@0.172.0` | app-server over stdin/stdout |
+| DSH | `@deepseek-ai/dsh@0.2.2-rc.5` | Local web backend and embedded UI; ACP with native Host fork bridge |
+| Kimi Code | `@moonshot-ai/kimi-code@2.8.1` | ACP over stdin/stdout with native undo and mid-turn steering bridges |
+| Antigravity | CLI 1.5.20 on desktop; `google-antigravity==0.1.24`, Python 3.13.14, uv 0.12.15 | CLI connection for Google subscriptions; Python SDK for API routing |
+| Grok Build | `@xai-official/grok@1.0.92` | ACP over stdin/stdout; OAuth subscription or shared API routes |
 | DSH plugin package manager | `pnpm@11.7.0` | Runtime tooling |
 
-The per-engine manifests and lockfiles are authoritative. The patched DSH settings, client-modules and locale packages are pinned to `0.2.2-rc.1`; review patch compatibility before changing upstream pins. [Native conversation history](design/native-conversation-history.md) records editing/fork support and local runtime verification.
+The per-engine manifests and lockfiles are authoritative. The patched DSH settings, client-modules and locale packages are pinned to `0.2.2-rc.5`; review patch compatibility before changing upstream pins. [Native conversation history](design/native-conversation-history.md) records editing/fork support and local runtime verification.
 
 `scripts/prepare-runtimes.cjs` prepares explicitly selected development runtimes. `scripts/prepare-package.cjs` bundles only the pinned official Node.js distribution, npm, and the Node license into generated `build/runtime-assets/`; it does not install any harness.
 
@@ -85,6 +85,14 @@ The macOS helper launches a separate process session for each activity and track
 The desktop CI builds the helper before running `discussion-unix-job.test.js` on macOS, then exercises real Codex discussion verification, multiple members, continuation, parallel replies, and stop against a loopback API fixture. After packaging, it reruns the lifecycle tests with the helper copied into the application bundle. These checks use temporary profiles and no paid model calls. Unix lifecycle tests can also run on Linux with a Linux helper.
 
 ## Testing
+
+### Runtime pins before committing
+
+Before each Camellia commit, run `node scripts/refresh-runtime-pins.cjs` to compare the pinned versions against npm's `latest` tags, PyPI and Google's platform release manifests. Use `node scripts/refresh-runtime-pins.cjs --write` to prepare exact candidate versions and their lockfiles. Install uv on PATH when the Antigravity SDK lock needs to change. This command resolves dependencies without executing harness install scripts and writes the candidate files only after all locks resolve.
+
+Apply the proposed changes and candidate locks to a fresh worktree. Run `npm ci`, `npm run setup:runtimes -- --all --verify-pins`, and `npm run setup:antigravity:subscription -- --verify-pins`. The verification option skips discovery of system installations and checks each prepared version against its pin. Run the native compatibility checks in the Desktop workflow for the harnesses, including the shared smoke tests and the Antigravity subscription smoke. The Desktop workflow also checks the committed locks on Windows and macOS, including a fresh install from the packaged app.
+
+Include the exact manifests and lockfiles exercised by the tests in the same commit. If an upstream release fails, fix and retest the integration before pinning it. Surface any incompatibility before committing with an older pin. Packaged apps download the committed versions on first install.
 
 Run the default suite after routing, session, settings, or process-lifecycle changes:
 

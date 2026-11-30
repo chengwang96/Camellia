@@ -101,11 +101,12 @@ function cardEvent(data) {
   const actionId = typeof value?.camelliaAction === 'string' ? value.camelliaAction
     : typeof value?.camelliaApproval === 'string' ? value.camelliaApproval
       : typeof value?.camelliaQuestion === 'string' ? value.camelliaQuestion : '';
+  const artifactChoice = typeof value?.camelliaArtifact === 'string' ? value.camelliaArtifact : '';
   const openId = data?.operator?.open_id || data?.operator_id || '';
   const chatId = data?.context?.open_chat_id || data?.open_chat_id || data?.chat_id || '';
-  if ((!actionId && !menuAction) || !openId || !chatId) return null;
+  if ((!actionId && !menuAction && !artifactChoice) || !openId || !chatId) return null;
   return { kind: 'card', eventId: 'card:' + (data.event_id || data.token || randomUUID()), actionId,
-    menuAction,
+    menuAction, artifactChoice, requestId: data?.action?.value?.requestId || '',
     messageId: data.context?.open_message_id || data.open_message_id || data.message_id || '', chatId,
     senderOpenId: openId, raw: data };
 }

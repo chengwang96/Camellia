@@ -31,12 +31,12 @@ are not copied into the child.
 
 | Verified runtime | Native branch preparation |
 | --- | --- |
-| Claude 2.1.312 | Freeze a complete raw native JSONL prefix. `--fork-session` creates the child on its first send, including after restart or deletion of the source. |
-| Codex 0.165.0 | `thread/fork`, optionally through a turn boundary. API homes use SQLite backups including committed WAL data and copy/rebase the rollout lineage. |
-| Grok 1.0.89 | `_x.ai/session/fork`, optionally through `targetPromptIndex`; load the child with its own MCP configuration. |
-| Kimi 2.4.0 | ACP `session/fork` on the connection owning the source lease; close and restore only the child to replace inherited MCP servers. |
-| Antigravity API SDK 0.1.16 | Existing SDK bridge `session/fork`, using its native database snapshot. |
-| DSH 0.2.1-rc.2 | Host event-boundary fork through the bridge below. |
+| Claude 2.1.332 | Freeze a complete raw native JSONL prefix. `--fork-session` creates the child on its first send, including after restart or deletion of the source. |
+| Codex 0.172.0 | `thread/fork`, optionally through a turn boundary. API homes use SQLite backups including committed WAL data and copy/rebase the rollout lineage. |
+| Grok 1.0.92 | `_x.ai/session/fork`, optionally through `targetPromptIndex`; load the child with its own MCP configuration. |
+| Kimi 2.8.1 | ACP `session/fork` on the connection owning the source lease; close and restore only the child to replace inherited MCP servers. |
+| Antigravity API SDK 0.1.24 | Existing SDK bridge `session/fork`, using its native database snapshot. |
+| DSH 0.2.1-rc.2, 0.2.2-rc.5 | Host event-boundary fork through the bridge below. |
 
 Native branch artifacts are copied into the destination API home where needed.
 Credentials, native goals and queued work are not copied as a substitute for a

@@ -45,7 +45,7 @@ public class MobileDeviceTest extends InstrumentationTestCase {
                 root.findViewWithTag("nav:computers").performClick();
                 root.findViewWithTag("addComputer").performClick();
                 root = activity.getWindow().getDecorView();
-                assertTrue(hasText(root, "Add computer", "添加电脑"));
+                assertTrue(hasText(root, "Pair computer", "配对电脑"));
                 assertEquals(0, activity.getWindow().getAttributes().flags & android.view.WindowManager.LayoutParams.FLAG_SECURE);
                 root.findViewWithTag("pairManualRow").performClick();
                 assertTrue(hasText(root, "Request pairing", "请求配对"));

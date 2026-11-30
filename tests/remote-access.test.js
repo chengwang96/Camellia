@@ -1537,6 +1537,7 @@ test('artifact listing resolves the same roots as the desktop and paginates with
   fs.writeFileSync(path.join(workspace, '表格.doc'), 'doc');
   manager.append(visible, { role: 'user', text: 'Fill the forms' });
   manager.append(visible, { role: 'assistant', text: `**生成的文件**（\`${workspace}${path.sep}\`）\n- \`表格.doc\`` });
+  const formTurn = manager.rows(visible).at(-1).seq;
   const credential = pair(), device = access.authenticate(credential.token);
   const resolved = listArtifacts(reader, device, visible.id).artifacts;
   assert.deepEqual(resolved.map(file => file.name), ['表格.doc', 'deck.pptx']);
@@ -1555,6 +1556,10 @@ test('artifact listing resolves the same roots as the desktop and paginates with
   const second = listArtifacts(reader, device, visible.id, first.nextOffset);
   assert.equal(first.artifacts.length, 100); assert.equal(second.artifacts.length, 4); assert.equal(second.nextOffset, null);
   assert.equal(new Set([...first.artifacts, ...second.artifacts].map(file => file.id)).size, 104);
+  const turnOnly = listArtifacts(reader, device, visible.id, 0, { seq: formTurn });
+  assert.deepEqual(turnOnly.artifacts.map(file => file.name), ['表格.doc']);
+  const unbounded = listArtifacts(reader, device, visible.id, 0, undefined, Number.MAX_SAFE_INTEGER);
+  assert.equal(unbounded.artifacts.length, 104);
   assert.equal(first.artifacts[0].name, 'report-101.pdf');
   assert.deepEqual(second.artifacts.map(file => file.name), ['report-1.pdf', 'report-0.pdf', '表格.doc', 'deck.pptx']);
   assert.deepEqual([...first.artifacts, ...second.artifacts].filter(file => file.name.startsWith('report-')).map(file => file.name),

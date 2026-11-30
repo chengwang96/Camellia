@@ -1000,7 +1000,7 @@ test('Codex API metadata adds native patch support without overriding known mode
   fs.writeFileSync(path.join(home, 'config.toml'), TOML.stringify({ developer_instructions: 'Use short replies.' }));
   assert.equal(codexSpawnSpec({ ...options, allowUserQuestions: true }).developerInstructions,
     'Use short replies.\n\n' + QUESTION_INSTRUCTIONS + '\n\n' + COMPLETION_INSTRUCTIONS);
-  assert.equal(require('../runtimes/codex/package.json').dependencies['@openai/codex'], '0.169.0', 'Review native metadata when upgrading Codex');
+  assert.equal(require('../runtimes/codex/package.json').dependencies['@openai/codex'], '0.172.0', 'Review native metadata when upgrading Codex');
 });
 
 test('Codex API window ignores an accepted lower bound but honors explicit route limits', () => {

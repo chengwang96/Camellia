@@ -185,7 +185,10 @@ function imageForAttachment(file, { nativeImage = null, quality = 92 } = {}) {
 // turn's artifact is eligible. The channel never scans prose for arbitrary
 // absolute paths or uploads a file just because a command printed its name.
 function outgoing(artifacts, text) {
-  const links = [...String(text || '').matchAll(/!?\[[^\]\n]*\]\(<?([^)\n]+?)>?\)/g)]
+  // Only inline image syntax requests a Feishu preview. Ordinary file links
+  // remain links in the answer and can be fetched through the artifact list,
+  // so a long result does not upload every referenced file automatically.
+  const links = [...String(text || '').matchAll(/!\[[^\]\n]*\]\(<?([^)\n]+?)>?\)/g)]
     .map(match => match[1].replace(/\s+"[^"]*"$/, '').replace(/#L\d+(?:C\d+)?$/, '').replace(/:\d+(?::\d+)?$/, ''));
   const referenced = new Set(links.map(value => {
     try { return decodeURIComponent(value).replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').toLowerCase(); }
@@ -204,5 +207,13 @@ function outgoing(artifacts, text) {
   return [...new Set(files)].slice(0, MAX_COUNT);
 }
 
+// An artifact list is a discovery surface, not a second source of file paths.
+// Expose only metadata already available to the remote artifact reader.
+function artifactIndex(files) {
+  return (Array.isArray(files) ? files : []).filter(file => file && typeof file.id === 'string'
+    && typeof file.name === 'string').map(file => ({ id: file.id, name: file.name,
+    kind: file.kind, extension: file.extension, size: file.size, seq: file.seq }));
+}
+
 module.exports = { FeishuMediaStore, imageSignature, classify, validate, safeName, imageForAttachment, outgoing,
-  readLimited, downloadMany, messageResourceStream, MAX_IMAGE, MAX_FILE, MAX_TOTAL, MAX_COUNT, MAX_RESOURCE };
+  artifactIndex, readLimited, downloadMany, messageResourceStream, MAX_IMAGE, MAX_FILE, MAX_TOTAL, MAX_COUNT, MAX_RESOURCE };

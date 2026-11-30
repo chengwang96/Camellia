@@ -332,18 +332,18 @@ test('Feishu writes a per-user bot menu with send_message commands', async conte
   const groups = requests[0].data.bot_menu.bot_menu_items;
   assert.deepEqual(groups.map(item => item.name), ['会话', '模型与队列', '其他操作']);
   assert.deepEqual(groups.map(item => item.i18n_name.en_us), ['Sessions', 'Models & queue', 'More actions']);
-  assert.deepEqual(groups.map(item => item.children.length), [6, 9, 2]);
-  assert.equal(result.items, 17);
+  assert.deepEqual(groups.map(item => item.children.length), [7, 9, 2]);
+  assert.equal(result.items, 18);
   const leaves = groups.flatMap(group => group.children);
   assert.ok(groups.every(group => !group.behaviors));
   assert.ok(leaves.every(item => item.behaviors[0].type === 'send_message'));
-  assert.deepEqual(leaves.slice(0, 5).map(item => item.behaviors[0].event_key),
-    ['/new', '/list', '/open', '/history', '/status']);
+  assert.deepEqual(leaves.slice(0, 6).map(item => item.behaviors[0].event_key),
+    ['/new', '/list', '/open', '/history', '/files', '/status']);
   assert.equal(new Set(leaves.map(item => item.behaviors[0].event_key)).size, leaves.length);
   assert.equal(leaves.some(item => /group/i.test(item.behaviors[0].event_key)), false);
   assert.equal(leaves.some(item => /(?:^|\s)\//.test(item.name)), false);
   assert.deepEqual(leaves.slice(0, 5).map(item => item.name),
-    ['新建会话', '会话列表', '打开会话', '加载历史消息', '当前状态']);
+    ['新建会话', '会话列表', '打开会话', '加载历史消息', '本轮产物']);
   assert.ok(leaves.every(item => item.name.length >= 2 && item.name.length <= 60));
 });
 
@@ -1116,4 +1116,90 @@ test('Feishu approval cards are bound to the chat that requested them', async co
     action: { value: { camelliaApproval: token } } });
   assert.equal(fixture.channel.approvalCalls.length, before);
   assert.equal(fixture.channel.actions.consume(token).conversationId, 'conversation-1');
+});
+
+test('Feishu artifact lists are paged and fetch by number on demand', async context => {
+  const fixture = channelFixture(context);
+  const { code } = fixture.channel.bindings.generateCode();
+  fixture.channel.bindings.bind({ code, openId: 'ou_12345678', chatId: 'oc_12345678' });
+  const conversation = { id: 'conversation-1', title: 'Task', currentEngine: 'dsh', seq: 1 };
+  fixture.manager.items.set(conversation.id, conversation);
+  fixture.channel.maps.set('oc_12345678', conversation.id);
+
+  const calls = [];
+  fixture.channel.artifactList = (event, value, offset = 0) => {
+    calls.push(offset);
+    const artifacts = Array.from({ length: 3 }, (_, index) => ({ id: String(index).repeat(64),
+      name: `file-${index}.pdf`, kind: 'document', extension: 'PDF', size: 1024 }));
+    return { artifacts: offset ? [] : artifacts, nextOffset: offset ? null : 3 };
+  };
+  await fixture.channel.dispatch({ chatId: 'oc_12345678', senderOpenId: 'ou_12345678',
+    chatType: 'p2p', text: '/files' });
+  assert.ok(calls.length >= 1);
+  assert.ok(calls.every(offset => offset === 0));
+  assert.match(fixture.replies.at(-1).text, /共 3 个/);
+  assert.match(fixture.replies.at(-1).text, /\/file/);
+
+  const queued = [];
+  fixture.channel.queueArtifacts = async (event, value, files) => { queued.push(...files); };
+  fixture.channel.artifactById = (event, value, id) => ({
+    id, name: 'file-1.pdf', kind: 'document', extension: 'PDF', size: 1024,
+  });
+  await fixture.channel.dispatch({ chatId: 'oc_12345678', senderOpenId: 'ou_12345678',
+    chatType: 'p2p', text: '/file 2' });
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0].name, 'file-1.pdf');
+  assert.match(fixture.replies.at(-1).text, /正在准备/);
+});
+
+test('Feishu artifact summary cards expose only metadata and a list action', () => {
+  const channel = Object.create(FeishuChannel.prototype);
+  channel.artifactLists = new Map();
+  channel.artifactList = () => ({ artifacts: [
+    { id: 'a'.repeat(64), name: 'report.pdf', kind: 'document', extension: 'PDF', size: 2048 },
+  ], nextOffset: null });
+  const cached = channel.artifactCache({ chatId: 'oc_12345678', senderOpenId: 'system' },
+    { id: 'conversation-1' }, 0);
+  const card = channel.artifactSummaryCard({ id: 'conversation-1' }, cached.artifacts, cached);
+  const text = JSON.stringify(card);
+  assert.match(text, /本轮共 1 个产物/);
+  assert.match(text, /camelliaArtifact/);
+  assert.doesNotMatch(text, /private|canonical|path/i);
+});
+
+test('Feishu final delivery sends an artifact index instead of every linked file', async context => {
+  const fixture = channelFixture(context);
+  const conversation = { id: 'conversation-artifacts', title: 'Artifacts', currentEngine: 'dsh', seq: 4 };
+  fixture.manager.items.set(conversation.id, conversation);
+  fixture.manager.messages = () => [{ seq: 5, role: 'assistant', text: 'See [report](report.pdf)',
+    artifacts: [{ path: path.join(fixture.root, 'report.pdf') }] }];
+  fixture.channel.maps.set('oc_12345678', conversation.id);
+  fixture.channel.artifactList = () => ({ artifacts: [
+    { id: 'a'.repeat(64), name: 'report.pdf', kind: 'document', extension: 'PDF', size: 2048 },
+  ], nextOffset: null });
+  fixture.channel.turnArtifacts = () => [{ id: 'a'.repeat(64), name: 'report.pdf',
+    kind: 'document', extension: 'PDF', size: 2048 }];
+  const cards = [];
+  fixture.channel.sendCard = async (chatId, card) => {
+    cards.push({ chatId, data: { content: JSON.stringify(card) } });
+    return { data: { message_id: 'om_artifacts' } };
+  };
+  fixture.channel.sendText = async () => {};
+  fixture.channel.watch(conversation.id, 'oc_12345678', 4);
+  fixture.channel.streamUpdate(conversation.id);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(cards.length, 1);
+  assert.match(cards[0].data.content, /本轮共 1 个产物/);
+  assert.equal(fixture.channel.outbox.view().some(entry => entry.kind === 'media'), false);
+  clearTimeout(fixture.channel.watchers.get(conversation.id)?.timer);
+  fixture.channel.watchers.clear();
+});
+
+test('Feishu explicit image syntax still uploads one preview', async context => {
+  const fixture = channelFixture(context);
+  const file = path.join(fixture.root, 'chart.png');
+  fs.writeFileSync(file, 'png');
+  const { outgoing } = require('../src/main/remote/feishu/media');
+  assert.deepEqual(outgoing([{ path: file, canonicalPath: file }], `![Chart](${file})`), [file]);
+  assert.deepEqual(outgoing([{ path: file, canonicalPath: file }], `[Chart](${file})`), []);
 });

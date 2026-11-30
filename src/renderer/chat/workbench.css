@@ -1270,6 +1270,8 @@
     padding: 12px 14px 10px;
     transition: border-color var(--dt-fast), background var(--dt-fast);
   }
+  .agent-composer { container: composer / inline-size; }
+  .agent-composer:has(.tasks-controls:not([hidden]), #goalToggle:not([hidden])) { --composer-has-extra-controls: true; }
   .input-card:focus-within:not(:has(> .composer-selection-toolbar:focus-within)) { border-color: var(--dsw-static-deepseek-200); }
   .main:has(.empty-state) .input-card { box-shadow: var(--dsw-shadow-lv2), 0 0 72px 16px light-dark(#4176e60a, #4176e605); }
   .input-card.dragging {
@@ -1460,6 +1462,7 @@
   .attchip .attchip-x:hover { color: var(--dsw-alias-state-error-primary); }
 
   .input-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+  .agent-composer .input-row { justify-content: flex-end; }
   .btn-attach {
     width: 28px; height: 28px; border: none; border-radius: 50%;
     background: transparent; color: var(--dsw-alias-label-tertiary);
@@ -1530,10 +1533,16 @@
 
   .pill-select { position: relative; display: inline-flex; align-items: center; }
   .pill-select select {
-    min-height: 28px; padding: 4px 9px 4px 27px; gap: 8px;
+    height: 28px; min-height: 28px; padding: 4px 9px 4px 27px; gap: 8px;
+    box-sizing: border-box;
     background: transparent;
     font: var(--f-xxs-12); color: var(--dsw-alias-label-secondary);
     max-width: 160px;
+  }
+  .pill-select select > button {
+    display: flex; align-items: center; gap: 8px;
+    height: 100%; min-height: 0; margin: 0; padding: 0;
+    border: 0; background: transparent; color: inherit; font: inherit;
   }
   .pill-select select:hover, .pill-select select:open { background: var(--dsw-alias-interactive-bg-hover); }
   .pill-select .pill-icon {
@@ -1541,6 +1550,12 @@
     width: 12px; height: 12px; color: var(--dsw-alias-label-tertiary);
   }
   .input-spacer { flex: 1; }
+  .agent-composer .input-spacer { flex: none; margin-inline-start: auto; }
+
+  .input-model-controls {
+    display: flex; align-items: center; gap: inherit;
+    flex: 1 1 132px; min-width: 0; max-width: max-content;
+  }
 
   /* Combined model + thinking pill (DSH style) */
   .fast-mode-toggle {
@@ -1564,14 +1579,26 @@
     font: var(--f-xxs-12); color: var(--dsw-alias-label-secondary);
     cursor: pointer; user-select: none;
     transition: background var(--dt-fast);
-    max-width: 260px;
+    min-width: 0; max-width: 260px;
   }
   .model-pill:hover, .model-pill.open { background: var(--dsw-alias-interactive-bg-hover); }
   .model-pill .model-name { font-weight: 500; color: var(--dsw-alias-label-secondary);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .model-pill .model-level { flex-shrink: 0; white-space: nowrap; color: var(--dsw-alias-label-caption); }
+  .model-pill .model-level {
+    flex-shrink: 0; max-width: 50%; color: var(--dsw-alias-label-caption);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .model-pill .model-level:empty { display: none; }
   .model-pill .chev { flex-shrink: 0; opacity: .55; transition: transform var(--dt-fast); }
   .model-pill.open .chev { transform: rotate(180deg); }
+
+  @container composer (max-width: 450px) or ((max-width: 590px) and style(--composer-has-extra-controls: true)) {
+    .input-row { gap: 6px; flex-wrap: wrap; }
+    .agent-composer .input-spacer { margin-inline-end: -6px; }
+    #selPermission { width: 30px; padding: 0; }
+    #selPermission selectedcontent, #selPermission::picker-icon { display: none; }
+    .model-pill { padding-inline: 8px; }
+  }
 
   .ctx-ring { width: 22px; height: 22px; padding: 0; border: 0; background: none; align-self: center; }
 .ctx-ring svg { width: 18px; height: 18px; transform: rotate(-90deg); display: block; }

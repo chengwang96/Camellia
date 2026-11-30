@@ -847,6 +847,14 @@ Implemented on this branch:
   dispatches an allowlisted command through the normal bound-user path; it
   includes Load history so a switched conversation can be resumed from the
   card as well as the bot menu.
+- A finished turn sends a compact artifact summary card and a numbered index
+  instead of uploading every file it mentions. `/files` shows the latest turn,
+  `/files all` shows the conversation, and `/files NEXT` pages an all-artifact
+  view. `/file NUMBER` or a card button revalidates and uploads one selected
+  file as a native Feishu file message, so a long result does not flood the
+  chat or expose local paths. The number is bound to the list snapshot shown to
+  the user and expires after 30 minutes. Only explicit `![alt](path)` syntax
+  still uploads an inline preview; ordinary links remain links.
 - Settings can write a per-user Feishu bot menu (`bot/v3/bot_menu`) with three
   grouped first-level entries: Sessions, Models & queue, and More actions. Each
   group contains every action as a second-level `send_message` entry. Feishu

@@ -178,7 +178,7 @@ class GrokSession extends AcpSession {
       modelId: this.spec.modelValue || this.settings.model }) : result;
     if (this.settings.thinkingBudget && this.spec.applyThinking !== false) config = await this.request('session/set_config_option', {
       sessionId: this.sessionId, configId: 'reasoning_effort', value: this.settings.thinkingBudget });
-    // Grok 1.0.89 removed auto and bypassPermissions from session/set_mode.
+    // Grok 1.0.92 removed auto and bypassPermissions from session/set_mode.
     // Those two modes travel in _meta instead; only the ACP-visible modes can
     // be switched here without turning a valid session creation into an error.
     if (this.settings.permissionMode && ['default', 'ask', 'plan'].includes(mode))
