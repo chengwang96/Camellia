@@ -1,0 +1,32 @@
+.calendar-ui { color: var(--dsw-alias-label-primary); }
+.calendar-toolbar { display: flex; justify-content: flex-end; margin-bottom: 10px; }
+.calendar-actions { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
+.calendar-list { display: grid; gap: 10px; }
+.calendar-card { border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-base); padding: 12px 14px; overflow-wrap: anywhere; }
+.calendar-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 12px; color: var(--dsw-alias-label-secondary); font: var(--f-xxs-12); }
+.calendar-meta strong { padding: 3px 8px; border-radius: 6px; background: color-mix(in srgb, currentColor 9%, transparent); }
+.calendar-meta strong[data-state=scheduled] { color: var(--dsw-alias-state-business-primary); }
+.calendar-meta strong[data-state=complete] { color: var(--dsw-alias-state-success-primary); }
+.calendar-card p { margin: 7px 0; white-space: pre-wrap; }
+.calendar-card .calendar-title { font: var(--f-s-strong-14); }
+.calendar-card .calendar-actions { margin-top: 9px; }
+.calendar-card details { margin-top: 8px; color: var(--dsw-alias-label-secondary); font: var(--f-xs-13); }
+.calendar-card summary { cursor: pointer; }
+.calendar-ui button { min-height: 32px; }
+.calendar-form { display: grid; gap: 10px; }
+.calendar-form h3 { margin: 0; }
+.calendar-form label { display: grid; gap: 5px; min-width: 0; }
+.calendar-form input, .calendar-form select, .calendar-form textarea { box-sizing: border-box; width: 100%; min-width: 0; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; padding: 8px; color: inherit; background: var(--dsw-alias-bg-base); font: inherit; }
+.calendar-form textarea { resize: vertical; }
+.calendar-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); gap: 9px; }
+.calendar-error { color: var(--dsw-alias-state-error-primary); }
+.calendar-error:empty { display: none; }
+.calendar-empty { color: var(--dsw-alias-label-secondary); margin: 14px 0; }
+.tasks-dialog [hidden] { display: none !important; }
+.tasks-dialog .task-heading { justify-content: flex-start; gap: 7px 12px; margin-bottom: 7px; }
+.tasks-dialog .task-heading .task-schedule { margin: 0; }
+.tasks-dialog .task-heading .task-status { padding: 3px 8px; border-radius: 6px; background: color-mix(in srgb, currentColor 9%, transparent); }
+.tasks-dialog .task-instruction .task-counts { display: block; margin-top: 9px; }
+@media (max-width: 520px) {
+  .calendar-ui button { min-height: 44px; }
+}

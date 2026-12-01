@@ -192,6 +192,12 @@ test('visualize cards are parent-only, persistent and removed with their convers
   assert.match(loaded.card.html, /data:image\/png;base64,/);
   assert.match(loaded.card.html, /data-viz-name="results"/);
   assert.match(loaded.card.html, /data:video\/mp4;base64,/);
+  const pinned = await h.manager.command('codex', 'visualize-get', {
+    sessionId: parent.id, cardId: created.visualize.cardId, revision: 1,
+  });
+  assert.equal(pinned.ok, true);
+  assert.match(pinned.card.html, /0\.842/);
+  assert.equal(pinned.card.historical, true);
   const savedState = await h.manager.command('codex', 'visualize-state', {
     sessionId: parent.id, cardId: created.visualize.cardId, state: { selected: 'line' },
   });
@@ -6265,12 +6271,62 @@ test('failed target initialization restores an existing native mapping and prese
   const original = { ...f.manager.get(first.sessionId).segments.kimi };
   await f.manager.send('claude', { sessionId: first.sessionId, prompt: 'review' }); f.finish('claude');
   const switching = f.manager.switchEngine(first.sessionId, 'kimi', 'markdown');
-  const rejected = assert.rejects(switching, /target engine/);
-  await new Promise(resolve => setImmediate(resolve)); f.finish('kimi', 'error', 'rejected'); await rejected;
+  const rejected = assert.rejects(switching, /target engine[\s\S]*target rejected the handoff/);
+  await new Promise(resolve => setImmediate(resolve)); f.finish('kimi', 'error', 'target rejected the handoff'); await rejected;
   const c = f.manager.get(first.sessionId);
   assert.deepEqual(c.segments.kimi, original); assert.equal(c.currentEngine, 'claude');
   assert.equal(c.handoffs[0].status, 'failed'); assert.ok(fs.existsSync(c.handoffs[0].file));
   assert.ok(fs.existsSync(c.handoffs[0].fullPath));
+});
+test('Markdown handoff rotates a quota-failed target subscription to the next account', async t => {
+  const h = subscriptionFixture(t, 'codex');
+  const first = await h.manager.send('claude', { prompt: 'Build an experiment' });
+  h.finish('claude', 'success', 'Built'); await first.done;
+  const switching = h.manager.switchEngine(first.sessionId, 'codex', 'markdown');
+  await h.flush();
+  const attempts = () => h.sent.filter(item => item.engine === 'codex');
+  assert.equal(attempts().length, 1);
+  assert.equal(attempts()[0].opts.settings.subscriptionId, 'a');
+  assert.match(attempts()[0].prompt, /locally exported Markdown handoff/);
+  h.finish('codex', 'error', 'Usage limit reached'); await h.flush();
+  assert.equal(attempts().length, 2);
+  assert.equal(attempts()[1].opts.settings.subscriptionId, 'b');
+  assert.match(attempts()[1].prompt, /locally exported Markdown handoff/);
+  assert.doesNotMatch(attempts()[1].prompt, /Build an experiment/);
+  h.finish('codex', 'success', 'Acknowledged');
+  assert.equal((await switching).engine, 'codex');
+  const c = h.manager.get(first.sessionId);
+  assert.equal(c.currentEngine, 'codex');
+  assert.equal(c.handoffs.at(-1).status, 'complete');
+  assert.equal(c.segments.codex.contextSettings.subscriptionId, 'b');
+});
+test('Markdown handoff reports the final target subscription error after each account fails', async t => {
+  const h = subscriptionFixture(t, 'codex');
+  const first = await h.manager.send('claude', { prompt: 'Build an experiment' });
+  h.finish('claude', 'success', 'Built'); await first.done;
+  const switching = h.manager.switchEngine(first.sessionId, 'codex', 'markdown');
+  const rejected = assert.rejects(switching, /target engine[\s\S]*Usage limit reached/);
+  for (let attempts = 0; attempts < 3; attempts++) {
+    await h.flush();
+    h.finish('codex', 'error', 'Usage limit reached');
+  }
+  await rejected;
+  assert.deepEqual(h.sent.filter(item => item.engine === 'codex')
+    .map(item => item.opts.settings.subscriptionId), ['a', 'b', 'c']);
+  const c = h.manager.get(first.sessionId);
+  assert.equal(c.currentEngine, 'claude');
+  assert.equal(c.handoffs.at(-1).status, 'failed');
+});
+test('Markdown handoff respects disabled subscription auto-switch', async t => {
+  const h = subscriptionFixture(t, 'codex');
+  h.setConfig({ subscriptionAutoSwitch: { codex: false } });
+  const first = await h.manager.send('claude', { prompt: 'Build an experiment' });
+  h.finish('claude', 'success', 'Built'); await first.done;
+  const switching = h.manager.switchEngine(first.sessionId, 'codex', 'markdown');
+  const rejected = assert.rejects(switching, /target engine[\s\S]*Usage limit reached/);
+  await h.flush(); h.finish('codex', 'error', 'Usage limit reached'); await rejected;
+  assert.equal(h.sent.filter(item => item.engine === 'codex').length, 1);
+  assert.equal(h.manager.get(first.sessionId).currentEngine, 'claude');
 });
 test('Markdown cancellation never starts the target and torn append recovery keeps the original tail', async t => {
   const f = fixture(t); const first = await f.manager.send('claude', { prompt: 'work' }); f.finish('claude');

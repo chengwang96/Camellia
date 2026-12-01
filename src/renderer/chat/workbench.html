@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="../shared/network-notice.css">
 <link rel="stylesheet" href="../shared/engine-brand.css">
 <link rel="stylesheet" href="./workbench.css">
+<link rel="stylesheet" href="../shared/calendar-ui.css">
 <link rel="stylesheet" href="./git-panel.css">
 <link rel="stylesheet" href="./context-panel.css">
 <link rel="stylesheet" href="./review-panel.css">
@@ -331,18 +332,27 @@
   <p class="switch-hint" data-i18n>Markdown exports the saved conversation locally, then opens a new session in the target engine with the exported file. The conversation stays in this shared list.</p>
   <div class="perm-actions"><button id="switchCancel" class="btn-secondary" data-i18n>Cancel</button><button id="switchConfirm" class="btn-primary" data-i18n>Continue</button></div>
 </dialog>
-<dialog id="tasksDialog" class="tasks-dialog" aria-labelledby="tasksTitle" aria-describedby="tasksHint">
+<dialog id="tasksDialog" class="tasks-dialog" aria-labelledby="tasksTitle">
   <header class="tasks-header">
     <h2 id="tasksTitle" tabindex="-1" autofocus data-i18n>Scheduled tasks</h2>
     <button type="button" id="tasksClose" class="tasks-close" title="Close" aria-label="Close" data-i18n-attrs="title aria-label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
   </header>
+  <div class="tasks-toolbar">
+    <button type="button" id="monitorCreate" class="btn-primary tasks-create"><span aria-hidden="true">＋</span><span data-i18n>New monitor</span></button>
+    <button type="button" id="calendarCreate" class="btn-primary tasks-create" hidden><span aria-hidden="true">＋</span><span data-i18n>New reminder</span></button>
+    <div class="tasks-tabs" role="group" aria-label="Task type" data-i18n-attrs="aria-label">
+      <button class="btn-secondary" type="button" id="monitorTab" aria-pressed="true" aria-controls="monitorPanel" data-i18n>Monitoring</button>
+      <button class="btn-secondary" type="button" id="calendarTab" aria-pressed="false" aria-controls="tasksCalendar" data-i18n>Calendar</button>
+    </div>
+  </div>
   <div class="tasks-body">
-    <p class="tasks-hint" id="tasksHint" data-i18n>Checks run while Camellia is open. Restart pauses tasks. Cancelling monitoring does not stop the experiment. Each check uses model tokens and keeps native permissions.</p>
+    <div id="tasksCalendar" class="calendar-ui" hidden></div>
+    <div id="monitorPanel">
     <p id="tasksError" role="alert"></p>
     <p id="tasksConflict" class="tasks-hint" hidden></p>
     <div id="tasksList" aria-live="polite"></div>
-    <details id="tasksEditor" class="task-editor">
-      <summary id="taskEditorTitle" data-i18n>Create task</summary>
+    <section id="tasksEditor" class="task-editor" aria-labelledby="taskEditorTitle" hidden>
+      <h3 id="taskEditorTitle" data-i18n>New monitor</h3>
       <form id="tasksForm">
         <label for="taskInstruction" data-i18n>What to check</label>
         <textarea id="taskInstruction" required maxlength="12000" rows="3"></textarea>
@@ -360,9 +370,10 @@
         </div>
         <p id="taskPreview" class="tasks-hint" role="status"></p>
         <p class="tasks-hint" data-i18n>Zero recovery attempts means inspect only. A higher limit authorizes recovery within your instruction, not data deletion, protocol changes or extra paid resources.</p>
-        <div class="task-form-actions"><button type="button" id="taskEditCancel" class="btn-secondary" hidden data-i18n>Cancel editing</button><button type="submit" id="taskSave" class="btn-primary" data-i18n>Create task</button></div>
+        <div class="task-form-actions"><button type="button" id="taskEditCancel" class="btn-secondary" data-i18n>Cancel</button><button type="submit" id="taskSave" class="btn-primary" data-i18n>Create task</button></div>
       </form>
-    </details>
+    </section>
+    </div>
   </div>
 </dialog>
 <script src="../../shared/i18n-messages.js"></script>
@@ -386,6 +397,7 @@
 <script src="./workbench-sidebar.js"></script>
 <script src="./workbench-goal-ui.js"></script>
 <script src="../../shared/task-schedule.js"></script>
+<script src="../shared/calendar-ui.js"></script>
 <script src="./scheduled-tasks-ui.js"></script>
 <script src="../../../node_modules/markdown-it/dist/markdown-it.min.js"></script>
 <script src="../../../node_modules/markdown-it-footnote/dist/markdown-it-footnote.min.js"></script>

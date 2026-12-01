@@ -1,7 +1,8 @@
 'use strict';
 
 const diagnosticOutput = require('./diagnostic-output').installDiagnosticOutput();
-const { app, BrowserWindow, WebContentsView, session, ipcMain, dialog, shell, Menu, Tray, nativeImage, nativeTheme, screen, clipboard, powerSaveBlocker, utilityProcess } = require('electron');
+const { app, BrowserWindow, WebContentsView, session, ipcMain, dialog, shell, Menu, Tray, nativeImage, nativeTheme, screen, clipboard, powerSaveBlocker, utilityProcess, Notification } = require('electron');
+const { CalendarReminders } = require('./calendar-reminders');
 const { spawn, execFile } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
@@ -1685,6 +1686,46 @@ let currentMode = 'home';
 let webSurface = null;
 
 let settingsWindow = null;
+let calendarReminders = null;
+let calendarLoadError = null;
+const calendarNotifications = new Set();
+
+function startCalendarReminders() {
+  if (process.platform === 'win32') app.setAppUserModelId('com.dsh.desktop');
+  try {
+    calendarReminders = new CalendarReminders({
+      file: path.join(app.getPath('userData'), 'calendar-reminders.json'),
+      watch: true,
+      report: error => log('Calendar reminder: ' + error.message),
+      change: () => {
+        for (const window of [mainWindow, settingsWindow]) {
+          if (window && !window.isDestroyed()) window.webContents.send('dsh:calendar-changed');
+        }
+      },
+      notify: item => {
+        if (!Notification.isSupported()) return;
+        const notification = new Notification({
+          title: 'Camellia · ' + uiText('Calendar reminder'), body: item.text, silent: true,
+          ...(process.platform === 'darwin' ? { actions: [{ type: 'button', text: uiText('Mark complete') }] } : {}),
+        });
+        calendarNotifications.add(notification);
+        const release = () => calendarNotifications.delete(notification);
+        notification.on('close', release);
+        notification.on('failed', (_event, error) => { release(); log('Calendar notification: ' + error); });
+        notification.on('click', () => { release(); openSettingsWindow({ page: 'calendar', focus: item.id }); });
+        notification.on('action', (_event, index) => {
+          if (index !== 0) return;
+          try { calendarReminders.command('complete', { id: item.id, day: item.pendingDay }); }
+          catch (error) { log('Calendar completion: ' + error.message); openSettingsWindow({ page: 'calendar', focus: item.id }); }
+          release();
+        });
+        notification.show();
+        const cleanup = setTimeout(release, 86400000); cleanup.unref();
+      },
+    });
+    calendarReminders.arm();
+  } catch (error) { calendarLoadError = error.message; log('Calendar: ' + error.message); }
+}
 let settingsOpening = null;
 let settingsShowReady = false;
 let settingsCloseReady = false, settingsFlush = null, settingsQuitPending = false;
@@ -2868,11 +2909,10 @@ if (!gotSingleInstanceLock) {
     try {
       sharedConversations.get(payload?.sessionId);
       try {
-        if (payload.revision !== undefined) {
-          return { ok: true, card: sharedConversations.visualize.getRevision(payload.sessionId,
-            payload.cardId, payload.revision) };
-        }
-        return { ok: true, card: sharedConversations.visualize.get(payload.sessionId, payload?.cardId) };
+        const revision = payload.revision;
+        if (revision !== undefined && revision !== null &&
+          (!Number.isSafeInteger(revision) || revision < 1)) return { ok: false, error: 'Invalid visualization revision' };
+        return { ok: true, card: sharedConversations.visualize.getAt(payload.sessionId, payload?.cardId, revision) };
       } catch (error) {
         const tombstone = sharedConversations.visualize.deleted?.(payload?.sessionId, payload?.cardId);
         if (tombstone) return { ok: false, deleted: true, ...tombstone };
@@ -3264,6 +3304,12 @@ if (!gotSingleInstanceLock) {
       saveConfig({ [key]: bindings });
     }
   }
+  ipcMain.handle('dsh:calendar-command', (_event, action, payload) => {
+    try {
+      if (!calendarReminders) throw new Error(calendarLoadError || 'Calendar is unavailable');
+      return { ok: true, items: calendarReminders.command(action, payload) };
+    } catch (error) { return { ok: false, error: error.message }; }
+  });
   ipcMain.handle('dsh:archived-sessions-list', async () => {
     try {
       const sessions = [];
@@ -3737,6 +3783,7 @@ if (!gotSingleInstanceLock) {
   app.on('activate', () => showMainWindow());
 
   app.whenReady().then(async () => {
+    startCalendarReminders();
     if (process.platform === 'darwin') {
       try { backgroundLaunch ||= app.getLoginItemSettings().wasOpenedAtLogin === true; }
       catch (error) { log('Login launch state: ' + error.message); }
@@ -3799,6 +3846,7 @@ if (!gotSingleInstanceLock) {
 
   let previewQuitPending = false, previewQuitReady = false;
   let kimiClosing = false, directoryClosing = false, directoryCloseReady = false, logClosing = false, logCloseReady = false;
+  app.on('will-quit', () => calendarReminders?.stop());
   app.on('before-quit', event => {
     if (settingsWindow && !settingsWindow.isDestroyed() && !settingsCloseReady) {
       event.preventDefault();

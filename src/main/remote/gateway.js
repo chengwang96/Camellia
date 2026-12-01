@@ -348,13 +348,20 @@ class RemoteGateway {
     const visualization = /^\/v1\/conversations\/([a-f0-9-]{36})\/visualizations\/([a-f0-9-]{36})$/.exec(url.pathname);
     if (visualization) {
       for (const key of url.searchParams.keys()) {
-        if (key !== 'theme' || url.searchParams.getAll(key).length !== 1) fail(400, 'Unsupported visualization query');
+        if (!['theme', 'revision'].includes(key) || url.searchParams.getAll(key).length !== 1)
+          fail(400, 'Unsupported visualization query');
       }
       const theme = url.searchParams.get('theme') || 'light';
       if (!['light', 'dark'].includes(theme)) fail(400, 'Invalid visualization theme');
+      let revision;
+      const revisionParam = url.searchParams.get('revision');
+      if (revisionParam !== null) {
+        if (!/^[1-9][0-9]{0,11}$/.test(revisionParam)) fail(400, 'Invalid visualization revision');
+        revision = Number(revisionParam);
+      }
       this.reader.readableConversation(device, visualization[1]);
       let card;
-      try { card = this.reader.manager.visualize?.get(visualization[1], visualization[2]); }
+      try { card = this.reader.manager.visualize?.getAt(visualization[1], visualization[2], revision); }
       catch { fail(404, 'Visualization not found'); }
       if (!card) fail(404, 'Visualization not found');
       this.json(response, 200, { ok: true, card: {
@@ -364,6 +371,7 @@ class RemoteGateway {
         mode: card.mode,
         style: card.style,
         revision: card.revision,
+        ...(card.historical ? { historical: true } : {}),
         html: visualizationDocument(card, theme),
       } });
       return;

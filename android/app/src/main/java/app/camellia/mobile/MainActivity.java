@@ -1,7 +1,9 @@
 package app.camellia.mobile;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -23,9 +25,11 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.ImageView;
 import android.widget.ImageButton;
+import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.IOException;
+import java.time.Instant;
 import java.util.Locale;
 import java.util.TreeMap;
 import java.util.LinkedHashMap;
@@ -41,6 +45,8 @@ public final class MainActivity extends Activity {
     private static final int PICK_DOCUMENT_REQUEST = 45;
     private static final int SCAN_QR_REQUEST = 44;
     private static final int SCAN_TAILSCALE_QR_REQUEST = 46;
+    private static final int TASK_CALENDAR_REQUEST = 47;
+    private static final String[] TASK_CALENDAR_PERMISSIONS = { Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR };
     private static final long COMMAND_CONFIRM_TIMEOUT_MS = 30_000;
     private static final long COMMAND_POLL_INTERVAL_MS = 1_500;
     private static final long FOREGROUND_STREAM_GRACE_MS = 5_000;
@@ -49,11 +55,19 @@ public final class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Handler commandHandler = new Handler(Looper.getMainLooper());
     private final LocationConsent locationConsent = new LocationConsent(this);
+    private Runnable pendingTaskCalendar;
+    private boolean taskCalendarBusy;
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         locationConsent.permissionResult(requestCode);
         InlineImageGallery.permissionResult(this, requestCode, grantResults);
+        if (requestCode == TASK_CALENDAR_REQUEST && pendingTaskCalendar != null) {
+            Runnable next = pendingTaskCalendar;
+            pendingTaskCalendar = null;
+            if (hasTaskCalendarAccess()) next.run();
+            else taskCalendarNotice("请在系统设置中允许 Camellia 访问日历。", "Allow Camellia to access your calendar in system settings.");
+        }
     }
     private final ExecutorService worker = Executors.newFixedThreadPool(2);
     private ExecutorService eventWorker = Executors.newSingleThreadExecutor();
@@ -225,6 +239,7 @@ public final class MainActivity extends Activity {
     private JSONObject remoteGoal;
     private JSONArray remoteTasks = new JSONArray();
     private final java.util.Set<String> expandedTaskDetails = new java.util.HashSet<>();
+    private String selectedWorkTask = "", workTaskFilter = "all";
     private android.app.Dialog workDialog;
     private LinearLayout workApprovalSection;
     private String workApprovalSignature = "";
@@ -6687,26 +6702,30 @@ public final class MainActivity extends Activity {
         });
         dialog.show();
         visualizationDialog = dialog;
+        int revision = Math.max(1, card.optInt("revision", 1));
         String path = "/v1/conversations/" + ownerConversation + "/visualizations/" + cardId
-            + "?theme=" + (dark ? "dark" : "light");
+            + "?theme=" + (dark ? "dark" : "light")
+            + "&revision=" + revision;
         String statePath = "/v1/conversations/" + ownerConversation + "/visualizations/" + cardId + "/state";
-        dialog.setStateSink(state -> networkWorker.submit(() -> {
-            try {
-                client.json(statePath, token, new org.json.JSONObject().put("state", state));
-            } catch (Exception ignored) {
-                // A card whose state cannot be saved still works for this visit.
-            }
-        }));
         networkWorker.submit(() -> {
             try {
                 JSONObject response = client.json(path, token, null, 24 * 1024 * 1024);
                 JSONObject loaded = response.optJSONObject("card");
                 String html = loaded == null ? "" : loaded.optString("html");
                 if (html.isEmpty()) throw new java.io.IOException("Visualization document is empty");
+                boolean historical = loaded != null && loaded.optBoolean("historical", false);
                 handler.post(() -> {
                     if (ticket != generation || !ownerConversation.equals(conversationId) || !networkActive()) {
                         dialog.dismiss();
                     } else if (visualizationDialog == dialog) {
+                        // A past snapshot must not write back to the live card's shared state.
+                        if (!historical) dialog.setStateSink(state -> networkWorker.submit(() -> {
+                            try {
+                                client.json(statePath, token, new org.json.JSONObject().put("state", state));
+                            } catch (Exception ignored) {
+                                // A card whose state cannot be saved still works for this visit.
+                            }
+                        }));
                         dialog.load(html);
                     }
                 });
@@ -7217,6 +7236,10 @@ public final class MainActivity extends Activity {
         if (workDialog != null && workDialog.isShowing()) return;
         SettingsStyle style = new SettingsStyle(this);
         android.app.Dialog dialog = new android.app.Dialog(this) {
+            @Override public void onBackPressed() {
+                if (selectedWorkTask.isEmpty()) super.onBackPressed();
+                else selectWorkTask("");
+            }
             @Override public boolean onTouchEvent(android.view.MotionEvent event) {
                 // The sheet's 12dp side margin is smaller than Android's
                 // default outside-touch slop. Recognize the visible gap too.
@@ -7234,6 +7257,7 @@ public final class MainActivity extends Activity {
         style.sheetPanel(panel);
         panel.setTag("workSheet");
         TextView heading = text(tr("工作状态", "Work status"), Palette.TEXT_TITLE, ink);
+        heading.setTag("workSheetHeading");
         heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         panel.addView(heading);
         JSONArray approvalRows = lastLive == null ? null : lastLive.optJSONArray("approvals");
@@ -7309,7 +7333,10 @@ public final class MainActivity extends Activity {
         sheetScroll.addView(panel);
         dialog.setContentView(sheetScroll);
         dialog.setOnDismissListener(dismissed -> {
-            if (workDialog == dialog) { workDialog = null; workApprovalSection = null; workAutomationSection = null; expandedTaskDetails.clear(); }
+            if (workDialog == dialog) {
+                workDialog = null; workApprovalSection = null; workAutomationSection = null;
+                selectedWorkTask = ""; workTaskFilter = "all"; expandedTaskDetails.clear();
+            }
         });
         style.sheetWindow(dialog.getWindow(), sheetScroll);
         dialog.show();
@@ -7446,79 +7473,370 @@ public final class MainActivity extends Activity {
 
     private void renderWorkAutomation() {
         if (workAutomationSection == null) return;
-        boolean enabled = connected && controlAllowed && !commandBusy && pendingCommand() == null;
-        String signature = String.valueOf(remoteGoal) + ":" + remoteTasks + ":" + enabled + ":" + chinese;
+        boolean enabled = connected && controlAllowed && archivedConversation == null && !commandBusy && pendingCommand() == null;
+        JSONObject selected = null;
+        for (int i = 0; i < remoteTasks.length(); i++) {
+            JSONObject row = remoteTasks.optJSONObject(i);
+            if (row != null && !selectedWorkTask.isEmpty() && selectedWorkTask.equals(row.optString("id"))) {
+                selected = row; break;
+            }
+        }
+        if (selected == null) selectedWorkTask = "";
+        View headingView = ((View) workAutomationSection.getParent()).findViewWithTag("workSheetHeading");
+        if (headingView != null) headingView.setVisibility(selected == null ? View.VISIBLE : View.GONE);
+        String signature = String.valueOf(remoteGoal) + ":" + remoteTasks + ":" + enabled + ":" + chinese
+            + ":" + selectedWorkTask + ":" + workTaskFilter;
         if (signature.equals(workAutomationSignature)) return;
         workAutomationSignature = signature;
         workAutomationSection.removeAllViews();
         boolean show = remoteGoal != null || remoteTasks.length() > 0;
         workAutomationSection.setVisibility(show ? View.VISIBLE : View.GONE);
         if (!show) return;
-        workAutomationSection.addView(sheetSection(tr("目标与任务", "Goal and tasks")));
+        if (selected != null) {
+            workAutomationSection.addView(workTaskDetail(selected, enabled));
+            return;
+        }
         if (remoteGoal != null) {
+            workAutomationSection.addView(sheetSection(tr("目标", "Goal")));
             View card = automationCard(remoteGoal);
             expandAutomationText(card, "remoteGoalObjective");
             enableAutomationControl(card, "remoteGoalToggle", enabled);
             workAutomationSection.addView(card);
         }
+        if (remoteTasks.length() == 0) return;
+        TextView heading = text(tr("定时任务", "Scheduled tasks"), Palette.TEXT_TITLE, ink);
+        heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        heading.setPadding(0, dp(14), 0, dp(10));
+        workAutomationSection.addView(heading);
+        LinearLayout filters = new LinearLayout(this);
+        filters.setPadding(dp(3), dp(3), dp(3), dp(3));
+        filters.setBackground(rounded(Palette.of(this).controlFill));
+        String[] values = {"all", "active", "paused"};
+        String[] labels = {tr("全部", "All"), tr("活跃任务", "Active"), tr("已暂停", "Paused")};
+        for (int i = 0; i < values.length; i++) {
+            String value = values[i];
+            boolean active = value.equals(workTaskFilter);
+            TextView filter = workTaskAction(labels[i], "remoteTaskFilter:" + value, active ? ink : muted,
+                active ? surface : Color.TRANSPARENT, () -> {
+                    workTaskFilter = value;
+                    renderWorkAutomation();
+                    View replacement = workAutomationSection.findViewWithTag("remoteTaskFilter:" + value);
+                    if (replacement != null) replacement.requestFocus();
+                });
+            filter.setSelected(active);
+            filters.addView(filter, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        workAutomationSection.addView(filters);
+        LinearLayout list = automationCard();
+        boolean hasRows = false;
         for (int index = 0; index < remoteTasks.length(); index++) {
             JSONObject task = remoteTasks.optJSONObject(index);
             if (task == null) continue;
-            View card = automationTask(task);
-            expandAutomationText(card, "remoteTaskInstruction");
-            enableAutomationControl(card, "remoteTaskToggle", enabled);
-            addTaskDetails((LinearLayout) card, task, enabled);
-            workAutomationSection.addView(card);
+            String status = task.optString("status");
+            if (workTaskFilter.equals("paused") && !status.equals("paused")) continue;
+            if (workTaskFilter.equals("active") && !status.equals("running") && !status.equals("scheduled")) continue;
+            if (hasRows) addWorkTaskRule(list);
+            list.addView(workTaskRow(task));
+            hasRows = true;
+        }
+        if (!hasRows) addTaskDetail(list, tr("这个筛选下暂时没有任务。", "No tasks match this filter."), null);
+        workAutomationSection.addView(list);
+    }
+
+    private void selectWorkTask(String id) {
+        if (workAutomationSection == null) return;
+        String previous = selectedWorkTask;
+        selectedWorkTask = id;
+        renderWorkAutomation();
+        View focus = workAutomationSection.findViewWithTag(id.isEmpty() ? "remoteTaskRow:" + previous : "remoteTaskBack");
+        if (focus != null) {
+            focus.requestFocus();
+            focus.requestRectangleOnScreen(new android.graphics.Rect(0, 0, focus.getWidth(), dp(48)));
         }
     }
 
-    private void addTaskDetails(LinearLayout card, JSONObject task, boolean enabled) {
-        collapseTaskDetail(card, card.findViewWithTag("remoteTaskInstruction"), task.optString("id") + ":instruction");
-        addTaskDetail(card, taskScheduleText(task, false), "remoteTaskSchedule");
-        String notice = task.optString(chinese ? "noticeZh" : "notice");
-        if (!notice.isEmpty()) addTaskDetail(card, notice, "remoteTaskNotice");
-        if (task.has("maxRuns")) {
-            addTaskDetail(card, task.optInt("runs") + "/" + task.optInt("maxRuns") + tr(" 次检查", " checks")
-                + " · " + task.optInt("repairs") + "/" + task.optInt("maxRepairs") + tr(" 次恢复", " recoveries"), "remoteTaskCounts");
+    private TextView workTaskAction(String label, String tag, int foreground, int fill, Runnable action) {
+        Button view = new Button(this);
+        view.setAllCaps(false); view.setText(label); view.setTag(tag); view.setTextSize(Palette.TEXT_NOTE);
+        view.setTextColor(enabledColors(foreground, muted)); view.setMinHeight(dp(48)); view.setMinimumHeight(dp(48));
+        view.setPadding(dp(4), dp(4), dp(4), dp(4)); view.setGravity(Gravity.CENTER);
+        view.setStateListAnimator(null);
+        view.setBackground(interactive(fill)); view.setOnClickListener(ignored -> action.run());
+        return view;
+    }
+
+    private void addWorkTaskRule(LinearLayout section) {
+        View line = new View(this);
+        line.setBackgroundColor(Palette.of(this).cardBorder);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(1));
+        params.setMarginStart(dp(12)); params.setMarginEnd(dp(12));
+        section.addView(line, params);
+    }
+
+    private String workTaskTitle(JSONObject task) {
+        String instruction = task.optString("instruction").trim();
+        return instruction.isEmpty() ? tr("未命名任务", "Untitled task") : instruction.split("[。！？]|\\R", 2)[0];
+    }
+
+    private String workTaskTime(JSONObject task) {
+        JSONObject schedule = task.optJSONObject("schedule");
+        if (schedule != null && schedule.optString("type").equals("daily")) return schedule.optString("time");
+        if (schedule != null && schedule.optString("type").equals("once")) {
+            try {
+                var pattern = java.time.format.DateTimeFormatter.ofPattern(chinese ? "M月d日" : "MMM d",
+                    chinese ? Locale.SIMPLIFIED_CHINESE : Locale.ENGLISH).withZone(java.time.ZoneId.systemDefault());
+                return pattern.format(Instant.parse(schedule.optString("at")));
+            } catch (java.time.DateTimeException ignored) { }
         }
+        int minutes = task.optInt("intervalMinutes");
+        return minutes > 0 ? (chinese ? minutes + " 分钟" : minutes + " min") : "—";
+    }
+
+    private LinearLayout workTaskRow(JSONObject task) {
+        LinearLayout row = new LinearLayout(this);
+        String id = task.optString("id");
+        row.setTag("remoteTaskRow:" + id); row.setMinimumHeight(dp(76)); row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(9), dp(12), dp(9)); row.setBackground(interactive(surface));
+        row.setFocusable(true); row.setOnClickListener(v -> selectWorkTask(id));
+        LinearLayout badge = column();
+        badge.setGravity(Gravity.CENTER);
+        badge.setPadding(dp(7), dp(5), dp(7), dp(5));
+        badge.setBackground(rounded((accent & 0x00ffffff) | 0x19000000));
+        TextView time = text(workTaskTime(task), Palette.TEXT_NOTE, accent);
+        time.setTag("remoteTaskTime"); time.setSingleLine(true); time.setGravity(Gravity.CENTER);
+        time.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        time.setPadding(0, 0, 0, 0);
+        badge.addView(time);
+        JSONObject rule = task.optJSONObject("schedule");
+        String type = rule == null ? "" : rule.optString("type");
+        String frequency = type.equals("daily") ? tr("每天", "Daily")
+            : type.equals("once") ? tr("执行一次", "One time") : tr("固定间隔", "Interval");
+        TextView cadence = text(frequency, Palette.TEXT_SMALL, accent);
+        cadence.setSingleLine(true); cadence.setPadding(0, 0, 0, 0);
+        badge.addView(cadence);
+        row.addView(badge, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout labels = column();
+        labels.setPadding(dp(12), 0, dp(8), 0);
+        TextView title = text(workTaskTitle(task), Palette.TEXT_ROW_STRONG, ink);
+        title.setMaxLines(2); title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL)); title.setPadding(0, 0, 0, 0);
+        labels.addView(title);
+        labels.addView(text(workTaskState(task), Palette.TEXT_SMALL, muted));
+        row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+        row.addView(text("›", Palette.TEXT_TITLE, muted));
+        return row;
+    }
+
+    private LinearLayout workTaskDetail(JSONObject task, boolean enabled) {
+        LinearLayout card = automationCard();
+        String id = task.optString("id");
+        int secondary = Palette.of(this).controlFill;
+        LinearLayout navigation = new LinearLayout(this);
+        navigation.setGravity(Gravity.CENTER_VERTICAL);
+        navigation.setPadding(dp(12), 0, dp(12), 0);
+        TextView back = workTaskAction(tr("‹ 定时任务", "‹ Scheduled tasks"), "remoteTaskBack", accent,
+            Color.TRANSPARENT, () -> selectWorkTask(""));
+        navigation.addView(back);
+        navigation.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        TextView status = text(workTaskState(task), Palette.TEXT_SMALL, muted);
+        status.setTag("remoteTaskState"); status.setPadding(dp(8), dp(4), dp(8), dp(4));
+        status.setBackground(capsule(secondary)); navigation.addView(status);
+        card.addView(navigation);
+        addWorkTaskRule(card);
+        LinearLayout body = column(); body.setPadding(dp(14), dp(8), dp(14), dp(8)); card.addView(body);
+        TextView title = text(workTaskTitle(task), Palette.TEXT_TITLE, ink);
+        title.setMaxLines(3); title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL)); body.addView(title);
+
+        LinearLayout schedule = new LinearLayout(this);
+        schedule.setGravity(Gravity.CENTER_VERTICAL);
+        schedule.setPadding(dp(10), dp(4), dp(10), dp(4)); schedule.setBackground(rounded(secondary));
+        TextView time = text(workTaskTime(task), Palette.TEXT_TITLE, ink);
+        time.setSingleLine(true); time.setTag("remoteTaskTime"); schedule.addView(time, new LinearLayout.LayoutParams(-2, -2));
+        String frequency = taskScheduleText(task, false);
+        JSONObject rule = task.optJSONObject("schedule");
+        if (rule != null && rule.optString("type").equals("daily")) {
+            String zone = rule.optString("timeZone");
+            frequency = tr("每天", "Daily") + (zone.isEmpty() ? "" : " · " + zone);
+        } else if (rule == null || !"once".equals(rule.optString("type"))) {
+            frequency = tr("固定间隔", "Interval");
+        }
+        TextView cadence = text(frequency, Palette.TEXT_SMALL, muted);
+        cadence.setTag("remoteTaskSchedule"); cadence.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        cadence.setPaddingRelative(dp(8), 0, 0, 0);
+        schedule.addView(cadence, new LinearLayout.LayoutParams(0, -2, 1)); body.addView(schedule);
+
+        TaskCalendar.Draft draft = TaskCalendar.draft(task, Instant.now());
+        if (draft != null) {
+            TextView add = workTaskAction(draft.nextCheckOnly() ? tr("添加下次检查到日历", "Add next check to calendar")
+                : tr("添加到手机日历", "Add to calendar"), "remoteTaskCalendar", accent,
+                (accent & 0x00ffffff) | 0x19000000, () -> addTaskToCalendar(task));
+            LineIcon calendarIcon = new LineIcon("calendar-add", accent);
+            calendarIcon.setBounds(0, 0, dp(17), dp(17));
+            add.setCompoundDrawablePadding(dp(5));
+            add.setCompoundDrawablesRelative(calendarIcon, null, null, null);
+            add.setPaddingRelative(dp(12), dp(4), dp(12), dp(4));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+            params.topMargin = dp(10);
+            body.addView(add, params);
+        }
+        String state = task.optString("status");
+        if (!task.optBoolean("stopping") && java.util.List.of("scheduled", "running", "paused").contains(state)) {
+            boolean paused = state.equals("paused");
+            LinearLayout actions = new LinearLayout(this); actions.setTag("remoteTaskControls");
+            TextView toggle = workTaskAction(paused ? tr("恢复任务", "Resume task") : tr("暂停任务", "Pause task"),
+                "remoteTaskToggle", accent, secondary, () -> submitAutomation("task-control", paused ? "resume" : "pause", id));
+            String target = conversationId, server = instance;
+            TextView cancel = workTaskAction(tr("取消任务", "Cancel task"), "remoteTaskCancel", Palette.of(this).error, secondary, () -> {
+                var confirm = new CamelliaDialog.Builder(this).setTitle(tr("取消任务？", "Cancel task?"))
+                    .setMessage(tr("取消后将停止定时检查，已生成的记录会保留。", "Scheduled checks will stop. Existing records are kept."))
+                    .setNegativeButton(tr("返回", "Back"), null).setPositiveButton(tr("取消任务", "Cancel task"), (dialog, which) -> {
+                        if (target.equals(conversationId) && server.equals(instance)) submitAutomation("task-control", "cancel", id);
+                    }).show();
+                if (confirm.getWindow() != null) confirm.getWindow().setGravity(Gravity.CENTER);
+            });
+            toggle.setEnabled(enabled); cancel.setEnabled(enabled);
+            actions.addView(toggle, new LinearLayout.LayoutParams(0, -2, 1));
+            LinearLayout.LayoutParams cancelParams = new LinearLayout.LayoutParams(0, -2, 1);
+            cancelParams.setMarginStart(dp(8)); actions.addView(cancel, cancelParams);
+            LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(-1, -2);
+            actionParams.topMargin = dp(8); actionParams.bottomMargin = dp(7);
+            body.addView(actions, actionParams);
+        }
+        LinearLayout instruction = workTaskDisclosure(body, tr("任务说明", "Task instructions"), id + ":description", "remoteTaskDescriptionToggle");
+        addTaskDetail(instruction, task.optString("instruction"), "remoteTaskInstruction");
+        collapseTaskDetail(instruction, instruction.findViewWithTag("remoteTaskInstruction"), id + ":instruction");
+
+        LinearLayout records = workTaskDisclosure(body, tr("执行记录与限制", "Run history and limits"), id + ":records", "remoteTaskHistoryToggle");
+        records.setTag("remoteTaskHistory");
+        String notice = task.optString(chinese ? "noticeZh" : "notice");
+        if (!notice.isEmpty()) addTaskDetail(records, notice, "remoteTaskNotice");
+        if (task.has("maxRuns")) addTaskDetail(records, task.optInt("runs") + "/" + task.optInt("maxRuns") + tr(" 次检查", " checks")
+            + " · " + task.optInt("repairs") + "/" + task.optInt("maxRepairs") + tr(" 次恢复", " recoveries"), "remoteTaskCounts");
         java.text.DateFormat format = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,
-            java.text.DateFormat.SHORT, chinese ? java.util.Locale.SIMPLIFIED_CHINESE : java.util.Locale.ENGLISH);
-        if (task.optLong("nextRunAt") > 0) addTaskDetail(card, tr("下次检查：", "Next check: ")
+            java.text.DateFormat.SHORT, chinese ? Locale.SIMPLIFIED_CHINESE : Locale.ENGLISH);
+        if (task.optLong("nextRunAt") > 0) addTaskDetail(records, tr("下次检查：", "Next check: ")
             + format.format(new java.util.Date(task.optLong("nextRunAt"))), "remoteTaskNextCheck");
-        if (task.optLong("expiresAt") > 0) addTaskDetail(card, tr("截止时间：", "Deadline: ")
+        if (task.optLong("expiresAt") > 0) addTaskDetail(records, tr("截止时间：", "Deadline: ")
             + format.format(new java.util.Date(task.optLong("expiresAt"))), "remoteTaskDeadline");
         if (!task.optString("lastResult").isEmpty()) {
-            addTaskDetail(card, task.optString("lastResult"), "remoteTaskResult");
-            collapseTaskDetail(card, card.findViewWithTag("remoteTaskResult"), task.optString("id") + ":result");
+            addTaskDetail(records, task.optString("lastResult"), "remoteTaskResult");
+            collapseTaskDetail(records, records.findViewWithTag("remoteTaskResult"), id + ":result");
         }
         JSONArray history = task.optJSONArray("history");
-        if (history != null && history.length() > 0) {
-            LinearLayout records = column(); records.setVisibility(View.GONE); records.setTag("remoteTaskHistory");
-            for (int index = history.length() - 1; index >= 0; index--) {
-                JSONObject entry = history.optJSONObject(index); if (entry == null) continue;
-                addTaskDetail(records, format.format(new java.util.Date(entry.optLong("at"))) + "\n" + entry.optString("message"), null);
+        for (int index = history == null ? -1 : history.length() - 1; index >= 0; index--) {
+            JSONObject entry = history.optJSONObject(index);
+            if (entry != null) addTaskDetail(records, format.format(new java.util.Date(entry.optLong("at"))) + "\n" + entry.optString("message"), null);
+        }
+        if (records.getChildCount() == 0) addTaskDetail(records, tr("暂无执行记录。", "No runs yet."), null);
+        return card;
+    }
+
+    private LinearLayout workTaskDisclosure(LinearLayout body, String label, String key, String tag) {
+        addWorkTaskRule(body);
+        LinearLayout content = column();
+        Runnable refresh = () -> content.setVisibility(expandedTaskDetails.contains(key) ? View.VISIBLE : View.GONE);
+        var toggle = new TextView(this);
+        toggle.setTag(tag); toggle.setMinHeight(dp(48)); toggle.setTextSize(Palette.TEXT_NOTE);
+        toggle.setTextColor(ink); toggle.setGravity(Gravity.CENTER_VERTICAL);
+        toggle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        toggle.setBackground(interactive(Color.TRANSPARENT)); toggle.setFocusable(true);
+        toggle.setText(label);
+        Runnable update = () -> {
+            refresh.run();
+            LineIcon chevron = new LineIcon(expandedTaskDetails.contains(key) ? "down" : "right", muted);
+            chevron.setBounds(0, 0, dp(16), dp(16));
+            toggle.setCompoundDrawablesRelative(null, null, chevron, null);
+        };
+        toggle.setOnClickListener(v -> {
+            if (!expandedTaskDetails.add(key)) expandedTaskDetails.remove(key);
+            update.run();
+        });
+        update.run(); body.addView(toggle); body.addView(content);
+        return content;
+    }
+
+    private boolean hasTaskCalendarAccess() {
+        return checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
+            && checkSelfPermission(Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void addTaskToCalendar(JSONObject task) {
+        if (taskCalendarBusy || pendingTaskCalendar != null) return;
+        var source = workDialog;
+        Runnable open = () -> {
+            if (source == null || source != workDialog || isFinishing()) return;
+            TaskCalendar.Draft draft = TaskCalendar.draft(task, Instant.now());
+            if (draft == null) {
+                taskCalendarNotice("这个任务暂无可添加的检查时间。", "This task has no upcoming check to add.");
+                return;
             }
-            TextView expand = text(tr("最近记录", "Recent checks"), Palette.TEXT_NOTE, accent);
-            expand.setTag("remoteTaskHistoryToggle"); expand.setMinHeight(dp(48)); expand.setGravity(Gravity.CENTER_VERTICAL);
-            expand.setPadding(dp(12), dp(4), dp(12), dp(4)); expand.setFocusable(true);
-            expand.setOnClickListener(view -> { boolean show = records.getVisibility() != View.VISIBLE;
-                records.setVisibility(show ? View.VISIBLE : View.GONE);
-                expand.setText(show ? tr("收起记录", "Hide recent checks") : tr("最近记录", "Recent checks")); });
-            card.addView(expand); card.addView(records);
+            taskCalendarBusy = true;
+            worker.execute(() -> {
+                List<TaskCalendar.Destination> calendars;
+                try { calendars = TaskCalendar.destinations(getContentResolver()); }
+                catch (RuntimeException error) { calendars = null; }
+                var choices = calendars;
+                handler.post(() -> {
+                    taskCalendarBusy = false;
+                    if (source != workDialog || isFinishing() || isDestroyed()) return;
+                    if (choices == null) taskCalendarNotice("无法读取手机日历。", "Could not open the phone calendar.");
+                    else if (choices.isEmpty()) taskCalendarNotice("请先在手机日历中设置一个可写日历。", "Set up a writable calendar on your phone first.");
+                    else showTaskCalendarChoices(draft, choices);
+                });
+            });
+        };
+        if (hasTaskCalendarAccess()) open.run();
+        else {
+            pendingTaskCalendar = open;
+            requestPermissions(TASK_CALENDAR_PERMISSIONS, TASK_CALENDAR_REQUEST);
         }
-        if (!task.optBoolean("stopping") && java.util.Arrays.asList("scheduled", "running", "paused").contains(task.optString("status"))) {
-            TextView cancel = text(tr("取消任务", "Cancel task"), Palette.TEXT_NOTE, accent);
-            cancel.setTag("remoteTaskCancel"); cancel.setMinHeight(dp(48)); cancel.setGravity(Gravity.CENTER_VERTICAL);
-            cancel.setPadding(dp(12), dp(4), dp(12), dp(4)); cancel.setFocusable(true);
-            cancel.setEnabled(enabled); cancel.setAlpha(enabled ? 1f : .45f);
-            String target = conversationId, server = instance, id = task.optString("id");
-            cancel.setOnClickListener(view -> new CamelliaDialog.Builder(this).setTitle(tr("取消任务？", "Cancel task?"))
-                .setMessage(tr("停止定时检查，保留记录。正在运行的实验不会停止。", "Stops scheduled checks and keeps their history. The experiment keeps running."))
-                .setNegativeButton(tr("返回", "Back"), null).setPositiveButton(tr("取消任务", "Cancel task"), (dialog, which) -> {
-                    if (target.equals(conversationId) && server.equals(instance)) submitAutomation("task-control", "cancel", id);
-                }).show());
-            card.addView(cancel);
+    }
+
+    private void showTaskCalendarChoices(TaskCalendar.Draft draft, List<TaskCalendar.Destination> choices) {
+        var format = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT,
+            chinese ? Locale.SIMPLIFIED_CHINESE : Locale.ENGLISH);
+        format.setTimeZone(java.util.TimeZone.getTimeZone(draft.zone().getId()));
+        String message = draft.title() + "\n" + format.format(java.util.Date.from(draft.start())) + " (" + draft.zone().getId() + ")";
+        if (draft.repeatUntil() != null) message += "\n" + tr("每天重复，最后一次 ", "Repeats daily through ")
+            + format.format(java.util.Date.from(draft.repeatUntil()));
+        var dialog = new CamelliaDialog.Builder(this).setTitle(tr("添加到手机日历", "Add to calendar"))
+            .setNegativeButton(tr("取消", "Cancel"), null);
+        if (choices.size() == 1) {
+            var calendar = choices.get(0);
+            dialog.setMessage(message + "\n" + calendar.label())
+                .setPositiveButton(tr("添加", "Add"), (ignored, which) -> saveTaskCalendar(draft, calendar));
+        } else {
+            dialog.setMessage(message + "\n" + tr("选择要添加到的日历", "Choose a calendar to add this event"))
+                .setItems(choices.stream().map(TaskCalendar.Destination::label).toArray(String[]::new),
+                    (ignored, which) -> saveTaskCalendar(draft, choices.get(which)));
         }
+        dialog.show();
+    }
+
+    private void saveTaskCalendar(TaskCalendar.Draft draft, TaskCalendar.Destination calendar) {
+        if (taskCalendarBusy) return;
+        if (!draft.start().isAfter(Instant.now())) {
+            taskCalendarNotice("该日程时间已过，请返回任务重试。", "This event’s start time has passed. Return to the task and try again.");
+            return;
+        }
+        taskCalendarBusy = true;
+        worker.execute(() -> {
+            boolean saved;
+            try { TaskCalendar.save(getContentResolver(), draft, calendar); saved = true; }
+            catch (Exception error) { saved = false; }
+            boolean success = saved;
+            handler.post(() -> {
+                taskCalendarBusy = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (success) taskCalendarNotice("已添加到手机日历。", "Added to your calendar.");
+                else taskCalendarNotice("无法添加日程，请检查日历权限后重试。", "Could not add the event. Check calendar access and try again.");
+            });
+        });
+    }
+
+    private void taskCalendarNotice(String zh, String en) {
+        Toast.makeText(this, tr(zh, en), Toast.LENGTH_LONG).show();
     }
 
     private void collapseTaskDetail(LinearLayout card, TextView detail, String key) {
@@ -8181,13 +8499,23 @@ public final class MainActivity extends Activity {
         return card;
     }
 
+    private String workTaskState(JSONObject task) {
+        if (task.optBoolean("stopping")) return tr("停止中", "Stopping");
+        return switch (task.optString("status")) {
+            case "running" -> tr("检查中", "Checking");
+            case "paused" -> tr("已暂停", "Paused");
+            case "complete" -> tr("已完成", "Complete");
+            case "cancelled" -> tr("已取消", "Cancelled");
+            default -> tr("等待", "Waiting");
+        };
+    }
+
     private View automationTask(JSONObject task) {
         LinearLayout card = automationCard(); card.setTag("remoteTask");
         LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(12), dp(8), dp(12), dp(8));
         String status = task.optString("status", "");
-        String label = task.optBoolean("stopping") ? tr("停止中", "Stopping") : status.equals("running") ? tr("检查中", "Checking") : status.equals("paused") ? tr("已暂停", "Paused")
-            : status.equals("complete") ? tr("已完成", "Complete") : status.equals("cancelled") ? tr("已取消", "Cancelled") : tr("等待", "Waiting");
+        String label = workTaskState(task);
         TextView state = text(label, Palette.TEXT_SMALL, muted); state.setTag("remoteTaskState"); row.addView(state, new LinearLayout.LayoutParams(-2, -2));
         TextView instruction = text(task.optString("instruction", ""), Palette.TEXT_NOTE, ink);
         instruction.setPadding(dp(10), 0, dp(10), 0); instruction.setSingleLine(true);

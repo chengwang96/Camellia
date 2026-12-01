@@ -23,14 +23,7 @@ struct RemoteStatusBars: View {
                 }
                 let tasks = model.transcript.automation?.tasks ?? []
                 if !tasks.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(model.usesChinese ? "定时任务 · \(tasks.count)"
-                             : "Scheduled · \(tasks.count)")
-                            .font(.caption2)
-                            .foregroundColor(Palette.muted)
-                            .padding(.horizontal, 12)
-                        ForEach(tasks) { task in TaskCard(task: task) }
-                    }
+                    ScheduledTasksEntry(count: tasks.count)
                 }
                 if !model.transcript.queue.isEmpty {
                     QueueCard(entries: model.transcript.queue)
@@ -136,150 +129,265 @@ private struct GoalCard: View {
 }
 
 /// One scheduled task the desktop will run again on an interval.
-private struct TaskCard: View {
-    let task: RemoteTask
+private struct ScheduledTasksEntry: View {
+    let count: Int
     @EnvironmentObject private var model: AppModel
-    @State private var showDetails = false
+    @State private var showing = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            Text(LocalizedStringKey(label))
-                .font(.caption2)
-                .foregroundColor(Palette.muted)
-                .lineLimit(1)
-            Button { showDetails = true } label: {
-                Text(verbatim: task.instruction)
-                    .font(.caption)
-                    .foregroundColor(Palette.ink)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-            }.buttonStyle(.plain)
-                .accessibilityHint(model.usesChinese ? "查看任务详情" : "View task details")
-            Spacer(minLength: 8)
-            if task.intervalMinutes > 0 || task.scheduleType != "interval" {
-                Text(task.scheduleType == "daily" ? (model.usesChinese ? "每天 \(task.dailyTime)" : "Daily \(task.dailyTime)") : task.scheduleLabel(chinese: model.usesChinese))
-                    .font(.caption2)
-                    .foregroundColor(Palette.muted)
+        Button { showing = true } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "calendar").foregroundColor(Palette.accent)
+                Text(model.usesChinese ? "定时任务" : "Scheduled tasks").fontWeight(.medium)
+                Spacer()
+                Text(count.formatted()).monospacedDigit()
+                Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
             }
-            if task.canPause || task.isPaused {
-                Button(task.isPaused ? "恢复" : "暂停") {
-                    model.controlTask(task.id, pause: task.canPause)
-                }
-                .font(.caption2.weight(.medium))
-                .buttonStyle(.plain)
-                .foregroundColor(Palette.ink)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .frame(minHeight: 44)
-                .background(Capsule(style: .continuous).fill(Palette.background))
-                .accessibilityLabel(model.usesChinese
-                    ? "\(task.isPaused ? "恢复" : "暂停")任务：\(task.instruction)"
-                    : "\(task.isPaused ? "Resume" : "Pause") task: \(task.instruction)")
-                .disabled(task.stopping || !model.canDrive || model.commandBusy || model.hasPendingDetailOperation)
-            }
+            .font(.footnote).foregroundColor(Palette.ink)
+            .padding(.horizontal, 12).frame(minHeight: 44)
+            .contentShape(Rectangle())
+            .background(RoundedRectangle(cornerRadius: Palette.smallRadius).fill(Palette.surface))
+            .padding(.horizontal, 8)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: Palette.smallRadius, style: .continuous)
-            .fill(Palette.surface))
-        .padding(.horizontal, 8)
-        .sheet(isPresented: $showDetails) {
-            ScheduledTaskDetails(original: task).environmentObject(model)
+        .buttonStyle(.plain)
+        .sheet(isPresented: $showing) { ScheduledTaskList().environmentObject(model) }
+    }
+}
+
+private struct ScheduledTaskList: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var filter = Filter.all
+    @State private var selected: RemoteTask?
+
+    private enum Filter: Hashable {
+        case all, active, paused
+
+        func includes(_ task: RemoteTask) -> Bool {
+            switch self {
+            case .all: return true
+            case .active: return task.status == "scheduled" || task.isRunning
+            case .paused: return task.isPaused
+            }
         }
     }
 
-    private var label: String {
-        if task.stopping { return model.usesChinese ? "停止中" : "Stopping" }
-        switch task.status {
-        case "running": return "检查中"
-        case "paused": return "已暂停"
-        case "complete": return "已完成"
-        case "cancelled": return model.usesChinese ? "已取消" : "Cancelled"
-        default: return "等待"
+    var body: some View {
+        let shown = (model.transcript.automation?.tasks ?? []).filter { filter.includes($0) }
+        NavigationView {
+            ScrollView {
+                VStack(spacing: 14) {
+                    Picker(model.usesChinese ? "筛选任务" : "Filter tasks", selection: $filter) {
+                        Text(model.usesChinese ? "全部" : "All").tag(Filter.all)
+                        Text(model.usesChinese ? "运行中" : "Active").tag(Filter.active)
+                        Text(model.usesChinese ? "已暂停" : "Paused").tag(Filter.paused)
+                    }.pickerStyle(.segmented)
+                    if shown.isEmpty {
+                        Text(model.usesChinese ? "这个筛选下暂时没有任务。" : "No tasks match this filter.")
+                            .foregroundColor(Palette.muted).padding(16)
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(shown) { task in
+                                if task.id != shown.first?.id { Divider().padding(.leading, 80) }
+                                Button { selected = task } label: {
+                                    TaskCard(task: task)
+                                }.buttonStyle(.plain)
+                            }
+                        }.background(RoundedRectangle(cornerRadius: 18).fill(Palette.surface))
+                    }
+                }.frame(maxWidth: 680).padding(16).frame(maxWidth: .infinity)
+            }
+            .background(Palette.background)
+            .background(
+                NavigationLink(isActive: Binding(
+                    get: { selected != nil },
+                    set: { if !$0 { selected = nil } }
+                )) {
+                    if let selected { ScheduledTaskDetails(original: selected) }
+                } label: {
+                    EmptyView()
+                }.accessibilityHidden(true)
+            )
+            .navigationTitle(model.usesChinese ? "定时任务" : "Scheduled tasks")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(model.usesChinese ? "关闭" : "Close") { dismiss() }
+                }
+            }
+        }.navigationViewStyle(.stack)
+    }
+}
+
+private extension RemoteTask {
+    func displayTitle(chinese: Bool) -> String {
+        let trimmed = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.split(whereSeparator: \.isNewline).first.map { String($0) } ?? (chinese ? "定时任务" : "Scheduled task")
+    }
+
+    func displayTime(chinese: Bool) -> String {
+        if scheduleType == "daily", !dailyTime.isEmpty { return dailyTime }
+        if scheduleType == "once" {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let fractional = formatter.date(from: runAt)
+            formatter.formatOptions = [.withInternetDateTime]
+            if let date = fractional ?? formatter.date(from: runAt) {
+                let display = DateFormatter()
+                display.locale = Locale(identifier: chinese ? "zh_Hans" : "en_US")
+                display.dateFormat = chinese ? "M月d日" : "MMM d"
+                return display.string(from: date)
+            }
         }
+        guard intervalMinutes > 0 else { return "—" }
+        return chinese ? "\(intervalMinutes) 分钟" : "\(intervalMinutes) min"
+    }
+
+    func displayStatus(chinese: Bool) -> String {
+        if stopping { return chinese ? "停止中" : "Stopping" }
+        switch status {
+        case "running": return chinese ? "检查中" : "Checking"
+        case "paused": return chinese ? "已暂停" : "Paused"
+        case "complete": return chinese ? "已完成" : "Complete"
+        case "cancelled": return chinese ? "已取消" : "Cancelled"
+        default: return chinese ? "等待执行" : "Waiting"
+        }
+    }
+}
+
+private struct TaskCard: View {
+    let task: RemoteTask
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        let chinese = model.usesChinese
+        HStack(spacing: 12) {
+            VStack(spacing: 2) {
+                Text(task.displayTime(chinese: chinese)).font(.subheadline.weight(.semibold).monospacedDigit())
+                Text(task.scheduleType == "daily" ? (chinese ? "每天" : "Daily")
+                     : task.scheduleType == "once" ? (chinese ? "执行一次" : "One time")
+                     : (chinese ? "固定间隔" : "Interval")).font(.caption2)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 8).padding(.vertical, 6).frame(minWidth: 62)
+            .foregroundColor(Palette.accent)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Palette.accent.opacity(0.12)))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(task.displayTitle(chinese: chinese)).font(.subheadline.weight(.semibold))
+                    .foregroundColor(Palette.ink).lineLimit(2)
+                Text(task.displayStatus(chinese: chinese)).font(.caption).foregroundColor(Palette.muted)
+            }
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundColor(Palette.muted)
+        }
+        .padding(12).frame(minHeight: 72).contentShape(Rectangle())
     }
 }
 
 private struct ScheduledTaskDetails: View {
     let original: RemoteTask
     @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
     @State private var confirmingCancel = false
+    @State private var calendarDraft: TaskCalendarDraft?
+
     private var task: RemoteTask {
         model.transcript.automation?.tasks.first(where: { $0.id == original.id }) ?? original
     }
-    private var canControl: Bool { !task.stopping && model.canDrive && !model.commandBusy && !model.hasPendingDetailOperation }
+    private var canControl: Bool {
+        !task.stopping && model.canDrive && !model.commandBusy && !model.hasPendingDetailOperation
+            && model.transcript.automation?.tasks.contains(where: { $0.id == task.id }) == true
+    }
+
     private func date(_ at: Int64) -> String {
         Date(timeIntervalSince1970: Double(at) / 1000).formatted(date: .abbreviated, time: .shortened)
     }
 
     var body: some View {
-        NavigationView {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text(model.usesChinese
-                         ? ["scheduled": "等待检查", "running": "正在检查", "paused": "已暂停", "complete": "已完成", "cancelled": "已取消"][task.status] ?? task.status
-                         : task.status.capitalized)
-                        .font(.subheadline.weight(.medium))
-                    HStack(spacing: 20) {
-                        if task.canPause || task.isPaused {
-                            Button(model.usesChinese ? (task.isPaused ? "恢复" : "暂停") : (task.isPaused ? "Resume" : "Pause")) {
-                                model.controlTask(task.id, pause: task.canPause)
-                            }.frame(minHeight: 44).disabled(!canControl)
+        let chinese = model.usesChinese
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(task.displayStatus(chinese: chinese)).font(.caption.weight(.medium))
+                    .foregroundColor(Palette.muted).padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(Capsule().fill(Palette.background))
+                Text(task.displayTitle(chinese: chinese))
+                    .font(.title2.weight(.semibold)).lineLimit(3).accessibilityAddTraits(.isHeader)
+                HStack(spacing: 10) {
+                    Text(task.displayTime(chinese: chinese)).font(.title2.weight(.semibold).monospacedDigit())
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
+                    Text(task.scheduleLabel(chinese: chinese)).font(.caption).foregroundColor(Palette.muted)
+                        .multilineTextAlignment(.trailing)
+                }.padding(12).background(RoundedRectangle(cornerRadius: 14).fill(Palette.background))
+                if model.transcript.automation?.tasks.contains(where: { $0.id == task.id }) == true,
+                   let draft = TaskCalendarDraft(task: task) {
+                    Button { calendarDraft = TaskCalendarDraft(task: task) } label: {
+                        Label(draft.nextCheckOnly
+                              ? (chinese ? "添加下次检查到日历" : "Add next check to calendar")
+                              : (chinese ? "添加到手机日历" : "Add to calendar"), systemImage: "calendar.badge.plus")
+                            .frame(maxWidth: .infinity, minHeight: 42)
+                    }.buttonStyle(.bordered).tint(Palette.accent)
+                }
+                if task.canCancel {
+                    HStack(spacing: 8) {
+                        Button {
+                            model.controlTask(task.id, pause: !task.isPaused)
+                        } label: {
+                            Text(task.isPaused ? (chinese ? "恢复任务" : "Resume task")
+                                 : (chinese ? "暂停任务" : "Pause task"))
+                                .frame(maxWidth: .infinity, minHeight: 40)
+                        }.tint(Palette.accent)
+                        Button(role: .destructive) { confirmingCancel = true } label: {
+                            Text(chinese ? "取消任务" : "Cancel task").frame(maxWidth: .infinity, minHeight: 40)
                         }
-                        if task.canCancel {
-                            Button(model.usesChinese ? "取消任务" : "Cancel task", role: .destructive) { confirmingCancel = true }
-                                .frame(minHeight: 44).disabled(!canControl)
-                        }
-                    }
+                    }.buttonStyle(.bordered).disabled(!canControl)
+                }
+                Divider()
+                DisclosureGroup(chinese ? "任务说明" : "Task instructions") {
                     Text(verbatim: task.instruction).textSelection(.enabled)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(task.scheduleLabel(chinese: model.usesChinese))
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+                }
+                Divider()
+                DisclosureGroup(chinese ? "执行记录与限制" : "Run history and limits") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        let notice = chinese ? task.noticeZh : task.notice
+                        if !notice.isEmpty { Text(verbatim: notice).textSelection(.enabled) }
                         if task.maxRuns > 0 {
-                            Text(model.usesChinese
-                                 ? "\(task.runs)/\(task.maxRuns) 次检查 · \(task.repairs)/\(task.maxRepairs) 次恢复"
+                            Text(chinese ? "\(task.runs)/\(task.maxRuns) 次检查 · \(task.repairs)/\(task.maxRepairs) 次恢复"
                                  : "\(task.runs)/\(task.maxRuns) checks · \(task.repairs)/\(task.maxRepairs) recoveries")
                         }
-                        if task.nextRunAt > 0 {
-                            Text((model.usesChinese ? "下次检查：" : "Next check: ") + date(task.nextRunAt))
+                        if task.nextRunAt > 0 { Text((chinese ? "下次检查：" : "Next check: ") + date(task.nextRunAt)) }
+                        if task.expiresAt > 0 { Text((chinese ? "截止时间：" : "Deadline: ") + date(task.expiresAt)) }
+                        if !task.lastResult.isEmpty { Text(verbatim: task.lastResult).textSelection(.enabled) }
+                        ForEach(Array(task.history.reversed().enumerated()), id: \.offset) { _, entry in
+                            Text(date(entry.at)).font(.caption).foregroundColor(Palette.muted)
+                            Text(verbatim: entry.message).textSelection(.enabled)
                         }
-                        if task.expiresAt > 0 {
-                            Text((model.usesChinese ? "截止时间：" : "Deadline: ") + date(task.expiresAt))
+                        if notice.isEmpty && task.maxRuns <= 0 && task.nextRunAt <= 0 && task.expiresAt <= 0
+                            && task.lastResult.isEmpty && task.history.isEmpty {
+                            Text(chinese ? "暂无执行记录。" : "No runs yet.")
                         }
-                    }.font(.caption).foregroundColor(Palette.muted)
-                    let notice = model.usesChinese ? task.noticeZh : task.notice
-                    if !notice.isEmpty { Text(verbatim: notice).textSelection(.enabled) }
-                    if !task.lastResult.isEmpty { Text(verbatim: task.lastResult).textSelection(.enabled) }
-                    if !task.history.isEmpty {
-                        DisclosureGroup(model.usesChinese ? "最近记录" : "Recent checks") {
-                            VStack(alignment: .leading, spacing: 12) {
-                                ForEach(Array(task.history.reversed().enumerated()), id: \.offset) { _, entry in
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(date(entry.at)).font(.caption).foregroundColor(Palette.muted)
-                                        Text(verbatim: entry.message).textSelection(.enabled)
-                                    }
-                                }
-                            }.padding(.top, 8)
-                        }
-                    }
-                }.font(.subheadline).frame(maxWidth: .infinity, alignment: .leading).padding(20)
-            }
-            .background(Palette.background)
-            .navigationTitle(model.usesChinese ? "定时任务" : "Scheduled task")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(model.usesChinese ? "关闭" : "Close") { dismiss() } } }
-            .confirmationDialog(model.usesChinese ? "取消任务？" : "Cancel task?", isPresented: $confirmingCancel, titleVisibility: .visible) {
-                Button(model.usesChinese ? "取消任务" : "Cancel task", role: .destructive) {
-                    model.controlTask(task.id, operation: "cancel")
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
                 }
-            } message: {
-                Text(model.usesChinese ? "停止定时检查，保留记录。正在运行的实验不会停止。"
-                     : "Stops scheduled checks and keeps their history. The experiment keeps running.")
             }
+            .font(.subheadline).foregroundColor(Palette.ink)
+            .padding(18).frame(maxWidth: 680, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 18).fill(Palette.surface))
+            .padding(16).frame(maxWidth: .infinity)
         }
-        .navigationViewStyle(.stack)
+        .background(Palette.background)
+        .navigationTitle(chinese ? "任务详情" : "Task details")
+        .navigationBarTitleDisplayMode(.inline)
+        .alert(chinese ? "取消任务？" : "Cancel task?", isPresented: $confirmingCancel) {
+            Button(chinese ? "返回" : "Back", role: .cancel) {}
+            Button(chinese ? "取消任务" : "Cancel task", role: .destructive) {
+                if canControl { model.controlTask(task.id, operation: "cancel") }
+            }
+        } message: {
+            Text(chinese ? "取消后将停止定时检查，已生成的记录会保留。"
+                 : "Scheduled checks will stop. Existing records are kept.")
+        }
+        .sheet(item: $calendarDraft) { draft in
+            TaskCalendarEditor(draft: draft, chinese: chinese)
+        }
     }
 }
 

@@ -306,10 +306,15 @@
     }
   }
 
-  function mount(card, { sessionId, engine = 'claude', onFill = () => {}, onAction = () => {}, onStatus = () => {} } = {}) {
+  function mount(card, { sessionId, engine = 'claude', onFill = () => {}, onAction = () => {}, onStatus = () => {}, pinned = false } = {}) {
     let currentCard = { ...card };
     let currentState = normalizeState(card.state) || {};
     let stateLoaded = card.state !== undefined;
+    // A transcript row mounts the revision recorded in that message. Live
+    // streaming mounts unpinned, so the current turn keeps the shared card.
+    const pinnedRevision = pinned && Number.isSafeInteger(card.revision) && card.revision >= 1
+      ? card.revision : null;
+    let historicalSnapshot = false;
     const block = document.createElement('section');
     block.className = 'visualize-block';
     block.dataset.visualizeCardId = String(card.cardId);
@@ -690,7 +695,7 @@
     }
 
     function queueStateSave(value) {
-      if (stateResetting) return;
+      if (stateResetting || historicalSnapshot) return;
       const next = normalizeState(value);
       if (!next) return;
       const encoded = JSON.stringify(next);
@@ -702,6 +707,7 @@
     }
 
     async function resetState() {
+      if (historicalSnapshot) return;
       if (!window.confirm(tr('Reset the saved interaction state for this card?'))) return;
       if (stateResetting) return;
       stateResetting = true;
@@ -963,10 +969,12 @@
     });
     async function load() {
       try {
+        const request = { sessionId, cardId: currentCard.cardId };
+        if (pinnedRevision !== null) request.revision = pinnedRevision;
         const result = window.dshDesktop.visualizeGet
-          ? await window.dshDesktop.visualizeGet({ sessionId, cardId: currentCard.cardId })
+          ? await window.dshDesktop.visualizeGet(request)
           : await window.dshDesktop.conversationCommand({
-            engine, action: 'visualize-get', payload: { sessionId, cardId: currentCard.cardId },
+            engine, action: 'visualize-get', payload: request,
           });
         if (disposed) return;
         if (!columnTarget && block.parentElement) {
@@ -991,11 +999,15 @@
           frameWrap.replaceChildren(frame);
         }
         currentCard = { ...currentCard, ...result.card };
+        historicalSnapshot = result.card.historical === true;
         currentHtml = String(result.card.html);
-        if (!stateLoaded) {
+        // A past snapshot has no state of its own, and its view must not adopt
+        // or write back to the live card's shared interaction state.
+        if (!stateLoaded && !historicalSnapshot) {
           currentState = normalizeState(result.card.state) || {};
           stateLoaded = true;
         }
+        menuButtons.reset.hidden = historicalSnapshot;
         applyHeader(currentCard);
         staleBanner.hidden = result.card.externalEdit !== true;
         if (result.card.externalEdit === true) {

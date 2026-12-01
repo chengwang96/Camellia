@@ -165,7 +165,7 @@ test('settings separates general, data, engine and model preferences and starts 
   const html = fs.readFileSync(path.join(__dirname, '../src/renderer/settings/api-settings.html'), 'utf8');
   const categories = [...html.matchAll(/<button data-view="([^"]+)"/g)].map(match => match[1]);
   assert.deepEqual(categories, ['subscriptions', 'providers', 'usage', 'general', 'shortcuts', 'engines', 'models',
-    'network', 'mobile', 'channels', 'data', 'archived']);
+    'network', 'mobile', 'channels', 'data', 'calendar', 'archived']);
   assert.match(html, /<button data-view="general" class="active" aria-current="page"/);
   assert.match(html, /<section id="generalPage" class="page">/);
   assert.match(html, /<section id="shortcutsPage" class="page" hidden>/);
@@ -506,6 +506,14 @@ test('General exposes the conversation width selector and the chat column reads 
   assert.ok(source.includes("$('preloadWebProviders').checked = preferences.preloadWebProviders === true"));
   const navigatorCss = fs.readFileSync(path.join(__dirname, '../src/renderer/chat/conversation-navigator.css'), 'utf8');
   assert.match(navigatorCss, /\.conversation-marker\.is-current \.conversation-marker-line/);
+});
+
+test('calendar month corner cells round with the grid so selection rings stay complete', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../src/renderer/settings/calendar-settings.css'), 'utf8');
+  assert.match(css, /\.calendar-month-grid \{[^}]*border-radius: 0 0 11px 11px;[^}]*overflow: hidden;/s);
+  assert.match(css, /\.calendar-month-grid > \.calendar-day-cell:nth-last-child\(7\) \{ border-bottom-left-radius: 11px; \}/);
+  assert.match(css, /\.calendar-month-grid > \.calendar-day-cell:nth-last-child\(1\) \{ border-bottom-right-radius: 11px; \}/);
+  assert.match(css, /\.calendar-month-grid \.calendar-day-cell\[aria-pressed="true"\] \{[^}]*box-shadow: inset 0 0 0 2px var\(--calendar-accent\);/s);
 });
 
 // The router's quota probe is what keeps an exhausted key out of rotation, so it

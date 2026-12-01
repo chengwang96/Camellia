@@ -101,7 +101,7 @@
     const users = state.bindings?.users || [];
     $('feishuEnabled').checked = state.enabled === true;
     $('feishuEnabled').disabled = busy;
-    if (!$('feishuAppSecret').value) $('feishuAppId').value = state.appId || '';
+    if (!$('feishuAppSecret').value && document.activeElement !== $('feishuAppId')) $('feishuAppId').value = state.appId || '';
     $('feishuConnect').disabled = busy || !state.configured;
     $('feishuConnect').hidden = !state.configured || state.enabled === true;
     $('feishuVerify').disabled = busy || state.state !== 'connected';
@@ -147,10 +147,14 @@
     $('feishuEngine').value = state.preferences?.engine || 'dsh';
     clearLocalStatuses();
     renderNotice();
+    const cardkitWarning = state.cardkit?.missing
+      ? t('Missing Feishu permission {0}. Streaming cards are off and normal cards are used instead. Add it in the Feishu developer console under Permissions, then reconnect.')
+        .replace('{0}', state.cardkit.scope || 'cardkit:card:write')
+      : '';
     if (state.error) status(state.error, true);
     else if (state.credentialError) status(state.credentialError, true);
     else if (state.bindCode) status(t('Code expires {0}').replace('{0}', new Date(state.bindCode.expiresAt).toLocaleTimeString()));
-    else status(notice ? noticeText(notice) : '');
+    else status(notice ? noticeText(notice) : cardkitWarning);
   }
 
   async function call(action, payload) {
@@ -249,6 +253,21 @@
     render,
     ensure: () => { if (!loaded) void refresh(); },
   };
+  // A binding is created from a Feishu direct chat and the channel reconnects on
+  // its own, so neither event produces a request from this page. Apply the view
+  // the main process pushes instead of waiting for the user to press Verify.
+  // Skip while a control is focused so an update cannot overwrite unsaved input.
+  const editing = () => {
+    const node = document.activeElement;
+    return Boolean(node && node !== $('feishuEnabled') && ['INPUT', 'SELECT', 'TEXTAREA'].includes(node.tagName));
+  };
+  api?.onFeishuState?.(next => {
+    if (busy || editing()) return;
+    render(next);
+  });
+  // Older hosts do not push. Re-read when this window regains focus so returning
+  // from Feishu still shows the new binding.
+  window.addEventListener('focus', () => { if (loaded && !busy) void refresh(); });
   window.addEventListener('camellia:language', () => {
     localizedTitle();
     if (state) render(state);

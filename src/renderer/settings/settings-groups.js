@@ -134,11 +134,6 @@
       ['review-defaults', ['#reviewDefaultsHeading', '#reviewDefaultEngine', '#reviewDefaultMode',
         '#reviewDefaultAgentConsent']],
     ]);
-    arrange('networkPage', [
-      ['connection-mode', ['#networkMode', '#systemProxyStatus']],
-      ['web-tools', ['#networkWebToolsSection']],
-      ['connectivity-test', ['.connectivity-section']],
-    ]);
     arrange('providersPage', [
       ['provider-overview', ['#providersHeading', '#providers']], ['provider-editor', ['#editor']],
       ['router-options', ['.router-options']], ['account-balances', ['#balancesSection']],

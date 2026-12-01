@@ -96,6 +96,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   let historyOpening = false;
   let editingMessage = null;
   const failedMessageEdits = new Map();
+  const suspendedMessageDrafts = new WeakMap();
   let permRequestId = null;   // pending can_use_tool control request id
   const permissionQueue = [];
   const seenPermissionBlocks = new Set();
@@ -2302,7 +2303,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       div.classList.remove('attachment-only');
     }
     const form = document.createElement('form'); form.className = 'message-editor';
-    const textarea = document.createElement('textarea'); textarea.setAttribute('aria-label', 'Edit message'); textarea.value = div.messageData.text;
+    const textarea = document.createElement('textarea'); textarea.setAttribute('aria-label', 'Edit message');
+    textarea.value = suspendedMessageDrafts.get(div) ?? div.messageData.text;
+    suspendedMessageDrafts.delete(div);
     const hint = document.createElement('div'); hint.className = 'message-edit-hint'; hint.textContent = 'The previous reply and tool history are cleared. File changes are kept.';
     hint.dataset.i18n = ''; textarea.dataset.i18nAttrs = 'aria-label';
     const controls = document.createElement('div'); controls.className = 'message-edit-buttons';
@@ -2426,6 +2429,32 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     state.form.hidden = true;
     state.div.classList.remove('editing');
     setUserMessageContent(state.div, text, at);
+  }
+
+  function snapshotMessageEdit(state) {
+    if (!state) return null;
+    return { state, text: state.textarea.value, originalText: state.div.messageData.text, originalAt: state.div.messageData.at };
+  }
+
+  function closeMessageEditAfterRecovery(edit) {
+    if (!edit) return;
+    if (edit.text !== edit.originalText) suspendedMessageDrafts.set(edit.state.div, edit.text);
+    edit.state.form.remove();
+    if (editingMessage === edit.state) editingMessage = null;
+    edit.state.div.classList.remove('editing');
+    updateConversationControls();
+  }
+
+  function restoreMessageEditAfterRecoveryFailure(edit) {
+    if (!edit || edit.state.sessionId !== context.sessionId || !edit.state.div.isConnected || editingMessage) return false;
+    setUserMessageContent(edit.state.div, edit.originalText, edit.originalAt);
+    edit.state.form.hidden = false;
+    edit.state.div.classList.add('editing');
+    editingMessage = edit.state;
+    edit.state.textarea.value = edit.text;
+    updateConversationControls();
+    edit.state.textarea.focus({ preventScroll: true });
+    return true;
   }
 
   // The composer may hold an unrelated draft, so a pending send keeps its own
@@ -3126,7 +3155,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       return 'rendered';
     }
     const block = window.CamelliaVisualize.mount(card, {
-      sessionId: context.sessionId, engine: harnessId,
+      sessionId: context.sessionId, engine: harnessId, pinned: !live,
       onFill: applyVisualizeFill, onAction: applyVisualizeAction, onStatus: setStatus,
     });
     noteCardAvailability(card);
@@ -4708,15 +4737,22 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       button.onclick = async () => {
         if (sessionId !== context.sessionId || conversationBusy() || contextBusy() || sending || handoffForCurrentSession()) return;
         const edit = editingMessage;
+        const editSnapshot = action === 'compact' ? snapshotMessageEdit(edit) : null;
+        if (editSnapshot) {
+          suspendMessageEditor(editSnapshot.state, editSnapshot.originalText, editSnapshot.originalAt);
+          updateConversationControls();
+        }
         row.setAttribute('aria-busy', 'true');
         const result = action === 'compact' ? await compactConversation() : await switchConversation(harnessId, 'markdown');
         row.removeAttribute('aria-busy');
         if (context.sessionId !== sessionId) return;
         if (!result?.ok) {
+          restoreMessageEditAfterRecoveryFailure(editSnapshot);
           actions.hidden = false;
           hint.textContent = window.CamelliaContextOverflow.recoverySummary(result?.error) || 'Context recovery failed. Try another recovery option.';
           return;
         }
+        closeMessageEditAfterRecovery(editSnapshot);
         if (edit && editingMessage === edit) showMessageEditStatus(edit, 'Context ready. Send your message again.');
         chat.querySelectorAll('.context-recovery').forEach(recovery => {
           recovery.querySelector('.context-recovery-actions')?.remove();

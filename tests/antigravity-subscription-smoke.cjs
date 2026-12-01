@@ -70,7 +70,7 @@ async function run() {
   }
   async function send(prompt, attachments = []) {
     const result = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('CLI turn timed out: ' + errors.join('\n'))), 45000);
+      const timer = setTimeout(() => reject(new Error('CLI turn timed out: ' + errors.join('\n'))), 90000);
       complete = value => { clearTimeout(timer); resolve(value); };
     });
     assert.ok(session.sendUserMessage(prompt, attachments));

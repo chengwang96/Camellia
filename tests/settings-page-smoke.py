@@ -148,7 +148,7 @@ with sync_playwright() as playwright:
     views = page.locator(".settings-nav nav [data-view]").evaluate_all(
         "els => els.map(el => el.dataset.view)")
     assert views == ["subscriptions", "providers", "usage", "general", "shortcuts", "engines", "models", "network",
-                     "mobile", "channels", "data", "archived"], views
+                     "mobile", "channels", "data", "calendar", "archived"], views
     page.locator('[data-view=channels]').click()
     expect(page.locator('#pageTitle')).to_have_text('Third-party integrations')
     expect(page.locator('#channelsPage')).to_be_visible()
@@ -388,12 +388,12 @@ with sync_playwright() as playwright:
     expect(page.locator("#networkPage")).to_be_visible()
     expect(page.locator("#generalPage")).to_be_hidden()
     expect(page.locator("#networkMode")).to_be_visible()
-    expect(page.locator("#networkReapply")).to_have_text("Reapply network")
+    expect(page.locator("#networkReapply")).to_have_text("Reapply")
     expect(page.locator("#systemProxyStatus")).to_contain_text("changed outside Camellia")
     page.locator("#networkReapply").click()
     expect(page.locator("#status")).to_contain_text("Network reapplied and running engines restarted")
     assert page.evaluate("window.networkReapplyCalls") == 1
-    expect(page.locator("#networkTest")).to_have_text("Test all connections")
+    expect(page.locator("#networkTest")).to_have_text("Test")
     page.locator("#networkTest").click()
     expect(page.locator("#networkResults .connectivity-row")).to_have_count(5)
     for label in ["Disabled API", "API without an enabled key", "Grok account", "Google account", "Kimi account"]:

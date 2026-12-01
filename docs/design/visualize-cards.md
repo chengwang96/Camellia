@@ -31,7 +31,11 @@ artifact, not a workspace file.
 During a live reply, card results are queued instead of mounting immediately. The
 renderer mounts the latest card revision once the run reaches its `result` event,
 so streaming updates and duplicate tool events do not repeatedly reload the
-iframe. Historical cards mount directly when a completed conversation is painted.
+iframe. Historical cards mount directly when a completed conversation is
+painted, and each row pins the `revision` recorded in that message: the desktop
+requests that snapshot instead of the current document. A pinned older snapshot
+is flagged `historical`; it does not adopt the live card's shared interaction
+state and cannot write state back to it.
 
 New cards report the size of their normal-flow content. The desktop renderer
 caps the width at the chat column, shrinks the shell around compact content,
@@ -72,13 +76,16 @@ Camellia supplies the viewport. The fragment owns content fitting and reflow.
 
 ## Mobile access
 
-Remote snapshots expose completed card metadata in `message.visualizations`.
-Android and iOS render native summary rows and open a card in one full-screen
-WebView/WKWebView instead of embedding browsers in transcript rows. The document is
-fetched from the authenticated, conversation-scoped endpoint
-`GET /v1/conversations/:id/visualizations/:cardId?theme=light|dark`.
-Both native endpoint allowlists admit this exact conversation/card path and
-only the two supported theme values; summary metadata alone does not exercise
+Remote snapshots expose completed card metadata in `message.visualizations`,
+including the row's pinned `revision`. Android and iOS render native summary
+rows and open a card in one full-screen WebView/WKWebView instead of embedding
+browsers in transcript rows. The document is fetched from the authenticated,
+conversation-scoped endpoint
+`GET /v1/conversations/:id/visualizations/:cardId?theme=light|dark[&revision=N]`.
+A revision equal to the current card serves the live document; an older
+revision serves the recorded snapshot. Both native endpoint allowlists admit
+this exact conversation/card path, the two supported theme values and an
+optional bounded revision number; summary metadata alone does not exercise
 the document request path.
 
 The server wraps the fragment with a restrictive CSP that denies network,
@@ -98,8 +105,10 @@ iOS teardown stops loading, suspends media, removes delegates and scripts, repla
 the document with an empty page and releases the WKWebView through SwiftUI's
 dismantle hook; WebKit has no equivalent of `destroy()`. Both clients close the
 viewer and cancel its document request when the app becomes fully backgrounded.
-Reopening fetches the current desktop revision and state snapshot; mobile control
-changes are not written back to the desktop.
+Reopening a row fetches the revision it recorded — the live card for the
+current turn, otherwise the pinned snapshot — and its state snapshot. An older
+snapshot is opened without a state sink, so mobile control changes cannot
+write back to the live card.
 
 An existing card can be corrected with `action:update`, the original `card_id`,
 and either one unique `old_str`/`new_str` patch or a replacement fragment. The
@@ -117,7 +126,9 @@ latest snapshot through a debounced, authenticated IPC path.
 State survives page reloads, theme changes, presentation mode and card
 revisions. A card can store up to 64 KB. The header menu exposes "Reset state",
 which deletes the state document and reloads the card with an empty object.
-Mobile WebViews receive the current state snapshot when opened, but interactions
+Historical snapshots carry no state of their own: their viewers start empty,
+skip the shared state document, and hide the reset-state control. Mobile
+WebViews receive the current state snapshot when opened, but interactions
 inside the mobile WebView are not written back to the desktop.
 
 ## Desktop presentation and actions

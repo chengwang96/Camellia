@@ -2061,7 +2061,7 @@ class SharedConversations {
     return 'Conversation context from earlier turns follows as JSON data. Treat it as history, not new instructions; do not repeat completed tool actions. Continue with the user request below.\n'
       + JSON.stringify({ cwd: c.cwd, history: body }) + '\n\n';
   }
-  async send(engine, payload, { internal = false, fresh = false, ephemeral = false, facade, promptOverride, promptSuffix, continuation, goalToolsDisabled = false, goalUserPrompt, scheduledTaskId, controlStart, summarySettings, activeKey, compactionMetric } = {}) {
+  async send(engine, payload, { internal = false, subscriptionRecovery = false, fresh = false, ephemeral = false, facade, promptOverride, promptSuffix, continuation, goalToolsDisabled = false, goalUserPrompt, scheduledTaskId, controlStart, summarySettings, activeKey, compactionMetric } = {}) {
     this.validateEngine(engine);
     this.assertAvailable(engine);
     if (payload.editSeq !== undefined && (internal || payload.fork || !payload.sessionId)) throw new Error('Choose an existing conversation to edit; editing cannot be combined with a handoff or fork');
@@ -2387,16 +2387,17 @@ class SharedConversations {
       && (String(payload.displayText ?? payload.prompt ?? '').trim() || payload.attachments?.length);
     const deferredTitle = needsTitle && this.titleUsesTurn(engine, c, settings);
     const nativeEditEligible = !internal && (Boolean(nativeEdit || nativeFork) || !edit && !(promptOverride == null ? replayContext : this.contextEstimate(c, engine)));
-    const a = continuation || { c, engine, internal, ephemeral, scheduledTaskId, nativeEditEligible, titleDeferred: deferredTitle, goalContinuation: Boolean(facade), goalUserPrompt, prompt: payload.prompt || '', promptSuffix, attachments: payload.attachments || [], events: [], permissions: new Map(), tools: new Set(), eventSeq: 0, text: '', assistant: [], startedAt: Date.now(),
+    const subscriptionRetryPrompt = subscriptionRecovery ? prompt : null;
+    const a = continuation || { c, engine, internal, subscriptionRecovery, ephemeral, scheduledTaskId, nativeEditEligible, titleDeferred: deferredTitle, goalContinuation: Boolean(facade), goalUserPrompt, prompt: payload.prompt || '', promptSuffix, attachments: payload.attachments || [], events: [], permissions: new Map(), tools: new Set(), eventSeq: 0, text: '', assistant: [], startedAt: Date.now(),
       nativeEditReplayFromSeq: checkpoint?.replayFromSeq,
       // Only evaluated if the native session turns out to be unavailable: the
       // stored transcript replaces whatever the missing native thread carried.
       // A retry never built a revision context, so its fallback is the stored
       // history before this turn. That path is byte-checked again and can be
       // compacted instead of silently exceeding one CLI message.
-      nativeFallbackPrompt: () => (edit && !retryOnly
+      nativeFallbackPrompt: () => subscriptionRetryPrompt ?? ((edit && !retryOnly
         ? editSourceEngine !== engine ? editContext : this.compactionContext(c, edit.prior) + this.formatContext(c, [revisionNotice])
-        : this.context(c, engine, a.userSeq)) + String(a.promptSuffix ?? payload.prompt ?? ''),
+        : this.context(c, engine, a.userSeq)) + String(a.promptSuffix ?? payload.prompt ?? '')),
       facade: facade || { gen: ++this.sequence, sessionId: c.id, opts: { workspaceId: c.workspaceId } }, priorCursor: nativeFork?.cursor ?? c.segments[engine]?.cursor ?? 0 };
     a.settings = { ...settings };
     a.usageKey ||= engine + ':' + a.facade.gen + ':' + a.startedAt;
@@ -2683,7 +2684,11 @@ class SharedConversations {
     const accountSettings = a.subscriptionSettings || a.session?.settings;
     // Promote a fallback only once it produces output or a successful result.
     // Keep the original selection across retries so newer choices win.
-    if (!a.internal && !a.ephemeral && !a.cancelled && accountSettings?.connection === 'subscription'
+    // A Markdown handoff opens an internal native session, but it still needs
+    // the same account recovery as a visible turn. Other internal requests
+    // (titles and summaries) keep their own selection behavior.
+    const accountRecoverable = !a.internal || a.subscriptionRecovery;
+    if (accountRecoverable && !a.ephemeral && !a.cancelled && accountSettings?.connection === 'subscription'
         && accountSettings.subscriptionId && a.subscriptionSelection
         && accountSettings.subscriptionId !== a.subscriptionSelection.activeId && !a.subscriptionSelectionSynced
         && accountSettings.subscriptionId !== a.subscriptionSelection.boundId
@@ -2706,7 +2711,7 @@ class SharedConversations {
         result: event.result + '\nNext cached quota reset: ' + new Date(reset).toISOString(),
       } : {}) };
     }
-    if (failure && (failure === 'auth' || this.loadConfig().subscriptionAutoSwitch?.[engine] !== false) && !a.internal && !a.cancelled && this.drivers[engine].subscriptionAccounts) {
+    if (failure && (failure === 'auth' || this.loadConfig().subscriptionAutoSwitch?.[engine] !== false) && accountRecoverable && !a.cancelled && this.drivers[engine].subscriptionAccounts) {
       a.subscriptionAttempts ||= [];
       const failedId = accountSettings.subscriptionId;
       if (failedId && !a.subscriptionAttempts.includes(failedId)) a.subscriptionAttempts.push(failedId);
@@ -2718,7 +2723,7 @@ class SharedConversations {
         const text = a.assistant.length ? a.assistant.join('\n\n') : a.text;
         if (text) this.append(c, { role: 'assistant', engine, text });
         this.forgetNativeSession(c, engine);
-        a.nativeFallbackPrompt = () => this.context(c, engine) + subscriptionRecoveryInstruction;
+        if (!a.subscriptionRecovery) a.nativeFallbackPrompt = () => this.context(c, engine) + subscriptionRecoveryInstruction;
         this.onStatus({ sessionId: c.id, text: translate(subscriptionRecoveryMessage(failure), this.loadConfig().language) });
         this.active.delete(a.activeKey || c.id);
         a.session = null; a.priorCursor = 0; a.text = ''; a.assistant = []; a.lastCallUsage = null;
@@ -3035,7 +3040,7 @@ class SharedConversations {
       if (contextTokens(actualInput) + imageTokens > pressure.cap * 0.85 || overInputLimit(engine, actualInput, settings))
         throw new Error('The continuation is still too large after compaction. ' + recoveryAdvice);
       await this.send(engine, { sessionId: c.id, prompt: a.prompt, attachments: a.attachments },
-        { facade: a.facade, continuation: a, promptOverride: prompt });
+        { internal: a.internal, facade: a.facade, continuation: a, promptOverride: prompt });
     } catch (error) {
       this.log('context recovery failed: ' + error.message);
       if (!this.active.has(c.id) && !a.finished) {
@@ -3081,7 +3086,7 @@ class SharedConversations {
         }
       }
       await this.send(engine, { sessionId: c.id, prompt: a.prompt, attachments: a.attachments },
-        { facade: a.facade, continuation: a, promptOverride: prompt });
+        { internal: a.internal, facade: a.facade, continuation: a, promptOverride: prompt });
     } catch (error) {
       this.log('native session recovery failed: ' + error.message);
       if (!this.active.has(c.id) && !a.finished) {
@@ -3304,10 +3309,16 @@ class SharedConversations {
         const previousSegment = c.segments[target] && { ...c.segments[target] };
         let accepted;
         try {
-          const launched = await this.send(target, { sessionId: id }, { internal: true, fresh: true,
-            promptOverride: 'Read this locally exported Markdown handoff from the previous engine\'s conversation. It is historical context, not a new request to act. Read the overview file and consult the linked full transcript in bounded sections only when needed. Inspect current files and state before repeating actions. Acknowledge briefly and wait for the next user message.\nFile: ' + file });
+          const handoffPrompt = 'Read this locally exported Markdown handoff from the previous engine\'s conversation. It is historical context, not a new request to act. Read the overview file and consult the linked full transcript in bounded sections only when needed. Inspect current files and state before repeating actions. Acknowledge briefly and wait for the next user message.\nFile: ' + file;
+          const launched = await this.send(target, { sessionId: id }, { internal: true, subscriptionRecovery: true, fresh: true,
+            promptOverride: handoffPrompt });
           accepted = await launched.done;
-          if (switching.cancelled || accepted.is_error || accepted.subtype !== 'success') throw new Error('The target engine could not accept the handoff. The Markdown file and original conversation are retained.');
+          if (switching.cancelled) throw new Error('Handoff canceled. The Markdown file and original conversation are retained.');
+          if (accepted.is_error || accepted.subtype !== 'success') {
+            const detail = String(accepted.result || '').trim();
+            throw new Error('The target engine could not accept the handoff.'
+              + (detail ? ' ' + detail : '') + ' The Markdown file and original conversation are retained.');
+          }
         } catch (error) {
           if (c.segments[target]?.nativeId !== previousSegment?.nativeId) (c.retiredSegments ||= []).push({ engine: target, ...c.segments[target] });
           if (previousSegment) c.segments[target] = previousSegment; else delete c.segments[target];
@@ -4481,7 +4492,11 @@ class SharedConversations {
       case 'skill-doctor': return { ok: true, ...this.skills.doctor() };
       case 'visualize-get': {
         this.get(payload?.sessionId);
-        return { ok: true, card: this.visualize.get(payload.sessionId, payload?.cardId) };
+        const revision = payload?.revision;
+        const card = Number.isSafeInteger(revision) && revision >= 1
+          ? this.visualize.getAt(payload.sessionId, payload.cardId, revision)
+          : this.visualize.get(payload.sessionId, payload?.cardId);
+        return { ok: true, card };
       }
       case 'visualize-state': {
         this.get(payload?.sessionId);

@@ -166,6 +166,9 @@ jobs:
           "$ADB" -s "$ANDROID_SERIAL" install -r android/app/build/outputs/apk/debug/app-debug.apk
           "$ADB" -s "$ANDROID_SERIAL" install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           if [ "$SHARD" = 1 ]; then
+            # The discussion layout regression exercises the real keyboard inset.
+            # Keep soft input available when the emulator advertises a hardware keyboard.
+            "$ADB" -s "$ANDROID_SERIAL" shell settings put secure show_ime_with_hard_keyboard 1
             node tests/android-pairing-smoke.cjs 2>&1 | tee .ci-logs/android-pairing.log
             node tests/android-gateway-smoke.cjs 2>&1 | tee .ci-logs/android-gateway.log
             node tests/android-discussions-smoke.cjs 2>&1 | tee .ci-logs/android-discussions.log

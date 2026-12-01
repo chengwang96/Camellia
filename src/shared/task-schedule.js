@@ -51,19 +51,15 @@
     }
     throw new Error('Invalid task schedule type');
   }
-  function nextTaskRun(task, after, { resume = false } = {}) {
-    const schedule = task.schedule || normalizeSchedule(task);
-    if (schedule.type === 'interval') return after + schedule.minutes * MINUTE;
-    if (schedule.type === 'once') return resume ? Math.max(after, Date.parse(schedule.at)) : Date.parse(schedule.at);
+  function nextZonedRun(schedule, after, eligible, limit) {
     const today = zonedParts(after, schedule.timeZone);
-    const lastDay = task.lastRunAt == null ? null : zonedParts(task.lastRunAt, schedule.timeZone);
     const [hour, minute] = schedule.time.split(':').map(Number);
     // Offsets on both sides of a DST transition identify both copies of a repeated minute.
     // A missing local minute is skipped; a repeated minute runs only once per local date.
-    for (let day = 0; day < 4; day++) {
+    for (let day = 0; day < limit; day++) {
       const date = new Date(localStamp({ ...today, hour: 0, minute: 0, second: 0 }) + day * DAY);
       const target = { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate(), hour, minute, second: 0 };
-      if (lastDay && sameDay(target, lastDay)) continue;
+      if (!eligible(target)) continue;
       const naive = localStamp(target), offsets = new Set();
       for (let hours = -36; hours <= 36; hours += 6) {
         const probe = naive + hours * 3600000;
@@ -77,6 +73,55 @@
       if (matches.length) return Math.min(...matches);
     }
     throw new Error('Could not find the next daily run');
+  }
+  function nextTaskRun(task, after, { resume = false } = {}) {
+    const schedule = task.schedule || normalizeSchedule(task);
+    if (schedule.type === 'interval') return after + schedule.minutes * MINUTE;
+    if (schedule.type === 'once') return resume ? Math.max(after, Date.parse(schedule.at)) : Date.parse(schedule.at);
+    const lastDay = task.lastRunAt == null ? null : zonedParts(task.lastRunAt, schedule.timeZone);
+    return nextZonedRun(schedule, after, target => !lastDay || !sameDay(target, lastDay), 4);
+  }
+  function calendarDay(at, zone) {
+    const { year, month, day } = zonedParts(at, zone);
+    return [year, month, day].map(value => String(value).padStart(2, '0')).join('-');
+  }
+  function nextCalendarRun(event, after) {
+    const anchor = Date.parse(event.day + 'T00:00:00Z');
+    const start = zonedParts(after, event.timeZone);
+    const cursor = anchor > localStamp(start) ? anchor - 2 * DAY : after;
+    return nextZonedRun(event, cursor, date => {
+      const stamp = localStamp({ ...date, hour: 0, minute: 0 });
+      const day = new Date(stamp).toISOString().slice(0, 10);
+      if (stamp < anchor || day === event.lastCompleted || day === event.lastDelivered) return false;
+      if (event.repeat === 'once') return stamp === anchor;
+      if (event.repeat === 'weekly') return (stamp - anchor) % (7 * DAY) === 0;
+      if (event.repeat === 'monthly') {
+        return date.day === Math.min(Number(event.day.slice(-2)), new Date(Date.UTC(date.year, date.month, 0)).getUTCDate());
+      }
+      return true;
+    }, 65);
+  }
+  function calendarDaysInRange(event, first, end, now) {
+    const inRange = day => typeof day === 'string' && day >= first && day < end;
+    const days = new Set((event.completedDays || []).filter(inRange));
+    if (event.status !== 'scheduled') return days;
+    if (inRange(event.pendingDay)) days.add(event.pendingDay);
+    if (event.repeat === 'once') {
+      if (inRange(event.day)) days.add(event.day);
+      return days;
+    }
+    const today = calendarDay(now, event.timeZone);
+    const start = today > first ? today : first;
+    if (start >= end || !Number.isFinite(event.nextAt)) return days;
+    // Start before midnight in all supported time zones. nextCalendarRun
+    // applies the same month-end and daylight-saving rules as the timer.
+    const beforeStart = Date.parse(start + 'T00:00:00Z') - DAY;
+    let at = event.nextAt > beforeStart ? event.nextAt : nextCalendarRun(event, beforeStart);
+    for (let day = calendarDay(at, event.timeZone); day < end; day = calendarDay(at, event.timeZone)) {
+      if (day >= start) days.add(day);
+      at = nextCalendarRun({ ...event, lastDelivered: day }, at);
+    }
+    return days;
   }
   function scheduleLabel(task, locale = 'en') {
     const zh = locale.startsWith('zh');
@@ -111,5 +156,5 @@
     const message = task.status === 'scheduled' ? waiting[task.waitingReason] : task.status === 'paused' ? paused[task.pauseReason] : null;
     return message?.[zh ? 1 : 0] || '';
   }
-  return { normalizeSchedule, nextTaskRun, scheduleLabel, taskNotice, MAX_TASK_HOURS };
+  return { normalizeSchedule, nextTaskRun, scheduleLabel, taskNotice, nextCalendarRun, calendarDay, calendarDaysInRange, MAX_TASK_HOURS };
 });

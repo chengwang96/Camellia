@@ -167,7 +167,7 @@ test('Feishu accepts a labelled menu command without sending it as a prompt', as
   await fixture.channel.dispatch({ chatId: 'oc_12345678', senderOpenId: 'ou_12345678',
     chatType: 'p2p', text: '新建会话' });
   assert.equal(prompts, 0);
-  assert.match(fixture.replies.at(-1).text, /New conversation:/);
+  assert.match(fixture.replies.at(-1).text, /已新建会话/);
   await fixture.channel.dispatch({ chatId: 'oc_12345678', senderOpenId: 'ou_12345678',
     chatType: 'p2p', text: '操作卡片' });
   assert.equal(prompts, 0);
@@ -178,7 +178,7 @@ test('Feishu accepts a labelled menu command without sending it as a prompt', as
   const picker = JSON.parse(fixture.sentCards.at(-1).data.content);
   assert.equal(picker.header.title.content, '打开会话');
   assert.ok(picker.elements.some(element => element.tag === 'action'));
-  assert.equal(fixture.replies.at(-1).text, 'New conversation: Feishu task\nID: 11111111');
+  assert.equal(fixture.replies.at(-1).text, '已新建会话「Feishu task」\nID：11111111。直接发送文字即可开始。');
 });
 
 test('Feishu pickers open a card and a card choice dispatches the action', async context => {
@@ -592,6 +592,30 @@ test('Feishu channel ignores unbound users and duplicate messages', async contex
   assert.equal(fixture.created.length, 1);
 });
 
+test('A new Feishu binding is published to the open settings page', async context => {
+  const views = [];
+  const fixture = channelFixture(context);
+  const { channel } = fixture;
+  channel.onChange = view => views.push(view);
+  channel.answer = async () => {};
+  channel.sendControlCard = async () => {};
+  const { code } = channel.bindings.generateCode();
+  await channel.bind({ text: '/bind ' + code, senderOpenId: 'ou_12345678', chatId: 'oc_12345678' });
+  assert.equal(views.length, 1, 'expected one push for the new binding');
+  assert.equal(views[0].bindings.users.length, 1);
+  assert.equal(views[0].bindings.users[0].openId, 'ou_12345678');
+});
+
+test('Feishu connection states are published once per change', async context => {
+  const views = [];
+  const fixture = channelFixture(context);
+  fixture.channel.onChange = view => views.push(view.state);
+  fixture.channel.setState('connecting', '');
+  fixture.channel.setState('connecting', '');
+  fixture.channel.setState('connected', '');
+  assert.deepEqual(views, ['connecting', 'connected']);
+});
+
 test('Feishu channel creates one conversation and maps the chat', async context => {
   const fixture = channelFixture(context);
   const { code } = fixture.channel.bindings.generateCode();
@@ -689,6 +713,255 @@ test('Feishu final answers are queued durably before delivery', async context =>
   assert.equal(fixture.channel.maps.deliveredSeq('oc_12345678'), 5);
   clearTimeout(fixture.channel.watchers.get(conversation.id)?.timer);
   fixture.channel.watchers.clear();
+});
+
+test('Feishu sends a long answer as one Markdown file instead of repeated chunks', async context => {
+  const fixture = channelFixture(context);
+  const conversation = { id: 'conversation-long', title: '长回答/检查', currentEngine: 'dsh', seq: 4 };
+  fixture.manager.items.set(conversation.id, conversation);
+  const answer = '细节'.repeat(4000);
+  fixture.manager.messages = () => [{ seq: 5, role: 'assistant', text: answer, artifacts: [] }];
+  fixture.channel.maps.set('oc_12345678', conversation.id);
+  fixture.channel.nativeStreaming = false;
+  const texts = [], files = [];
+  fixture.channel.sendText = async (chatId, text) => { texts.push(text); };
+  fixture.channel.sendMediaFile = async (chatId, text, file, options) => { files.push({ file, options }); };
+  fixture.channel.watch(conversation.id, 'oc_12345678', 4);
+  fixture.channel.streamUpdate(conversation.id);
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(texts.length, 1);
+  assert.match(texts[0], /全文较长/);
+  assert.ok(texts[0].length <= 6100);
+  assert.equal(files.length, 1);
+  assert.equal(files[0].options.asFile, true);
+  assert.match(files[0].file, /\.md$/);
+  assert.equal(fs.readFileSync(files[0].file, 'utf8'), answer);
+  assert.equal(fixture.channel.maps.deliveredSeq('oc_12345678'), 5);
+  clearTimeout(fixture.channel.watchers.get(conversation.id)?.timer);
+  fixture.channel.watchers.clear();
+});
+
+test('Feishu keeps a short answer in one text message', async context => {
+  const fixture = channelFixture(context);
+  const conversation = { id: 'conversation-short', title: 'Task', currentEngine: 'dsh', seq: 4 };
+  fixture.manager.items.set(conversation.id, conversation);
+  fixture.manager.messages = () => [{ seq: 5, role: 'assistant', text: 'short answer', artifacts: [] }];
+  fixture.channel.maps.set('oc_12345678', conversation.id);
+  fixture.channel.nativeStreaming = false;
+  const texts = [], files = [];
+  fixture.channel.sendText = async (chatId, text) => { texts.push(text); };
+  fixture.channel.sendMediaFile = async (chatId, text, file) => { files.push(file); };
+  fixture.channel.watch(conversation.id, 'oc_12345678', 4);
+  fixture.channel.streamUpdate(conversation.id);
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.deepEqual(texts, ['short answer']);
+  assert.equal(files.length, 0);
+  clearTimeout(fixture.channel.watchers.get(conversation.id)?.timer);
+  fixture.channel.watchers.clear();
+});
+
+test('Feishu delivers a queued second answer across the engine start gap', async context => {
+  const fixture = channelFixture(context);
+  const conversation = { id: 'conversation-queued', title: '连续两条', currentEngine: 'dsh', seq: 0 };
+  fixture.manager.items.set(conversation.id, conversation);
+  fixture.manager.controlStarts = new Map();
+  let busy = false;
+  let rows = [];
+  fixture.manager.busy = () => busy;
+  fixture.manager.messages = () => rows;
+  fixture.channel.maps.set('oc_12345678', conversation.id);
+  fixture.channel.nativeStreaming = false;
+
+  const cards = [];
+  let created = 0;
+  fixture.channel.sendCard = async (chatId, card) => {
+    created += 1;
+    cards.push({ id: 'om_' + created, card });
+    return { data: { message_id: 'om_' + created } };
+  };
+  const patches = [];
+  fixture.channel.updateCard = async (messageId, card) => { patches.push({ messageId, card }); };
+
+  const tick = async () => {
+    const watcher = fixture.channel.watchers.get(conversation.id);
+    if (!watcher) return;
+    clearTimeout(watcher.timer);
+    watcher.timer = null;
+    await watcher.finish();
+  };
+
+  // First message starts a turn immediately.
+  conversation.seq = 1;
+  rows = [{ seq: 1, role: 'user', text: '你好' }];
+  fixture.channel.watch(conversation.id, 'oc_12345678', 0, false);
+  busy = true;
+  fixture.manager.active.set(conversation.id, { startedAt: Date.now(), text: '第一条回答', events: [] });
+  await tick();
+  assert.equal(cards.length, 1);
+
+  // The second message is accepted while the first turn is still running.
+  conversation.seq = 2;
+  rows.push({ seq: 2, role: 'user', text: '第二个问题' });
+  fixture.channel.watch(conversation.id, 'oc_12345678', 1, true);
+
+  // First turn ends and is delivered.
+  rows.push({ seq: 3, role: 'assistant', text: '第一条回答', artifacts: [] });
+  busy = false;
+  fixture.manager.active.delete(conversation.id);
+  await tick();
+  assert.equal(patches.filter(patch => patch.messageId === 'om_1').at(-1).card.elements[0].text.content, '第一条回答');
+
+  // Queue entry was popped but the engine has not started yet. Two idle ticks
+  // used to delete the watcher here, which silently dropped the second answer.
+  await tick();
+  await tick();
+  assert.ok(fixture.channel.watchers.get(conversation.id), 'watcher survives the queue start gap');
+
+  // The queued turn finally reserves and starts.
+  busy = true;
+  fixture.manager.controlStarts.set(conversation.id, { startedAt: Date.now() });
+  await tick();
+  assert.equal(cards.length, 2, 'the queued turn gets its own card');
+  fixture.manager.controlStarts.delete(conversation.id);
+  fixture.manager.active.set(conversation.id, { startedAt: Date.now(), text: '第二条回答', events: [] });
+  await tick();
+
+  rows.push({ seq: 4, role: 'assistant', text: '第二条回答', artifacts: [] });
+  busy = false;
+  fixture.manager.active.delete(conversation.id);
+  await tick();
+  assert.equal(patches.filter(patch => patch.messageId === 'om_2').at(-1).card.elements[0].text.content, '第二条回答');
+  assert.equal(fixture.channel.maps.deliveredSeq('oc_12345678'), 4);
+
+  // A third message queued during the second turn must not be skipped either:
+  // one start consumes one expectation, not all of them.
+  conversation.seq = 5;
+  rows.push({ seq: 5, role: 'user', text: '第三个问题' });
+  fixture.channel.watch(conversation.id, 'oc_12345678', 4, true);
+  await tick();
+  await tick();
+  assert.ok(fixture.channel.watchers.get(conversation.id), 'watcher survives the second queue gap');
+  busy = true;
+  fixture.manager.controlStarts.set(conversation.id, { startedAt: Date.now() });
+  await tick();
+  assert.equal(cards.length, 3, 'the third turn gets its own card');
+  fixture.manager.controlStarts.delete(conversation.id);
+  fixture.manager.active.set(conversation.id, { startedAt: Date.now(), text: '第三条回答', events: [] });
+  await tick();
+  rows.push({ seq: 6, role: 'assistant', text: '第三条回答', artifacts: [] });
+  busy = false;
+  fixture.manager.active.delete(conversation.id);
+  await tick();
+  assert.equal(patches.filter(patch => patch.messageId === 'om_3').at(-1).card.elements[0].text.content, '第三条回答');
+  assert.equal(fixture.channel.maps.deliveredSeq('oc_12345678'), 6);
+  assert.equal(fixture.channel.watchers.get(conversation.id)?.closed, false);
+
+  clearTimeout(fixture.channel.watchers.get(conversation.id)?.timer);
+  fixture.channel.watchers.clear();
+});
+
+test('Feishu gives each queued turn its own card when no idle gap is observed', async context => {
+  const fixture = channelFixture(context);
+  const conversation = { id: 'conversation-handoff', title: '连续两条', currentEngine: 'dsh', seq: 0 };
+  fixture.manager.items.set(conversation.id, conversation);
+  fixture.manager.controlStarts = new Map();
+  let busy = true;
+  let rows = [{ seq: 1, role: 'user', text: '你好' }];
+  conversation.seq = 1;
+  fixture.manager.busy = () => busy;
+  fixture.manager.messages = () => rows;
+  fixture.channel.maps.set('oc_12345678', conversation.id);
+  fixture.channel.nativeStreaming = false;
+
+  const cards = [];
+  let created = 0;
+  fixture.channel.sendCard = async (chatId, card) => {
+    created += 1;
+    cards.push({ id: 'om_' + created, card });
+    return { data: { message_id: 'om_' + created } };
+  };
+  const patches = [];
+  fixture.channel.updateCard = async (messageId, card) => { patches.push({ messageId, card }); };
+  const tick = async () => {
+    const watcher = fixture.channel.watchers.get(conversation.id);
+    if (!watcher) return;
+    clearTimeout(watcher.timer);
+    watcher.timer = null;
+    await watcher.finish();
+  };
+
+  // Turn one starts immediately.
+  fixture.channel.watch(conversation.id, 'oc_12345678', 0, false);
+  fixture.manager.active.set(conversation.id,
+    { startedAt: 1000, facade: { gen: 1 }, text: '第一条回答', events: [] });
+  await tick();
+  assert.equal(cards.length, 1);
+
+  // The second message is queued while turn one runs.
+  conversation.seq = 2;
+  rows.push({ seq: 2, role: 'user', text: '第二个问题' });
+  fixture.channel.watch(conversation.id, 'oc_12345678', 1, true);
+
+  // Turn one ends and turn two starts in the same busy window: no tick ever
+  // observes the conversation as idle. The first card must be closed with the
+  // first answer instead of being reused for the second.
+  rows.push({ seq: 3, role: 'assistant', text: '第一条回答', artifacts: [] });
+  fixture.manager.active.set(conversation.id,
+    { startedAt: 2000, facade: { gen: 2 }, text: '', events: [] });
+  await tick();
+  assert.equal(cards.length, 2, 'the queued turn gets its own card');
+  assert.equal(patches.filter(patch => patch.messageId === 'om_1').at(-1).card.elements[0].text.content,
+    '第一条回答');
+
+  // Turn two streams and finishes.
+  fixture.manager.active.set(conversation.id,
+    { startedAt: 2000, facade: { gen: 2 }, text: '第二条回答', events: [] });
+  await tick();
+  rows.push({ seq: 4, role: 'assistant', text: '第二条回答', artifacts: [] });
+  busy = false;
+  fixture.manager.active.delete(conversation.id);
+  await tick();
+
+  assert.equal(patches.filter(patch => patch.messageId === 'om_2').at(-1).card.elements[0].text.content,
+    '第二条回答');
+  assert.equal(cards.length, 2);
+  assert.equal(fixture.channel.maps.deliveredSeq('oc_12345678'), 4);
+  // The two answers were never merged into one card.
+  const firstCard = patches.filter(patch => patch.messageId === 'om_1').at(-1).card;
+  assert.ok(!JSON.stringify(firstCard).includes('第二条回答'));
+
+  clearTimeout(fixture.channel.watchers.get(conversation.id)?.timer);
+  fixture.channel.watchers.clear();
+});
+
+test('Feishu releases a watcher when a turn ends without text and nothing is queued', async context => {
+  const fixture = channelFixture(context);
+  const conversation = { id: 'conversation-silent', title: 'Silent', currentEngine: 'dsh', seq: 1 };
+  fixture.manager.items.set(conversation.id, conversation);
+  fixture.manager.controlStarts = new Map();
+  let busy = true;
+  fixture.manager.busy = () => busy;
+  fixture.manager.messages = () => [{ seq: 1, role: 'user', text: 'question' }];
+  fixture.channel.maps.set('oc_12345678', conversation.id);
+  fixture.channel.nativeStreaming = false;
+  fixture.channel.sendCard = async () => ({ data: { message_id: 'om_silent' } });
+  fixture.channel.updateCard = async () => {};
+  fixture.channel.watch(conversation.id, 'oc_12345678', 0, false);
+  fixture.manager.active.set(conversation.id, { startedAt: Date.now(), text: 'working', events: [] });
+  const tick = async () => {
+    const watcher = fixture.channel.watchers.get(conversation.id);
+    if (!watcher) return;
+    clearTimeout(watcher.timer);
+    watcher.timer = null;
+    await watcher.finish();
+  };
+  await tick();
+  busy = false;
+  fixture.manager.active.delete(conversation.id);
+  await tick();
+  await tick();
+  await tick();
+  assert.equal(fixture.channel.watchers.get(conversation.id), undefined);
 });
 
 test('Feishu keeps the durable cursor when the outbox cannot send', async context => {
@@ -840,8 +1113,8 @@ test('Feishu list groups workspaces and opens a numbered conversation', async co
   ] });
   fixture.channel.reader.conversation = () => ({ id: 'bbbbbbbb-2222-4222-8222-222222222222' });
   await fixture.channel.dispatch({ chatId: 'oc_12345678', senderOpenId: 'ou_12345678', text: '/list' });
-  assert.match(fixture.replies.at(-1).text, /\*\*Camellia\*\*\n1\. Fix tests/);
-  assert.match(fixture.replies.at(-1).text, /Independent conversation/);
+  assert.match(fixture.replies.at(-1).text, /\*\*Camellia\*\*\n1 · Fix tests/);
+  assert.match(fixture.replies.at(-1).text, /\*\*独立会话\*\*\n2 · Research/);
   await fixture.channel.dispatch({ chatId: 'oc_12345678', senderOpenId: 'ou_12345678', text: '/open 2' });
   assert.equal(fixture.channel.maps.get('oc_12345678'), 'bbbbbbbb-2222-4222-8222-222222222222');
   assert.match(fixture.replies.at(-1).text, /Research/);
@@ -857,7 +1130,32 @@ test('Feishu list groups workspaces and opens a numbered conversation', async co
   fixture.channel.reader.summary = () => ({ workspaceName: 'Camellia' });
   fixture.channel.reader.snapshot = () => ({ live: null, queue: { entries: [] } });
   await fixture.channel.dispatch({ chatId: 'oc_12345678', senderOpenId: 'ou_12345678', text: '/status' });
-  assert.match(fixture.replies.at(-1).text, /Workspace: Camellia/);
+  assert.match(fixture.replies.at(-1).text, /workspace：Camellia/);
+});
+
+test('Feishu numbers conversations after grouping workspaces', async context => {
+  const fixture = channelFixture(context);
+  const { code } = fixture.channel.bindings.generateCode();
+  fixture.channel.bindings.bind({ code, openId: 'ou_12345678', chatId: 'oc_12345678' });
+  // The reader interleaves workspaces by recent activity: A1, B1, A2, B2.
+  // Numbering before grouping produced `1, 3` for A and `2, 4` for B, which
+  // looked shuffled and duplicated in the chat.
+  fixture.channel.reader.list = () => ({ conversations: [
+    { id: 'a1', title: 'A1', engine: 'codex', workspaceId: 'w1', workspaceName: 'Alpha', activity: null },
+    { id: 'b1', title: 'B1', engine: 'dsh', workspaceId: 'w2', workspaceName: 'Beta', activity: null },
+    { id: 'a2', title: 'A2', engine: 'codex', workspaceId: 'w1', workspaceName: 'Alpha', activity: 'running' },
+    { id: 'b2', title: 'B2', engine: 'dsh', workspaceId: 'w2', workspaceName: 'Beta', activity: null },
+  ] });
+  fixture.channel.reader.conversation = (device, id) => ({ id });
+  await fixture.channel.dispatch({ chatId: 'oc_12345678', senderOpenId: 'ou_12345678', text: '/list' });
+  const text = fixture.replies.at(-1).text;
+  assert.match(text, /\*\*Alpha\*\*\n1 · A1（codex）\n2 · A2（codex · 运行中）/);
+  assert.match(text, /\*\*Beta\*\*\n3 · B1（dsh）\n4 · B2（dsh）/);
+  // Per-group blocks stay in ascending order, and /open keeps pointing at the
+  // number the user saw.
+  assert.ok(text.indexOf('**Alpha**') < text.indexOf('**Beta**'));
+  await fixture.channel.dispatch({ chatId: 'oc_12345678', senderOpenId: 'ou_12345678', text: '/open 3' });
+  assert.equal(fixture.channel.maps.get('oc_12345678'), 'b1');
 });
 
 test('Feishu lists the current harness models and switches by number', async context => {
@@ -1191,6 +1489,37 @@ test('Feishu final delivery sends an artifact index instead of every linked file
   assert.equal(cards.length, 1);
   assert.match(cards[0].data.content, /本轮共 1 个产物/);
   assert.equal(fixture.channel.outbox.view().some(entry => entry.kind === 'media'), false);
+  clearTimeout(fixture.channel.watchers.get(conversation.id)?.timer);
+  fixture.channel.watchers.clear();
+});
+
+test('Feishu delivers an explicit image without invalidating the outbox id', async context => {
+  const fixture = channelFixture(context);
+  const conversation = { id: 'conversation-image', title: 'Logo', currentEngine: 'dsh', seq: 4 };
+  fixture.manager.items.set(conversation.id, conversation);
+  const file = path.join(fixture.root, 'icon-256.png');
+  fs.writeFileSync(file, 'png');
+  fixture.manager.messages = () => [{ seq: 5, role: 'assistant',
+    artifacts: [{ path: file, canonicalPath: file }],
+    text: `![Camellia Logo](${file})` }];
+  fixture.channel.maps.set('oc_12345678', conversation.id);
+  fixture.channel.nativeStreaming = false;
+  const texts = [], files = [];
+  fixture.channel.sendText = async (chatId, text) => { texts.push(text); };
+  fixture.channel.sendCard = async () => ({ data: { message_id: 'om_artifacts' } });
+  fixture.channel.sendMediaFile = async (chatId, text, source, options) => { files.push({ source, options }); };
+  fixture.channel.watch(conversation.id, 'oc_12345678', 4);
+  fixture.channel.streamUpdate(conversation.id);
+  await new Promise(resolve => setTimeout(resolve, 40));
+  // A file name contains a dot and the old id also embedded ":media:", which
+  // made enqueue() throw and blocked the whole answer.
+  assert.equal(texts.length, 1);
+  assert.equal(files.length, 1);
+  assert.equal(files[0].source, file);
+  assert.match(fixture.channel.mediaOutboxId(conversation.id, 'oc_12345678', 4, 5, file),
+    /^[A-Za-z0-9_-]{1,160}$/);
+  assert.equal(fixture.channel.maps.deliveredSeq('oc_12345678'), 5);
+  assert.equal(fixture.channel.outbox.pending().length, 0);
   clearTimeout(fixture.channel.watchers.get(conversation.id)?.timer);
   fixture.channel.watchers.clear();
 });

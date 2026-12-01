@@ -3519,6 +3519,28 @@ test('mobile snapshots expose visualization metadata and serve an isolated card 
     { token: phone.token });
   assert.match(reread.body.card.html, /"page":3/);
 
+  // A transcript row pins the revision it recorded; an older snapshot serves
+  // that document without the live shared state, while its own revision still
+  // resolves to the current card.
+  manager.visualize.update(visible.id, card.cardId, { oldStr: 'ready', newStr: 'latest' });
+  const documentBase = '/v1/conversations/' + visible.id + '/visualizations/' + card.cardId;
+  const oldDocument = await request(gateway, documentBase + '?theme=dark&revision=1', { token: phone.token });
+  assert.equal(oldDocument.status, 200, oldDocument.body);
+  assert.equal(oldDocument.body.card.revision, 1);
+  assert.equal(oldDocument.body.card.historical, true);
+  assert.match(oldDocument.body.card.html, /ready/);
+  const currentDocument = await request(gateway, documentBase + '?theme=dark&revision=2', { token: phone.token });
+  assert.equal(currentDocument.status, 200, currentDocument.body);
+  assert.equal(currentDocument.body.card.revision, 2);
+  assert.equal(currentDocument.body.card.historical, undefined);
+  assert.match(currentDocument.body.card.html, /latest/);
+  assert.equal((await request(gateway, documentBase + '?theme=dark&revision=abc',
+    { token: phone.token })).status, 400);
+  assert.equal((await request(gateway, documentBase + '?theme=dark&revision=0',
+    { token: phone.token })).status, 400);
+  assert.equal((await request(gateway, documentBase + '?theme=dark&revision=77',
+    { token: phone.token })).status, 404);
+
   // Read-only devices and out-of-scope conversations stay refused.
   assert.equal((await request(gateway,
     '/v1/conversations/' + visible.id + '/visualizations/' + card.cardId + '/state',
