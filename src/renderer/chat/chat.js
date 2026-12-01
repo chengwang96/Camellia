@@ -162,6 +162,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     try {
       localStorage.setItem(uiPrefix + 'pending-send:' + sendContext.sessionId, JSON.stringify({
         id: sendContext.id, text: sendContext.text, displayText: sendContext.displayText,
+        promptText: sendContext.promptText,
         attachments: sendContext.attachments || [],
         at: sendContext.at, baselineSeq: sendContext.baselineSeq }));
     } catch {}
@@ -171,6 +172,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (!saved?.id || !Number.isFinite(saved.at)) return null;
     return { ...saved, text: typeof saved.text === 'string' ? saved.text : '',
       displayText: typeof saved.displayText === 'string' ? saved.displayText : undefined,
+      promptText: typeof saved.promptText === 'string' ? saved.promptText : undefined,
       attachments: Array.isArray(saved.attachments) ? saved.attachments : [], sessionId };
   }
   function clearPendingSend(sessionId, id) {
@@ -1396,7 +1398,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       const text = document.createElement('span');
       text.className = 'queue-text';
       const attachments = Array.isArray(message.attachments) ? message.attachments : [];
-      text.textContent = message.text || attachments.map(item => item.name).join(', ');
+      text.textContent = message.displayText || message.text || attachments.map(item => item.name).join(', ');
       text.title = message.error || attachments.map(item => item.name).join(', ');
       row.append(label, text);
 
@@ -1483,7 +1485,12 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         || handoffSessions.has(context.sessionId)) return false;
     const index = messageQueue.indexOf(message);
     if (index === -1) return false;
-    input.value += (input.value && message.text ? '\n\n' : '') + message.text;
+    const displayText = message.displayText || message.text || '';
+    const emptyComposer = !input.value.trim();
+    input.value += (input.value && displayText ? '\n\n' : '') + displayText;
+    if (typeof clearCardActionDraft === 'function') clearCardActionDraft();
+    if (emptyComposer && message.displayText && message.text !== message.displayText)
+      cardActionDraft = { action: null, text: message.text, displayText };
     attachments = attachments.concat(message.attachments);
     saveDraft();
     messageQueue.splice(index, 1);
@@ -1612,14 +1619,13 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (!canQueueComposerMessage()) return false;
     const text = input.value.trim();
     const actionDraft = typeof cardActionDraft !== 'undefined' ? cardActionDraft : null;
-    const actionParts = actionDraft ? [actionDraft.action?.label, actionDraft.action?.title].filter(Boolean) : [];
-    const displayText = actionDraft && actionParts.length && text === actionDraft.text
-      ? (window.CamelliaI18n?.t?.('Card decision') || 'Card decision') + ' · ' + actionParts.join(' · ') : text;
+    const actionPrompt = actionDraft && actionDraft.displayText === text ? actionDraft.text : text;
+    const displayText = text;
     const queuedAttachments = attachments.slice();
     if (!text && !queuedAttachments.length) return false;
     if (goalUI.isDraft() || typeof findUI !== 'undefined' && findUI.isDraft()) { setStatus('Finish this command before queueing messages.'); return false; }
-    const queued = { text, attachments: queuedAttachments };
-    if (displayText !== text) queued.displayText = displayText;
+    const queued = { text: actionPrompt, attachments: queuedAttachments };
+    if (actionPrompt !== text) queued.displayText = text;
     if (canUseUnifiedQueue()) {
       const sessionId = context.sessionId, openSeq = sessionOpenSeq, key = draftKey(), queue = messageQueue;
       const waitingGoalId = goalUI.waitingId?.();
@@ -1629,9 +1635,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       try {
         const result = await chatApi.messageQueueAdd({
           sessionId,
-          text,
+          text: actionPrompt,
           displayText,
-          prompt: buildPrompt(text, queuedAttachments),
+          prompt: buildPrompt(actionPrompt, queuedAttachments),
           attachments: queuedAttachments,
           ...(waitingGoalId ? { goalId: waitingGoalId } : {}),
         });
@@ -2229,8 +2235,10 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (!attempt || !context.sessionId) return;
     const persisted = !existing && Number.isFinite(attempt.at)
       ? [...chat.querySelectorAll('.msg-user')].reverse().find(row => row.messageData?.seq
-        && row.messageData.at >= attempt.at && String(row.messageData.text || '') === String(attempt.text || '')) : null;
-    const div = existing || persisted || addUser(attempt.text, attempt.attachments, { at: attempt.at || Date.now() });
+        && row.messageData.at >= attempt.at
+        && String(row.messageData.text || '') === String(attempt.displayText ?? attempt.text ?? '')) : null;
+    const div = existing || persisted || addUser(attempt.displayText ?? attempt.text, attempt.attachments,
+      { at: attempt.at || Date.now() });
     if (div.querySelector('.failed-send')) return;
     const cancelled = attempt.cancelled || window.CamelliaContextOverflow.requestCancelledText(attempt.error);
     const controls = document.createElement('div'); controls.className = 'failed-send';
@@ -2253,7 +2261,11 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         if (editingMessage?.div === div) { writeUi('failed-send:' + context.sessionId, null); controls.remove(); }
         return;
       }
-      input.value = attempt.text;
+      const displayText = attempt.displayText ?? attempt.text;
+      input.value = displayText;
+      if (typeof clearCardActionDraft === 'function') clearCardActionDraft();
+      if (attempt.displayText != null && attempt.text !== displayText)
+        cardActionDraft = { action: null, text: attempt.text, displayText };
       attachments = attempt.attachments || [];
       renderAttachments(); autoResize(); updateSendEnabled(); saveDraft();
       writeUi('failed-send:' + context.sessionId, null);
@@ -2534,7 +2546,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     const lastUser = [...messages].reverse().find(row => row.role === 'user' && !row.internal);
     if (!lastUser) return false;
     const text = lastUser.displayText ?? lastUser.text ?? '';
-    if (text === pending.text) {
+    if (text === (pending.displayText ?? pending.text)) {
       if (Number.isInteger(pending.baselineSeq) && Number.isInteger(lastUser.seq)) return lastUser.seq > pending.baselineSeq;
       if (!Number.isFinite(lastUser.at) || lastUser.at >= pending.at - 5000) return true;
     }
@@ -2550,7 +2562,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     const saved = persistedPendingSend(sessionId);
     if (!saved) return false;
     clearPendingSend(sessionId, saved.id);
-    const attempt = { text: saved.text, attachments: saved.attachments || [], at: saved.at, error };
+    const attempt = { text: saved.promptText ?? saved.text, displayText: saved.displayText ?? saved.text,
+      attachments: saved.attachments || [], at: saved.at, error };
     writeUi('failed-send:' + sessionId, attempt);
     if (sessionId !== context.sessionId) return true;
     [...chat.querySelectorAll('.msg-user')].findLast(row => row.messageData?.pendingSend?.sessionId === sessionId)?.remove();
@@ -3055,9 +3068,16 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     return card;
   }
 
-  function applyVisualizeFill(text) {
-    const composer = $('input'), value = String(text || '').trim().slice(0, 2000);
+  function applyVisualizeFill(displayText) {
+    const composer = $('input'), value = String(displayText || '').trim().slice(0, 2000);
     if (!composer || !value) return false;
+    // A card action may report the same moment twice (pointerdown plus click
+    // in older viewers). An identical visible choice is idempotent; a
+    // different draft still requires an explicit clear.
+    if (composer.value === value) {
+      composer.focus();
+      return true;
+    }
     if (composer.value.trim()) {
       setStatus(window.CamelliaI18n.t('The message already has text. Clear it before applying the card choice.'));
       return false;
@@ -3067,6 +3087,13 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     composer.focus();
     setStatus(window.CamelliaI18n.t('Card choice added to the message.'));
     return true;
+  }
+
+  function cardActionDisplayText(action) {
+    const parts = [action?.label, action?.title].filter(Boolean);
+    return parts.length
+      ? (window.CamelliaI18n?.t?.('Card decision') || 'Card decision') + ' · ' + parts.join(' · ')
+      : '';
   }
 
   function applyVisualizeAction(action) {
@@ -3089,7 +3116,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       setStatus(window.CamelliaI18n.t('The card action is too large for the message box.'));
       return false;
     }
-    if (!applyVisualizeFill(text)) return false;
+    const displayText = cardActionDisplayText(action);
+    if (!applyVisualizeFill(displayText || text)) return false;
     showCardActionDraft(action, text);
     setStatus(window.CamelliaI18n.t('Card action added. Send it to continue the loop.'));
     return true;
@@ -3114,7 +3142,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
 
   function showCardActionDraft(action, text) {
     const row = cardActionRow();
-    cardActionDraft = { action, text };
+    cardActionDraft = { action, text, displayText: cardActionDisplayText(action) || text };
     row.querySelector('b').textContent = String(action?.label || action?.type || window.CamelliaI18n.t('Card action'));
     row.querySelector('.card-action-draft-copy > span').textContent = String(action?.title || '');
     row.hidden = false;
@@ -3125,7 +3153,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     cardActionDraft = null;
     const row = $('cardActionDraft');
     if (row) row.hidden = true;
-    if (clearComposer && draft && input.value === draft.text) {
+    if (clearComposer && draft && input.value === (draft.displayText || draft.text)) {
       input.value = '';
       autoResize();
       updateSendEnabled();
@@ -4338,13 +4366,13 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       }
       return;
     }
-    const text = message.text, atts = message.attachments.slice();
+    const text = message.text, displayText = message.displayText || text, atts = message.attachments.slice();
     if (goalUI.isDraft() || typeof findUI !== 'undefined' && findUI.isDraft()) { setStatus('Finish this command before sending instructions.'); return; }
     const sessionId = context.sessionId, runId = currentRunId, openSeq = sessionOpenSeq;
     sending = true; updateSendEnabled();
     setStatus('Sending instruction…');
     try {
-      const result = await chatApi.steer({ sessionId, runId, prompt: buildPrompt(text, atts), displayText: text, attachments: atts });
+      const result = await chatApi.steer({ sessionId, runId, prompt: buildPrompt(text, atts), displayText, attachments: atts });
       if (!result?.ok) throw new Error(result?.error || 'The instruction was not accepted.');
       if (context.sessionId !== sessionId || sessionOpenSeq !== openSeq) return;
       const index = messageQueue.indexOf(message);
@@ -4395,10 +4423,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     }
     const text = queuedMessage ? queuedMessage.text : input.value.trim();
     const actionDraft = typeof cardActionDraft !== 'undefined' ? cardActionDraft : null;
-    const actionParts = actionDraft ? [actionDraft.action?.label, actionDraft.action?.title].filter(Boolean) : [];
-    const displayText = queuedMessage?.displayText
-      || (actionDraft && actionParts.length && text === actionDraft.text
-        ? (window.CamelliaI18n?.t?.('Card decision') || 'Card decision') + ' · ' + actionParts.join(' · ') : text);
+    const actionPrompt = !queuedMessage && actionDraft && actionDraft.displayText === text ? actionDraft.text : text;
+    const displayText = queuedMessage?.displayText || text;
     if (!queuedMessage && typeof findUI !== 'undefined' && findUI.isDraft()) {
       // An empty composer is a valid search here: it lists the files recent
       // conversations produced, for a user who cannot name what they want.
@@ -4439,7 +4465,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     const sentAt = Date.now();
     const baselineSeq = [...chat.querySelectorAll('.msg-user')].reduce((max, row) =>
       Number.isSafeInteger(row.messageData?.seq) ? Math.max(max, row.messageData.seq) : max, 0);
-    const sendContext = { id: newSendId(), text, displayText, attachments: atts.slice(), at: sentAt, baselineSeq,
+    const sendContext = { id: newSendId(), text, displayText, promptText: actionPrompt,
+      attachments: atts.slice(), at: sentAt, baselineSeq,
       sessionId: context.sessionId || null, workspaceId: context.workspaceId, engine: harnessId,
       fork: Boolean(pendingForkId), openSeq: sessionOpenSeq, dispatched: false, cancelled: false, fastMode: currentFastMode,
       ...(waitingGoalId ? { goalId: waitingGoalId } : {}) };
@@ -4475,7 +4502,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       sendContext.dispatched = true;
       if (sendContext.openSeq === sessionOpenSeq && (!sendContext.sessionId || sendContext.fork)) watchConversation(true);
       res = await chatApi.send({
-        prompt: queuedMessage?.prompt || buildPrompt(text, atts),
+        prompt: queuedMessage?.prompt || buildPrompt(actionPrompt, atts),
         displayText,
         attachments: atts,
         sessionId: sendContext.sessionId,
@@ -4491,7 +4518,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (pendingConversationSends.get(sendContext.sessionId) === sendContext) pendingConversationSends.delete(sendContext.sessionId);
     clearPendingSend(sendContext.sessionId, sendContext.id);
     const cancelled = !res.ok && (sendContext.cancelled || res.cancelled || window.CamelliaContextOverflow.requestCancelledText(res.error));
-    const attempt = { text, attachments: atts, error: res.error || 'No response from the app', at: userMessage.messageData.at, cancelled };
+    const attempt = { text: actionPrompt, displayText: text, attachments: atts, error: res.error || 'No response from the app',
+      at: userMessage.messageData.at, cancelled };
     if (sendContext.openSeq !== sessionOpenSeq) {
       void sidebar.load();
       if (!res.ok && !queuedMessage && sendContext.sessionId && sendContext.dispatched) {
@@ -4538,7 +4566,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       if (keepAttempt) {
         writeUi('failed-send:' + sendContext.sessionId, attempt);
         showFailedSend(attempt, userMessage);
-      } else if (!queuedMessage && !input.value && !attachments.length) { input.value = text; attachments = atts; renderAttachments(); autoResize(); }
+      } else if (!queuedMessage && !input.value && !attachments.length) {
+        input.value = text; attachments = atts; renderAttachments(); autoResize();
+      }
       if (cancelled && !sendContext.dispatched && !keepAttempt) userMessage.remove();
       saveDraft();
       finalizeStreamBlocks();
@@ -5745,7 +5775,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         } else if (livePending || res.activity === 'running' || res.compaction?.state === 'running') {
           renderPendingSend(storedPending);
         } else if (['failed', 'cancelled'].includes(res.compaction?.state)) {
-          const attempt = { text: storedPending.text, attachments: storedPending.attachments || [], at: storedPending.at,
+          const attempt = { text: storedPending.text, displayText: storedPending.displayText,
+            attachments: storedPending.attachments || [], at: storedPending.at,
             error: res.compaction.error || (res.compaction.state === 'cancelled' ? 'Compaction canceled' : 'Compaction failed') };
           clearPendingSend(id, storedPending.id);
           writeUi('failed-send:' + id, attempt);

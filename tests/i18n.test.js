@@ -36,7 +36,6 @@ test('command, navigation and preview copy is localized in both languages', () =
     'Copy snapshot': '复制快照',
     'Export HTML': '导出 HTML',
     'Reset state': '重置状态',
-    'Continue in chat': '在对话中继续',
   };
   for (const [source, translated] of Object.entries(copy)) {
     assert.equal(translate(source, 'zh-CN'), translated);

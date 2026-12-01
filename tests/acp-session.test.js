@@ -116,6 +116,17 @@ test('Antigravity progress preview and reasoning stay before the final answer', 
   assert.equal(session.text, 'Final answer');
 });
 
+test('ACP preserves text block boundaries in the accumulated result', t => {
+  const { session } = fixture(t);
+  session.text = ''; session.onEvent = () => {};
+  session.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Tests pass.' } });
+  session.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' All checks green.' } });
+  assert.equal(session.text, 'Tests pass. All checks green.');
+  session.update({ sessionUpdate: 'tool_call', toolCallId: 'verify', title: 'Verify', status: 'completed' });
+  session.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '<verify:pass> all green' } });
+  assert.equal(session.text, 'Tests pass. All checks green.\n\n<verify:pass> all green');
+});
+
 test('Kimi waits for a task follow-up that races the original prompt response', async t => {
   const { session } = fixture(t);
   session.sessionId = 'kimi-background'; session.spec.modeEngine = 'kimi'; session.ready = Promise.resolve();

@@ -60,7 +60,7 @@ async function main() {
   await wc.executeJavaScript(rendererSource);
   await wc.executeJavaScript(`window.qaActions=[];window.qaSaves=[];window.qaCard=null;
     window.dshDesktop={visualizeGet:async()=>({ok:true,card:qaCard}),visualizeState:async v=>{qaSaves.push(v.state);return {ok:true};}};
-    window.mountQA=card=>{document.querySelector('.visualize-block')?.disposeVisualize();qaCard=card;document.querySelector('#cards').replaceChildren(CamelliaVisualize.mount(card,{sessionId:'layout-test',onAction:v=>{qaActions.push(v);return true;}}));};void 0;`);
+    window.mountQA=card=>{document.querySelector('.visualize-block')?.disposeVisualize();qaCard=card;document.querySelector('#cards').replaceChildren(CamelliaVisualize.mount(card,{sessionId:'layout-test',onAction:v=>{qaActions.push(v);document.querySelector('#composer').value='Camellia card action (structured user choice):\\n'+JSON.stringify(v);return true;}}));};void 0;`);
   async function wait(check, label) {
     const deadline = Date.now() + 8000;
     while (Date.now() < deadline) {
@@ -107,11 +107,11 @@ async function main() {
   await run('document.querySelector(".visualize-expand").click()');
   await wait(async () => Math.abs(await frameHeight() - inlineHeight) <= 2, 'collapse restores inline height');
   await inside(`document.querySelector('#rc-send').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));document.querySelector('#rc-send').click();`);
-  await wait(() => run('!document.querySelector(".visualize-action-tray").hidden'), 'selection confirmation');
-  await run('document.querySelector(".visualize-action-use").click()');
+  await wait(() => run('qaActions.length === 1'), 'card action');
   assert.equal(await run('qaActions.length'), 1);
   assert.equal(await run('qaActions[0].payload.demo'), true);
   assert.ok(await run('qaActions[0].payload.ids.includes("C01")'));
+  assert.match(await run('document.querySelector("#composer").value'), /structured user choice/);
   assert.ok(await run('new TextEncoder().encode(JSON.stringify(qaActions[0].payload)).length < 1400'));
   await run('document.querySelector(".visualize-block").flushVisualizeState()');
   const state = await run('document.querySelector(".visualize-block").getVisualizeState()');

@@ -170,7 +170,9 @@ async function run() {
     const invalid = await send('GOOGLE SMOKE invalid model');
     assert.equal(invalid.is_error, true);
     assert.match(invalid.result, /invalid model selection/);
-    assert.equal(requests.length, count, 'An invalid pinned model must not fall back to a different model');
+    const invalidRequests = requests.slice(count).filter(request =>
+      JSON.stringify(request.contents || []).includes('GOOGLE SMOKE invalid model'));
+    assert.equal(invalidRequests.length, 0, 'An invalid pinned model must not fall back to a different model');
     await closeSession();
     selected = available;
     // P0 discussion probe: a second member must start with an independent

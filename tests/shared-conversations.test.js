@@ -7880,6 +7880,102 @@ test('large replay below the token window is not compacted at the old character 
   await run.done;
 });
 
+test('Codex API compacts a large live context before send even when native compaction is available', async t => {
+  const harness = fixture(t), manager = harness.manager;
+  const compacted = [];
+  harness.drivers.codex.nativeCompaction = true;
+  harness.drivers.codex.settings = () => ({ model: 'fixture', connection: 'api' });
+  const conversation = manager.create('codex');
+  conversation.engineSettings.codex = { model: 'fixture', connection: 'api', contextWindow: 1000000 };
+  manager.append(conversation, { role: 'user', text: 'Original task' });
+  manager.append(conversation, { role: 'assistant', text: 'Earlier answer' });
+  conversation.segments.codex = {
+    nativeId: 'live-native', isolated: true, cursor: conversation.seq,
+    contextSettings: { model: 'fixture', connection: 'api', contextWindow: 1000000 },
+    nativeContextWindow: 1000000,
+    contextUsage: { used: 720000, cap: 1000000, model: 'fixture', connection: 'api', contextWindow: 1000000 },
+  };
+  manager.save(conversation);
+  manager.compact = async (id, options) => {
+    compacted.push(options);
+    conversation.segments.codex.cursor = conversation.seq;
+    conversation.segments.codex.contextUsage = {
+      used: 1000, cap: 1000000, model: 'fixture', connection: 'api', contextWindow: 1000000,
+    };
+    return { ok: true };
+  };
+  const run = await manager.send('codex', { sessionId: conversation.id, prompt: 'Continue' });
+  assert.equal(compacted.length, 1);
+  assert.equal(compacted[0].trigger.reason, 'before-send');
+  assert.equal(compacted[0].trigger.source, 'usage');
+  assert.equal(compacted[0].portable, true);
+  assert.equal(harness.sent.at(-1).prompt, 'Continue');
+  harness.finish('codex');
+  await run.done;
+});
+
+test('a large cold replay compacts below the configured context ratio', async t => {
+  const harness = fixture(t), manager = harness.manager;
+  harness.drivers.codex.nativeCompaction = true;
+  harness.drivers.codex.settings = () => ({ model: 'fixture', connection: 'api' });
+  const conversation = manager.create('codex');
+  conversation.engineSettings.codex = { model: 'fixture', connection: 'api', contextWindow: 1000000 };
+  manager.append(conversation, { role: 'user', text: 'Earlier task' });
+  manager.append(conversation, { role: 'assistant', text: 'Earlier answer' });
+  conversation.segments.codex = {
+    nativeId: 'cold-native', isolated: true, cursor: 0,
+    contextSettings: { model: 'fixture', connection: 'api', contextWindow: 1000000 },
+    nativeContextWindow: 1000000,
+  };
+  manager.save(conversation);
+  manager.contextEstimate = () => 400000;
+  let compaction;
+  manager.compact = async (id, options) => {
+    compaction = options;
+    conversation.segments.codex.cursor = conversation.seq;
+    return { ok: true };
+  };
+  const run = await manager.send('codex', { sessionId: conversation.id, prompt: 'Continue' });
+  assert.equal(compaction.trigger.reason, 'before-send');
+  assert.equal(compaction.trigger.replayed, 400000);
+  assert.equal(compaction.trigger.nativeCompaction.eligible, true);
+  assert.equal(compaction.portable, true);
+  harness.finish('codex');
+  await run.done;
+});
+
+test('a large revised turn compacts before forking the old native thread', async t => {
+  const harness = fixture(t, { summarize: { available: () => true, run: async () => ({ text: 'COMPACTED_REVISION_CONTEXT' }) } });
+  const manager = harness.manager;
+  harness.drivers.codex.nativeCompaction = true;
+  harness.drivers.codex.settings = () => ({ model: 'fixture', connection: 'api' });
+  const conversation = manager.create('codex');
+  conversation.engineSettings.codex = { model: 'fixture', connection: 'api', contextWindow: 1000000 };
+  manager.append(conversation, { role: 'user', text: 'Original task' });
+  manager.append(conversation, { role: 'assistant', text: 'Earlier answer' });
+  const original = manager.append(conversation, { role: 'user', text: 'ORIGINAL_REQUEST' });
+  manager.append(conversation, { role: 'assistant', text: 'DISCARDED_REPLY' });
+  conversation.segments.codex = {
+    nativeId: 'old-native', isolated: true, cursor: conversation.seq,
+    contextSettings: { model: 'fixture', connection: 'api', contextWindow: 1000000 },
+    nativeContextWindow: 1000000,
+    contextUsage: { used: 720000, cap: 1000000, model: 'fixture', connection: 'api', contextWindow: 1000000 },
+    editCheckpoint: { userSeq: original.seq, lastTurnId: 'old-turn' },
+  };
+  manager.save(conversation);
+  const run = await manager.send('codex', {
+    sessionId: conversation.id, editSeq: original.seq, prompt: 'REVISED_REQUEST',
+  });
+  const sent = harness.sent.at(-1);
+  assert.equal(sent.opts.sessionId, undefined, 'the oversized edit must not fork the old native thread');
+  assert.equal(sent.opts.fork, undefined);
+  assert.match(sent.prompt, /COMPACTED_REVISION_CONTEXT/);
+  assert.match(sent.prompt, /REVISED_REQUEST/);
+  assert.doesNotMatch(sent.prompt, /ORIGINAL_REQUEST|DISCARDED_REPLY/);
+  harness.finish('codex');
+  await run.done;
+});
+
 test('native compaction lowers pressure and replacing the native session clears usage', async t => {
   const harness = fixture(t, { modelContextWindow: () => 20000 });
   const run = await harness.manager.send('codex', { prompt: 'Work' });

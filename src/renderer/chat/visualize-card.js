@@ -340,10 +340,6 @@
       '  <span class="visualize-stale-text"></span>' +
       '  <button type="button" class="visualize-revert"></button>' +
       '</div>' +
-      '<div class="visualize-action-tray" hidden aria-live="polite">' +
-      '  <div class="visualize-action-copy"><span>Card action</span><strong></strong><code></code></div>' +
-      '  <div class="visualize-action-buttons"><button type="button" class="visualize-action-use">Continue in chat</button><button type="button" class="visualize-action-dismiss" aria-label="Dismiss card action">×</button></div>' +
-      '</div>' +
       '<div class="visualize-frame-wrap"><div class="visualize-loading" data-i18n>Loading visualization…</div></div>';
     block.querySelector('.visualize-title').textContent = card.title;
     block.querySelector('.visualize-summary').textContent = card.summary || '';
@@ -377,15 +373,9 @@
       reset: block.querySelector('[data-card-action="reset"]'),
       delete: block.querySelector('[data-card-action="delete"]'),
     };
-    const actionTray = block.querySelector('.visualize-action-tray');
     const staleBanner = block.querySelector('.visualize-stale');
     const staleText = staleBanner.querySelector('.visualize-stale-text');
     const staleRevert = staleBanner.querySelector('.visualize-revert');
-    const actionLabel = actionTray.querySelector('strong');
-    const actionCode = actionTray.querySelector('code');
-    const actionKicker = actionTray.querySelector('.visualize-action-copy > span');
-    const actionUse = actionTray.querySelector('.visualize-action-use');
-    const actionDismiss = actionTray.querySelector('.visualize-action-dismiss');
     const presentMenu = document.createElement('div');
     presentMenu.className = 'visualize-present-menu';
     presentMenu.setAttribute('role', 'menu');
@@ -398,7 +388,6 @@
       .map(button => [button.dataset.presentCommand, button]));
     let slideDeck = false;
     let legacyRatio = false;
-    let currentAction = null;
     let expanded = false;
     const refreshNetworkButton = () => {
       const origins = Array.isArray(currentCard.networkOrigins) ? currentCard.networkOrigins : [];
@@ -431,10 +420,6 @@
       menuButtons.delete.textContent = tr('Delete card');
       staleRevert.textContent = tr('Restore recorded version');
       refreshNetworkButton();
-      actionKicker.textContent = tr('Card action');
-      actionUse.textContent = tr('Continue in chat');
-      actionDismiss.setAttribute('aria-label', tr('Dismiss card action'));
-      actionDismiss.title = tr('Dismiss card action');
       presentMenu.setAttribute('aria-label', tr('Presentation menu'));
       presentMenuButtons.previous.textContent = tr('Previous slide');
       presentMenuButtons.next.textContent = tr('Next slide');
@@ -548,22 +533,7 @@
     document.addEventListener('keydown', onPresentKeyDown, true);
     window.addEventListener('blur', dismissPresentMenu);
     window.addEventListener('resize', dismissPresentMenu);
-    const hideAction = () => {
-      currentAction = null;
-      actionTray.hidden = true;
-      actionUse.disabled = true;
-    };
-    const showAction = value => {
-      currentAction = value;
-      actionLabel.textContent = value.label || value.type;
-      const payload = JSON.stringify(value.payload);
-      const preview = value.type + (payload && payload !== 'null' ? ' · ' + payload : '');
-      actionCode.textContent = preview.length > 260 ? preview.slice(0, 257) + '…' : preview;
-      actionUse.disabled = false;
-      actionTray.hidden = false;
-    };
     refreshCardLabels();
-    hideAction();
     expand.addEventListener('click', () => {
       expanded = !expanded;
       block.classList.toggle('is-expanded', expanded);
@@ -721,7 +691,6 @@
         await stateSaveChain;
         const result = await stateRequest({ state: null, clear: true });
         if (!result?.ok) throw new Error(result?.error || tr('Could not reset card state'));
-        hideAction();
         renderedDocument = '';
         renderDocument();
         onStatus(tr('Card state reset.'));
@@ -778,7 +747,6 @@
       try { frame?.contentWindow?.postMessage({ type: 'camellia-visualize-destroy' }, '*'); } catch (_) {}
       block.classList.add('is-deleted');
       block.querySelector('.visualize-actions')?.remove();
-      block.querySelector('.visualize-action-tray')?.remove();
       block.querySelector('.visualize-stale')?.remove();
       block.querySelector('.visualize-frame-wrap')?.remove();
       const placeholder = document.createElement('div');
@@ -841,13 +809,6 @@
       if (more.open && !more.contains(event.target)) more.open = false;
     };
     document.addEventListener('pointerdown', closeMoreOnOutsideClick, true);
-    actionUse.addEventListener('click', () => {
-      if (!currentAction) return;
-      const accepted = onAction({ ...currentAction, cardId: currentCard.cardId, title: currentCard.title });
-      if (accepted !== false) hideAction();
-    });
-    actionDismiss.addEventListener('click', hideAction);
-
     async function handleNetworkRequest(data) {
       const requestId = String(data.requestId || '').slice(0, 160);
       const origins = Array.isArray(currentCard.networkOrigins) ? currentCard.networkOrigins : [];
@@ -902,7 +863,7 @@
         queueStateSave(event.data.state);
       } else if (event.data.type === 'camellia-visualize-action') {
         const action = normalizeAction(event.data.action);
-        if (action) showAction(action);
+        if (action) onAction({ ...action, cardId: currentCard.cardId, title: currentCard.title });
       } else if (event.data.type === 'camellia-visualize-network-request') {
         void handleNetworkRequest(event.data);
       } else if (event.data.type === 'camellia-visualize-ready') {
@@ -1081,7 +1042,6 @@
       applyHeader(currentCard);
       refreshCardLabels();
       if (next.revision !== undefined && next.revision === previousRevision) return;
-      hideAction();
       void load();
     };
     watchCardRemoval();

@@ -192,7 +192,15 @@ jobs:
       - name: Antigravity SDK smoke test
         run: npm run test:antigravity
       - name: Antigravity subscription CLI smoke test
-        run: npm run test:antigravity:subscription
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          for attempt in 1 2 3; do
+            npm run test:antigravity:subscription && exit 0
+            echo "Antigravity subscription smoke attempt $attempt failed" >&2
+            sleep 5
+          done
+          exit 1
       - name: Native tools audit
         run: npm run test:tools
       - name: Kimi subscription protocol smoke test

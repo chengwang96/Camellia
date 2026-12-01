@@ -304,6 +304,13 @@ test('visualize document exposes persistent state and structured actions', () =>
   assert.match(documentHtml, /"selected":"coast"/);
   assert.match(documentHtml, /camellia-visualize-action/);
   assert.match(documentHtml, /camellia-visualize-state/);
+  // A card action must reach the host directly. An extra confirmation tray
+  // used to swallow the click, leaving the composer empty.
+  const rendererSource = fs.readFileSync(path.join(__dirname, '../src/renderer/chat/visualize-card.js'), 'utf8');
+  assert.doesNotMatch(rendererSource, /visualize-action-tray|Continue in chat/);
+  // The tray's helpers were removed with it. A stale call would throw while
+  // rendering an updated card and leave the conversation stuck in Running.
+  assert.doesNotMatch(rendererSource, /\bhideAction\s*\(/);
   const networkHtml = window.CamelliaVisualize.documentFor({
     cardId: 'card-2', style: 'paper',
     networkOrigins: ['https://media.example.com'], networkApproved: true,

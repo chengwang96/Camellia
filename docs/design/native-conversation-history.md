@@ -31,9 +31,9 @@ are not copied into the child.
 
 | Verified runtime | Native branch preparation |
 | --- | --- |
-| Claude 2.1.332 | Freeze a complete raw native JSONL prefix. `--fork-session` creates the child on its first send, including after restart or deletion of the source. |
+| Claude 2.1.333 | Freeze a complete raw native JSONL prefix. `--fork-session` creates the child on its first send, including after restart or deletion of the source. |
 | Codex 0.172.0 | `thread/fork`, optionally through a turn boundary. API homes use SQLite backups including committed WAL data and copy/rebase the rollout lineage. |
-| Grok 1.0.92 | `_x.ai/session/fork`, optionally through `targetPromptIndex`; load the child with its own MCP configuration. |
+| Grok 1.0.97 | `_x.ai/session/fork`, optionally through `targetPromptIndex`; load the child with its own MCP configuration. |
 | Kimi 2.8.1 | ACP `session/fork` on the connection owning the source lease; close and restore only the child to replace inherited MCP servers. |
 | Antigravity API SDK 0.1.24 | Existing SDK bridge `session/fork`, using its native database snapshot. |
 | DSH 0.2.1-rc.2, 0.2.2-rc.5 | Host event-boundary fork through the bridge below. |

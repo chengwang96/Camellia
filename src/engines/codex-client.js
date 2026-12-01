@@ -182,7 +182,11 @@ function codexSpawnSpec({ runtime, home, configHome = home, connection = 'subscr
   if (connection === 'api') {
     config.web_search = 'disabled';
     config.model_providers = { camellia: { name: 'Camellia API routes', base_url: route.baseUrl + '/v1',
-      wire_api: 'responses', env_key: 'CAMELLIA_CODEX_API_KEY', supports_websockets: false } };
+      wire_api: 'responses', env_key: 'CAMELLIA_CODEX_API_KEY', supports_websockets: false,
+      // The router already fails over between keys. Keep Codex's own retry
+      // budget small so a stalled cold replay surfaces instead of repeating
+      // 120-second timeouts for an hour.
+      request_max_retries: 1, stream_max_retries: 1, stream_idle_timeout_ms: 180000 } };
     environment.CAMELLIA_CODEX_API_KEY = route.authToken || 'proxy-managed';
   } else delete environment.CAMELLIA_CODEX_API_KEY;
   // Both connection homes get the same user-editable settings and instructions.
