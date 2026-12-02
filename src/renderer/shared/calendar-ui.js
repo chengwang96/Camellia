@@ -134,7 +134,8 @@ function createCalendarUI(root, api, { createButton = null, createCollection = n
           () => void commit(item.status === 'paused' ? 'resume' : 'pause', { id: item.id })));
         controls.append(button('Edit task', () => editor(item)));
         const day = item.completableDay;
-        if (day) controls.append(button('Mark complete', () => void commit('complete', { id: item.id, day }), true));
+        if (day) controls.append(button(item.completableEarly ? 'Complete next occurrence' : 'Mark complete',
+          () => void commit('complete', { id: item.id, day }), true));
       }
       const details = el('details');
       details.append(el('summary', t('Task details')), el('p', t('Time zone') + ' · ' + item.timeZone));

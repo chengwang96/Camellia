@@ -427,11 +427,17 @@ class AcpSession extends StreamingSession {
       const text = update.content.text;
       if (this.promptOutput) this.promptOutput.chars += text.length;
       const type = kind === 'agent_message_chunk' ? 'text' : 'thinking';
+      const startsBlock = this.activeBlock?.type !== type;
       if (type === 'text') {
+        // ACP messages are streamed as chunks, but separate agent text blocks
+        // can also arrive without their original separator. Preserve the block
+        // boundary in the accumulated result without breaking token streaming.
+        if (startsBlock && this.text && !text.startsWith('\n'))
+          this.text += this.text.endsWith('\n') ? '\n' : '\n\n';
         this.text += text;
         if (text.trim()) this.hasReplyText = true;
       }
-      if (this.activeBlock?.type !== type) {
+      if (startsBlock) {
         this.endBlock();
         this.activeBlock = { type, index: this.blockIndex++ };
         this.emitStream({ type: 'content_block_start', index: this.activeBlock.index, content_block: { type } });

@@ -216,6 +216,12 @@ const NATIVE_COMPACTION_RETRY_MS = 250;
 const ROUTER_SUMMARY_IDLE_TIMEOUT_MS = 3 * 60 * 1000;
 const MAX_COMPACTION_MS = 30 * 60 * 1000;
 const MANUAL_COMPACTION_ATTEMPT_MS = 5 * 60 * 1000;
+// Provider requests can take longer to prefill than their socket timeout
+// allows. Compact large live contexts before that happens, and compact a cold
+// replay much earlier when switching models or recovering a missing native
+// session would otherwise resend the whole transcript.
+const PRE_SEND_COMPACTION_RATIO = 0.7;
+const COLD_REPLAY_COMPACTION_TOKENS = 350000;
 const CONVERSATION_HANDOFF_INLINE_CHARS = 48000;
 const CONVERSATION_HANDOFF_PREVIEW_CHARS = 24000;
 // Steering adds another user message inside the same native turn. An edit can
@@ -2200,15 +2206,21 @@ class SharedConversations {
       const nativeCompaction = this.nativeCompactionDecision(c, engine, settings);
       this.log('context routing: ' + JSON.stringify({ sessionId: c.id, engine, phase: 'before-send', nativeCompaction,
         ...(subscriptionSelection ? { subscriptionSelection, selectedAccount: settings.subscriptionId } : {}) }));
-      if (!nativeCompaction.eligible) {
-        const context = this.contextPressure(c, engine, settings);
-        // Keep the previous native binding until a migration summary is saved:
-        // its larger source model may be needed to summarize for a short target.
-        if (context.used + pendingTokens + contextTokens(goalPrefix) > context.cap * 0.85
-            && (!this.busy(c.id) || (facade || controlStart) && !this.active.has(c.id) && !this.switching.has(c.id)))
-          await compactBeforeSend({ reason: 'before-send', ...context, pendingTokens, nativeCompaction,
-            ...(subscriptionSelection ? { subscriptionSelection } : {}) });
-      }
+      const context = this.contextPressure(c, engine, settings);
+      // A subscription-native compactor owns its own window. API routes do
+      // not: a reported live prompt can outlive the provider socket timeout
+      // even while the native engine still considers the thread healthy.
+      // An estimate from a synchronized native thread is not authoritative;
+      // the replay check below still covers bindings that have to resend it.
+      const nativeManaged = nativeCompaction.eligible
+        && (settings.connection === 'subscription' || context.source !== 'usage');
+      // Keep the previous native binding until a migration summary is saved:
+      // its larger source model may be needed to summarize for a short target.
+      if (!nativeManaged
+          && context.used + pendingTokens + contextTokens(goalPrefix) > context.cap * PRE_SEND_COMPACTION_RATIO
+          && (!this.busy(c.id) || (facade || controlStart) && !this.active.has(c.id) && !this.switching.has(c.id)))
+        await compactBeforeSend({ reason: 'before-send', ...context, pendingTokens, nativeCompaction,
+          ...(subscriptionSelection ? { subscriptionSelection } : {}) });
     }
     if (!internal && !continuation && !edit) {
       const latest = this.historyStore.summary(c.id);
@@ -2272,9 +2284,11 @@ class SharedConversations {
       const nativeCompaction = this.nativeCompactionDecision(c, engine, settings);
       const context = this.contextPressure(c, engine, settings), replayed = this.contextEstimate(c, engine);
       const pending = pendingTokens + contextTokens(goalPrefix);
+      const coldReplay = (c.segments[engine]?.cursor || 0) === 0
+        && replayed > COLD_REPLAY_COMPACTION_TOKENS;
       // Bindings and cursors are final now. Estimate the actual replay from the
       // index before reading its bodies, including when native usage is small.
-      if (replayed + pending > context.cap * 0.85) {
+      if (replayed + pending > context.cap * PRE_SEND_COMPACTION_RATIO || coldReplay) {
         if (this.busy(c.id) && !((facade || controlStart) && !this.active.has(c.id) && !this.switching.has(c.id)))
           throw new Error('The conversation is too large to send. Stop the current work and compact it from the engine menu. Nothing was sent.');
         await compactBeforeSend({ reason: 'before-send', ...context, replayed, pendingTokens, nativeCompaction,
@@ -2287,7 +2301,17 @@ class SharedConversations {
     }
     const nativeEditing = typeof this.drivers[engine].nativeEditing === 'function'
       ? this.drivers[engine].nativeEditing() : this.drivers[engine].nativeEditing;
-    const canEditNative = edit && !retryOnly && (engine === 'codex' || nativeEditing) && c.currentEngine === engine && oldSegment?.isolated
+    const editPressure = edit && !retryOnly ? this.contextPressure(c, engine, settings) : null;
+    // A cross-engine edit already gets a bounded local Markdown handoff below.
+    // Compacting its source history first would defeat that handoff and can
+    // summarize the very tool output the revision is meant to discard.
+    const editNeedsCompaction = Boolean(edit && !retryOnly && !internal && !continuation
+      && editPressure && editSourceEngine === engine)
+      && (editPressure.source === 'usage'
+          && editPressure.used + pendingTokens + contextTokens(goalPrefix) > editPressure.cap * PRE_SEND_COMPACTION_RATIO
+        || this.contextEstimate(c, engine, edit.row.seq) > COLD_REPLAY_COMPACTION_TOKENS);
+    const canEditNative = !editNeedsCompaction && edit && !retryOnly
+      && (engine === 'codex' || nativeEditing) && c.currentEngine === engine && oldSegment?.isolated
       && oldSegment.nativeId && (!segmentConnection || segmentConnection === settings.connection);
     let checkpoint = canEditNative && nativeEditCheckpoint(oldSegment, edit, engine);
     if (canEditNative && !checkpoint && !edit.row.steered && nativeEditing) {
@@ -2348,17 +2372,18 @@ class SharedConversations {
     let replayContext = promptOverride == null ? (retryOnly ? '' : edit ? editContext : nativeFork ? '' : this.context(c, engine)) : '';
     let prompt = memory + (promptOverride ?? (replayContext + String(promptSuffix ?? payload.prompt ?? '')));
     const promptCap = this.contextPressure(c, engine, settings).cap;
-    if (!internal && !continuation && !retryOnly && !promptFits(prompt, promptCap)) {
+    if (!internal && !continuation && !retryOnly && (editNeedsCompaction || !promptFits(prompt, promptCap))) {
       // Give automatic compaction one chance before refusing to send; a huge
       // new message is beyond what compaction can help with.
       if (this.busy(c.id) && !((facade || controlStart) && !this.active.has(c.id) && !this.switching.has(c.id)))
         throw new Error('The conversation is too large to send. Stop the current work and compact it from the engine menu. Nothing was sent.');
-      const trigger = { reason: 'replayed-prompt', source: 'estimate', used: prompt.length / 3, cap: promptCap };
+      const trigger = { reason: 'replayed-prompt', source: editNeedsCompaction ? 'edit-pressure' : 'estimate',
+        used: prompt.length / 3, cap: promptCap };
       if (inputCharLimit(engine)) trigger.chars = { length: prompt.length, limit: inputCharLimit(engine) };
       if (byteLimited) trigger.bytes = { length: inputBytes(prompt), limit: SUBSCRIPTION_PROMPT_BYTES };
       const revisionContext = edit ? this.formatContext(c, [revisionNotice]) : '';
       const compactedEdit = edit
-        ? await this.compact(c.id, { automatic: true, controlStart, history: nativeEdit ? editReplay : edit.prior, trigger,
+        ? await this.compact(c.id, { automatic: true, controlStart, history: nativeEdit ? editReplay : edit.prior, trigger, portable: true,
            destination: byteLimited ? { ...destination, pendingBytes: destination.pendingBytes + inputBytes(revisionContext),
              pendingTokens: destination.pendingTokens + contextTokens(revisionContext) } : destination })
         : null;

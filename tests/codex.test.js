@@ -786,6 +786,11 @@ test('Codex keeps configuration, auth storage and remembered connections inside 
   assert.equal(subscription.env.OPENAI_API_KEY, undefined); assert.equal(subscription.env.OPENAI_BASE_URL, undefined);
   assert.equal(subscription.env.CAMELLIA_CODEX_API_KEY, undefined); assert.equal(env.CODEX_HOME, '/personal');
   assert.equal(api.env.CAMELLIA_CODEX_API_KEY, 'proxy-managed'); assert.equal(subscription.env.CODEX_HOME, path.join(home, 'subscription'));
+  const apiConfig = TOML.parse(fs.readFileSync(path.join(home, 'api/config.toml'), 'utf8'));
+  assert.equal(apiConfig.model_providers.camellia.supports_websockets, false);
+  assert.equal(apiConfig.model_providers.camellia.request_max_retries, 1);
+  assert.equal(apiConfig.model_providers.camellia.stream_max_retries, 1);
+  assert.equal(apiConfig.model_providers.camellia.stream_idle_timeout_ms, 180000);
   const config = TOML.parse(fs.readFileSync(path.join(home, 'subscription/config.toml'), 'utf8'));
   assert.equal(config.cli_auth_credentials_store, 'file'); assert.equal(config.model_provider, 'openai');
   assert.equal(config.mcp_servers.fixture.command, 'fixture'); assert.equal(fs.readFileSync(path.join(home, 'subscription/AGENTS.md'), 'utf8'), 'Write clear reports.');

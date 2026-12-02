@@ -348,8 +348,32 @@ class ClaudeGoal {
   }
 }
 
-// Only standalone status lines count; quoted instructions and code examples do not.
-function goalSignal(result) {
+// ACP can concatenate text blocks without their original separators. Prefer a
+// standalone marker, but accept one immediately after sentence punctuation so
+// an already-concatenated reply remains parseable. Prose examples such as
+// "output <verify:pass>" and fenced or quoted examples stay rejected.
+function markerAllowed(line, index) {
+  const before = line.slice(0, index);
+  if (!before.trim()) return /^ {0,3}$/.test(before);
+  if (/^ {0,3}>/.test(line)) return false;
+  if (/^ {0,3}["'“”]/.test(line)) return false;
+  return /[.!?;:。！？；：]["'”’\])】）]?[ \t]*$/.test(before);
+}
+
+function inlineCodeAt(line, index) {
+  let open = 0;
+  for (let cursor = 0; cursor < index;) {
+    if (line[cursor] !== '`') { cursor++; continue; }
+    let width = 1;
+    while (line[cursor + width] === '`') width++;
+    if (!open) open = width;
+    else if (open === width) open = 0;
+    cursor += width;
+  }
+  return open !== 0;
+}
+
+function statusSignal(result, pattern, collectFollowing = false) {
   let fence = null, signal = null;
   for (const line of String(result || '').split(/\r?\n/)) {
     const delimiter = line.match(/^ {0,3}(`{3,}|~{3,})/);
@@ -359,10 +383,20 @@ function goalSignal(result) {
       continue;
     }
     if (fence) continue;
-    const match = line.match(/^ {0,3}<goal:(complete|blocked|waiting)>[ \t]*(.*)$/i);
-    if (match) signal = { type: match[1].toLowerCase(), reason: match[2].trim() };
+    const matches = [...line.matchAll(pattern)].filter(match => !inlineCodeAt(line, match.index)
+      && markerAllowed(line, match.index));
+    if (matches.length) {
+      const match = matches.at(-1);
+      signal = { type: match[1].toLowerCase(), reason: line.slice(match.index + match[0].length).trim() };
+    } else if (signal && collectFollowing && line.trim()) {
+      signal.reason += (signal.reason ? '\n' : '') + line.trimEnd();
+    }
   }
   return signal;
+}
+
+function goalSignal(result) {
+  return statusSignal(result, /<goal:(complete|blocked|waiting)>/gi);
 }
 
 function goalPrompt(goal) {
@@ -399,24 +433,7 @@ function verifyPrompt({ objective, criterion, report, cwd }) {
 }
 
 function verifySignal(result) {
-  let fence = null, signal = null, reason = [];
-  for (const line of String(result || '').split(/\r?\n/)) {
-    const delimiter = line.match(/^ {0,3}(`{3,}|~{3,})/);
-    if (delimiter) {
-      if (!fence) fence = delimiter[1];
-      else if (delimiter[1][0] === fence[0] && delimiter[1].length >= fence.length) fence = null;
-      continue;
-    }
-    if (fence) continue;
-    const match = line.match(/^ {0,3}<verify:(pass|fail)>[ \t]*(.*)$/i);
-    if (match) {
-      signal = { type: match[1].toLowerCase(), reason: '' };
-      reason = match[2].trim() ? [match[2].trim()] : [];
-    } else if (signal && line.trim()) {
-      reason.push(line.trimEnd());
-    }
-  }
-  return signal ? { ...signal, reason: reason.join('\n').trim() } : null;
+  return statusSignal(result, /<verify:(pass|fail)>/gi, true);
 }
 
-module.exports = { ClaudeGoal, goalPrompt, verifyPrompt, verifySignal };
+module.exports = { ClaudeGoal, goalPrompt, verifyPrompt, goalSignal, verifySignal };

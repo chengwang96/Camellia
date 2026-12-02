@@ -240,6 +240,7 @@ public final class MainActivity extends Activity {
     private JSONArray remoteTasks = new JSONArray();
     private final java.util.Set<String> expandedTaskDetails = new java.util.HashSet<>();
     private String selectedWorkTask = "", workTaskFilter = "all";
+    private boolean workTaskHistoryOpen = false, workTaskHistoryTouched = false;
     private android.app.Dialog workDialog;
     private LinearLayout workApprovalSection;
     private String workApprovalSignature = "";
@@ -7256,10 +7257,26 @@ public final class MainActivity extends Activity {
         LinearLayout panel = column();
         style.sheetPanel(panel);
         panel.setTag("workSheet");
-        TextView heading = text(tr("工作状态", "Work status"), Palette.TEXT_TITLE, ink);
+        workTaskHistoryOpen = false;
+        workTaskHistoryTouched = false;
+        workTaskFilter = "all";
+        LinearLayout workHeader = new LinearLayout(this);
+        workHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView heading = text(tr("工作状态", "Work status"), Palette.TEXT_DIALOG, ink);
         heading.setTag("workSheetHeading");
         heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        panel.addView(heading);
+        workHeader.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView done = workTaskAction(tr("完成", "Done"), "workSheetDone", accent, Color.TRANSPARENT, dialog::dismiss);
+        workHeader.addView(done, new LinearLayout.LayoutParams(-2, -2));
+        panel.addView(workHeader);
+        String sheetSubtitle = conversationTitle == null || conversationTitle.trim().isEmpty()
+            ? tr("定时任务", "Scheduled tasks") : conversationTitle.trim() + " · " + tr("定时任务", "Scheduled tasks");
+        TextView subtitle = text(sheetSubtitle, Palette.TEXT_SMALL, muted);
+        subtitle.setTag("workSheetSubtitle");
+        subtitle.setSingleLine(true);
+        subtitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        subtitle.setPadding(0, 0, 0, dp(4));
+        panel.addView(subtitle);
         JSONArray approvalRows = lastLive == null ? null : lastLive.optJSONArray("approvals");
         boolean added = false;
         workApprovalSection = column();
@@ -7324,10 +7341,6 @@ public final class MainActivity extends Activity {
             TextView note = text(tr("当前没有需要处理的工作。", "Nothing needs attention right now."), Palette.TEXT_SMALL, muted);
             note.setPadding(0, dp(10), 0, dp(12)); panel.addView(note);
         }
-        Button close = button(tr("关闭", "Close"), dialog::dismiss, false);
-        close.setTag("workSheetClose");
-        LinearLayout.LayoutParams closeParams = new LinearLayout.LayoutParams(-1, -2);
-        closeParams.topMargin = dp(12); panel.addView(close, closeParams);
         ScrollView sheetScroll = ScrollViews.plain(this);
         sheetScroll.setVerticalScrollBarEnabled(false);
         sheetScroll.addView(panel);
@@ -7335,7 +7348,8 @@ public final class MainActivity extends Activity {
         dialog.setOnDismissListener(dismissed -> {
             if (workDialog == dialog) {
                 workDialog = null; workApprovalSection = null; workAutomationSection = null;
-                selectedWorkTask = ""; workTaskFilter = "all"; expandedTaskDetails.clear();
+                selectedWorkTask = ""; workTaskFilter = "all"; workTaskHistoryOpen = false; workTaskHistoryTouched = false;
+                expandedTaskDetails.clear();
             }
         });
         style.sheetWindow(dialog.getWindow(), sheetScroll);
@@ -7482,10 +7496,13 @@ public final class MainActivity extends Activity {
             }
         }
         if (selected == null) selectedWorkTask = "";
-        View headingView = ((View) workAutomationSection.getParent()).findViewWithTag("workSheetHeading");
+        View sectionParent = (View) workAutomationSection.getParent();
+        View headingView = sectionParent == null ? null : sectionParent.findViewWithTag("workSheetHeading");
         if (headingView != null) headingView.setVisibility(selected == null ? View.VISIBLE : View.GONE);
+        View subtitleView = sectionParent == null ? null : sectionParent.findViewWithTag("workSheetSubtitle");
+        if (subtitleView != null) subtitleView.setVisibility(selected == null ? View.VISIBLE : View.GONE);
         String signature = String.valueOf(remoteGoal) + ":" + remoteTasks + ":" + enabled + ":" + chinese
-            + ":" + selectedWorkTask + ":" + workTaskFilter;
+            + ":" + selectedWorkTask + ":" + workTaskFilter + ":" + workTaskHistoryOpen + ":" + workTaskHistoryTouched;
         if (signature.equals(workAutomationSignature)) return;
         workAutomationSignature = signature;
         workAutomationSection.removeAllViews();
@@ -7504,27 +7521,53 @@ public final class MainActivity extends Activity {
             workAutomationSection.addView(card);
         }
         if (remoteTasks.length() == 0) return;
-        TextView heading = text(tr("定时任务", "Scheduled tasks"), Palette.TEXT_TITLE, ink);
+        int allCount = 0, activeCount = 0, pausedCount = 0, endedCount = 0;
+        for (int index = 0; index < remoteTasks.length(); index++) {
+            JSONObject task = remoteTasks.optJSONObject(index);
+            if (task == null) continue;
+            allCount++;
+            String status = task.optString("status");
+            if (status.equals("running") || status.equals("scheduled")) activeCount++;
+            else if (status.equals("paused")) pausedCount++;
+            else if (status.equals("complete") || status.equals("cancelled")) endedCount++;
+        }
+        if (!workTaskHistoryTouched) workTaskHistoryOpen = endedCount > 0;
+        LinearLayout taskHeader = new LinearLayout(this);
+        taskHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView heading = text(tr("定时任务", "Scheduled tasks"), Palette.TEXT_NOTE, ink);
         heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        heading.setPadding(0, dp(14), 0, dp(10));
-        workAutomationSection.addView(heading);
+        taskHeader.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        String summary = workTaskFilter.equals("paused") ? pausedCount + " " + tr("条已暂停", "paused")
+            : workTaskFilter.equals("active") ? activeCount + " " + tr("条进行中", "active")
+            : endedCount > 0 && activeCount + pausedCount == 0 ? endedCount + " " + tr("条已结束", "ended")
+            : allCount + " " + tr("项", "items");
+        TextView taskSummary = text(summary, Palette.TEXT_SMALL, muted);
+        taskSummary.setTag("remoteTaskSummary");
+        taskSummary.setGravity(Gravity.END);
+        taskHeader.addView(taskSummary, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams taskHeaderParams = new LinearLayout.LayoutParams(-1, -2);
+        taskHeaderParams.topMargin = dp(12); taskHeaderParams.bottomMargin = dp(8);
+        workAutomationSection.addView(taskHeader, taskHeaderParams);
         LinearLayout filters = new LinearLayout(this);
+        filters.setOrientation(LinearLayout.HORIZONTAL);
         filters.setPadding(dp(3), dp(3), dp(3), dp(3));
-        filters.setBackground(rounded(Palette.of(this).controlFill));
+        GradientDrawable filterTrack = rounded(Palette.of(this).controlFill);
+        filterTrack.setCornerRadius(dp(11));
+        filters.setBackground(filterTrack);
         String[] values = {"all", "active", "paused"};
-        String[] labels = {tr("全部", "All"), tr("活跃任务", "Active"), tr("已暂停", "Paused")};
+        String[] labels = {tr("全部", "All"), tr("活跃", "Active"), tr("已暂停", "Paused")};
+        int[] counts = {allCount, activeCount, pausedCount};
         for (int i = 0; i < values.length; i++) {
             String value = values[i];
             boolean active = value.equals(workTaskFilter);
-            TextView filter = workTaskAction(labels[i], "remoteTaskFilter:" + value, active ? ink : muted,
-                active ? surface : Color.TRANSPARENT, () -> {
-                    workTaskFilter = value;
-                    renderWorkAutomation();
-                    View replacement = workAutomationSection.findViewWithTag("remoteTaskFilter:" + value);
-                    if (replacement != null) replacement.requestFocus();
-                });
+            LinearLayout filter = workTaskFilter(labels[i], counts[i], "remoteTaskFilter:" + value, active, () -> {
+                workTaskFilter = value;
+                renderWorkAutomation();
+                View replacement = workAutomationSection.findViewWithTag("remoteTaskFilter:" + value);
+                if (replacement != null) replacement.requestFocus();
+            });
             filter.setSelected(active);
-            filters.addView(filter, new LinearLayout.LayoutParams(0, -2, 1));
+            filters.addView(filter, new LinearLayout.LayoutParams(0, dp(44), 1));
         }
         workAutomationSection.addView(filters);
         LinearLayout list = automationCard();
@@ -7533,14 +7576,107 @@ public final class MainActivity extends Activity {
             JSONObject task = remoteTasks.optJSONObject(index);
             if (task == null) continue;
             String status = task.optString("status");
-            if (workTaskFilter.equals("paused") && !status.equals("paused")) continue;
-            if (workTaskFilter.equals("active") && !status.equals("running") && !status.equals("scheduled")) continue;
+            boolean visible = workTaskFilter.equals("paused") ? status.equals("paused")
+                : workTaskFilter.equals("active") ? status.equals("running") || status.equals("scheduled")
+                : status.equals("running") || status.equals("scheduled") || status.equals("paused");
+            if (!visible) continue;
             if (hasRows) addWorkTaskRule(list);
             list.addView(workTaskRow(task));
             hasRows = true;
         }
-        if (!hasRows) addTaskDetail(list, tr("这个筛选下暂时没有任务。", "No tasks match this filter."), null);
-        workAutomationSection.addView(list);
+        if (hasRows) workAutomationSection.addView(list);
+        boolean onlyHistory = workTaskFilter.equals("all") && activeCount + pausedCount == 0 && endedCount > 0;
+        if (!hasRows && !onlyHistory) {
+            LinearLayout empty = column();
+            empty.setTag("remoteTaskEmpty");
+            GradientDrawable emptyFace = rounded(Palette.of(this).controlFill);
+            emptyFace.setCornerRadius(dp(14));
+            empty.setBackground(emptyFace);
+            empty.setGravity(Gravity.CENTER);
+            empty.setMinimumHeight(dp(150));
+            empty.setPadding(dp(14), dp(22), dp(14), dp(16));
+            TextView label = text(workTaskFilter.equals("all") ? tr("没有定时任务", "No scheduled tasks")
+                : workTaskFilter.equals("paused") ? tr("没有已暂停任务", "No paused tasks")
+                : tr("没有活跃任务", "No active tasks"), Palette.TEXT_NOTE, ink);
+            label.setTag("remoteTaskEmptyTitle");
+            label.setGravity(Gravity.CENTER);
+            label.setPadding(dp(14), 0, dp(14), 0);
+            empty.addView(label);
+            if (endedCount > 0) {
+                TextView note = text(tr("另外还有 " + endedCount + " 条已结束任务。",
+                    endedCount + " ended task" + (endedCount == 1 ? "" : "s") + " available."), Palette.TEXT_SMALL, muted);
+                note.setGravity(Gravity.CENTER);
+                note.setPadding(dp(14), 0, dp(14), 0);
+                empty.addView(note);
+                TextView showAll = workTaskAction(tr("查看全部 " + allCount + " 项", "View all " + allCount),
+                    "remoteTaskShowAll", accent, Color.TRANSPARENT, () -> {
+                        workTaskFilter = "all"; workTaskHistoryOpen = true; workTaskHistoryTouched = true;
+                        renderWorkAutomation();
+                        View focus = workAutomationSection.findViewWithTag("remoteTaskHistoryToggle");
+                        if (focus != null) focus.requestFocus();
+                    });
+                showAll.setGravity(Gravity.CENTER);
+                LinearLayout.LayoutParams showAllParams = new LinearLayout.LayoutParams(-2, dp(44));
+                showAllParams.setMargins(dp(6), dp(4), dp(6), dp(6));
+                empty.addView(showAll, showAllParams);
+            }
+            LinearLayout.LayoutParams emptyParams = new LinearLayout.LayoutParams(-1, -2);
+            emptyParams.setMargins(dp(8), dp(10), dp(8), dp(4));
+            workAutomationSection.addView(empty, emptyParams);
+        }
+        if (workTaskFilter.equals("all") && endedCount > 0) {
+            LinearLayout historyWrap = column();
+            historyWrap.setTag("remoteTaskHistory");
+            GradientDrawable historyWrapFace = rounded(surface);
+            historyWrapFace.setCornerRadius(dp(14));
+            historyWrap.setBackground(historyWrapFace);
+            LinearLayout history = column();
+            LinearLayout historyHeader = new LinearLayout(this);
+            historyHeader.setGravity(Gravity.CENTER_VERTICAL);
+            historyHeader.setPadding(dp(12), 0, dp(12), 0);
+            historyHeader.setMinimumHeight(dp(44));
+            historyHeader.setBackground(interactive(surface));
+            historyHeader.setFocusable(true);
+            historyHeader.setTag("remoteTaskHistoryToggle");
+            View historyMarker = new View(this);
+            historyMarker.setBackground(capsule(Palette.of(this).faint));
+            LinearLayout.LayoutParams markerParams = new LinearLayout.LayoutParams(dp(6), dp(6));
+            markerParams.rightMargin = dp(8);
+            historyHeader.addView(historyMarker, markerParams);
+            TextView historyLabel = text(tr("已结束", "Ended"), Palette.TEXT_NOTE, ink);
+            historyLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            historyHeader.addView(historyLabel, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView historyCount = text(endedCount + " " + tr("条", "tasks"), Palette.TEXT_SMALL, muted);
+            historyCount.setPadding(0, 0, dp(8), 0);
+            historyHeader.addView(historyCount);
+            TextView historyToggle = text(workTaskHistoryOpen ? tr("收起", "Collapse") : tr("展开", "Expand"), Palette.TEXT_NOTE, muted);
+            historyToggle.setPadding(0, 0, 0, 0);
+            historyHeader.addView(historyToggle);
+            history.addView(historyHeader);
+            if (workTaskHistoryOpen) {
+                boolean historyRows = false;
+                for (int index = 0; index < remoteTasks.length(); index++) {
+                    JSONObject task = remoteTasks.optJSONObject(index);
+                    if (task == null) continue;
+                    String status = task.optString("status");
+                    if (!status.equals("complete") && !status.equals("cancelled")) continue;
+                    if (historyRows) addWorkTaskRule(history);
+                    history.addView(workTaskRow(task));
+                    historyRows = true;
+                }
+            }
+            historyHeader.setOnClickListener(view -> {
+                workTaskHistoryTouched = true;
+                workTaskHistoryOpen = !workTaskHistoryOpen;
+                renderWorkAutomation();
+                View focus = workAutomationSection.findViewWithTag("remoteTaskHistoryToggle");
+                if (focus != null) focus.requestFocus();
+            });
+            LinearLayout.LayoutParams historyParams = new LinearLayout.LayoutParams(-1, -2);
+            historyParams.setMargins(dp(8), dp(8), dp(8), dp(4));
+            historyWrap.addView(history, new LinearLayout.LayoutParams(-1, -2));
+            workAutomationSection.addView(historyWrap, historyParams);
+        }
     }
 
     private void selectWorkTask(String id) {
@@ -7565,6 +7701,39 @@ public final class MainActivity extends Activity {
         return view;
     }
 
+    private LinearLayout workTaskFilter(String label, int count, String tag, boolean active, Runnable action) {
+        LinearLayout view = new LinearLayout(this);
+        view.setOrientation(LinearLayout.HORIZONTAL);
+        view.setGravity(Gravity.CENTER); view.setTag(tag);
+        view.setPadding(dp(3), 0, dp(3), 0);
+        view.setFocusable(true);
+        TextView caption = text(label, Palette.TEXT_SMALL, active ? ink : muted);
+        caption.setSingleLine(true); caption.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        caption.setPadding(0, 0, 0, 0);
+        view.addView(caption, new LinearLayout.LayoutParams(-2, -2));
+        TextView badge = text(String.valueOf(count), Palette.TEXT_SMALL, active ? accent : muted);
+        badge.setTag("remoteTaskFilterCount:" + tag.substring("remoteTaskFilter:".length()));
+        badge.setGravity(Gravity.CENTER);
+        badge.setMinWidth(dp(17)); badge.setMinimumWidth(dp(17));
+        badge.setPadding(dp(4), 0, dp(4), 0);
+        badge.setBackground(capsule(active ? (accent & 0x00ffffff) | 0x18000000 : Palette.of(this).controlFill));
+        LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(-2, dp(18));
+        badgeParams.leftMargin = dp(5);
+        view.addView(badge, badgeParams);
+        GradientDrawable fill = rounded(active ? Palette.of(this).card : Color.TRANSPARENT);
+        fill.setCornerRadius(dp(8));
+        if (active) {
+            view.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(Palette.RIPPLE_ON_CARD), fill, rounded(Color.WHITE)));
+            SurfaceElevation.apply(view, 1);
+        } else {
+            view.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(Palette.RIPPLE_ON_CARD), fill, rounded(Color.WHITE)));
+        }
+        view.setOnClickListener(ignored -> action.run());
+        return view;
+    }
+
     private void addWorkTaskRule(LinearLayout section) {
         View line = new View(this);
         line.setBackgroundColor(Palette.of(this).cardBorder);
@@ -7575,7 +7744,8 @@ public final class MainActivity extends Activity {
 
     private String workTaskTitle(JSONObject task) {
         String instruction = task.optString("instruction").trim();
-        return instruction.isEmpty() ? tr("未命名任务", "Untitled task") : instruction.split("[。！？]|\\R", 2)[0];
+        return instruction.isEmpty() ? tr("未命名任务", "Untitled task")
+            : instruction.split("[。！？；;]|\\R", 2)[0];
     }
 
     private String workTaskTime(JSONObject task) {
@@ -7595,36 +7765,46 @@ public final class MainActivity extends Activity {
     private LinearLayout workTaskRow(JSONObject task) {
         LinearLayout row = new LinearLayout(this);
         String id = task.optString("id");
-        row.setTag("remoteTaskRow:" + id); row.setMinimumHeight(dp(76)); row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(12), dp(9), dp(12), dp(9)); row.setBackground(interactive(surface));
+        row.setTag("remoteTaskRow:" + id); row.setMinimumHeight(dp(56)); row.setGravity(Gravity.TOP);
+        row.setPadding(dp(12), dp(6), dp(12), dp(6)); row.setBackground(interactive(surface));
         row.setFocusable(true); row.setOnClickListener(v -> selectWorkTask(id));
-        LinearLayout badge = column();
-        badge.setGravity(Gravity.CENTER);
-        badge.setPadding(dp(7), dp(5), dp(7), dp(5));
-        badge.setBackground(rounded((accent & 0x00ffffff) | 0x19000000));
-        TextView time = text(workTaskTime(task), Palette.TEXT_NOTE, accent);
-        time.setTag("remoteTaskTime"); time.setSingleLine(true); time.setGravity(Gravity.CENTER);
-        time.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        time.setPadding(0, 0, 0, 0);
-        badge.addView(time);
-        JSONObject rule = task.optJSONObject("schedule");
-        String type = rule == null ? "" : rule.optString("type");
-        String frequency = type.equals("daily") ? tr("每天", "Daily")
-            : type.equals("once") ? tr("执行一次", "One time") : tr("固定间隔", "Interval");
-        TextView cadence = text(frequency, Palette.TEXT_SMALL, accent);
-        cadence.setSingleLine(true); cadence.setPadding(0, 0, 0, 0);
-        badge.addView(cadence);
-        row.addView(badge, new LinearLayout.LayoutParams(-2, -2));
+        View marker = new View(this);
+        marker.setBackground(capsule(workTaskColor(task.optString("status"))));
+        LinearLayout.LayoutParams markerParams = new LinearLayout.LayoutParams(dp(6), dp(6));
+        markerParams.topMargin = dp(6); markerParams.rightMargin = dp(9);
+        row.addView(marker, markerParams);
         LinearLayout labels = column();
-        labels.setPadding(dp(12), 0, dp(8), 0);
+        labels.setPadding(0, 0, dp(6), 0);
         TextView title = text(workTaskTitle(task), Palette.TEXT_ROW_STRONG, ink);
         title.setMaxLines(2); title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL)); title.setPadding(0, 0, 0, 0);
         labels.addView(title);
-        labels.addView(text(workTaskState(task), Palette.TEXT_SMALL, muted));
+        TextView meta = text(workTaskScheduleText(task) + " · " + workTaskState(task), Palette.TEXT_SMALL, muted);
+        meta.setTag("remoteTaskTime"); meta.setSingleLine(true);
+        meta.setEllipsize(android.text.TextUtils.TruncateAt.END); meta.setPadding(0, dp(1), 0, 0);
+        labels.addView(meta);
         row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
-        row.addView(text("›", Palette.TEXT_TITLE, muted));
+        TextView chevron = text("›", Palette.TEXT_TITLE, muted);
+        chevron.setSingleLine(true);
+        LinearLayout.LayoutParams chevronParams = new LinearLayout.LayoutParams(-2, -1);
+        chevronParams.gravity = Gravity.CENTER_VERTICAL;
+        row.addView(chevron, chevronParams);
         return row;
+    }
+
+    private String workTaskScheduleText(JSONObject task) {
+        JSONObject rule = task.optJSONObject("schedule");
+        String type = rule == null ? "" : rule.optString("type");
+        String frequency = type.equals("daily") ? tr("每天", "Daily")
+            : type.equals("once") ? tr("执行一次", "One time") : tr("固定间隔", "Interval");
+        String time = workTaskTime(task);
+        return time.equals("—") ? frequency : frequency + " · " + time;
+    }
+
+    private int workTaskColor(String status) {
+        if (status.equals("running") || status.equals("scheduled")) return accent;
+        if (status.equals("paused")) return Palette.of(this).warning;
+        return muted;
     }
 
     private LinearLayout workTaskDetail(JSONObject task, boolean enabled) {

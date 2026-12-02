@@ -50,6 +50,50 @@ test('repeat completion affects one date and duplicate actions cannot mark the n
   assert.equal(system.list()[0].status, 'scheduled');
 });
 
+test('recurring reminders can complete their next occurrence early without moving the anchor', t => {
+  const f = fixture(t), system = f.open();
+  const item = f.create(system, 'monthly', { day: '2026-12-16' });
+  const [pending] = system.list();
+
+  assert.equal(pending.completableDay, '2026-12-16');
+  assert.equal(pending.completableEarly, true);
+  assert.deepEqual(system.command('complete', { id: item.id, day: '2026-12-17' })[0].completedDays, []);
+
+  const [completed] = system.command('complete', { id: item.id, day: '2026-12-16' });
+  assert.deepEqual(completed.completedDays, ['2026-12-16']);
+  assert.equal(completed.lastCompleted, '2026-12-16');
+  assert.equal(completed.nextAt, Date.parse('2027-01-16T01:00:00Z'));
+  assert.equal(completed.completableDay, '2027-01-16');
+  assert.equal(completed.completableEarly, true);
+
+  f.at('2026-12-16T01:00:00Z'); system.tick();
+  assert.equal(f.notices.length, 0);
+  f.at('2027-01-16T01:00:00Z'); system.tick();
+  assert.equal(f.notices[0].pendingDay, '2027-01-16');
+});
+
+test('a stale recurring occurrence cannot be completed as an early upcoming occurrence', t => {
+  const f = fixture(t), system = f.open();
+  f.create(system, 'daily');
+  f.at('2026-12-02T03:00:00Z');
+
+  const [stale] = system.list();
+  assert.equal(stale.status, 'scheduled');
+  assert.equal(stale.completableDay, null);
+  assert.equal(stale.completableEarly, false);
+  assert.deepEqual(system.command('complete', { id: stale.id, day: '2026-12-01' })[0].completedDays, []);
+});
+
+test('early completion is limited to monthly recurring reminders', t => {
+  const f = fixture(t), system = f.open();
+  const weekly = f.create(system, 'weekly', { day: '2026-12-07' });
+
+  const [upcoming] = system.list();
+  assert.equal(upcoming.completableDay, null);
+  assert.equal(upcoming.completableEarly, false);
+  assert.deepEqual(system.command('complete', { id: weekly.id, day: '2026-12-07' })[0].completedDays, []);
+});
+
 test('monthly recurrence keeps its original anchor and skips stale recurring reminders', t => {
   const f = fixture(t), system = f.open();
   f.create(system, 'monthly', { day: '2026-12-31' });

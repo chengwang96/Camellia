@@ -105,7 +105,9 @@ function createCalendarSettingsCollection({ edit, commit, repeatNames }) {
     const actions = el('div', 'calendar-actions calendar-entry-actions');
     const completionDay = item.completableDay;
     if (completionDay && (!day || day === completionDay) && !item.completedDays?.includes(completionDay)) {
-      actions.append(button(item.repeat === 'once' ? 'Mark complete' : 'Complete this occurrence',
+      const completionLabel = item.repeat === 'once' ? 'Mark complete'
+        : item.completableEarly ? 'Complete next occurrence' : 'Complete this occurrence';
+      actions.append(button(completionLabel,
         () => void commit('complete', { id: item.id, day: completionDay }), 'calendar-primary'));
     }
     const details = button(isOpen ? 'Hide details' : 'Details', () => {

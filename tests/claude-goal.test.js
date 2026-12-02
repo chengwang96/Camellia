@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
-const { ClaudeGoal, verifySignal } = require('../src/engines/claude-goal');
+const { ClaudeGoal, goalSignal, verifySignal } = require('../src/engines/claude-goal');
 const { createHarness } = require('./main-process-harness.cjs');
 
 function setup(t, extra = {}) {
@@ -562,6 +562,20 @@ test('verify verdicts ignore fenced or quoted markers', () => {
   assert.deepEqual(verifySignal('Checked.\n<verify:fail>\nTests are missing.\n- Exact retrieval truncates long rows.\n- Memory is not read-only.'), {
     type: 'fail', reason: 'Tests are missing.\n- Exact retrieval truncates long rows.\n- Memory is not read-only.' });
   assert.deepEqual(verifySignal('<verify:pass> all green'), { type: 'pass', reason: 'all green' });
+});
+
+test('status signals recover concatenated ACP text blocks without accepting prose examples', () => {
+  assert.deepEqual(verifySignal('Tests and builds pass.<verify:pass> all green'), {
+    type: 'pass', reason: 'all green' });
+  assert.deepEqual(verifySignal('A unit test failed.<verify:fail> Missing edge case.\n- Exact retrieval truncates long rows.'), {
+    type: 'fail', reason: 'Missing edge case.\n- Exact retrieval truncates long rows.' });
+  assert.deepEqual(verifySignal('First attempt failed.<verify:fail> stale\nChecked again.<verify:pass> all green'), {
+    type: 'pass', reason: 'all green' });
+  assert.deepEqual(goalSignal('Implementation finished.<goal:complete> all checks pass'), {
+    type: 'complete', reason: 'all checks pass' });
+  assert.equal(verifySignal('Then output exactly one verdict: start a line with <verify:pass> or <verify:fail>.'), null);
+  assert.equal(verifySignal('Use `<verify:pass>` in the output.'), null);
+  assert.equal(goalSignal('Report <goal:complete> when finished.'), null);
 });
 
 function denyGoalWrites(t, h) {

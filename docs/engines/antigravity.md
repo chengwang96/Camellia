@@ -20,6 +20,9 @@ The download prompt uses the device's saved connection preferences.
   **Update** verifies the checksum, version and transport before replacing the
   executable, retaining the previous version for recovery. Unattended native
   self-updates remain disabled so a running conversation cannot change runtimes.
+  1.5.21 is held back because it intermittently fails ACP cancellation in the
+  Windows compatibility smoke; 1.5.20 remains the verified release until that
+  regression is resolved.
 - Interpreter and installer: pinned in `runtime.json`. The uv wheel is fetched
   from PyPI and checked against its SHA-256 before extraction.
 - Platforms in the pinned manifest: Windows x64, macOS ARM64, Linux x64, and Linux ARM64.

@@ -16,17 +16,27 @@ class CalendarReminders {
     if (!Array.isArray(this.items)) throw new Error('Invalid calendar records');
     if (watch) this.startWatching();
   }
-  completableDay(item) {
-    if (item.status === 'complete') return null;
-    if (item.repeat === 'once') return item.day;
-    if (item.pendingDay) return item.pendingDay;
+  completionFor(item) {
+    if (item.status === 'complete') return { day: null, early: false };
+    if (item.repeat === 'once') return { day: item.day, early: false };
+    if (item.pendingDay) return { day: item.pendingDay, early: false };
+    if (!Number.isFinite(item.nextAt)) return { day: null, early: false };
     const today = calendarDay(this.now(), item.timeZone);
-    return Number.isFinite(item.nextAt) && calendarDay(item.nextAt, item.timeZone) === today ? today : null;
+    const next = calendarDay(item.nextAt, item.timeZone);
+    if (next < today || (item.status !== 'scheduled' && next !== today)) return { day: null, early: false };
+    if (next > today && item.repeat !== 'monthly') return { day: null, early: false };
+    return { day: next, early: next > today };
+  }
+  completableDay(item) {
+    return this.completionFor(item).day;
   }
   list(sessionId = null) {
     return this.items
       .filter(item => !sessionId || item.sessionId === sessionId)
-      .map(item => ({ ...structuredClone(item), completableDay: this.completableDay(item) }));
+      .map(item => {
+        const completion = this.completionFor(item);
+        return { ...structuredClone(item), completableDay: completion.day, completableEarly: completion.early };
+      });
   }
   save(items) {
     writeJson(this.file, items);

@@ -209,12 +209,12 @@ window.camelliaVisualize.action({
 });
 ```
 
-The host validates the action and displays a confirmation tray. Selecting
-"Continue in chat" inserts a structured JSON envelope into the composer, shows a
+The host validates the action, immediately inserts a concise card choice into
+the composer, and keeps the structured JSON envelope for the prompt. It shows a
 removable "card action" row above the input and never sends the message
-automatically. The envelope carries the `cardId`, so the next turn can update
-the same card. It refuses to overwrite an existing draft. Action payloads are
-bounded to 1.4 KB so the resulting envelope fits the composer.
+automatically. The envelope carries the `cardId`, so the next turn can update the
+same card. It refuses to overwrite an existing draft. Action payloads are bounded
+to 1.4 KB so the resulting envelope fits the composer.
 
 ## Closed loop
 
@@ -222,8 +222,8 @@ The supported workflow is:
 
 1. The model creates a card with controls and state.
 2. The user changes the card; its state is saved.
-3. A card action places a structured choice in the composer.
-4. The user reviews the card-action row and sends the message.
+3. A card action immediately places the choice and its structured prompt in the composer.
+4. The user reviews the composer and sends the message.
 5. The model treats the envelope as the confirmed choice and can update the
    same `cardId`; the card revision changes without resetting saved state.
 

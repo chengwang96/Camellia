@@ -476,7 +476,7 @@ public class RemoteAutomationTest extends InstrumentationTestCase {
             View sheet = openWorkSheet();
             View onceRow = sheet.findViewWithTag("remoteTaskRow:visual-once");
             TextView onceTime = onceRow.findViewWithTag("remoteTaskTime");
-            assertEquals("12月1日", onceTime.getText().toString());
+            assertEquals("执行一次 · 12月1日 · 已暂停", onceTime.getText().toString());
             assertEquals(1, onceTime.getMaxLines());
             assertTrue(sheet.findViewWithTag("remoteTaskRow:visual-task").performClick());
             TextView add = sheet.findViewWithTag("remoteTaskCalendar");
@@ -621,6 +621,36 @@ public class RemoteAutomationTest extends InstrumentationTestCase {
             assertEquals("暂停", ((TextView) first.findViewWithTag("remoteTaskToggle")).getText().toString());
             assertEquals("已暂停", ((TextView) second.findViewWithTag("remoteTaskState")).getText().toString());
             assertEquals("恢复", ((TextView) second.findViewWithTag("remoteTaskToggle")).getText().toString());
+        });
+    }
+
+    public void testWorkSheetDefaultsToAllAndCollapsesEndedTasks() throws Exception {
+        ui(() -> {
+            JSONObject ended = new JSONObject().put("id", "ended-task")
+                .put("instruction", "每小时检查构建与测试结果，失败时保留完整日志。")
+                .put("status", "cancelled").put("intervalMinutes", 60)
+                .put("maxRuns", 24).put("maxHours", 24).put("maxRepairs", 0)
+                .put("runs", 0).put("repairs", 0);
+            render(new JSONObject().put("tasks", new JSONArray().put(ended)));
+            View sheet = openWorkSheet();
+            assertTrue(sheet.findViewWithTag("remoteTaskFilter:all").isSelected());
+            assertEquals("1", ((TextView) sheet.findViewWithTag("remoteTaskFilterCount:all")).getText().toString());
+            assertNotNull(sheet.findViewWithTag("remoteTaskHistoryToggle"));
+            assertNull("All with only ended tasks must not render an empty active state",
+                sheet.findViewWithTag("remoteTaskEmpty"));
+            assertNotNull(sheet.findViewWithTag("remoteTaskRow:ended-task"));
+
+            assertTrue(sheet.findViewWithTag("remoteTaskFilter:active").performClick());
+            assertNull(sheet.findViewWithTag("remoteTaskRow:ended-task"));
+            assertEquals("没有活跃任务", ((TextView) sheet.findViewWithTag("remoteTaskEmptyTitle")).getText().toString());
+            assertTrue(sheet.findViewWithTag("remoteTaskShowAll").performClick());
+            assertTrue(sheet.findViewWithTag("remoteTaskFilter:all").isSelected());
+            assertNotNull(sheet.findViewWithTag("remoteTaskRow:ended-task"));
+
+            assertTrue(sheet.findViewWithTag("remoteTaskHistoryToggle").performClick());
+            assertNull(sheet.findViewWithTag("remoteTaskRow:ended-task"));
+            assertTrue(sheet.findViewWithTag("remoteTaskHistoryToggle").performClick());
+            assertNotNull(sheet.findViewWithTag("remoteTaskRow:ended-task"));
         });
     }
 
