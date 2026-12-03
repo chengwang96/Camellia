@@ -78,7 +78,10 @@ function receive(event) {
   }
 }
 function startCli() {
-  const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--model', model];
+  if (config.forceFileToken) env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
+  else delete env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+  const args = [...(config.geminiRoot ? ['--gemini_dir', config.geminiRoot] : []),
+    '--input-format', 'stream-json', '--output-format', 'stream-json', '--model', model];
   if (config.discussion) {
     runtimeLog = path.join(config.home, 'cli-runtime', randomUUID() + '.log');
     fs.mkdirSync(path.dirname(runtimeLog), { recursive: true });

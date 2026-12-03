@@ -21,6 +21,7 @@ async function main() {
     Object.defineProperty(app, 'isPackaged', { value: true });
     const runtimeProcess = Object.create(process);
     Object.defineProperty(runtimeProcess, 'resourcesPath', { value: resources });
+    Object.defineProperty(runtimeProcess, 'defaultApp', { value: false });
     const errors = [], downloads = [], prompts = [], replies = [];
     dialog.showMessageBox = async (_window, options) => {
       prompts.push(options);

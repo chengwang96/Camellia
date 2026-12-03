@@ -1,12 +1,13 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const context = { sessionId: null, workspaceId: null };
+const context = { sessionId: null, workspaceId: null, draftId: crypto.randomUUID(), draftOnly: false };
 function watchConversation(pending = false) {
   const request = window.dshDesktop.watchConversation?.({ sessionId: context.sessionId, pending });
   request?.catch(() => {});
 }
 function setConversationSessionId(id) {
+  if (id !== context.sessionId) context.draftOnly = false;
   context.sessionId = id;
   watchConversation();
 }
@@ -28,6 +29,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     getBusy: () => conversationBusy() || contextBusy(),
     getBlockedReason: () => conversationBusy() || contextBusy() ? 'Wait for this conversation to finish or stop it first.' : null,
     setStatus: text => setStatus(text),
+    openActionMenu: (anchor, actions, position, options) => openActionMenu(anchor, actions, position, options),
+    closeActionMenu: () => closePops(),
     reload: async () => {
       if (!context.sessionId) return;
       const session = context.sessionId;
@@ -143,7 +146,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   let routeModelCatalog = {};
   const googleSubscription = () => harnessId === 'antigravity' && currentConnection === 'subscription';
   // Antigravity session IDs encode their native runtime, so only drafts can change connection.
-  const antigravityConnectionBound = () => harnessId === 'antigravity' && Boolean(context.sessionId);
+  const antigravityConnectionBound = () => harnessId === 'antigravity' && Boolean(context.sessionId) && !context.draftOnly;
   // A session saved before the Google catalog was grouped still names a single
   // effort row; show it as its base model, which now owns the effort timeline.
   const accountFamily = id => accountModels.find(model => model.id === id
@@ -183,7 +186,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   }
   const cleanupReferenceIdentities = { draft: '', queue: '' };
   const draftPresence = new Map();
-  const draftKey = (id = context.sessionId, workspace = context.workspaceId) => id || 'new:' + (workspace || 'standalone');
+  // A new composer already uses the ID its saved conversation will have.
+  const draftKey = (id = context.sessionId) => id || context.draftId;
   function draftValuePresent(value) {
     return Boolean(value && (typeof value.text === 'string' && value.text.trim() || value.attachments?.length));
   }
@@ -204,19 +208,23 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     const kind = key.startsWith('draft:') ? 'draft' : key.startsWith('queue:') ? 'queue' : null;
     let saved = true;
     if (kind) {
-      const files = kind === 'draft' ? value.attachments || [] : value.flatMap(entry => entry.attachments || []);
+      const files = kind === 'draft' ? value?.attachments || [] : value.flatMap(entry => entry.attachments || []);
       const identity = key + JSON.stringify(files.map(file => [file.path, file.fullPath]));
       if (cleanupReferenceIdentities[kind] !== identity) {
         cleanupReferenceIdentities[kind] = identity;
         void window.dshDesktop.storageReferencesChanged?.();
       }
     }
-    try { localStorage.setItem(uiPrefix + key, JSON.stringify(value)); }
+    try {
+      if (value === null) localStorage.removeItem(uiPrefix + key);
+      else localStorage.setItem(uiPrefix + key, JSON.stringify(value));
+    }
     catch {
       saved = false;
       setStatus('Could not save the draft on this computer. Keep this page open until you copy or send it.');
     }
     if (kind === 'draft' && saved && cacheDraftPresence(key, value)) sidebar.draftChanged(key);
+    return saved;
   }
   let draftSaveTimer = 0;
   function scheduleDraftSave() {
@@ -226,10 +234,60 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   function saveDraft() {
     clearTimeout(draftSaveTimer);
     draftSaveTimer = 0;
-    if (discussionVisible || !uiReady || loadingSession || (sending && !pendingConversationSend())) return;
-    writeUi('draft:' + draftKey(), { text: input.value, attachments, pendingForkId,
-      codexFastMode: harnessId === 'codex' ? currentFastMode : readUi('draft:' + draftKey())?.codexFastMode === true });
-    writeUi('location', { sessionId: context.sessionId, workspaceId: context.workspaceId });
+    if (discussionVisible || !uiReady || loadingSession || (sending && !pendingConversationSend())) return true;
+    const key = 'draft:' + draftKey();
+    const draft = { text: input.value, attachments, pendingForkId,
+      codexFastMode: harnessId === 'codex' ? currentFastMode : readUi(key)?.codexFastMode === true };
+    const keep = context.sessionId || draftValuePresent(draft) || draft.codexFastMode || pendingForkId;
+    return writeUi(key, keep ? draft : null) && saveConversationLocation();
+  }
+  function saveConversationLocation() {
+    return writeUi('location', { sessionId: context.sessionId, workspaceId: context.workspaceId,
+      ...(!context.sessionId ? { draftId: context.draftId, engine: harnessId } : {}) });
+  }
+  async function keepDraftSession(draftId, workspaceId, engine, draft) {
+    try {
+      const result = await chatApi.createDraftSession({ draftId, workspaceId,
+        ...(engine === 'codex' ? { fastMode: draft.codexFastMode === true } : {}) }, engine);
+      if (!result.ok) throw new Error(result.error);
+      return true;
+    } catch (error) {
+      setStatus(error.message);
+      return false;
+    }
+  }
+  async function saveDraftBeforeNavigation() {
+    if (!saveDraft()) return false;
+    if (context.sessionId || discussionVisible || !uiReady || loadingSession) return true;
+    const { draftId, workspaceId } = context;
+    const key = 'draft:' + draftId;
+    const draft = readUi(key);
+    if (!draftValuePresent(draft)) {
+      if (draft && !writeUi(key, null)) return false;
+      draftPresence.delete(key);
+      context.draftId = crypto.randomUUID();
+      return true;
+    }
+    loadingSession = true;
+    input.disabled = true;
+    updateSendEnabled();
+    updateConversationControls();
+    sidebar.updateLabel();
+    try {
+      if (!await keepDraftSession(draftId, workspaceId, harnessId, draft)) return false;
+      setConversationSessionId(draftId);
+      context.draftOnly = true;
+      context.draftId = crypto.randomUUID();
+      saveConversationLocation();
+      await sidebar.load();
+      return true;
+    } finally {
+      loadingSession = false;
+      input.disabled = false;
+      updateSendEnabled();
+      updateConversationControls();
+      sidebar.updateLabel();
+    }
   }
   function restoreDraft() {
     const saved = readUi('draft:' + draftKey());
@@ -850,7 +908,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   }, { passive: true });
   document.addEventListener('mousedown', (e) => {
     if (!openPops.length) return;
-    if (openPops.some((p) => p.contains(e.target)) || $('modelPill').contains(e.target) || $('attachBtn').contains(e.target)) return;
+    if (openPops.some((p) => p.contains(e.target) || p.dataset.dismissOnMousedown === 'false'
+      || $('modelPill').contains(e.target) || $('attachBtn').contains(e.target))) return;
     closePops();
   });
 
@@ -867,6 +926,17 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (alignRightOf != null) {
       pop.style.left = Math.max(8, Math.min(alignRightOf - w, vw - w - 8)) + 'px';
     }
+  }
+
+  function placePopAtPoint(pop, x, y) {
+    const w = pop.offsetWidth;
+    const h = pop.offsetHeight;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const left = x + w > vw - 8 ? x - w : x;
+    const top = y + h > vh - 8 ? y - h : y;
+    pop.style.left = Math.max(8, Math.min(vw - w - 8, left)) + 'px';
+    pop.style.top = Math.max(8, Math.min(vh - h - 8, top)) + 'px';
   }
 
   function showPop(anchorRect, build, width) {
@@ -2819,10 +2889,11 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     }
     return el;
   }
+  let apiRouteStatus = '';
   function setRunStatus(text) {
     if (!running && !text) return;
     const el = statusRow();
-    el.querySelector('.run-text').textContent = pendingQuestion ? 'Waiting for your answer' : text || "Working…";
+    el.querySelector('.run-text').textContent = pendingQuestion ? 'Waiting for your answer' : apiRouteStatus || text || "Working…";
   }
   function clearRunStatus() {
     for (const el of chat.querySelectorAll('.run-status')) el.remove();
@@ -3177,9 +3248,17 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       deferredVisualCards.set(String(card.cardId), card);
       return 'deferred';
     }
-    const existing = target.querySelector('.visualize-block[data-visualize-card-id="' + card.cardId + '"]');
-    if (existing) {
-      existing.updateVisualize?.(card);
+    const cardRevision = Number(card.revision);
+    const mounted = [...chat.querySelectorAll(
+      '.visualize-block[data-visualize-card-id="' + CSS.escape(String(card.cardId)) + '"]',
+    )].filter(block => {
+      const shownRevision = Number(block.dataset.visualizeRevision);
+      return !Number.isSafeInteger(shownRevision)
+        || !Number.isSafeInteger(cardRevision)
+        || shownRevision <= cardRevision;
+    });
+    if (mounted.length) {
+      for (const block of mounted) block.updateVisualize?.(card);
       return 'rendered';
     }
     const block = window.CamelliaVisualize.mount(card, {
@@ -3813,6 +3892,23 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     }
     return parts;
   }
+  function apiFailureLabel(failure) {
+    return failure ? failure.provider + ' · ' + window.CamelliaI18n.t(failure.reason) : '';
+  }
+  function apiRouteProgressText(ev) {
+    const t = window.CamelliaI18n.t;
+    const failure = apiFailureLabel(ev.failure);
+    const template = ev.state === 'waiting'
+      ? failure ? 'Trying another route through {0}…' : 'Waiting for a response from {0}…'
+      : ev.state === 'exhausted' ? 'No available API route. Waiting for the engine to handle the error…'
+        : ev.state === 'interrupted' ? 'The provider response was interrupted. Waiting for the engine…' : '';
+    const phase = template.includes('{0}') ? t(template).replace('{0}', ev.provider || '') : t(template);
+    const progress = [];
+    if (Number.isSafeInteger(ev.attempt) && ev.attempt > 1) progress.push(t('Attempt {0}').replace('{0}', ev.attempt));
+    if (Number.isFinite(ev.elapsedMs) && ev.elapsedMs >= 1000) progress.push(t('Waited {0}s').replace('{0}', Math.round(ev.elapsedMs / 1000)));
+    return phase && (failure ? failure + ' · ' : '') + phase + (progress.length ? ' · ' + progress.join(' · ') : '');
+  }
+
   function runResultChip(ev, updateUsage = true, retrySeq = null) {
     const stopped = ev.subtype === 'stopped';
     const ok = !ev.is_error && ev.subtype !== 'error_max_turns' && !stopped;
@@ -3823,7 +3919,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     const label = document.createElement('span');
     label.className = 'run-result-text';
     const detail = ok || stopped ? '' : window.CamelliaContextOverflow.recoverySummary(ev.result) || errLabel;
+    const stoppedDetail = stopped && apiFailureLabel(ev.apiRouteFailure);
     label.textContent = (stopped ? '■ Stopped' : ok ? '✓ Done' : '✗ ' + detail)
+      + (stoppedDetail ? ' · ' + stoppedDetail : '')
       + (stats.length ? ' · ' + stats.slice(0, 3).join(' · ') : '');
     chip.append(label);
     if (!ok && !stopped && ev.subscriptionIssue) {
@@ -3849,6 +3947,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   }
 
   function setRunning(v) {
+    apiRouteStatus = '';
     running = v;
     updateConversationControls();
     sidebar.updateLabel();
@@ -3892,6 +3991,12 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         reviewPanel?.receive(ev.review);
         workPanel?.refreshReviews?.();
       }
+      return;
+    }
+    if (ev.type === 'conversation:model-changed' && ev.session_id === context.sessionId) {
+      // The engine resolved a saved subscription model against the serving
+      // account; reload so the composer reports the model that actually runs.
+      void loadSettings();
       return;
     }
     if (ev.type === 'conversation:turn-end' && ev.session_id === context.sessionId) {
@@ -4002,6 +4107,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       return;
     }
     if (ev.type === 'conversation:started') {
+      context.draftOnly = false;
       if (ev.runId !== currentRunId) {
         clearTextChoice();
         currentRunId = ev.runId;
@@ -4025,6 +4131,14 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       return;
     }
     const was = nearBottom();
+
+    if (ev.type === 'gui:api-route') {
+      if (!running || statusText === 'Stopping…') return;
+      apiRouteStatus = apiRouteProgressText(ev);
+      setRunStatus('Working…');
+      maybeScroll(was);
+      return;
+    }
 
     if (ev.type === 'gui:prompt-queue') {
       handleConversationStatus({ sessionId: ev.session_id, text: 'Background work in progress · request queued' });
@@ -4600,6 +4714,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     }
     if (running) currentRunId = res.runId;
     if (res.sessionId) setConversationSessionId(res.sessionId);
+    context.draftOnly = false;
     userMessage.messageData.seq = res.userSeq;
     if (res.overflowAttachments) syncOverflowAttachments(userMessage, res.overflowAttachments);
     if (res.userSeq) userMessage.dataset.seq = String(res.userSeq);
@@ -4609,7 +4724,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         && canUseUnifiedQueue() && messageQueue.length) void migrateLocalQueueToUnified();
     for (const event of eventsDuringRestore.splice(0)) handleEvent(event);
     updateSendEnabled(); void sidebar.load();
-    writeUi('draft:' + sentDraftKey, {});
+    writeUi('draft:' + sentDraftKey, null);
     saveDraft();
     return true;
   }
@@ -4858,7 +4973,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
 
   async function newSession(workspaceId = null) {
     if (!canChangeContext()) return;
-    saveDraft();
+    if (!await saveDraftBeforeNavigation()) return;
     if (!await leaveDiscussion()) return;
     const wasReady = uiReady; uiReady = false;
     const seq = ++sessionOpenSeq;
@@ -4869,6 +4984,10 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     acceptSessionEvents = false;
     currentRunId = null;
     setConversationSessionId(null);
+    context.draftId = crypto.randomUUID();
+    // The goal chip was loaded for the previous conversation. Drop it before the
+    // async switch below so a stale "Goal blocked" never shows in a new session.
+    goalUI.reset();
     messageSelection?.exit();
     // The previous reset ran before the id was cleared; render the new
     // session's empty state now that there is no conversation to inspect.
@@ -4879,7 +4998,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     $('conversationOrigin').hidden = true;
     updateSwitchHint();
     context.workspaceId = workspaceId;
-    writeUi('location', { sessionId: null, workspaceId });
+    saveConversationLocation();
     updateConversationLocation();
     pendingForkId = null;
     turnEl = null;
@@ -4913,7 +5032,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   }
   $('newSessionBtn').addEventListener('click', () => void newSession(null));
 
-  $('backToHome').addEventListener('click', () => window.dshDesktop.switchMode('home'));
+  $('backToHome').addEventListener('click', async () => {
+    if (canChangeContext() && await saveDraftBeforeNavigation()) await window.dshDesktop.switchMode('home');
+  });
 
   // Permission select auto-persists (applies to the next run).
   const permissionSelect = $('selPermission');
@@ -5270,12 +5391,13 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     input.focus();
   });
 
-  function openActionMenu(anchor, actions, position) {
+  function openActionMenu(anchor, actions, position, { dismissOnMousedown = true } = {}) {
     const rect = anchor.getBoundingClientRect();
     closePops();
     const pop = document.createElement('div');
     pop.className = 'dsh-pop action-menu';
     pop.setAttribute('role', 'menu');
+    if (!dismissOnMousedown) pop.dataset.dismissOnMousedown = 'false';
     actions.forEach((action) => {
       const row = document.createElement('button');
       row.type = 'button';
@@ -5284,6 +5406,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       row.disabled = Boolean(action.disabled);
       row.innerHTML = '<span></span>';
       row.querySelector('span').textContent = action.label;
+      for (const [key, value] of Object.entries(action.dataset || {})) row.dataset[key] = String(value);
       if (action.localize !== false) row.querySelector('span').dataset.i18n = '';
       if (action.title && action.title !== action.label) {
         row.title = action.title;
@@ -5302,10 +5425,11 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       if (e.key === 'Escape') { closePops(); anchor.focus(); }
     });
     document.body.appendChild(pop);
-    clampPopPosition(pop, position ? position.y : rect.bottom + 4,
-      (position ? position.x : rect.left) + pop.offsetWidth);
+    if (position) placePopAtPoint(pop, position.x, position.y);
+    else clampPopPosition(pop, rect.bottom + 4, rect.left + pop.offsetWidth);
     openPops.push(pop);
     pop.querySelector('button:not(:disabled)')?.focus();
+    return pop;
   }
   function conversationBusy() { return running || Boolean(conversationActivity) || Boolean(pendingConversationSend()) || goalUI.isActive() || manualCompactions.has(context.sessionId); }
   function contextBusy() {
@@ -5650,7 +5774,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   }
   async function openHistorySession(id) {
     if (!canChangeContext()) return false;
-    saveDraft();
+    if (!await saveDraftBeforeNavigation()) return false;
     if (!await leaveDiscussion()) return false;
     const seq = ++sessionOpenSeq;
     let draftRestored = false;
@@ -5662,6 +5786,10 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     loadingSession = true; input.disabled = true;
     historyOpening = true;
     restoringRun = true;
+    // History loads asynchronously; drop the previous conversation's goal chip
+    // now instead of leaving its blocked/paused state visible until the incoming
+    // conversation's goal arrives. Reloading the same conversation keeps it.
+    if (context.sessionId !== id) goalUI.reset();
     setConversationSessionId(id);
     messageSelection?.exit();
     // resetConversationView cleared the panel while the old session id was
@@ -5704,13 +5832,14 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         if (res.settings?.ok === false) throw new Error(res.settings.error);
       }
       setConversationSessionId(id);
+      context.draftOnly = res.createdFromDraft === true && res.seq === 0;
       // Side panels load when opened. Fetching their snapshots for every
       // conversation competes with the transcript on large histories.
       if (contextPanel?.isOpen()) contextPanel.refresh();
       if (res.remoteQueue) applyRemoteQueue(res.remoteQueue);
       void tasksUI.refresh();
       context.workspaceId = res.workspaceId || null;
-      writeUi('location', { sessionId: id, workspaceId: context.workspaceId });
+      saveConversationLocation();
       updateConversationLocation();
       conversationPrefs = res.preferences || conversationPrefs;
       loadedEngine = res.currentEngine || harnessId;
@@ -5732,7 +5861,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       todoPanelEl = null;
       hideSuggestion();
       chat.innerHTML = '';
-      $('headerTitle').textContent = s ? s.title : "Session " + id.slice(0, 8);
+      const title = s?.title || res.title || "Session " + id.slice(0, 8);
+      $('headerTitle').textContent = context.draftOnly && title === 'New session' ? window.CamelliaI18n.t(title) : title;
       $('headerTitle').dataset.titled = '1';
       // A failed compaction notice only offers recovery while the backend still
       // reports it as the current boundary (not after a successful handoff or
@@ -6223,7 +6353,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       const [routerState, accountState, preferences] = await Promise.all([
         window.dshDesktop.apiRouterGetState(),
         supportsAccounts() ? Promise.resolve().then(() => window.dshDesktop[engine + 'AccountState'](
-          engine === 'codex' ? { id: selected.subscriptionId } : undefined))
+          ['codex', 'antigravity'].includes(engine) ? { id: selected.subscriptionId } : undefined))
           .catch(error => ({ ok: false, error: error.message })) : Promise.resolve(null),
         window.dshDesktop.workbenchSettings(),
       ]);
@@ -6241,7 +6371,15 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
           const visible = visibleAccountModels();
           MODELS.splice(0, MODELS.length, ...(accountModels.length ? [] : [{ id: '', label: 'Connect ' + accountName() + ' in settings' }]),
             ...visible.map(model => ({ id: model.id, label: model.name || model.displayName || model.id })));
-          if (currentModel && !accountModels.some(model => model.id === currentModel)) MODELS.push({ id: currentModel, label: currentModel + ' (refresh account)' });
+          if (currentModel && !accountModels.some(model => model.id === currentModel)) {
+            // A saved model can belong to the account that was active when it
+            // was chosen. The engine resolves the next turn against this
+            // account, so show the model that will answer rather than an id
+            // this account cannot serve.
+            const fallback = accountModels.find(model => model.isDefault) || accountModels[0];
+            if (fallback) { currentModel = fallback.id; renderModelPill(); updateCtxRing(); }
+            else MODELS.push({ id: currentModel, label: currentModel + ' (refresh account)' });
+          }
         }
         $('modelPill').title = window.CamelliaI18n.t('Model · double-click to switch to your model and reasoning default');
         renderModelPill(); updateCtxRing();
@@ -6268,6 +6406,47 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   void goalUI.refresh();
   chatApi.onEvent((ev) => handleEvent(ev));
   window.addEventListener('camellia:language', () => messageSelection?.refresh());
+
+  async function restoreStoredDrafts(previous, resumeDraft) {
+    let created = false;
+    if (previous?.draftId && !previous.sessionId) {
+      const key = 'draft:' + previous.draftId;
+      const draft = readUi(key);
+      if (resumeDraft) context.draftId = previous.draftId;
+      else if (draftValuePresent(draft)) {
+        if (!await keepDraftSession(previous.draftId, previous.workspaceId, previous.engine || harnessId, draft)) {
+          context.draftId = previous.draftId;
+          return false;
+        }
+        created = true;
+      } else if (draft) writeUi(key, null);
+    }
+    // Older versions stored one new-session draft per workspace. Keep those
+    // drafts reachable even if another conversation was last open.
+    const legacyPrefix = uiPrefix + 'draft:new:';
+    for (const storageKey of Object.keys(localStorage).filter(key => key.startsWith(legacyPrefix))) {
+      const key = storageKey.slice(uiPrefix.length);
+      const workspace = storageKey.slice(legacyPrefix.length);
+      const workspaceId = workspace === 'standalone' ? null : workspace;
+      const saved = readUi(key);
+      const resumeLegacy = resumeDraft && !previous?.draftId && workspaceId === (previous?.workspaceId || null);
+      if (!draftValuePresent(saved) && !(resumeLegacy && saved?.codexFastMode)) continue;
+      const { draftId = crypto.randomUUID(), ...draft } = saved;
+      if (!writeUi(key, { ...draft, draftId }) || !writeUi('draft:' + draftId, draft)) continue;
+      if (resumeLegacy) {
+        context.draftId = draftId;
+        if (!saveConversationLocation()) continue;
+      } else {
+        if (!await keepDraftSession(draftId, workspaceId, harnessId, draft)) continue;
+        created = true;
+      }
+      writeUi(key, null);
+      draftPresence.delete(key);
+    }
+    if (created) await sidebar.load();
+    return true;
+  }
+
   void (async () => {
     input.disabled = true;
     await sidebar.load();
@@ -6275,11 +6454,11 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     const navigation = new URLSearchParams(location.search), newDraft = navigation.get('new') === '1';
     const id = newDraft ? null : navigation.get('conversation') || previous?.sessionId;
     if (!running) {
-      if (id) await openHistorySession(id);
-      else {
-        const workspace = newDraft ? navigation.get('workspace') : previous?.workspaceId;
-        if (workspace && sidebar.workspaces.some(w => w.id === workspace)) context.workspaceId = workspace;
-      }
+      const selectWorkspace = workspace => { context.workspaceId = sidebar.workspaces.some(w => w.id === workspace) ? workspace : null; };
+      selectWorkspace(newDraft ? navigation.get('workspace') : previous?.workspaceId);
+      if (await restoreStoredDrafts(previous, !newDraft && !id)) {
+        if (id) await openHistorySession(id);
+      } else selectWorkspace(previous?.workspaceId);
     }
     restoringRun = false; eventsDuringRestore.length = 0;
     await loadSettings();
@@ -6385,7 +6564,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       await discussionSurface.open(navigation);
       if (ticket !== discussionNavigationSeq || !canChangeContext()) return;
       if (!discussionVisible) {
-        saveDraft(); ++sessionOpenSeq; resetConversationView();
+        if (!await saveDraftBeforeNavigation() || ticket !== discussionNavigationSeq) return;
+        ++sessionOpenSeq; resetConversationView();
         loadingSession = false; input.disabled = false;
         setConversationSessionId(null); context.workspaceId = null;
         contextPanel?.reset();

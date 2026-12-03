@@ -178,7 +178,7 @@ test('verified Kimi upgrades load queue, error, history and steer adapters throu
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kimi-verified-runtime-'));
   t.after(() => removeTree(root));
   const native = fs.readFileSync(pinnedRuntime, 'utf8');
-  for (const version of ['2.4.0', '2.4.1', '2.5.1', '2.5.2', '2.6.2', '2.6.3', '2.7.0', '2.8.1']) {
+  for (const version of ['2.4.0', '2.4.1', '2.5.1', '2.5.2', '2.6.2', '2.6.3', '2.7.0', '2.8.1', '2.9.0']) {
     const directory = path.join(root, version);
     fs.mkdirSync(path.join(directory, 'dist'), { recursive: true });
     fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ name: '@moonshot-ai/kimi-code', version }));

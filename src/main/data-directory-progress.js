@@ -30,7 +30,9 @@ function createDirectoryMigrationProgress({ app, appData, dataDir, kind = 'direc
     // A separate Electron process can show a responsive window while the
     // owner keeps its offline, synchronous migration before Electron ready.
     // Its disposable browser profile never opens or locks either data folder.
-    child = spawn(process.execPath, [...(app.isPackaged ? [] : [app.getAppPath()]),
+    // The app path is passed whenever this process was started with a source
+    // directory, even if a renamed binary makes Electron call itself packaged.
+    child = spawn(process.execPath, [...(process.defaultApp ? [app.getAppPath()] : []),
       '--camellia-directory-progress', directory], { env, windowsHide: false, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
     const cleanup = () => {
       if (directory && path.dirname(path.resolve(directory)) === path.resolve(os.tmpdir())

@@ -9,14 +9,19 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
 const patchDsh = require('../../integrations/dsh/patch.cjs');
 const { createDownloadConnection, chooseDownloadConnection } = require('./download-network');
 const { upgradePythonRuntime } = require('./python-runtime');
 const { locateRuntime } = require('./runtime-manager');
-const { latestAntigravityCli, upgradeAntigravityCli, manifestUrl } = require('./antigravity-cli-release');
+const { latestAntigravityCli, upgradeAntigravityCli, manifestUrl, MAX_VERIFIED_CLI_VERSION } = require('./antigravity-cli-release');
 const { verifyKimiRuntime } = require('./kimi-runtime-check');
 
 const REGISTRY_TIMEOUT = 30000;
+const REGISTRY_ATTEMPTS = 3;
+const REGISTRY_RETRY_DELAY = 250;
+const TRANSIENT_REGISTRY_CODES = new Set(['ECONNABORTED', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTDOWN',
+  'EHOSTUNREACH', 'EAI_AGAIN', 'ENETDOWN', 'ENETUNREACH', 'ENOTFOUND', 'EPIPE', 'ETIMEDOUT']);
 
 // Semver-ish comparison: numeric core first, then release-outranks-prerelease.
 function compareVersions(a, b) {
@@ -35,7 +40,38 @@ function compareVersions(a, b) {
   return x.pre < y.pre ? -1 : 1;
 }
 
-function createRuntimeUpdates({ manager, engines, node, npm, run, downloadSettings = () => undefined, registries = {}, beforeInstall = async () => {}, onChange = () => {}, log = () => {}, cliUpgrade = upgradeAntigravityCli, chooseConnection = chooseDownloadConnection, verifyKimi = verifyKimiRuntime }) {
+function registryRoutes(settings) {
+  const routes = [{ route: settings?.mode === 'proxy' ? 'proxy' : settings ? 'direct' : 'environment', settings }];
+  if (settings?.mode === 'proxy') routes.push({ route: 'direct', settings: { mode: 'direct', url: '' } });
+  return routes;
+}
+
+function retryableRegistryError(error) {
+  if (typeof error?.retryable === 'boolean') return error.retryable;
+  if (error?.name === 'AbortError' || error?.name === 'TimeoutError') return false;
+  const codes = new Set();
+  for (let cause = error; cause; cause = cause.cause) {
+    if (cause.code) codes.add(String(cause.code).toUpperCase());
+  }
+  return [...codes].some(code => TRANSIENT_REGISTRY_CODES.has(code) || code.startsWith('UND_ERR_'))
+    || /fetch failed/i.test(error?.message || '');
+}
+
+function registryErrorText(error) {
+  const codes = [];
+  for (let cause = error; cause; cause = cause.cause) {
+    if (cause.code && !codes.includes(cause.code)) codes.push(cause.code);
+  }
+  return codes.length ? `${error.message} (${codes.join(', ')})` : error.message;
+}
+
+function unverifiedAntigravityCli(engine, mode, version) {
+  if (engine !== 'antigravity' || mode !== 'subscription' || !version
+      || compareVersions(version, MAX_VERIFIED_CLI_VERSION) <= 0) return '';
+  return `Antigravity CLI ${version} is newer than the verified ${MAX_VERIFIED_CLI_VERSION} and remains disabled until it passes the Windows ACP cancellation check.`;
+}
+
+function createRuntimeUpdates({ manager, engines, node, npm, run, downloadSettings = () => undefined, registries = {}, beforeInstall = async () => {}, onChange = () => {}, log = () => {}, cliUpgrade = upgradeAntigravityCli, chooseConnection = chooseDownloadConnection, verifyKimi = verifyKimiRuntime, createConnection = createDownloadConnection }) {
   const pending = new Map();
   const reinstalling = new Set();
   const uninstalling = new Set();
@@ -55,9 +91,14 @@ function createRuntimeUpdates({ manager, engines, node, npm, run, downloadSettin
     antigravity: registries.antigravity || manifestUrl,
   };
 
-  async function fetchJson(connection, url) {
-    const response = await connection.fetch(url, { signal: AbortSignal.timeout(REGISTRY_TIMEOUT) });
-    if (!response.ok) { await response.body.cancel(); throw new Error(`Registry request failed (HTTP ${response.status})`); }
+  async function fetchJson(connection, url, signal = AbortSignal.timeout(REGISTRY_TIMEOUT)) {
+    const response = await connection.fetch(url, { signal });
+    if (!response.ok) {
+      await response.body.cancel();
+      const error = new Error(`Registry request failed (HTTP ${response.status})`);
+      error.retryable = response.status === 408 || response.status === 425 || response.status === 429 || response.status >= 500;
+      throw error;
+    }
     return response.json();
   }
 
@@ -67,20 +108,60 @@ function createRuntimeUpdates({ manager, engines, node, npm, run, downloadSettin
       .sort((a, b) => (Number(b.size) || 0) - (Number(a.size) || 0))[0]?.url || fallback;
   }
 
-  async function resolveLatest(connection, engine, mode) {
+  async function resolveLatest(connection, engine, mode, signal) {
     if (engines[engine].type === 'python') {
       if (mode === 'subscription') {
-        const release = await latestAntigravityCli(connection, { url: registryUrls.antigravity() });
+        const release = await latestAntigravityCli(connection, { url: registryUrls.antigravity(), signal });
         return { latest: release.version, release, probeUrl: release.url };
       }
       const registryUrl = registryUrls.pypi('google-antigravity');
-      const data = await fetchJson(connection, registryUrl);
+      const data = await fetchJson(connection, registryUrl, signal);
       const latest = data.info?.version || null;
       return { latest, probeUrl: pythonProbeUrl(data, latest, registryUrl) };
     }
     const registryUrl = registryUrls.npm(engines[engine].package);
-    const data = await fetchJson(connection, registryUrl);
+    const data = await fetchJson(connection, registryUrl, signal);
     return { latest: data.version || null, probeUrl: data.dist?.tarball || registryUrl };
+  }
+
+  async function resolveWithRecovery(engine, mode, routes, connectionFor, signal) {
+    let lastError;
+    for (let routeIndex = 0; routeIndex < routes.length; routeIndex++) {
+      const route = routes[routeIndex];
+      const attempts = engine === 'antigravity' && mode === 'subscription' ? 1 : REGISTRY_ATTEMPTS;
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        if (signal.aborted) throw lastError || signal.reason;
+        try {
+          return await resolveLatest(await connectionFor(route), engine, mode, signal);
+        } catch (error) {
+          lastError = error;
+          if (!retryableRegistryError(error) || signal.aborted) throw error;
+          if (attempt + 1 < attempts) {
+            try { await delay(REGISTRY_RETRY_DELAY * (attempt + 1), null, { signal }); }
+            catch { throw lastError; }
+          }
+        }
+      }
+      if (routeIndex + 1 < routes.length) {
+        log(`runtime update check ${engine}: ${route.route} route failed (${registryErrorText(lastError)}); trying ${routes[routeIndex + 1].route}`);
+      }
+    }
+    throw lastError;
+  }
+
+  function registrySession(settings) {
+    const routes = registryRoutes(settings);
+    const connections = new Map();
+    const connectionFor = route => {
+      if (!connections.has(route.route)) connections.set(route.route, createConnection(route.settings));
+      return connections.get(route.route);
+    };
+    return {
+      routes,
+      connectionFor,
+      signal: AbortSignal.timeout(REGISTRY_TIMEOUT),
+      close: () => Promise.all([...connections.values()].map(connection => connection.close())),
+    };
   }
 
   function check() {
@@ -99,17 +180,20 @@ function createRuntimeUpdates({ manager, engines, node, npm, run, downloadSettin
   }
 
   async function performCheck(rows, revision) {
-    const connection = createDownloadConnection(downloadSettings());
+    const registry = registrySession(downloadSettings());
     try {
+      registry.connectionFor(registry.routes[0]);
       const results = await Promise.all(rows.map(async row => {
         const base = { id: row.id, name: row.name, mode: row.mode, external: Boolean(row.external), installed: row.status === 'ready' ? row.version || null : null, latest: null, updateAvailable: false, checkable: true, error: null };
         if (row.external) return { ...base, checkable: false };
         try {
-          const { latest } = await resolveLatest(connection, row.id, row.mode);
-          return { ...base, latest, updateAvailable: Boolean(base.installed && latest && compareVersions(latest, base.installed) > 0) };
+          const { latest } = await resolveWithRecovery(row.id, row.mode, registry.routes, registry.connectionFor, registry.signal);
+          const blocked = unverifiedAntigravityCli(row.id, row.mode, latest);
+          return { ...base, latest, updateAvailable: !blocked && Boolean(base.installed && latest && compareVersions(latest, base.installed) > 0),
+            ...(blocked ? { error: blocked } : {}) };
         } catch (error) {
-          log(`runtime update check failed for ${row.id}: ${error.message}`);
-          return { ...base, error: error.message };
+          log(`runtime update check failed for ${row.id}: ${registryErrorText(error)}`);
+          return { ...base, error: registryErrorText(error) };
         }
       }));
       // An older in-flight check must not replace a newer installation's check.
@@ -119,7 +203,7 @@ function createRuntimeUpdates({ manager, engines, node, npm, run, downloadSettin
       }
       return results;
     } finally {
-      await connection.close();
+      await registry.close();
     }
   }
 
@@ -182,15 +266,18 @@ function createRuntimeUpdates({ manager, engines, node, npm, run, downloadSettin
     if (!found) throw new Error('Download this engine before updating it');
     if (found.external) throw new Error('This CLI is installed outside Camellia. Update it using its original installer.');
     const settings = downloadSettings();
-    const metadata = createDownloadConnection(settings);
+    const registry = registrySession(settings);
     let resolved;
     try {
-      resolved = await resolveLatest(metadata, engine, found.mode);
+      registry.connectionFor(registry.routes[0]);
+      resolved = await resolveWithRecovery(engine, found.mode, registry.routes, registry.connectionFor, registry.signal);
     } finally {
-      await metadata.close();
+      await registry.close();
     }
     const { latest, release: cliRelease } = resolved;
     if (!latest) throw new Error('Could not determine the latest version');
+    const blocked = unverifiedAntigravityCli(engine, found.mode, latest);
+    if (blocked) throw new Error(blocked);
     if (compareVersions(latest, found.version) <= 0) {
       return { ok: true, engine, from: found.version, to: found.version, changed: false, restartRequired: false, restarting: false };
     }

@@ -152,7 +152,7 @@ async function settingsCloseFixture() {
     constructor() {
       super();
       this.visible = true; this.minimized = false; this.focused = false; this.destroyed = false;
-      this.webContents = { isLoading: () => false, send() {}, isDestroyed: () => this.destroyed };
+      this.webContents = { isLoading: () => false, send() {}, on() {}, isDestroyed: () => this.destroyed };
     }
     isDestroyed() { return this.destroyed; }
     isVisible() { return this.visible; }

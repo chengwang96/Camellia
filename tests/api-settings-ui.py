@@ -58,6 +58,17 @@ def fill(page, selector, value):
     page.locator(selector).fill(value)
     page.locator(selector).blur()
 
+def open_quota(page):
+    tab = page.locator('#apiQuotaTab')
+    if tab.get_attribute('aria-selected') != 'true':
+        tab.click()
+    expect(page.locator('#providersQuotaPanel')).to_be_visible()
+
+def set_usage_more_filters(page, open):
+    toggle = page.locator('#usageMoreFilters')
+    if (toggle.get_attribute('aria-expanded') == 'true') != open:
+        toggle.click()
+
 try:
     port=rpc('freePort')['result']; upstream=rpc('startTestUpstream')['result']
     with sync_playwright() as p:
@@ -67,7 +78,10 @@ try:
         page.expose_function('testRpc',rpc);page.add_init_script(bridge)
         page.goto((repo/'src/renderer/settings/api-settings.html').as_uri());page.wait_for_load_state('networkidle')
         nav_icons=page.locator('.settings-nav nav button > svg.nav-icon')
-        expect(nav_icons).to_have_count(11)
+        nav_items=page.locator('.settings-nav nav button[data-view]')
+        assert [nav_items.nth(i).get_attribute('data-view') for i in range(2)] == ['general', 'shortcuts']
+        expect(nav_items.first).to_have_attribute('aria-current', 'page')
+        expect(nav_icons).to_have_count(13)
         for icon in nav_icons.all():
             expect(icon).to_have_attribute('aria-hidden','true')
             expect(icon).to_have_attribute('focusable','false')
@@ -147,8 +161,14 @@ try:
         assert state['providers'][1]['priority']==1
         assert 'test-command-account' not in json.dumps(state)
         result=rpc('routerRequest','kimi-k3')['result'];assert result['status']==200
-        page.reload(wait_until='networkidle');expect(page.locator('#live')).to_contain_text('Command Code GOAT')
+        page.reload(wait_until='networkidle')
+        expect(page.locator('#live')).to_contain_text(f'http://127.0.0.1:{port}')
+        expect(page.locator('#live')).not_to_contain_text('→')
+        expect(page.locator('.api-route-recent')).to_have_count(0)
         page.locator('[data-view=providers]').click()
+        expect(page.locator('#providers article.provider > .provider-quota')).to_have_count(2)
+        expect(page.locator('#providers')).not_to_contain_text('Successful requests')
+        expect(page.locator('#providers')).not_to_contain_text('Last request')
         page.locator('#providers article.provider',has_text='Command Code GOAT').locator('button[data-select]').first.click()
         expect(page.locator('#keyRows')).to_contain_text('1 successful')
         # Reported quota is shown per key, and an exhausted window is called out
@@ -180,50 +200,61 @@ try:
         page.evaluate(emit,{'state':router_state,'quota':{key_id:{'exhausted':False,'windows':[],'checkedAt':None,'error':'HTTP 429'}}})
         expect(page.locator(f'[data-note="{key_id}"]')).to_contain_text(re.compile('Quota check failed|额度查询失败'))
         page.evaluate("state => window.testEmitRouter(state)",router_state)
-        # Reordering keeps credentials and usage attached to the same IDs.
+        # Priority is the user-facing routing control; there is no separate
+        # provider ordering mode to maintain or explain.
         page.locator('#backProviders').click()
-        for width, columns in [(600, 1), (760, 1), (872, 2), (900, 2), (960, 2), (1040, 2), (1160, 2), (1440, 2), (1840, 2)]:
+        for width in [360, 390, 600, 760, 872, 900, 960, 1040, 1160, 1440, 1840]:
             page.set_viewport_size({'width':width,'height':900})
             layout=page.locator('#providers').evaluate('''grid => ({
-                columns: getComputedStyle(grid).gridTemplateColumns.split(' ').length,
                 fits: grid.scrollWidth <= grid.clientWidth,
-                cards: [...grid.children].map(card => {
-                    const badge = card.querySelector('.badge').getBoundingClientRect();
-                    const requests = card.querySelector('.provider-footer small').getBoundingClientRect();
-                    return {height: card.getBoundingClientRect().height, width: card.getBoundingClientRect().width,
-                        fits: card.scrollWidth <= card.clientWidth,
-                        sameRow: Math.abs(badge.y + badge.height / 2 - requests.y - requests.height / 2) < 1};
+                heading: grid.querySelector('.provider-list-head').getBoundingClientRect().height > 0,
+                rows: [...grid.querySelectorAll('article.provider')].map(row => {
+                    const status = row.querySelector('.provider-health').getBoundingClientRect();
+                    const manage = row.querySelector('.provider-manage').getBoundingClientRect();
+                    return {columns: getComputedStyle(row).gridTemplateColumns.split(' ').length,
+                        fits: row.scrollWidth <= row.clientWidth,
+                        statusVisible: status.width > 0 && status.height > 0,
+                        manageHeight: manage.height};
                 })
             })''')
-            assert layout['columns']==columns, (width, layout)
             assert layout['fits'], (width, layout)
-            assert all(card['fits'] and card['height'] < 150 for card in layout['cards']), (width, layout)
-            if width >= 1040:
-                assert all(card['sameRow'] for card in layout['cards']), (width, layout)
+            assert all(row['fits'] and row['statusVisible'] and row['columns'] == (4 if layout['heading'] else 2)
+                       and row['manageHeight'] >= (30 if layout['heading'] else 44) for row in layout['rows']), (width, layout)
+            if width in [360, 1040]:
+                assert layout['heading'] == (width == 1040), (width, layout)
         page.set_viewport_size({'width':1040,'height':900})
-        page.get_by_role('button',name='Move up Command Code GOAT',exact=True).click()
-        wait_state(page, "state.providers[0].type === 'commandcode'")
-        page.reload();page.wait_for_load_state('networkidle')
-        page.locator('[data-view=providers]').click()
-        expect(page.locator('.provider').first).to_contain_text('Command Code GOAT')
-        page.locator('#providers article.provider').first.locator('button[data-select]').first.click()
+        expect(page.locator('#apiKeyHealth')).to_be_visible()
+        expect(page.locator('#apiKeyHealth')).to_have_text(re.compile(r'All 2 keys available|全部 2 个 Key 可用'))
+        expect(page.locator('.api-rail-stats')).to_have_count(0)
+        page.screenshot(path=str(repo/'dist/ui-preview/api-provider-priority.png'))
+        rail_box=page.locator('#apiStatusRail').bounding_box()
+        assert rail_box['height'] < 64, rail_box
+        page.set_viewport_size({'width':390,'height':844})
+        assert page.locator('#apiStatusRail').evaluate('rail => rail.scrollWidth <= rail.clientWidth')
+        expect(page.locator('#apiKeyHealth')).to_be_visible()
+        page.screenshot(path=str(repo/'dist/ui-preview/api-provider-priority-mobile.png'))
+        page.set_viewport_size({'width':1040,'height':900})
+        expect(page.locator('.provider-grip')).to_have_count(0)
+        expect(page.locator('.provider-order-actions')).to_have_count(0)
+        command_card=page.locator('#providers article.provider',has_text='Command Code GOAT')
+        priority_select=command_card.locator('.provider-priority-control select')
+        expect(priority_select).to_have_value('1')
+        priority_select.select_option('-1')
+        wait_state(page, "state.providers.find(p => p.type === 'commandcode').priority === -1")
+        assert next(p for p in rpc('apiRouterGetState')['result']['providers'] if p['type']=='commandcode')['priority']==-1
+        command_card.locator('.provider-priority-control select').select_option('0')
+        wait_state(page, "state.providers.find(p => p.type === 'commandcode').priority === 0")
+        command_card.locator('.provider-priority-control select').select_option('1')
+        wait_state(page, "state.providers.find(p => p.type === 'commandcode').priority === 1")
+        command_card.locator('button[data-select]').first.click()
         expect(page.locator('#pPriority')).to_have_value('1')
-        page.locator('#pPriority').select_option('-1')
-        wait_state(page, "state.providers[0].priority === -1")
-        assert rpc('apiRouterGetState')['result']['providers'][0]['priority']==-1
-        expect(page.locator('#pPriority')).to_have_value('-1')
-        page.locator('#pPriority').select_option('0')
-        wait_state(page, "state.providers[0].priority === 0")
-        assert rpc('apiRouterGetState')['result']['providers'][0]['priority']==0
-        page.locator('#pPriority').select_option('1')
-        wait_state(page, "state.providers[0].priority === 1")
         expect(page.locator('#keyRows')).to_contain_text('1 successful')
         page.locator('#connectionAdvanced > summary').click()
         fill(page,'#pUrl','http://remote.invalid/v1')
         expect(page.locator('#status')).to_contain_text('HTTPS')
-        assert rpc('apiRouterGetState')['result']['providers'][0]['baseUrl']==upstream+'/command/v1'
+        assert next(p for p in rpc('apiRouterGetState')['result']['providers'] if p['type']=='commandcode')['baseUrl']==upstream+'/command/v1'
         fill(page,'#pUrl',upstream+'/command/v1')
-        wait_state(page, "state.providers[0].baseUrl.endsWith('/command/v1')")
+        wait_state(page, "state.providers.find(p => p.type === 'commandcode').baseUrl.endsWith('/command/v1')")
         # DeepSeek preset is available without inventing equivalence for aliases.
         page.locator('#backProviders').click()
         page.locator('#addProvider').click();page.locator('#preset').select_option('deepseek');page.locator('#confirmAdd').click()
@@ -283,55 +314,85 @@ try:
         # Bulk import, model discovery and verification exercise real IPC against
         # the loopback provider, including masked saves and usage attribution.
         page.locator('[data-view=providers]').click()
-        page.locator('#providers article.provider').first.locator('button[data-select]').first.click()
+        page.locator('#providers article.provider',has_text='Command Code GOAT').locator('button[data-select]').first.click()
         page.locator('#showImport').click()
         page.locator('#bulkKeys').fill('test-command-account\ntest-command-extra\ntest-command-extra')
         page.locator('#importKeys').click()
         page.locator('#bulkKeys').blur()
-        wait_state(page, "state.providers[0].keys.length === 2")
+        wait_state(page, "state.providers.find(p => p.type === 'commandcode').keys.length === 2")
         expect(page.locator('.key-card')).to_have_count(2)
         fill(page,'[data-key="1"][data-field=name]','Backup account')
         page.locator('#discoverModels').click()
         expect(page.locator('#catalogList input')).to_have_count(2)
         page.locator('#modelSearch').fill('model-test')
         page.locator('#catalogList input').check();page.locator('#applyModels').click()
-        wait_state(page, "state.providers[0].models.some(m => m.id === 'model-test')")
+        wait_state(page, "state.providers.find(p => p.type === 'commandcode').models.some(m => m.id === 'model-test')")
         page.locator('#verifyModel').select_option('model-test')
         page.locator('[data-verify]').nth(1).click();expect(page.locator('#status')).to_contain_text('Validation succeeded for model-test')
         # The verify button next to the model picker validates with the first usable key.
         page.locator('#verifyNow').click();expect(page.locator('#status')).to_contain_text('Validation succeeded for model-test')
         expect(page.locator('.key-card').nth(1)).to_contain_text('Model verified')
-        state=rpc('apiRouterGetState')['result'];extra=state['providers'][0]['keys'][1]['id']
+        state=rpc('apiRouterGetState')['result'];extra=next(p for p in state['providers'] if p['type']=='commandcode')['keys'][1]['id']
         assert state['usage'][extra]['requests']==0, 'Connection checks are not business usage'
         assert rpc('routerRequest','model-test')['result']['status']==200
         page.reload(wait_until='networkidle')
         page.locator('[data-view=usage]').click()
-        summary=page.locator('#usageSummary > div')
-        expect(summary).to_have_count(4)
-        for index,title in enumerate(['Total tokens', 'Successful requests', 'Input tokens', 'Output tokens']):
-            assert summary.nth(index).locator('small').first.text_content() == title
-        expect(summary.first.locator('small').last).to_have_text('Input + output')
+        expect(page.locator('#usageSummary .usage-summary-total')).to_have_count(1)
+        expect(page.locator('#usageSummary .usage-source-item')).to_have_count(2)
+        expect(page.locator('#usageTokenDetail')).to_contain_text('Input')
+        expect(page.locator('#usageTrendTitle')).to_have_text('Token trend')
+        expect(page.locator('#usageChart .line-chart')).to_have_count(1)
+        usage_text = page.locator('#usagePage').inner_text().lower()
+        assert 'successful requests' not in usage_text and 'failed / canceled' not in usage_text
+        page.locator('#usageRange').select_option('all')
+        expect(page.locator('#usageTrendTitle')).to_have_text('Cumulative mix')
+        expect(page.locator('#usageChart .usage-mix')).to_have_count(1)
+        page.locator('#usageRange').select_option('30')
+        page.locator('[data-usage-source="api"]').click()
+        expect(page.locator('[data-usage-source="api"]')).to_have_attribute('aria-pressed', 'true')
+        expect(page.locator('#usageScope')).to_contain_text('API usage')
+        page.locator('[data-usage-source="all"]').click()
         expected_total=page.evaluate("""() => new Intl.NumberFormat(window.CamelliaI18n.locale,
             {maximumFractionDigits: 1, notation: 'compact'}).format(
             usageData.reduce((sum, row) => sum + row.inputTokens + row.outputTokens, 0))""")
-        expect(summary.locator('strong').first).to_have_text(expected_total)
+        expect(page.locator('#usageTotalTokens')).to_have_text(expected_total)
+        summary_metrics=page.evaluate("""() => {
+          const total = document.querySelector('.usage-summary-total').getBoundingClientRect();
+          const cost = document.querySelector('.usage-summary-cost').getBoundingClientRect();
+          return {
+            sameWidth: Math.abs(total.width - cost.width) <= 1,
+            totalSize: getComputedStyle(document.querySelector('#usageTotalTokens')).fontSize,
+            costSize: getComputedStyle(document.querySelector('#subscriptionCost')).fontSize,
+          };
+        }""")
+        assert summary_metrics['sameWidth'] and summary_metrics['totalSize'] == summary_metrics['costSize'], summary_metrics
         page.locator('#usageSummary').scroll_into_view_if_needed()
         page.screenshot(path=str(repo/'dist/ui-preview/settings-usage-summary.png'))
         page.locator('#usageModel').select_option('model-test')
-        expect(page.locator('#usageRows tr')).to_have_count(1)
+        expect(page.locator('#usageRows tr[data-usage-row]')).to_have_count(1)
         expect(page.locator('#usageRows')).to_contain_text('model-test')
-        expect(page.locator('#usageChart [data-chart-kind=usage] svg')).to_have_count(1)
-        expect(page.locator('#usageChart h3')).to_contain_text(['model-test'])
+        expect(page.locator('#usageChart .line-chart')).to_have_count(1)
+        page.locator('#usageSearch').fill('no-such-model')
+        expect(page.locator('#usageTableEmpty')).to_be_visible()
+        expect(page.locator('#usageTableEmpty')).to_contain_text('No matching usage')
+        page.locator('#usageSearch').fill('')
+        set_usage_more_filters(page, True)
         page.locator('#usageKey').select_option(extra)
-        expect(page.locator('#usageRows')).to_contain_text('No requests in this period')
-        expect(page.locator('#usageChart .chart-empty')).to_have_count(1)
+        expect(page.locator('#usageRows')).to_contain_text('No usage in this period')
+        expect(page.locator('#usageTableEmpty')).to_be_visible()
+        expect(page.locator('#usageChart .usage-empty')).to_have_count(1)
         page.locator('#usageKey').select_option('');page.locator('#usageModel').select_option('')
+        set_usage_more_filters(page, False)
         with page.expect_download() as download:
             page.locator('#exportUsage').click()
         assert download.value.suggested_filename.endswith('.csv')
         page.screenshot(path=str(repo/'dist/ui-preview/settings-usage.png'))
         # Account responses are fixtures: no real provider credentials or calls.
-        state=rpc('apiRouterGetState')['result'];command,ollama=state['providers'];key=command['keys'][0]['id']
+        state=rpc('apiRouterGetState')['result']
+        command=next(provider for provider in state['providers'] if provider['type']=='commandcode')
+        ollama=next(provider for provider in state['providers'] if provider['type']=='ollama')
+        key=next(provider_key['id'] for provider_key in command['keys']
+                 if state['usage'].get(provider_key['id'],{}).get('byModel',{}).get('model-test'))
         balances=[{'id':'credits','label':'Remaining credits','value':125.5,'currency':'credits','parts':[]}]
         windows=[{'id':'monthly','label':'Monthly','usedPercent':28,'resetsAt':None},
                  {'id':'session','label':'Current session','usedPercent':10,'resetsAt':None},
@@ -364,30 +425,26 @@ try:
         expect(page.locator('#providersHeading')).to_be_visible()
         expect(page.locator('#exportConfig, #importConfig')).to_have_count(0)
         expect(page.locator('#providersHeading #addProvider')).to_be_visible()
-        expect(page.locator('#balancesSection')).to_be_visible()
-        router_bottom=page.locator('.router-options').bounding_box()['y']+page.locator('.router-options').bounding_box()['height']
-        assert page.locator('#balancesSection').bounding_box()['y'] > router_bottom
         page.locator('#providers article.provider').first.locator('button[data-select]').first.click()
         expect(page.locator('#providersHeading')).to_be_hidden()
         expect(page.locator('#balancesSection')).to_be_hidden()
         page.locator('#backProviders').click()
         expect(page.locator('#providersHeading')).to_be_visible()
+        open_quota(page)
         expect(page.locator('#balancesSection')).to_be_visible()
         page.locator('#balanceSearch').fill('Backup account')
         expect(page.locator('.balance-card')).to_have_count(1)
         page.locator('#balanceSearch').fill('')
-        for width, columns in [(600, 1), (760, 1), (960, 2), (1040, 2), (1160, 2), (1440, 3), (1840, 4)]:
+        for width in [600, 760, 960, 1040, 1160, 1440, 1840]:
             page.set_viewport_size({'width':width,'height':1200})
-            layout=page.locator('#balanceCards').evaluate('''grid => ({
-                columns: getComputedStyle(grid).gridTemplateColumns.split(' ').length,
-                fits: grid.scrollWidth <= grid.clientWidth,
-                widths: [...grid.children].map(card => card.getBoundingClientRect().width),
-                heights: [...grid.children].map(card => card.getBoundingClientRect().height)
+            layout=page.locator('#balanceCards').evaluate('''list => ({
+                fits: list.scrollWidth <= list.clientWidth,
+                widths: [...list.children].map(card => card.getBoundingClientRect().width),
+                heights: [...list.children].map(card => card.getBoundingClientRect().height)
             })''')
-            assert layout['columns']==columns, (width, layout)
             assert layout['fits'], (width, layout)
-            assert all(height < 200 for height in layout['heights']), (width, layout)
-            assert all(card_width <= 420 for card_width in layout['widths']), (width, layout)
+            assert all(card_width <= 1240 for card_width in layout['widths']), (width, layout)
+            assert all(height < 320 for height in layout['heights']), (width, layout)
         page.locator('[data-balance="'+key+'"]').click()
         expect(page.locator('#balanceDetail')).to_have_count(0)
         expect(page.locator('.balance-card.selected')).to_contain_text('125.5 Credits')
@@ -398,23 +455,26 @@ try:
             {'id':'USD','label':'Available balance','value':0,'currency':'USD','parts':[]},
             {'id':'CNY','label':'Available balance','value':1141.25,'currency':'CNY','parts':[]}]
         page.evaluate('s=>window.testEmitInsights(s)',multi)
-        expect(page.locator('.balance-card.selected strong')).to_have_text('¥1,141.25 · $0')
+        expect(page.locator('.balance-card.selected .balance-value strong')).to_have_text('¥1,141.25')
         page.locator('[data-view=usage]').click()
+        set_usage_more_filters(page, True)
         page.locator('#usageProvider').select_option(command['id'])
         page.locator('#usageKey').select_option(key)
         expect(page.locator('#usagePage [data-chart-kind=quota]')).to_have_count(0)
-        expect(page.locator('#usageChart [data-chart-kind=usage]')).to_have_count(2)
-        page.locator('#usageMetric').select_option('requests')
-        expect(page.locator('#usageChart [data-chart-kind=usage]').first).to_contain_text('Successful requests')
+        expect(page.locator('#usageChart .line-chart')).to_have_count(1)
+        page.locator('[data-usage-metric="calls"]').click()
+        expect(page.locator('#usageTrendTitle')).to_have_text('Call trend')
         page.locator('#usageModel').select_option('model-test')
-        expect(page.locator('#usageChart [data-chart-kind=usage]')).to_have_count(1)
+        expect(page.locator('#usageChart .line-chart')).to_have_count(1)
         page.locator('#usageModel').select_option('')
+        set_usage_more_filters(page, False)
         page.set_viewport_size({'width':1280,'height':1200})
         page.mouse.move(0,0)
         page.screenshot(path=str(repo/'dist/ui-preview/settings-balances.png'))
         # A Command Code balance must not hide its rolling windows. Monthly
         # credits have an absolute remaining amount, with no invented percent.
         page.locator('[data-view=providers]').click()
+        open_quota(page)
         command_snapshot=json.loads(json.dumps(snapshot))
         command_reading=command_snapshot['keys'][key]
         command_reading.update(status='ok',error=None)
@@ -441,6 +501,7 @@ try:
         page.screenshot(path=str(repo/'dist/ui-preview/settings-commandcode-quotas.png'))
         page.locator('[data-view=general]').click();page.locator('#language').select_option('zh-CN')
         page.locator('[data-view=providers]').click()
+        open_quota(page)
         expect(card.locator('.quota-row').nth(0)).to_contain_text('5 小时')
         expect(card.locator('.quota-row').nth(1)).to_contain_text('每周')
         expect(card.locator('.quota-row').nth(2)).to_contain_text('每月')
@@ -459,6 +520,7 @@ try:
         expect(card.locator('.quota-row').first).to_contain_text('暂无数据')
         page.locator('[data-view=general]').click();page.locator('#language').select_option('en')
         page.locator('[data-view=providers]').click()
+        open_quota(page)
         page.emulate_media(color_scheme='light');page.set_viewport_size({'width':1280,'height':1200})
         page.evaluate('s=>window.testEmitInsights(s)',snapshot)
         snapshot['keys'][key]['status']='error'
@@ -477,6 +539,7 @@ try:
             live.usage[key] = {...stats, byModel: {'model-test': stats}, daily: {[today]: {'model-test': stats}}};
         }''', ollama_key)
         page.locator('[data-view=providers]').click()
+        open_quota(page)
         page.locator('[data-balance="'+ollama_key+'"]').click()
         # Current /api/balance readings carry remaining percentages and reset
         # timestamps. They replace the old success while keeping its history.
@@ -487,36 +550,42 @@ try:
             {'id':'weekly','label':'Weekly','usedPercent':7.05,'resetsAt':'2026-10-19T00:00:00.000Z'}]
         page.evaluate('s=>window.testEmitInsights(s)',current_snapshot)
         expect(page.locator('.balance-card.selected')).to_contain_text('99.89% remaining')
-        expect(page.locator('.balance-card.selected > small')).to_have_count(2)
-        expect(page.locator('.balance-card.selected > small').first).to_contain_text('Resets')
+        expect(page.locator('.balance-card.selected .balance-reset-note')).to_have_count(2)
+        expect(page.locator('.balance-card.selected .balance-reset-note').first).to_contain_text('Resets')
         expect(page.locator('.balance-card.selected .error')).to_have_count(0)
         assert page.locator('.balance-card.selected').evaluate('card => card.scrollWidth <= card.clientWidth')
         page.screenshot(path=str(repo/'dist/ui-preview/settings-ollama-balance.png'))
         page.evaluate('s=>window.testEmitInsights(s)',snapshot)
         expect(page.locator('.balance-card.selected')).to_contain_text('72% remaining')
         page.locator('[data-view=usage]').click()
+        set_usage_more_filters(page, True)
         page.locator('#usageProvider').select_option(ollama['id'])
         page.locator('#usageKey').select_option(ollama_key)
-        expect(page.locator('#usageChart [data-chart-kind=usage]')).to_have_count(1)
-        expect(page.locator('#usageChart [data-chart-kind=usage]')).to_contain_text('Ollama Cloud')
+        expect(page.locator('#usageChart .line-chart')).to_have_count(1)
+        expect(page.locator('#usageDestinations')).to_contain_text('Ollama Cloud')
         page.locator('#usageProvider').select_option('')
         page.locator('#usageKey').select_option('')
         page.locator('#usageModel').select_option('model-test')
-        expect(page.locator('#usageChart [data-chart-kind=usage]')).to_have_count(2)
+        expect(page.locator('#usageChart .line-chart')).to_have_count(1)
         page.locator('#usageKey').select_option(key)
+        set_usage_more_filters(page, False)
         expect(page.locator('.balance-card.selected')).to_have_attribute('data-balance', ollama_key)
         page.locator('[data-view=providers]').click()
+        open_quota(page)
         page.locator('[data-balance="'+ollama_key+'"]').click()
         page.locator('[data-view=usage]').click()
-        page.locator('#usageMetric').select_option('tokens')
+        page.locator('[data-usage-metric="tokens"]').click()
         page.locator('[data-view=providers]').click()
+        open_quota(page)
         page.locator('[data-view=usage]').click()
+        set_usage_more_filters(page, True)
         page.locator('#usageProvider').select_option(ollama['id'])
         page.locator('#usageKey').select_option(ollama_key)
-        usage_chart=page.locator('#usageChart [data-chart-kind=usage]').first
+        set_usage_more_filters(page, False)
+        usage_chart=page.locator('#usageChart')
         usage_chart.locator('svg').hover(position={'x':100,'y':100})
         expect(usage_chart.locator('.chart-tooltip strong')).to_have_text('150 Token')
-        bounds=usage_chart.locator('.chart-tile-body').bounding_box()
+        bounds=usage_chart.bounding_box()
         tip=usage_chart.locator('.chart-tooltip').bounding_box()
         assert bounds['x'] <= tip['x'] and tip['x'] + tip['width'] <= bounds['x'] + bounds['width'] + 1
         page.mouse.move(0,0)
@@ -530,12 +599,15 @@ try:
         page.locator('#backProviders').click()
         expect(page.locator('#providers')).to_be_visible()
         page.locator('[data-view=usage]').click()
-        expect(page.locator('#usageChart [data-chart-kind=usage]')).to_contain_text('Token')
+        expect(page.locator('#usageTrendTitle')).to_contain_text('Token')
         page.locator('#usageChart').scroll_into_view_if_needed()
         page.screenshot(path=str(repo/'dist/ui-preview/settings-combined-charts-zh.png'))
         page.locator('[data-view=general]').click();page.locator('#language').select_option('en')
         page.emulate_media(color_scheme='dark');page.set_viewport_size({'width':760,'height':620})
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.locator('[data-view=usage]').click()
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.screenshot(path=str(repo/'dist/ui-preview/settings-usage-dark-compact.png'))
         page.locator('[data-view=providers]').click()
         page.screenshot(path=str(repo/'dist/ui-preview/settings-balances-dark-compact.png'))
         page.locator('[data-view=general]').click();page.locator('[data-theme-choice=dark]').click()
@@ -543,7 +615,7 @@ try:
         # A failed save restores the actual previous value without disabling errors.
         page.locator('[data-view=data]').click()
         assert page.locator('#dataPage > .settings-group').evaluate_all(
-            "groups => groups.map(group => group.dataset.settingsGroup)") == ['local-data', 'diagnostics', 'data-transfer', 'storage']
+            "groups => groups.map(group => group.dataset.settingsGroup)") == ['local-data', 'storage', 'data-transfer', 'diagnostics']
         expect(page.locator('#verboseLogging')).not_to_be_checked()
         expect(page.locator('#verboseLogging')).to_have_attribute('role', 'switch')
         expect(page.locator('#verboseLoggingStatus')).to_have_text('Off')

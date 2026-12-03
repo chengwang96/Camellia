@@ -1101,3 +1101,11 @@
 "，更新 " = ", updates ";
 "／" = "/";
 "：更多操作" = ": more actions";
+"API Key 加密保存在本机。\n导入会替换现有配置，聊天记录保留。" = "API keys stay encrypted on this phone.\nImporting replaces provider setup; chats are kept.";
+"供应商均已停用" = "All providers are off";
+"本地聊天已就绪" = "Local chat is ready";
+"开启任意供应商后，模型会重新出现在本机聊天中。" = "Turn on a provider to make its models available in local chat.";
+"检查已启用的密钥与模型配置。" = "Check the enabled keys and models.";
+"添加 API Key 后，本机聊天会在这里列出可用模型。也可以从电脑或 JSON 导入。" = "Add an API key and its models become available in local chat. You can also import from a computer or JSON.";
+"连接第一个供应商" = "Connect your first provider";
+"双击切换" = "Double-tap to toggle";

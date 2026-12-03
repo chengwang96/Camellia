@@ -115,7 +115,8 @@ const KINDS = ['api', 'settings', 'conversations'];
 // Strip source identities on export and keep the destination's identities on
 // import, including when the source is an older, unfiltered package.
 const ACCOUNT_METADATA_KEYS = new Map([
-  ['app/desktop-config.json', ['subscriptionAccounts', 'subscriptionActive', 'kimiSessionAccounts', 'codexSessionAccounts', 'grokSessionAccounts', 'grokSessionConnections']],
+  ['app/desktop-config.json', ['subscriptionAccounts', 'subscriptionActive', 'kimiSessionAccounts', 'codexSessionAccounts',
+    'antigravitySessionAccounts', 'grokSessionAccounts', 'grokSessionConnections']],
   ['home/.claude.json', ['oauthAccount']],
 ]);
 

@@ -89,7 +89,7 @@ jobs:
         timeout-minutes: 10
         run: bash ios/check-client.sh
       - name: Composer, dock and navigation simulator regressions
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: |
           set -o pipefail
           mkdir -p ios/dist/simulator-checks

@@ -4,6 +4,8 @@
 // and maps most failed turns to end_turn. Wait for the submitted prompt and
 // forward failures over ACP's error channel, leaving native scheduling intact.
 function patchKimiAcpTurns(source) {
+  const nextAcp = source.includes('if (isAgentStartedOrigin(origin)) this.agentStartedTurnId = turnId;')
+    && source.includes('answerForTurnEnd(event.reason, error)');
   const endedMarker = 'const driver = this.driverFor(event.turnId);\n\t\t\tif (driver === void 0) return;\n\t\t\tconst error = event.error;';
   const endedCount = source.split(endedMarker).length - 1;
   if (endedCount !== 1) return null;
@@ -19,8 +21,80 @@ function patchKimiAcpTurns(source) {
     : source.split(methodAnchor).length === 2 ? methodAnchor : null;
   if (!promptAnchor) return null;
   const replacements = [
-    ['return this.driveLaunch(this.agent.prompt({ input }));', `const promptId = globalThis.crypto.randomUUID();
+    ...(nextAcp ? [
+      ['if (event.turnId === this.agentStartedTurnId) {\n\t\t\t\tthis.agentStartedTurnId = void 0;\n\t\t\t\tthis.emitUsageUpdate();\n\t\t\t\treturn;\n\t\t\t}',
+        `if (event.turnId === this.agentStartedTurnId) {
+				this.agentStartedTurnId = void 0;
+				if (this.driverFor(event.turnId) === void 0) {
+					this.emitUsageUpdate();
+					return;
+				}
+			}`],
+      ['return this.driveLaunch(this.agent.prompt({\n\t\t\t\tinput,\n\t\t\t\trejectIfBusy: true\n\t\t\t}));', `const promptId = globalThis.crypto.randomUUID();
+      return this.driveLaunch(this.agent.prompt({
+        input,
+        promptId
+      }), promptId);`],
+      ['const answer = event.reason === "failed" && driver.cancelRequested === true ? { stopReason: "cancelled" } : answerForTurnEnd(event.reason, error);',
+        `let answer = event.reason === "failed" && driver.cancelRequested === true ? { stopReason: "cancelled" } : answerForTurnEnd(event.reason, error);
+			if (event.reason === "failed" && driver.cancelRequested !== true && error?.code !== "provider.filtered" && !isAuthError(error))
+				answer = { error: RequestError$1.internalError({ code: error?.code,
+					statusCode: error?.details?.statusCode, retryable: error?.retryable }, error?.message || "Kimi turn failed") };
+			if (event.reason === "completed" && driver.camelliaStepFinishReason === "max_tokens") answer = { stopReason: "max_tokens" };`],
+      ['if (driver.turnId === void 0) {\n\t\t\t\tdriver.early.push({\n\t\t\t\t\tkind: "turnEvent",', `if (driver.turnId === void 0) {
+				if (driver.promptId !== void 0) return;
+				driver.early.push({
+					kind: "turnEvent",`],
+      ['driver.cancelRequested = true;\n\t\t\tconst turnId = driver.turnId;\n\t\t\tif (turnId === void 0) {\n\t\t\t\tif (this.agentStartedTurnId !== void 0) return;\n\t\t\t\tthis.agent.cancel().catch((error) => {', `driver.cancelRequested = true;
+			if (driver.camelliaAwaitingTask) {
+				for (const id of [...(driver.camelliaTaskPrompts || []), ...(driver.camelliaSteers || [])]) {
+					try { this.camelliaCancelPrompt(id); } catch {}
+				}
+				this.settleDriver(driver, () => driver.resolve({ stopReason: "cancelled" }));
+				return;
+			}
+			const turnId = driver.turnId;
+			if (turnId === void 0) {
+				if (driver.promptId !== void 0) {
+					try { this.camelliaCancelPrompt(driver.promptId); } catch {}
+					return;
+				}
+				if (this.agentStartedTurnId !== void 0) return;
+				this.agent.cancel().catch((error) => {`],
+      ['if (this.agentStartedTurnId !== void 0 || this.driver !== void 0 && !this.driver.settled) throw RequestError$1.invalidRequest({ code: TURN_AGENT_BUSY_CODE }, "another turn is already in progress");',
+        'if (this.driver !== void 0 && !this.driver.settled) throw RequestError$1.invalidRequest({ code: TURN_AGENT_BUSY_CODE }, "another turn is already in progress");'],
+    ] : [
+      ['return this.driveLaunch(this.agent.prompt({ input }));', `const promptId = globalThis.crypto.randomUUID();
       return this.driveLaunch(this.agent.prompt({ input, promptId }), promptId);`],
+      ['driver.resolve({ stopReason: turnEndReasonToStopReason(event.reason, error) });', `if (event.reason === "failed" && error?.code !== "provider.filtered") {
+          driver.reject(RequestError$1.internalError({ code: error?.code,
+            statusCode: error?.details?.statusCode, retryable: error?.retryable },
+            error?.message || "Kimi turn failed"));
+          return;
+        }
+        driver.resolve({ stopReason: event.reason === "completed" && driver.camelliaStepFinishReason === "max_tokens"
+          ? "max_tokens" : turnEndReasonToStopReason(event.reason, error) });`],
+      ['driver.early.push({', `if (driver.promptId !== void 0) return;
+        driver.early.push({`],
+      ['const turnId = driver.turnId;\n\t\t\tif (turnId === void 0) {', `if (driver.camelliaAwaitingTask) {
+        driver.cancelRequested = true;
+        for (const id of [...driver.camelliaTaskPrompts, ...(driver.camelliaSteers || [])]) {
+          try { this.camelliaCancelPrompt(id); } catch {}
+        }
+        this.settleDriver(driver, () => driver.resolve({ stopReason: "cancelled" }));
+        return;
+      }
+      const turnId = driver.turnId;
+      if (turnId === void 0) {`],
+      ['driver.cancelRequested = true;\n\t\t\t\tthis.agent.cancel()', `driver.cancelRequested = true;
+        if (driver.promptId !== void 0) {
+          // Submission may still be updating metadata; retry cancellation when
+          // its launch acknowledgement arrives if the prompt is not queued yet.
+          try { this.camelliaCancelPrompt(driver.promptId); } catch {}
+          return;
+        }
+        this.agent.cancel()`],
+    ]),
     ['driveLaunch(launch) {', 'driveLaunch(launch, promptId) {'],
     ['settled: false,\n\t\t\t\t\tearly: []', 'settled: false,\n\t\t\t\t\tpromptId,\n\t\t\t\t\tearly: []'],
     ['if (launched === void 0) {\n\t\t\t\t\t\tthis.settleDriver', `if (launched === void 0) {
@@ -34,14 +108,6 @@ function patchKimiAcpTurns(source) {
             }
             this.settleDriver`],
     ['driver.turnId = launched.turn_id;', 'if (driver.turnId === void 0) driver.turnId = launched.turn_id;'],
-    ['driver.resolve({ stopReason: turnEndReasonToStopReason(event.reason, error) });', `if (event.reason === "failed" && error?.code !== "provider.filtered") {
-          driver.reject(RequestError$1.internalError({ code: error?.code,
-            statusCode: error?.details?.statusCode, retryable: error?.retryable },
-            error?.message || "Kimi turn failed"));
-          return;
-        }
-        driver.resolve({ stopReason: event.reason === "completed" && driver.camelliaStepFinishReason === "max_tokens"
-          ? "max_tokens" : turnEndReasonToStopReason(event.reason, error) });`],
     ['const events = this.agent.events;\n\t\t\tthis.subscriptions.push', `const events = this.agent.events;
       Object.assign(events.registrations ||= {}, {
         "task.started": { kind: "stream", name: "events", type: "task.started",
@@ -88,7 +154,7 @@ function patchKimiAcpTurns(source) {
             this.emit({ sessionId: this.sessionId, update: { sessionUpdate: "camellia_background_turn",
               state: "ended", turnId: event.turnId, ...result } });
           };
-          this.camelliaBackgroundDriver = { turnId: event.turnId, settled: false,
+          this.camelliaBackgroundDriver = { turnId: event.turnId, settled: false, early: [],
             resolve: finish, reject: error => finish({ stopReason: "error", error: error.message }) };
           this.emit({ sessionId: this.sessionId, update: { sessionUpdate: "camellia_background_turn",
             state: "started", turnId: event.turnId } });
@@ -105,8 +171,6 @@ function patchKimiAcpTurns(source) {
         events.on("task.started", event => forwardBackgroundTask(event, false)),
         events.on("task.terminated", event => forwardBackgroundTask(event, true)));
       this.subscriptions.push`],
-    ['driver.early.push({', `if (driver.promptId !== void 0) return;
-        driver.early.push({`],
     ['driverFor(turnId) {', `driverFor(turnId) {
       if (this.camelliaBackgroundDriver?.turnId === turnId) return this.camelliaBackgroundDriver;`],
     ['dispatchTurnEvent(turnId, dispatch) {', `dispatchTurnEvent(turnId, dispatch) {
@@ -142,24 +206,6 @@ function patchKimiAcpTurns(source) {
       });
     }
     ${promptAnchor === commentAnchor ? commentAnchor : 'driverFor(turnId) {'}`],
-    ['const turnId = driver.turnId;\n\t\t\tif (turnId === void 0) {', `if (driver.camelliaAwaitingTask) {
-        driver.cancelRequested = true;
-        for (const id of [...driver.camelliaTaskPrompts, ...(driver.camelliaSteers || [])]) {
-          try { this.camelliaCancelPrompt(id); } catch {}
-        }
-        this.settleDriver(driver, () => driver.resolve({ stopReason: "cancelled" }));
-        return;
-      }
-      const turnId = driver.turnId;
-      if (turnId === void 0) {`],
-    ['driver.cancelRequested = true;\n\t\t\t\tthis.agent.cancel()', `driver.cancelRequested = true;
-        if (driver.promptId !== void 0) {
-          // Submission may still be updating metadata; retry cancellation when
-          // its launch acknowledgement arrives if the prompt is not queued yet.
-          try { this.camelliaCancelPrompt(driver.promptId); } catch {}
-          return;
-        }
-        this.agent.cancel()`],
     ['\tlet closePromise;\n\tconst close = async () => {', `
   server.camelliaPrompt = (params, signal) => {
     const acpSession = server.getSession(params.sessionId);

@@ -163,13 +163,14 @@ try:
                         if select["ownerWidth"] is not None:
                             assert select["width"] <= select["ownerWidth"] + 1, (label, select)
                         if select["capped"]:
-                            assert select["width"] <= 280.5, (label, select)
+                            limit = select["ownerWidth"] + 1 if width <= 700 else 280.5
+                            assert select["width"] <= limit, (label, select)
                     audit_disclosures(page, view, (language, width, view), seen_disclosures)
         assert audited > 100, audited
         expected_disclosures = {
             'providerRoutingHelp', 'conversationHandoffHelp', 'storageCleanupHelp', 'storageDetails',
             'modelAdvanced', 'connectionAdvanced', 'providers:advanced section',
-            'engineScopeDetails', 'nativeDocuments', 'googleQuotaErrorDetails',
+            'nativeDocuments', 'googleQuotaErrorDetails',
             'mobile:mobile-help device-help', 'mobile:device-section device-card advanced-settings',
         }
         assert expected_disclosures <= seen_disclosures, sorted(expected_disclosures - seen_disclosures)

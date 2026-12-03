@@ -136,7 +136,7 @@ try:
         page.evaluate('finishResetConsume(); holdResetConsume=false')
         expect(dialog).not_to_be_visible()
         expect(reset).to_have_text('Reset credits · 1')
-        expect(backup.locator('.subscription-meter strong')).to_have_text(['100%', '100%'])
+        expect(backup.locator('.subscription-compact-quota')).to_have_text('5h 100% · 7d 100%')
         assert page.evaluate('accountSnapshot().activeId') == 'default'
 
         # An explicit retry keeps the same confirmation token and account.

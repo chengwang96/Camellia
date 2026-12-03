@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { compareVersions, createRuntimeUpdates } = require('../src/main/runtime-updates');
 const { createRuntimeManager, ENGINES } = require('../src/main/runtime-manager');
+const { createDownloadConnection } = require('../src/main/download-network');
 const { BAD_PORTS } = require('./bad-ports.cjs');
 
 function fixtureRoot(t) {
@@ -152,6 +153,70 @@ test('check reports latest versions, update flags, and registry errors per engin
   assert.equal(rows.dsh.error, null);
 });
 
+test('a transient registry disconnect is retried before an error is reported', async t => {
+  const registries = await registryFixture(t, { '@anthropic-ai/claude-code': '2.0.0' });
+  const row = { id: 'claude', status: 'ready', version: '1.0.0', file: '/managed/claude', mode: 'api' };
+  let attempts = 0;
+  const updates = createRuntimeUpdates({
+    manager: { state: () => [row] }, engines: ENGINES, downloadSettings: direct, registries,
+    createConnection: settings => {
+      const connection = createDownloadConnection(settings);
+      return {
+        env: connection.env,
+        close: connection.close,
+        fetch: (url, options) => {
+          if (++attempts === 1) {
+            const cause = Object.assign(new Error('socket disconnected'), { code: 'ECONNRESET' });
+            throw Object.assign(new TypeError('fetch failed'), { cause });
+          }
+          return connection.fetch(url, options);
+        },
+      };
+    },
+  });
+  const [info] = await updates.check();
+  assert.equal(attempts, 2);
+  assert.equal(info.error, null);
+  assert.equal(info.latest, '2.0.0');
+  assert.equal(info.updateAvailable, true);
+});
+
+test('a failed proxy registry route falls back to direct before reporting an error', async t => {
+  const registries = await registryFixture(t, { '@anthropic-ai/claude-code': '2.0.0' });
+  const row = { id: 'claude', status: 'ready', version: '1.0.0', file: '/managed/claude', mode: 'api' };
+  const logs = [];
+  let proxyAttempts = 0, directRequests = 0, proxyCloses = 0, directCloses = 0;
+  const networkError = () => {
+    const cause = Object.assign(new Error('Client network socket disconnected before secure TLS connection was established'), { code: 'ECONNRESET' });
+    return Object.assign(new TypeError('fetch failed'), { cause });
+  };
+  const updates = createRuntimeUpdates({
+    manager: { state: () => [row] }, engines: ENGINES, registries, log: message => logs.push(message),
+    downloadSettings: () => ({ mode: 'proxy', url: 'http://127.0.0.1:7890/' }),
+    createConnection: settings => {
+      if (settings.mode === 'proxy') return {
+        env: {},
+        fetch: async () => { proxyAttempts++; throw networkError(); },
+        close: async () => { proxyCloses++; },
+      };
+      const connection = createDownloadConnection(settings);
+      return {
+        env: connection.env,
+        fetch: (url, options) => { directRequests++; return connection.fetch(url, options); },
+        close: async () => { directCloses++; connection.close(); },
+      };
+    },
+  });
+  const [info] = await updates.check();
+  assert.equal(proxyAttempts, 3);
+  assert.equal(directRequests, 1);
+  assert.equal(proxyCloses, 1);
+  assert.equal(directCloses, 1);
+  assert.equal(info.error, null);
+  assert.equal(info.latest, '2.0.0');
+  assert.match(logs.join('\n'), /proxy route failed \(fetch failed \(ECONNRESET\)\); trying direct/);
+});
+
 test('completed checks are shared with new windows without another registry request, while manual checks refresh', async t => {
   const versions = { '@anthropic-ai/claude-code': '2.0.0' };
   let requests = 0;
@@ -238,6 +303,25 @@ test('subscription CLI checks and upgrades use the native release manifest rathe
   assert.deepEqual(lifecycle, ['stop', 'native upgrade', 'restart updated']);
   assert.equal(probedUrl, release.url);
   assert.equal((await updates.check())[0].updateAvailable, false);
+});
+
+test('an Antigravity CLI newer than the verified cancellation-compatible release is not offered or installed', async t => {
+  const release = { version: '1.5.23',
+    url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.23-4790387785728000/windows-x64/cli_windows_x64.exe',
+    sha512: 'a'.repeat(128) };
+  const registries = await registryFixture(t, { 'antigravity-cli': release });
+  const manager = {
+    state: () => [{ id: 'antigravity', mode: 'subscription', version: '1.5.20', status: 'ready' }],
+    locate: () => ({ file: 'x', dir: 'x', version: '1.5.20', mode: 'subscription' }),
+  };
+  const updates = createRuntimeUpdates({ manager, engines: ENGINES, downloadSettings: direct, registries,
+    beforeInstall: async () => assert.fail('An unverified CLI must not stop sessions'),
+    cliUpgrade: async () => assert.fail('An unverified CLI must not be installed') });
+  const [row] = await updates.check();
+  assert.equal(row.latest, '1.5.23');
+  assert.equal(row.updateAvailable, false);
+  assert.match(row.error, /newer than the verified 1\.5\.20/);
+  await assert.rejects(() => updates.update('antigravity'), /newer than the verified 1\.5\.20/);
 });
 
 test('an unavailable native CLI manifest reports a check failure without stopping the installed engine', async t => {
@@ -329,6 +413,40 @@ test('update with no newer version leaves the running harness alone', async t =>
   const result = await updates.update('claude');
   assert.deepEqual({ ...result }, { ok: true, engine: 'claude', from: '2.1.0', to: '2.1.0', changed: false, restartRequired: false, restarting: false });
   assert.equal(ran, false, 'No installer runs when already up to date');
+  assert.equal(stopped, false);
+});
+
+test('a transient registry disconnect does not abort an update request', async t => {
+  const root = fixtureRoot(t);
+  npmRuntime(root, 'claude', '2.1.0');
+  const registries = await registryFixture(t, { '@anthropic-ai/claude-code': '2.1.0' });
+  const manager = createRuntimeManager({ root, installRoot: path.join(root, 'elsewhere') });
+  let attempts = 0, stopped = false, ran = false;
+  const updates = createRuntimeUpdates({
+    manager, engines: ENGINES, node: '/node', npm: '/npm-cli.js',
+    run: async () => { ran = true; }, downloadSettings: direct, registries,
+    beforeInstall: async () => { stopped = true; },
+    createConnection: settings => {
+      const connection = createDownloadConnection(settings);
+      return {
+        env: connection.env,
+        close: connection.close,
+        fetch: (url, options) => {
+          if (++attempts === 1) {
+            const cause = Object.assign(new Error('socket disconnected'), { code: 'ECONNRESET' });
+            throw Object.assign(new TypeError('fetch failed'), { cause });
+          }
+          return connection.fetch(url, options);
+        },
+      };
+    },
+  });
+  const result = await updates.update('claude');
+  assert.equal(result.changed, false);
+  assert.equal(result.from, '2.1.0');
+  assert.equal(result.to, '2.1.0');
+  assert.equal(attempts, 2);
+  assert.equal(ran, false);
   assert.equal(stopped, false);
 });
 

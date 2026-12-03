@@ -111,6 +111,21 @@ function compactionView(value) {
   if (value.finalChunk === true) result.finalChunk = true;
   return result;
 }
+function apiRouteView(value) {
+  if (!value || !['waiting', 'exhausted', 'interrupted', 'clear'].includes(value.state)) return null;
+  if (value.state === 'clear') return null;
+  const result = { state: value.state };
+  for (const key of ['provider']) if (typeof value[key] === 'string' && value[key].trim())
+    result[key] = value[key].trim().slice(0, 120);
+  if (value.failure && typeof value.failure === 'object') {
+    const failure = {};
+    for (const key of ['provider', 'reason']) if (typeof value.failure[key] === 'string' && value.failure[key].trim())
+      failure[key] = value.failure[key].trim().slice(0, 240);
+    if (Object.keys(failure).length) result.failure = failure;
+  }
+  for (const key of ['attempt', 'elapsedMs']) if (Number.isSafeInteger(value[key]) && value[key] >= 0) result[key] = value[key];
+  return result;
+}
 function message(row) {
   let value = row.displayText ?? row.mobileText ?? row.text, process = cleanProcess(row.process);
   if (row.role === 'tool') {
@@ -341,10 +356,12 @@ class RemoteReadModel {
     const { messages, nextBefore } = saved;
     const active = this.manager.recovering.get(id) || this.manager.active.get(id);
     const output = this.activeOutput(active);
+    const apiRoute = apiRouteView(active?.events?.findLast?.(event => event?.type === 'gui:api-route'));
     const live = !before && active && !active.internal ? { runId: active.facade.gen, eventSeq: active.eventSeq,
       startedAt: active.startedAt, userSeq: active.userSeq, ...text(output ? output.text : active.text || active.assistant.join('\n\n')),
       ...(output?.process.length ? { process: output.process } : {}),
-      pendingApprovals: active.permissions.size, approvals: permission === 'control' ? [...active.permissions.values()].map(approval) : [] } : null;
+      pendingApprovals: active.permissions.size, approvals: permission === 'control' ? [...active.permissions.values()].map(approval) : [],
+      apiRoute } : null;
     const goal = this.manager.goalFor?.(id)?.view();
     const selected = active?.settings || this.manager.settings(conversation.currentEngine, id);
     const pressure = this.manager.contextPressure?.(conversation, conversation.currentEngine, selected, active);

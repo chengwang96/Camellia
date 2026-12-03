@@ -4,6 +4,17 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;
 const fmt = value => new Intl.NumberFormat(window.CamelliaI18n.locale, { maximumFractionDigits: 2 }).format(value || 0);
 const compact = value => new Intl.NumberFormat(window.CamelliaI18n.locale, { maximumFractionDigits: 1, notation: 'compact' }).format(value || 0);
 const when = value => value ? new Date(value).toLocaleString(window.CamelliaI18n.locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : "Not queried yet";
+const relativeTime = value => {
+  const at = typeof value === 'number' ? value : Date.parse(value);
+  if (!Number.isFinite(at)) return '—';
+  const t = window.CamelliaI18n.t, minutes = Math.max(0, Math.floor((Date.now() - at) / 60000));
+  if (minutes < 1) return t('Just now');
+  if (minutes < 60) return t('{0} min ago').replace('{0}', String(minutes));
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return t('{0} hr ago').replace('{0}', String(hours));
+  const days = Math.floor(hours / 24);
+  return days < 7 ? t('{0} days ago').replace('{0}', String(days)) : when(value);
+};
 const uid = () => crypto.randomUUID();
 const routingId = window.CamelliaModelNames.canonicalModelId;
 const maskKey = value => { const s = String(value || ''); return s.length > 12 ? s.slice(0, 4) + '…' + s.slice(-4) : '••••••••'; };
@@ -32,7 +43,7 @@ document.addEventListener('error', event => {
 }, true);
 const titles = {
   subscriptions: "Subscription accounts",
-  providers: "API Keys",
+  providers: "API access",
   usage: "Usage",
   general: "General",
   shortcuts: "Keyboard shortcuts",
@@ -46,9 +57,10 @@ const titles = {
   models: "Model Settings",
 };
 let config, live, presets = [], insight = { providers: {}, keys: {} }, selected = null, view = 'general';
+let apiTab = 'connect', apiStatusRefreshing = false;
 const expandedKeys = new Set();
 let insightsLoaded = false, insightsPending = null, insightsRevision = 0;
-let balanceKey = null, usageData = [];
+let balanceKey = null, usageData = [], usageSource = 'all';
 let catalog = [], catalogSelected = new Set(), catalogProvider = null;
 let statusTimer;
 function status(text, error = false) {
@@ -190,14 +202,107 @@ async function assertClean() {
   await flushSave();
   if (isDirty()) throw new Error(lastSaveError || "API changes could not be saved. Check the highlighted error and try again.");
 }
+function providerAvailability(provider) {
+  const t = window.CamelliaI18n.t, keys = provider.keys || [];
+  if (provider.enabled === false) return { text: t('Disabled'), cls: '' };
+  if (!keys.length) return { text: t('Not connected'), cls: '' };
+  const available = keys.filter(key => key.enabled !== false && keyBadge(key)[1] === 'good').length;
+  if (available === keys.length) return { text: t('All available'), cls: 'good' };
+  if (available > 0) return { text: t('{0} / {1} available').replace('{0}', String(available)).replace('{1}', String(keys.length)), cls: 'warn' };
+  return { text: t('Needs attention'), cls: 'bad' };
+}
+function providerQuotaSummary(provider) {
+  const t = window.CamelliaI18n.t;
+  const snapshots = [];
+  for (const key of provider.keys || []) {
+    const detail = insight.keys?.[key.id], quota = live.quota?.[key.id];
+    if (detail?.latest || detail?.error) snapshots.push({ latest: detail.latest || null, error: detail.error || quota?.error || null, exhausted: quota?.exhausted === true });
+    else if (quota) snapshots.push({ latest: {
+      at: quota.checkedAt ? new Date(quota.checkedAt).toISOString() : null,
+      windows: quota.windows || [], balances: quota.balances || [],
+    }, error: quota.error || null, exhausted: quota.exhausted === true });
+  }
+  const capability = insight.providers?.[provider.id];
+  if (!snapshots.length) {
+    return {
+      value: capability?.supported === false ? t('Not supported') : t('Not queried'),
+      label: capability?.supported === false ? '' : t('Quota'), state: '', percent: null,
+    };
+  }
+  const windows = snapshots.flatMap(snapshot => snapshot.latest?.windows || []);
+  const balances = [...new Map(snapshots.flatMap(snapshot => snapshot.latest?.balances || [])
+    .map(balance => [`${balance.id || ''}|${balance.currency || ''}|${balance.value}`, balance])).values()];
+  const remainingValues = windows.map(remaining).filter(value => value !== null);
+  const needsAttention = snapshots.some(snapshot => snapshot.error || snapshot.exhausted)
+    || remainingValues.some(value => value <= 0);
+  if (remainingValues.length) {
+    const lowest = Math.min(...remainingValues);
+    return {
+      value: t('{0}% remaining').replace('{0}', fmt(lowest)),
+      label: (provider.keys || []).length > 1 ? t('Lowest quota') : t('Quota'),
+      state: needsAttention || lowest < 20 ? 'warn' : 'good', percent: lowest,
+    };
+  }
+  if (balances.length) {
+    const positive = balances.filter(balance => Number(balance.value) > 0);
+    const currencies = [...new Set(positive.map(balance => balance.currency || balance.id || ''))];
+    const detail = compactBalanceSummary(balances);
+    if (!positive.length) {
+      return {
+        value: t('No available balance'), label: t('Balance'),
+        state: 'warn', percent: null, title: detail,
+      };
+    }
+    if (currencies.length > 1) {
+      return {
+        value: t('Multiple currencies'), label: t('Balance'),
+        state: needsAttention ? 'warn' : 'good', percent: null, title: detail,
+      };
+    }
+    const highest = [...positive].sort((a, b) => (Number(b.value) || 0) - (Number(a.value) || 0))[0];
+    return {
+      value: money(highest),
+      label: (provider.keys || []).length > 1 || positive.length > 1 ? t('Highest balance') : t('Balance'),
+      state: needsAttention ? 'warn' : 'good', percent: null, title: detail,
+    };
+  }
+  return {
+    value: needsAttention ? t('Needs attention') : t('Not queried'),
+    label: t('Quota'), state: needsAttention ? 'warn' : '', percent: null,
+  };
+}
+function syncApiPanels() {
+  const editing = !!current();
+  $('apiStatusRail').hidden = editing;
+  $('apiTabs').hidden = editing;
+  $('providersHeading').hidden = editing;
+  $('providers').hidden = editing;
+  $('balancesSection').hidden = editing;
+  $('providersConnectPanel').hidden = !editing && apiTab !== 'connect';
+  $('providersQuotaPanel').hidden = editing || apiTab !== 'quota';
+}
+function setApiTab(next, { focusTab = false } = {}) {
+  apiTab = next === 'quota' ? 'quota' : 'connect';
+  for (const tab of [$('apiConnectTab'), $('apiQuotaTab')]) {
+    const active = tab.dataset.apiTab === apiTab;
+    tab.classList.toggle('active', active);
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+  }
+  syncApiPanels();
+  if (!current() && apiTab === 'quota') renderBalances();
+  if (focusTab) requestAnimationFrame(() => (apiTab === 'quota' ? $('apiQuotaTab') : $('apiConnectTab')).focus());
+}
 function setView(next, engine, focus) {
+  let requestedApiTab = null;
   if (isDirty()) void flushSave();
   // Keep older download links working, including the requested engine.
   if (next === 'runtimes') next = focus === 'python' || focus === 'runtime-path-python' ? 'general' : 'engines';
   if (next === 'general' && ['quickSwitchModels', 'conversationSessionTtl', 'conversationSessionLimit'].includes(focus)) next = 'models';
   if (next === 'engines' && focus === 'account') { next = 'subscriptions'; focus = engine; }
   if (next === 'providers' && ['kimi', 'codex', 'antigravity'].includes(focus)) next = 'subscriptions';
-  if (next === 'balances') next = 'providers';
+  if (next === 'balances') { next = 'providers'; requestedApiTab = 'quota'; }
+  if (next === 'providers' && ['quota', 'balances', 'balanceSearch', 'balanceProvider'].includes(focus)) requestedApiTab = 'quota';
   if (next === 'storage') { next = 'data'; focus ||= 'storageSection'; }
   if (next === 'general' && ['dataDirectorySection', 'dataPath', 'dataDirectoryStatus', 'migrateDataDirectory', 'openLogs',
     'dataMigrationSection', 'dataMigrationStatus', 'exportData', 'importData', 'storageSection'].includes(focus)) next = 'data';
@@ -208,7 +313,8 @@ function setView(next, engine, focus) {
   view = next;
   for (const id of Object.keys(titles)) $(id + 'Page').hidden = id !== next;
   document.querySelectorAll('[data-view]').forEach(button => { button.classList.toggle('active', button.dataset.view === next); button.setAttribute('aria-current', button.dataset.view === next ? 'page' : 'false'); });
-  $('pageTitle').textContent = titles[next];
+  renderPageHeader();
+  if (next === 'providers') setApiTab(requestedApiTab || 'connect');
   engineUI.setVisible(next === 'engines');
   window.mobileAccessUI.setVisible(next === 'mobile');
   // The settings page and the standalone Mobile access window share the same
@@ -228,14 +334,29 @@ function setView(next, engine, focus) {
   if (next === 'models') void renderModelSettings();
   if (next === 'archived') void renderArchived();
   if (next === 'calendar') void calendarUI.refresh(focus);
-  if (next === 'network') void loadDownloadSettings(focus);
+  if (next === 'network') void loadNetworkSettings(focus);
   if (next === 'data' && focus) requestAnimationFrame(() => {
     if (view === 'data' && $(focus)?.closest('#dataPage')) $(focus).scrollIntoView({ block: 'center' });
   });
 }
+function renderPageHeader() {
+  const t = text => window.CamelliaI18n?.t ? window.CamelliaI18n.t(text) : text;
+  const subtitles = {
+    providers: "Manage provider keys, model availability, and the local shared route.",
+    general: "Language, appearance, conversations, tools, and shared resources.",
+    data: "Inspect local storage, move or back up data, and manage diagnostics.",
+    engines: "Install runtimes and configure how each engine behaves.",
+    archived: "Review, restore, or permanently delete archived conversations.",
+  };
+  $('pageTitle').textContent = t(titles[view] || titles.general);
+  const subtitle = subtitles[view] || '';
+  $('pageSubtitle').hidden = !subtitle;
+  $('pageSubtitle').textContent = subtitle ? t(subtitle) : '';
+}
 function navigateSettings(target = {}) {
   if (target.subscriptionId) balanceKey = target.subscriptionId;
-  setView(target.subscriptionId ? 'subscriptions' : target.page || 'general', target.engine, target.subscriptionId ? 'kimi' : target.focus);
+  setView(target.subscriptionId ? 'subscriptions' : target.page || 'general', target.engine,
+    target.subscriptionId ? 'kimi' : target.tab || target.focus);
 }
 const engineUI = window.createEngineSettingsUI({ api, status, navigate: navigateSettings });
 const calendarUI = createCalendarUI($('calendarPage'), api, {
@@ -243,14 +364,37 @@ const calendarUI = createCalendarUI($('calendarPage'), api, {
 });
 api.onCalendarChanged(() => { if (view === 'calendar') void calendarUI.refresh(); });
 api.onSettingsNavigate(navigateSettings);
-// The main process downgrades a stale system proxy in the background; surface
-// the same notice here even when the network page is not open.
-api.onNetworkHealth(payload => window.CamelliaNetworkNotice?.sync(payload));
 function showLive() {
-  $('routerLabel').textContent = live.running ? "Router running" : "Setup required";
+  const t = window.CamelliaI18n.t;
+  $('routerLabel').textContent = t(live.running ? "Router running" : "Setup required");
   $('routerDot').classList.toggle('online', !!live.running);
-  const last = live.lastRoute;
-  $('live').textContent = (live.running ? live.url : live.error || "The router starts after you add models and keys.") + (last ? ` · ${last.model} → ${last.providerName} · ${last.reason}` : '');
+  $('apiStatusDot').classList.toggle('online', !!live.running);
+  $('apiStatusLabel').textContent = t(live.running ? "Router running" : "Setup required");
+  const address = live.url || (live.port ? `http://127.0.0.1:${live.port}` : '');
+  $('apiEndpoint').textContent = address || '—';
+  $('routerEndpoint').textContent = address || '—';
+  $('copyApiEndpoint').disabled = !address;
+  $('copyRouterUrl').disabled = !address;
+
+  const providers = live.providers || [];
+  const keys = providers.flatMap(provider => provider.keys || []);
+  const available = live.enabled === false ? 0 : providers.reduce((sum, provider) => {
+    if (provider.enabled === false) return sum;
+    return sum + (provider.keys || []).filter(key => key.enabled !== false
+      && !live.usage?.[key.id]?.blocked
+      && !(live.quotaCheck?.enabled !== false && !live.quota?.[key.id]?.stale && live.quota?.[key.id]?.exhausted)).length;
+  }, 0);
+  $('apiProviderTabCount').textContent = fmt(providers.length);
+  const keyHealth = $('apiKeyHealth');
+  keyHealth.hidden = !keys.length;
+  keyHealth.classList.toggle('good', keys.length > 0 && available === keys.length);
+  keyHealth.classList.toggle('warn', keys.length > 0 && available < keys.length);
+  keyHealth.textContent = !keys.length ? ''
+    : available === keys.length
+      ? t('All {0} keys available').replace('{0}', fmt(keys.length))
+      : t('{0} of {1} keys available').replace('{0}', fmt(available)).replace('{1}', fmt(keys.length));
+
+  $('live').textContent = live.running ? address : live.error || t("The router starts after you add models and keys.");
 }
 function keyBadge(k) {
   const t = window.CamelliaI18n.t;
@@ -265,21 +409,50 @@ function keyBadge(k) {
   return ["Not verified", ''];
 }
 function renderProviders() {
-  $('providerSummary').textContent = `Providers: ${config.providers.length} · Keys: ${config.providers.reduce((sum,p) => sum + p.keys.length, 0)}`;
+  const t = window.CamelliaI18n.t;
+  const keyTotal = config.providers.reduce((sum, provider) => sum + provider.keys.length, 0);
+  $('providerSummary').textContent = t(`Providers: ${fmt(config.providers.length)} · Keys: ${fmt(keyTotal)}`);
+  $('apiProviderTabCount').textContent = fmt(config.providers.length);
   $('providers').hidden = !!current();
-  $('providers').innerHTML = config.providers.map((p,i) => {
-    const connected = p.keys.filter(k => keyBadge(k)[1] === 'good').length;
-    const requests = p.keys.reduce((sum,k) => sum + (live.usage?.[k.id]?.requests || 0), 0);
-    return `<article class="provider"><button data-select="${p.id}"><span class="provider-title"><span class="provider-mark">${brandMark(p)}</span>${esc(p.name)}</span><p class="hint" data-i18n>Keys: ${p.keys.length} · Models: ${p.models.length}${p.enabled ? '' : " · Disabled"}</p></button><div class="provider-footer"><button data-select="${p.id}"><span data-i18n class="badge ${connected ? 'good' : ''}">${connected ? connected + " connected" : "Not connected"}</span><small data-i18n>Total ${fmt(requests)} successful requests</small></button><button data-up="${i}" aria-label="Move up ${esc(p.name)}" ${i ? '' : 'disabled'} data-i18n-attrs="aria-label">↑</button><button data-down="${i}" aria-label="Move down ${esc(p.name)}" ${i === config.providers.length-1 ? 'disabled' : ''} data-i18n-attrs="aria-label">↓</button></div></article>`;
-  }).join('') || "<div class=\"empty\"><img src=\"../../../assets/icon-256.png\" alt=\"\"><h2 data-i18n>Add your first provider</h2><p data-i18n>Choose a service, paste your keys, and select models.</p></div>";
+  const rows = config.providers.map(p => {
+    const availability = providerAvailability(p), quota = providerQuotaSummary(p);
+    return `<article class="provider">
+      <div class="provider-overview">
+        <button class="provider-open" type="button" data-select="${p.id}" aria-label="${esc(t('Manage {0}').replace('{0}', p.name))}">
+          <span class="provider-mark">${brandMark(p)}</span>
+          <span class="provider-identity"><strong>${esc(p.name)}</strong><small>${esc(t(`Keys: ${p.keys.length} · Models: ${p.models.length}`))}</small></span>
+        </button>
+        <span class="provider-health ${availability.cls}">${esc(availability.text)}</span>
+      </div>
+      <div class="provider-quota ${quota.state}"${quota.title ? ` title="${esc(quota.title)}"` : ''}>
+        <div class="provider-quota-value"><strong>${esc(quota.value)}</strong>
+          ${quota.percent === null ? '' : `<span class="api-mini-meter" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, quota.percent))}%"></i></span>`}
+        </div>
+        ${quota.label ? `<small>${esc(quota.label)}</small>` : ''}
+      </div>
+      <div class="provider-actions">
+        <label class="provider-priority-control">
+          <span data-i18n>Priority</span>
+          <select data-priority-provider="${p.id}" aria-label="${esc(t('API priority'))}: ${esc(p.name)}">
+            <option value="1"${Math.sign(p.priority ?? 0) === 1 ? ' selected' : ''}>${esc(t('High'))}</option>
+            <option value="0"${Math.sign(p.priority ?? 0) === 0 ? ' selected' : ''}>${esc(t('Default'))}</option>
+            <option value="-1"${Math.sign(p.priority ?? 0) === -1 ? ' selected' : ''}>${esc(t('Low'))}</option>
+          </select>
+        </label>
+        <button class="provider-manage" type="button" data-select="${p.id}">${esc(t('Manage keys'))} <span aria-hidden="true">›</span></button>
+      </div>
+    </article>`;
+  }).join('');
+  $('providers').innerHTML = rows ? `<div class="provider-list-head" aria-hidden="true">
+    <span>${esc(t('Providers'))}</span><span>${esc(t('Connection status'))}</span>
+    <span>${esc(t('Balances & Quotas'))}</span><span>${esc(t('Priority'))}</span>
+  </div>${rows}` : "<div class=\"empty\"><img src=\"../../../assets/icon-256.png\" alt=\"\"><h2 data-i18n>Add your first provider</h2><p data-i18n>Choose a service, paste your keys, and select models.</p></div>";
+  syncApiPanels();
 }
 function renderEditor() {
   renderProviders();
   const p = current(); $('editor').hidden = !p;
-  // The overview heading and the account balances describe the whole key pool,
-  // not one provider, so both step aside while an editor is open.
-  $('providersHeading').hidden = !!p;
-  $('balancesSection').hidden = !!p;
+  syncApiPanels();
   if (!p) { $('editor').innerHTML = ''; return; }
   $('editor').innerHTML = `<button class="back" id="backProviders" data-i18n>← All providers</button>
     <div class="editor-heading"><span class="provider-mark">${brandMark(p)}</span><input id="pName" value="${esc(p.name)}" aria-label="Provider name" data-i18n-attrs="aria-label"><label class="provider-enabled"><input id="pEnabled" type="checkbox" ${p.enabled ? 'checked' : ''}><span data-i18n>Enabled</span></label></div>
@@ -452,7 +625,8 @@ function fillSelect(el, options, placeholder, includeAll = true) {
   if ([...el.options].some(o => o.value === old)) el.value = old;
 }
 function fillUsageFilters() {
-  const sources = usageSources();
+  const allSources = usageSources();
+  const sources = usageSource === 'all' ? allSources : allSources.filter(provider => provider.source === usageSource);
   fillSelect($('usageProvider'), sources.map(p => [p.id, p.name]), "All providers");
   const providers = sources.filter(p => !$('usageProvider').value || p.id === $('usageProvider').value);
   // Key labels stay short — just enough to tell keys apart; the provider
@@ -489,49 +663,51 @@ function usageSources() {
 const statsFields = ['requests', 'failures', 'cancelled', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'unreported', 'reasoningTokens', 'estimatedCostUsd', 'pricedTokens', 'unpricedTokens', 'approximateTokens'];
 const blankStats = () => Object.fromEntries(statsFields.map(key => [key,0]));
 function addStats(target, source) { for (const key of statsFields) target[key] += source[key] || 0; return target; }
+const usageTokens = stats => (stats.inputTokens || 0) + (stats.outputTokens || 0);
+const usageCalls = stats => (stats.requests || 0) + (stats.failures || 0) + (stats.cancelled || 0);
+const usagePercent = (value, total) => total > 0 ? value / total * 100 : 0;
+const usageSourceLabel = source => window.CamelliaI18n.t(source === 'all' ? 'All sources' : source === 'subscription' ? 'Subscription usage' : 'API usage');
 function localDay(date) { return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`; }
 function usageRows() {
-  const result = [], series = [], range = $('usageRange').value, selectedModel = $('usageModel').value;
+  const result = [], timeline = new Map(), range = $('usageRange').value, selectedModel = $('usageModel').value;
   const now = new Date(), today = localDay(now);
   const earliest = range === 'month' ? new Date(now.getFullYear(), now.getMonth(), 1) : new Date(now);
   if (range !== 'month') earliest.setDate(earliest.getDate() - (range === 'all' ? 89 : Number(range)-1));
   const min = localDay(earliest);
   for (const p of usageSources()) {
+    if (usageSource !== 'all' && p.source !== usageSource) continue;
     if ($('usageProvider').value && $('usageProvider').value !== p.id) continue;
     for (const [i,k] of p.keys.entries()) {
       if ($('usageKey').value && $('usageKey').value !== k.id) continue;
-      const usage = k.usage || live.usage?.[k.id] || {}, totals = {}, modelDays = new Map();
-      for (const [day, models] of Object.entries(usage.daily || {})) {
-        if (day < min || day > today) continue;
-        for (const [model, stats] of Object.entries(models)) {
-          if (selectedModel && model !== selectedModel) continue;
-          totals[model] ||= blankStats(); addStats(totals[model], stats);
-          if (!modelDays.has(model)) modelDays.set(model, []);
-          modelDays.get(model).push({ at: day + 'T12:00:00', stats: { ...blankStats(), ...stats } });
-        }
-      }
+      const usage = k.usage || live.usage?.[k.id] || {}, totals = {};
       if (range === 'all') {
-        for (const key of Object.keys(totals)) delete totals[key];
         for (const [model, stats] of Object.entries(usage.byModel || {})) if (!selectedModel || model === selectedModel) totals[model] = { ...blankStats(), ...stats };
         if (!selectedModel) {
           const assigned = Object.values(usage.byModel || {}).reduce(addStats, blankStats());
           const old = Object.fromEntries(statsFields.map(field => [field, Math.max(0, (usage[field] || 0) - assigned[field])]));
           if (Object.values(old).some(Boolean)) totals["Legacy totals (not grouped by model)"] = old;
         }
+      } else {
+        for (const [day, models] of Object.entries(usage.daily || {})) {
+          if (day < min || day > today) continue;
+          for (const [model, stats] of Object.entries(models)) {
+            if (selectedModel && model !== selectedModel) continue;
+            totals[model] ||= blankStats();
+            addStats(totals[model], stats);
+            if (!timeline.has(day)) timeline.set(day, blankStats());
+            addStats(timeline.get(day), stats);
+          }
+        }
       }
       for (const [model, stats] of Object.entries(totals)) result.push({ model, provider: p.name, source: p.source, key: keyName(k,i), keyId: k.id, ...stats });
-      for (const [model, points] of modelDays) series.push({ model, provider: p.name, source: p.source, key: keyName(k,i), points });
     }
   }
-  return { rows: result.sort((a,b) => b.requests - a.requests || a.model.localeCompare(b.model)), series };
-}
-function renderChartGrid(container, charts) {
-  container.innerHTML = charts.map(chart => `<section class="chart-panel chart-tile" data-chart-kind="${esc(chart.kind)}"><h3>${esc(chart.label)}</h3><p class="hint">${esc(chart.description)}</p><div class="chart-tile-body"></div></section>`).join('') || '<div class="chart-empty" data-i18n>No requests in this period.</div>';
-  container.querySelectorAll('.chart-tile-body').forEach((body, index) => {
-    const chart = charts[index];
-    body.innerHTML = SettingsCharts.line(chart.points, { ...chart, width: body.clientWidth, area: chart.kind === 'usage' });
-    SettingsCharts.bindHover(body);
-  });
+  result.sort((a, b) => usageTokens(b) - usageTokens(a) || a.model.localeCompare(b.model) || a.key.localeCompare(b.key));
+  return {
+    rows: result,
+    timeline: [...timeline.entries()].sort(([a], [b]) => a.localeCompare(b))
+      .map(([day, stats]) => ({ at: day + 'T12:00:00', stats })),
+  };
 }
 function subscriptionPriceStatus(message, detail = '') {
   const element = $('subscriptionPriceStatus');
@@ -539,24 +715,81 @@ function subscriptionPriceStatus(message, detail = '') {
   element.title = detail;
   element.hidden = !message;
 }
-function renderUsage() {
-  const { rows, series } = usageRows(); usageData = rows;
-  const sum = rows.reduce(addStats, blankStats());
-  const hasSubscriptions = rows.some(row => row.source === 'subscription');
-  const countLabel = hasSubscriptions ? 'Successful requests / turns' : 'Successful requests';
-  const countUnit = hasSubscriptions ? 'requests / turns' : 'requests';
-  const totalTokens = sum.inputTokens + sum.outputTokens;
-  $('usageSummary').innerHTML = [["Total tokens", totalTokens, "Input + output"], [countLabel, sum.requests, countUnit],
-    ["Input tokens", sum.inputTokens, "Includes cache"], ["Output tokens", sum.outputTokens, "Reported by provider"]]
-    .map(([label,value,note]) => `<div><small data-i18n>${label}</small><strong>${compact(value)}</strong><small data-i18n>${note}</small></div>`).join('');
+const formatUsd = value => new Intl.NumberFormat(window.CamelliaI18n.locale, { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value || 0);
+
+function usageRangeLabel() {
+  return $('usageRange').selectedOptions[0]?.textContent.trim() || '';
+}
+
+function syncUsageControls() {
+  for (const button of document.querySelectorAll('[data-usage-source]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.usageSource === usageSource));
+  }
+  for (const button of document.querySelectorAll('[data-usage-metric]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.usageMetric === $('usageMetric').value));
+  }
+  const hasFilters = usageSource !== 'all' || Boolean($('usageProvider').value || $('usageKey').value || $('usageModel').value);
+  $('usageClearFilters').hidden = !hasFilters;
+  const activeLabels = ['usageProvider', 'usageKey'].map(id => {
+    const select = $(id);
+    return select.value ? select.selectedOptions[0]?.textContent.trim() : '';
+  }).filter(Boolean);
+  const count = $('usageMoreFiltersCount');
+  count.textContent = String(activeLabels.length);
+  count.hidden = !activeLabels.length;
+  $('usageMoreFilters').classList.toggle('has-active', Boolean(activeLabels.length));
+  $('usageMoreFilters').title = activeLabels.join(' · ');
+}
+
+function setUsageMoreFiltersOpen(open) {
+  $('usageMoreFilters').setAttribute('aria-expanded', String(open));
+  $('usageMoreFiltersPanel').hidden = !open;
+}
+
+function usageSourceItem(source, label, tokens, share) {
+  return `<div class="usage-source-item"><div class="usage-source-name"><i class="${source}"></i>${esc(label)}</div><strong>${esc(compact(tokens))}</strong><span class="usage-source-pct">${esc(fmt(share))}%</span></div>`;
+}
+
+function renderUsageSummary(rows, sum) {
+  const t = window.CamelliaI18n.t;
+  const total = usageTokens(sum);
+  const api = rows.filter(row => row.source === 'api').reduce(addStats, blankStats());
+  const subscription = rows.filter(row => row.source === 'subscription').reduce(addStats, blankStats());
+  const apiTokens = usageTokens(api), subscriptionTokens = usageTokens(subscription);
+  $('usageTotalTokens').textContent = compact(total);
+  $('usageTokenDetail').textContent = t('Input {0} · Output {1} · Cache read {2} (included in input)')
+    .replace('{0}', compact(sum.inputTokens)).replace('{1}', compact(sum.outputTokens)).replace('{2}', compact(sum.cacheReadTokens));
+  $('usageScope').textContent = `${usageSourceLabel(usageSource)} · ${usageRangeLabel()}`;
+  const apiShare = usageSource === 'subscription' ? 0 : usageSource === 'api' ? (total ? 100 : 0) : usagePercent(apiTokens, total);
+  const subscriptionShare = usageSource === 'api' ? 0 : usageSource === 'subscription' ? (total ? 100 : 0) : usagePercent(subscriptionTokens, total);
+  $('usageSourceApiBar').style.width = `${apiShare}%`;
+  $('usageSourceSubscriptionBar').style.width = `${subscriptionShare}%`;
+  let legend = '';
+  if (usageSource === 'all') {
+    legend = usageSourceItem('api', t('API usage'), apiTokens, apiShare)
+      + usageSourceItem('subscription', t('Subscription usage'), subscriptionTokens, subscriptionShare);
+  } else if (usageSource === 'api') {
+    legend = usageSourceItem('api', t('API usage'), apiTokens, apiShare)
+      + `<div class="usage-source-note">${esc(t('Subscription records are excluded from this view.'))}</div>`;
+  } else {
+    legend = usageSourceItem('subscription', t('Subscription usage'), subscriptionTokens, subscriptionShare)
+      + `<div class="usage-source-note">${esc(t('API records are excluded from this view.'))}</div>`;
+  }
+  $('usageSourceLegend').innerHTML = legend;
+}
+
+function renderUsageCost(rows) {
   const t = window.CamelliaI18n.t;
   const subscription = rows.filter(row => row.source === 'subscription').reduce(addStats, blankStats());
-  const usd = value => new Intl.NumberFormat(window.CamelliaI18n.locale, { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
-  const estimate = stats => stats.pricedTokens > 0 ? usd(stats.estimatedCostUsd) : t('Unavailable');
-  $('subscriptionCost').textContent = estimate(subscription);
-  $('subscriptionCostCard').hidden = !hasSubscriptions;
+  const api = rows.filter(row => row.source === 'api').reduce(addStats, blankStats());
+  const hasSubscriptions = usageTokens(subscription) > 0 || usageCalls(subscription) > 0
+    || subscription.pricedTokens > 0 || subscription.unpricedTokens > 0;
+  const hasApi = usageTokens(api) > 0 || usageCalls(api) > 0;
   const pricing = live.subscriptionUsage?.pricing || {};
   const repricing = live.subscriptionUsage?.repricing || {};
+  const label = hasSubscriptions ? t('Subscription estimate') : hasApi ? t('API usage') : t('Subscription estimate');
+  const refresh = $('subscriptionPricesRefresh');
+  const summary = $('subscriptionCostSummary');
   const details = [t('Standard text API equivalent, not your subscription bill.'),
     pricing.checkedAt ? 'LiteLLM · ' + when(pricing.checkedAt) : t('Prices refresh automatically every day.'),
     live.subscriptionUsage?.since ? t('Subscription recording started: {0}').replace('{0}', new Date(live.subscriptionUsage.since).toLocaleDateString(window.CamelliaI18n.locale)) : '',
@@ -564,22 +797,169 @@ function renderUsage() {
     subscription.unpricedTokens ? t('Unpriced tokens: {0}').replace('{0}', fmt(subscription.unpricedTokens)) + ' ' + t('Some models have no usable price or complete usage.') : '',
     repricing.error ? t(repricing.error) : pricing.error ? t(pricing.error) : '',
   ].filter(Boolean).join('\n');
-  $('subscriptionCostSummary').title = details;
-  $('subscriptionCostSummary').setAttribute('aria-description', details);
+  $('usageCostLabel').textContent = label;
+  summary.classList.toggle('is-text', !hasSubscriptions);
+  summary.setAttribute('aria-label', label);
+  summary.title = details;
+  summary.setAttribute('aria-description', details);
   const refreshing = Boolean(pricing.refreshing || repricing.refreshing);
-  $('subscriptionPricesRefresh').disabled = refreshing;
-  subscriptionPriceStatus(refreshing ? t('Refreshing…')
-    : repricing.error ? t('Recalculation failed. Try again.') : pricing.error ? t('Refresh failed. Using saved prices.')
-    : subscription.unpricedTokens ? t('Unpriced tokens: {0}').replace('{0}', fmt(subscription.unpricedTokens)) : '', details);
-  const metric = $('usageMetric').value;
-  const metricLabel = t({ tokens: 'Token usage', requests: countLabel, inputTokens: 'Input tokens', outputTokens: 'Output tokens', failures: 'Failed / Canceled', estimatedCostUsd: 'Subscription estimate (USD)' }[metric]);
-  renderChartGrid($('usageChart'), series.filter(row => metric !== 'estimatedCostUsd' || row.source === 'subscription' && row.points.some(point => point.stats.pricedTokens > 0)).map(series => ({
-    kind: 'usage', label: `${series.key} · ${series.model}`,
-    description: `${series.provider} · ${metricLabel}`, unit: metric === 'estimatedCostUsd' ? ' USD' : metric === 'tokens' || metric.endsWith('Tokens') ? ' Token' : ' ' + t(countUnit),
-    points: series.points.filter(point => metric !== 'estimatedCostUsd' || point.stats.pricedTokens > 0).map(({ at, stats }) => ({ at, value: metric === 'tokens' ? stats.inputTokens + stats.outputTokens : metric === 'failures' ? stats.failures + stats.cancelled : stats[metric] })),
-  })));
-  $('usageChartNotes').innerHTML = (sum.unreported ? `<p class="hint">${esc(t('Requests / turns with missing or incomplete token usage: ' + fmt(sum.unreported)))}</p>` : '') + ($('usageRange').value === 'all' ? "<p class=\"hint\" data-i18n>The chart shows the last 90 recorded days. Totals and details are cumulative.</p>" : '') + (live.subscriptionUsage?.error ? `<p class="error">${esc(t(live.subscriptionUsage.error))}</p>` : '');
-  $('usageRows').innerHTML = rows.map(row => `<tr><td>${esc(row.model)}<small>${esc(row.provider)}</small><small>${esc(t(row.source === 'subscription' ? 'Subscription' : 'API key'))}</small></td><td>${esc(row.key)}</td><td>${fmt(row.requests)}</td><td>${fmt(row.inputTokens)}</td><td>${fmt(row.outputTokens)}</td><td>${fmt(row.cacheReadTokens)}</td><td>${fmt(row.cacheWriteTokens)}</td><td>${fmt(row.failures + row.cancelled)}</td><td>${row.source === 'subscription' ? esc(estimate(row)) : '—'}</td></tr>`).join('') || "<tr><td colspan=\"9\"><div class=\"chart-empty\" data-i18n>No requests in this period.</div></td></tr>";
+  refresh.disabled = refreshing;
+  if (hasSubscriptions) {
+    const priced = subscription.pricedTokens + subscription.unpricedTokens;
+    const coverage = usagePercent(subscription.pricedTokens, priced);
+    $('subscriptionCost').textContent = subscription.pricedTokens > 0 ? formatUsd(subscription.estimatedCostUsd) : t('Unavailable');
+    $('subscriptionCostDetail').textContent = priced > 0
+      ? t('Standard API equivalent · {0}% priced').replace('{0}', fmt(coverage))
+      : t('No priced token usage in this view.');
+    $('subscriptionPriceMeta').textContent = pricing.checkedAt ? 'LiteLLM · ' + when(pricing.checkedAt) : t('Prices refresh automatically every day.');
+    refresh.hidden = false;
+    const message = refreshing ? t('Refreshing…')
+      : repricing.error ? t('Recalculation failed. Try again.') : pricing.error ? t('Refresh failed. Using saved prices.')
+        : subscription.unpricedTokens ? t('Unpriced tokens: {0}').replace('{0}', fmt(subscription.unpricedTokens)) : '';
+    subscriptionPriceStatus(message, details);
+  } else {
+    $('subscriptionCost').textContent = hasApi ? t('Billed by provider') : '—';
+    $('subscriptionCostDetail').textContent = hasApi
+      ? t('API usage is billed by the provider; no local estimate.')
+      : t('No usage in this period.');
+    $('subscriptionPriceMeta').textContent = '';
+    refresh.hidden = true;
+    subscriptionPriceStatus('', details);
+  }
+}
+
+function renderUsageChart(rows, timeline, sum) {
+  const t = window.CamelliaI18n.t;
+  const chart = $('usageChart');
+  const title = $('usageTrendTitle');
+  const subtitle = $('usageTrendSub');
+  const metric = $('usageMetric').value === 'calls' ? 'calls' : 'tokens';
+  const metricLabel = t(metric === 'calls' ? 'Calls' : 'Token usage');
+  const range = $('usageRange').value;
+  chart.classList.toggle('is-subscription', usageSource === 'subscription');
+
+  if (range === 'all') {
+    const groups = new Map();
+    for (const row of rows) {
+      const value = metric === 'calls' ? usageCalls(row) : usageTokens(row);
+      if (!value) continue;
+      const key = `${row.model}\u0000${row.provider}`;
+      const item = groups.get(key) || { label: `${row.model} · ${row.provider}`, value: 0 };
+      item.value += value;
+      groups.set(key, item);
+    }
+    const items = [...groups.values()].sort((a, b) => b.value - a.value);
+    title.textContent = t('Cumulative mix');
+    subtitle.textContent = `${t('By model')} · ${usageSourceLabel(usageSource)} · ${metricLabel}`;
+    if (!items.length) {
+      chart.innerHTML = `<div class="usage-empty">${esc(t('No usage in this period.'))}</div>`;
+    } else {
+      const total = items.reduce((sum, item) => sum + item.value, 0);
+      const visible = items.slice(0, 5);
+      const other = items.slice(5).reduce((sum, item) => sum + item.value, 0);
+      if (other) visible.push({ label: t('Other'), value: other });
+      chart.innerHTML = `<div class="usage-mix"><div class="usage-mix-bar">${visible.map((item, index) => `<span class="seg-${index}" style="width:${usagePercent(item.value, total)}%"></span>`).join('')}</div><div class="usage-mix-list">${visible.map((item, index) => `<div class="usage-mix-row"><div class="usage-mix-name"><i class="seg-${index}"></i><span>${esc(item.label)}</span></div><div class="usage-mix-value">${esc(compact(item.value))} ${metric === 'calls' ? esc(t('calls')) : 'Token'} · ${esc(fmt(usagePercent(item.value, total)))}%</div></div>`).join('')}</div></div>`;
+    }
+  } else {
+    title.textContent = t(metric === 'calls' ? 'Call trend' : 'Token trend');
+    subtitle.textContent = `${usageSourceLabel(usageSource)} · ${usageRangeLabel()} · ${metric === 'calls' ? t('API requests + subscription turns') : t('Daily total')}`;
+    const points = timeline.map(({ at, stats }) => ({ at, value: metric === 'calls' ? usageCalls(stats) : usageTokens(stats) }));
+    if (!points.length) {
+      chart.innerHTML = `<div class="usage-empty">${esc(t('No usage in this period.'))}</div>`;
+    } else {
+      const width = Math.max(300, chart.clientWidth || 720);
+      chart.innerHTML = SettingsCharts.line(points, {
+        label: `${title.textContent} · ${subtitle.textContent}`,
+        width: width - 2,
+        height: usageChartHeight(),
+        unit: metric === 'calls' ? ' ' + t('calls') : ' Token',
+        area: true,
+      });
+      SettingsCharts.bindHover(chart);
+    }
+  }
+
+  const notes = [];
+  if (live.subscriptionUsage?.error) notes.push({ text: t(live.subscriptionUsage.error), error: true });
+  $('usageChartNotes').innerHTML = notes.map(note => `<p class="usage-chart-note${note.error ? ' error' : ''}">${esc(note.text)}</p>`).join('');
+}
+
+function usageChartHeight() {
+  const chart = $('usageChart');
+  const panel = chart?.closest('.usage-trend-panel');
+  const head = panel?.querySelector('.usage-panel-head');
+  const destinations = document.querySelector('.usage-destinations-panel');
+  const destinationsHead = destinations?.querySelector('.usage-panel-head');
+  const list = $('usageDestinations');
+  if (!chart || !panel || !head || !destinations || !destinationsHead || !list) return 248;
+  const stacked = Math.abs(panel.getBoundingClientRect().top - destinations.getBoundingClientRect().top) > 1;
+  const minimum = stacked ? 220 : 248;
+  if (stacked) return minimum;
+  const panelBorder = Math.max(0, panel.offsetHeight - panel.clientHeight);
+  const destinationsBorder = Math.max(0, destinations.offsetHeight - destinations.clientHeight);
+  const destinationsHeight = destinationsBorder + destinationsHead.offsetHeight + list.scrollHeight;
+  const chartChrome = panelBorder + head.offsetHeight + 4 + ($('usageChartNotes')?.offsetHeight || 0);
+  return Math.max(minimum, Math.round(destinationsHeight - chartChrome));
+}
+
+function renderUsageDestinations(rows, sum) {
+  const t = window.CamelliaI18n.t;
+  const total = usageTokens(sum);
+  const ranked = rows.filter(row => usageTokens(row) > 0).sort((a, b) => usageTokens(b) - usageTokens(a)).slice(0, 5);
+  $('usageDestinationsSub').textContent = `${usageSourceLabel(usageSource)} · ${t('By token volume')}`;
+  $('usageViewAll').hidden = !ranked.length;
+  $('usageDestinations').innerHTML = ranked.map(row => {
+    const tokens = usageTokens(row), share = usagePercent(tokens, total);
+    const filterLabel = t('Filter by model: {0}').replace('{0}', row.model);
+    const accountLabel = `${row.provider} · ${row.key}`;
+    return `<button type="button" class="usage-destination" data-usage-model="${esc(row.model)}" aria-label="${esc(filterLabel)}" title="${esc(filterLabel)}"><span class="usage-destination-name"><i class="${row.source}"></i><span>${esc(row.model)}</span></span><span class="usage-destination-pct">${esc(fmt(share))}%</span><span class="usage-destination-meta" title="${esc(accountLabel)}">${esc(accountLabel)}</span><span class="usage-destination-meta">${esc(compact(tokens))} Token</span><span class="usage-destination-bar"><span class="${row.source}" style="width:${share}%"></span></span></button>`;
+  }).join('') || `<div class="usage-empty">${esc(t('No usage in this period.'))}</div>`;
+}
+
+function renderUsageTable(rows) {
+  const t = window.CamelliaI18n.t;
+  $('usageRows').innerHTML = rows.map(row => {
+    const tokens = usageTokens(row);
+    const isSubscription = row.source === 'subscription';
+    const cost = isSubscription
+      ? row.pricedTokens > 0 ? formatUsd(row.estimatedCostUsd) : t('Unavailable')
+      : t('Billed by provider');
+    const costDetail = isSubscription ? t('Priced by tokens') : 'API';
+    const sourceLabel = t(isSubscription ? 'Subscription' : 'API key');
+    const search = `${row.model} ${row.provider} ${row.key}`.toLowerCase();
+    return `<tr data-usage-row data-search="${esc(search)}"><td><div class="usage-model-cell"><i class="usage-source-dot ${row.source}"></i><div class="usage-model-copy"><strong>${esc(row.model)}</strong><small>${esc(row.provider)} · ${esc(sourceLabel)}</small></div></div></td><td class="usage-account-cell">${esc(row.key)}</td><td class="usage-token-cell">${esc(compact(tokens))}<small>${esc(t('Cache read'))} ${esc(compact(row.cacheReadTokens))}</small></td><td class="usage-cost-cell"><span>${esc(cost)}</span><small>${esc(costDetail)}</small></td></tr>`;
+  }).join('') + `<tr class="usage-empty-row" id="usageTableEmpty" hidden><td colspan="4"><div class="usage-empty"></div></td></tr>`;
+  applyUsageSearch();
+}
+
+function applyUsageSearch() {
+  const query = ($('usageSearch')?.value || '').trim().toLowerCase();
+  let visible = 0;
+  for (const row of document.querySelectorAll('#usageRows [data-usage-row]')) {
+    const match = !query || row.dataset.search.includes(query);
+    row.hidden = !match;
+    if (match) visible += 1;
+  }
+  const empty = $('usageTableEmpty');
+  if (!empty) return;
+  empty.hidden = visible > 0;
+  if (!visible) empty.querySelector('.usage-empty').textContent = window.CamelliaI18n.t(query ? 'No matching usage.' : 'No usage in this period.');
+}
+
+function visibleUsageRows() {
+  const query = ($('usageSearch')?.value || '').trim().toLowerCase();
+  return usageData.filter(row => !query || `${row.model} ${row.provider} ${row.key}`.toLowerCase().includes(query));
+}
+
+function renderUsage() {
+  const { rows, timeline } = usageRows(); usageData = rows;
+  const sum = rows.reduce(addStats, blankStats());
+  syncUsageControls();
+  renderUsageSummary(rows, sum);
+  renderUsageCost(rows);
+  renderUsageDestinations(rows, sum);
+  renderUsageChart(rows, timeline, sum);
+  renderUsageTable(rows);
 }
 function money(balance) { return `${balance.currency === 'CNY' ? '¥' : balance.currency === 'USD' ? '$' : ''}${fmt(balance.value)}${balance.currency === 'credits' ? ' Credits' : !['CNY','USD'].includes(balance.currency) ? ' ' + balance.currency : ''}`; }
 function remaining(window) { return typeof window.usedPercent === 'number' && Number.isFinite(window.usedPercent) ? Math.max(0, 100 - window.usedPercent) : null; }
@@ -596,6 +976,10 @@ function balanceSummary(balances) {
   // first, so a zero USD wallet cannot hide a funded CNY wallet.
   return [...balances].sort((a, b) => (b.value ?? 0) - (a.value ?? 0)).map(money).join(' · ');
 }
+function compactBalanceSummary(balances) {
+  const positive = balances.filter(balance => Number(balance.value) > 0);
+  return balanceSummary(positive.length ? positive : balances);
+}
 function accountsList() {
   return [...(insight.subscriptions || []).map(s => ({ id: s.id, providerId: s.id, provider: s.name, name: s.label,
     subscriptionId: s.id, engine: s.engine, enabled: true, info: s.info, capability: s.capability })),
@@ -603,20 +987,55 @@ function accountsList() {
     name: keyName(k,i), maskedKey: k.maskedKey, enabled: k.enabled && p.enabled, info: insight.keys[k.id] || {},
     capability: insight.providers[p.id] || { supported: false, label: "Balance queries not supported" } })))];
 }
+function accountQuotaState(account) {
+  const t = window.CamelliaI18n.t;
+  const latest = account.info?.latest, windows = latest?.windows || [], balances = latest?.balances || [];
+  const remainingValues = windows.map(remaining).filter(value => value !== null);
+  const depleted = remainingValues.some(value => value <= 0)
+    || (!windows.length && balances.length && balances.every(balance => Number(balance.value) <= 0));
+  const low = remainingValues.some(value => value < 20);
+  const needsAttention = Boolean(account.info?.error) || depleted || low;
+  return {
+    latest, windows, balances, needsAttention,
+    status: account.info?.error || depleted ? t('Needs attention') : low ? t('Low quota') : latest ? t('Normal') : account.capability?.supported === false ? t('Not supported') : t('Not queried'),
+    cls: account.info?.error || depleted ? 'bad' : low ? 'warn' : latest ? 'good' : '',
+  };
+}
 function accountCard(account, selected = false) {
   const { id, provider, name, info, capability, subscriptionId, engine, type, enabled } = account;
   const t = window.CamelliaI18n.t;
   const latest = info.latest, balances = latest?.balances || [], quota = latest?.windows?.[0];
-  const summary = balances.length ? balanceSummary(balances) : quota ? quotaRemaining(quota) : capability.supported ? t('Not queried') : t('Not supported');
+  const summary = balances.length ? compactBalanceSummary(balances) : quota ? quotaRemaining(quota) : capability.supported ? t('Not queried') : t('Not supported');
   const brand = subscriptionId ? `<img src="../../../assets/brands/${engine}.svg" alt="">` : brandMark({ type, name: provider });
-  return `<${subscriptionId ? 'div' : 'button'} class="balance-card ${selected ? 'selected' : ''}" data-balance="${esc(id)}"><span class="provider-title"><span class="provider-mark${subscriptionId ? ' engine-mark' : ''}"${subscriptionId ? ` data-engine="${engine}"` : ''}>${brand}</span>${esc(provider)}</span>
-    <p>${esc(subscriptionId ? t(name) : name)}${enabled ? '' : ' · ' + t('Disabled')}${subscriptionId ? ' · ' + t('Signed in') : ''}</p>
-    <strong>${esc(summary)}</strong>${quota && !balances.length ? meter(quota) : ''}
-    <p>${quota && !balances.length ? esc(t(quota.label)) + ' · ' : ''}${esc(info.refreshing ? t('Querying…') : latest ? t('Updated ' + when(latest.at)) : t(capability.label))}</p>
-    ${balances.length && quota ? `<div class="quota-breakdown">${latest.windows.map(w => `<div class="quota-row"><small>${esc(t(w.label))}</small><small>${esc(quotaRemaining(w))}</small>${meter(w)}</div>`).join('')}</div>`
-      : quota && latest.windows.length > 1 ? `<div class="quota-preview">${latest.windows.slice(1).map(w => `<small>${esc(t(w.label))} · ${esc(quotaRemaining(w))}</small>`).join('')}</div>` : ''}
-    ${(latest?.windows || []).filter(w => w.resetsAt).map(w => `<small>${esc(t(w.label))} · ${esc(t('Resets'))} ${esc(when(w.resetsAt))}</small>`).join('')}
-    ${info.error ? `<p class="error">${esc(t(info.error))}${latest ? ' ' + esc(t('The last successful result is shown below.')) : ''}</p>` : ''}</${subscriptionId ? 'div' : 'button'}>`;
+  const state = accountQuotaState(account);
+  const resets = (latest?.windows || []).map(window => window.resetsAt).filter(Boolean).sort()[0];
+  const updated = latest ? relativeTime(latest.at) : t('Not queried');
+  const details = selected ? `<span class="balance-details">
+    ${balances.length ? `<span class="balance-wallets">${balances.map(balance => `<span><small>${esc(t(balance.label || 'Balance'))}</small><strong>${esc(money(balance))}</strong></span>`).join('')}</span>` : ''}
+    ${state.windows.length ? `<span class="quota-breakdown">${state.windows.map(window => `<span class="quota-row"><small>${esc(t(window.label || window.id || 'Quota'))}</small><small>${esc(quotaRemaining(window))}</small>${meter(window)}</span>`).join('')}</span>` : ''}
+    ${state.windows.filter(window => window.resetsAt).map(window => `<span class="balance-reset-note"><small>${esc(t(window.label || window.id || 'Quota'))} · ${esc(t('Resets'))} ${esc(when(window.resetsAt))}</small></span>`).join('')}
+    ${info.error ? `<span class="balance-error error">${esc(t(info.error))}${latest ? ' ' + esc(t('The last successful result is shown below.')) : ''}</span>` : ''}
+    <span class="balance-source">${esc(info.refreshing ? t('Querying…') : latest ? t('Updated ' + when(latest.at)) : t(capability.label))}</span>
+  </span>` : '';
+  return `<${subscriptionId ? 'div' : 'button'} class="balance-card ${selected ? 'selected' : ''}" data-balance="${esc(id)}" ${subscriptionId ? '' : `aria-expanded="${selected}"`}>
+    <span class="balance-account">
+      <span class="provider-mark${subscriptionId ? ' engine-mark' : ''}"${subscriptionId ? ` data-engine="${engine}"` : ''}>${brand}</span>
+      <span class="balance-account-copy">
+        <span class="balance-provider">${esc(provider)}</span>
+        <span class="balance-account-name">${esc(subscriptionId ? t(name) : name)}${enabled ? '' : ' · ' + t('Disabled')}${subscriptionId ? ' · ' + t('Signed in') : ''}</span>
+        ${account.maskedKey ? `<span class="balance-masked">${esc(account.maskedKey)}</span>` : ''}
+      </span>
+    </span>
+    <span class="balance-value">
+      <small>${esc(balances.length ? t('Balance') : t('Remaining quota'))}</small>
+      <strong>${esc(summary)}</strong>
+      ${quota && !balances.length ? meter(quota) : ''}
+    </span>
+    <span class="balance-reset"><small>${esc(t('Reset'))}</small><strong>${esc(resets ? when(resets) : '—')}</strong></span>
+    <span class="balance-updated"><small>${esc(t('Updated'))}</small><strong>${esc(updated)}</strong><span class="badge ${state.cls}">${esc(state.status)}</span></span>
+    <span class="balance-chevron" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg></span>
+    ${details}
+  </${subscriptionId ? 'div' : 'button'}>`;
 }
 function renderBalances() {
   if (view !== 'providers' || !live) return;
@@ -625,7 +1044,14 @@ function renderBalances() {
   const query = $('balanceSearch').value.trim().toLowerCase();
   const accounts = all.filter(a => (!$('balanceProvider').value || a.providerId === $('balanceProvider').value) && `${a.provider} ${a.name} ${a.maskedKey || ''}`.toLowerCase().includes(query));
   if (!accounts.some(a => a.id === balanceKey)) balanceKey = accounts[0]?.id || null;
-  $('balanceCards').innerHTML = accounts.map(a => accountCard(a, a.id === balanceKey)).join('') || (all.length ? "<div class=\"empty\" data-i18n>No matching accounts.</div>" : "<div class=\"empty\"><h2 data-i18n>Connect an account to view its balance</h2><p class=\"hint\" data-i18n>Add a connection in Providers & Keys.</p></div>");
+  const attention = all.filter(account => accountQuotaState(account).needsAttention).length;
+  const latest = Math.max(0, ...all.map(account => Date.parse(account.info?.latest?.at || '') || 0));
+  $('apiQuotaTabCount').textContent = fmt(all.length);
+  $('quotaAccountCount').textContent = fmt(all.length);
+  $('quotaAttentionCount').textContent = fmt(attention);
+  $('quotaAttentionCount').classList.toggle('warn', attention > 0);
+  $('quotaLastRefreshed').textContent = latest ? relativeTime(latest) : window.CamelliaI18n.t('Not queried');
+  $('balanceCards').innerHTML = accounts.map(a => accountCard(a, a.id === balanceKey)).join('') || (all.length ? "<div class=\"empty\" data-i18n>No matching accounts.</div>" : "<div class=\"empty\"><h2 data-i18n>Connect an account to view its balance</h2><p class=\"hint\" data-i18n>Add a connection in API access.</p></div>");
 }
 async function refreshBalances(payload = {}) {
   try {
@@ -641,10 +1067,64 @@ async function refreshBalances(payload = {}) {
 }
 document.querySelector('.settings-nav nav').onclick = e => { const button = e.target.closest('[data-view]'); if (button) setView(button.dataset.view); };
 $('providers').onclick = e => {
-  const button = e.target.closest('button'); if (!button) return;
-  if (button.dataset.select) { selected = button.dataset.select; renderEditor(); return; }
-  const i = Number(button.dataset.up ?? button.dataset.down), j = button.dataset.up !== undefined ? i-1 : i+1;
-  [config.providers[i], config.providers[j]] = [config.providers[j], config.providers[i]]; edited(true); renderProviders();
+  const button = e.target.closest('button[data-select]'); if (!button) return;
+  selected = button.dataset.select;
+  renderEditor();
+};
+$('providers').addEventListener('change', event => {
+  const select = event.target.closest('select[data-priority-provider]');
+  if (!select) return;
+  const provider = config.providers.find(item => item.id === select.dataset.priorityProvider);
+  if (!provider) return;
+  provider.priority = Math.sign(Number(select.value) || 0);
+  edited(true);
+});
+$('apiTabs').onclick = event => {
+  const tab = event.target.closest('[data-api-tab]');
+  if (tab) setApiTab(tab.dataset.apiTab);
+};
+$('apiTabs').onkeydown = event => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const tabs = [$('apiConnectTab'), $('apiQuotaTab')], index = tabs.indexOf(event.target.closest('[data-api-tab]'));
+  if (index < 0) return;
+  const next = event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs[1]
+    : tabs[(index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
+  setApiTab(next.dataset.apiTab, { focusTab: true });
+};
+async function copyRouterAddress() {
+  const value = live?.url;
+  if (!value) return;
+  try {
+    await navigator.clipboard.writeText(value);
+    status(window.CamelliaI18n.t('Copied'));
+  } catch {
+    const field = document.createElement('textarea');
+    field.value = value; field.style.position = 'fixed'; field.style.opacity = '0';
+    document.body.append(field); field.select();
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch {}
+    field.remove();
+    status(window.CamelliaI18n.t(copied ? 'Copied' : 'Could not copy the address.'), !copied);
+  }
+}
+$('copyApiEndpoint').onclick = () => void copyRouterAddress();
+$('copyRouterUrl').onclick = () => void copyRouterAddress();
+$('refreshApiStatus').onclick = async () => {
+  if (apiStatusRefreshing) return;
+  apiStatusRefreshing = true; $('refreshApiStatus').disabled = true;
+  try {
+    const state = await api.apiRouterGetState();
+    if (!state.ok) throw new Error(state.error);
+    live = { ...live, ...state };
+    showLive(); updateKeyStats();
+    if (!isDirty() && !current()) renderProviders();
+    status(window.CamelliaI18n.t('API status refreshed'));
+  } catch (error) {
+    status(error.message, true);
+  } finally {
+    apiStatusRefreshing = false; $('refreshApiStatus').disabled = false;
+  }
 };
 function updateEditorField(element) {
   const provider = current(); if (!provider) return;
@@ -702,13 +1182,14 @@ $('editor').onclick = async e => {
   try {
     if (d.keyUsage) {
       await assertClean(); $('usageModel').value = '';
-      if ($('usageMetric').value === 'estimatedCostUsd') $('usageMetric').value = 'tokens';
-      setView('usage'); $('usageProvider').value = p.id; fillUsageFilters();
+      $('usageMetric').value = 'tokens';
+      usageSource = 'api'; setView('usage'); $('usageProvider').value = p.id; fillUsageFilters();
       $('usageKey').value = d.keyUsage; fillUsageFilters(); renderUsage();
     }
     if (d.keyBalance) {
       await assertClean(); balanceKey = d.keyBalance; $('balanceProvider').value = ''; $('balanceSearch').value = '';
-      selected = null; renderEditor(); renderBalances(); $('balanceCards').scrollIntoView({ block: 'start' });
+      selected = null; renderEditor(); setApiTab('quota'); renderBalances();
+      requestAnimationFrame(() => $('balancesSection').scrollIntoView({ block: 'start' }));
     }
     if (d.verifyNow !== undefined) {
       await assertClean();
@@ -779,9 +1260,55 @@ $('enabled').onchange = e => { config.enabled = e.target.checked; edited(true); 
 $('port').oninput = e => { config.port = Number(e.target.value); edited(); };
 $('port').onchange = () => void flushSave();
 $('port').onblur = () => void flushSave();
-for (const id of ['usageRange','usageProvider','usageKey','usageModel','usageMetric']) $(id).onchange = () => {
+for (const id of ['usageProvider','usageKey','usageModel']) $(id).onchange = () => {
   fillUsageFilters();
   renderUsage();
+};
+for (const button of document.querySelectorAll('[data-usage-source]')) button.onclick = () => {
+  usageSource = button.dataset.usageSource;
+  fillUsageFilters();
+  renderUsage();
+};
+for (const button of document.querySelectorAll('[data-usage-metric]')) button.onclick = () => {
+  $('usageMetric').value = button.dataset.usageMetric;
+  renderUsage();
+};
+$('usageRange').onchange = () => {
+  renderUsage();
+  void api.workbenchSaveSettings({ usageRange: $('usageRange').value }).catch(() => {});
+};
+$('usageMetric').onchange = () => renderUsage();
+$('usageSearch').addEventListener('input', applyUsageSearch);
+$('usageViewAll').onclick = () => $('usageDetails').scrollIntoView({ behavior: 'smooth', block: 'start' });
+$('usageMoreFilters').onclick = () => {
+  const open = $('usageMoreFilters').getAttribute('aria-expanded') !== 'true';
+  setUsageMoreFiltersOpen(open);
+  if (open) requestAnimationFrame(() => $('usageProvider').focus({ preventScroll: true }));
+};
+$('usageMoreFiltersPanel').addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return;
+  setUsageMoreFiltersOpen(false);
+  $('usageMoreFilters').focus();
+});
+$('usageClearFilters').onclick = () => {
+  usageSource = 'all';
+  $('usageProvider').value = '';
+  $('usageKey').value = '';
+  $('usageModel').value = '';
+  fillUsageFilters();
+  renderUsage();
+  setUsageMoreFiltersOpen(false);
+  document.querySelector('[data-usage-source="all"]')?.focus({ preventScroll: true });
+};
+$('usageDestinations').onclick = event => {
+  const destination = event.target.closest('[data-usage-model]');
+  if (!destination) return;
+  const model = destination.dataset.usageModel;
+  $('usageModel').value = model;
+  fillUsageFilters();
+  renderUsage();
+  [...document.querySelectorAll('#usageDestinations [data-usage-model]')]
+    .find(button => button.dataset.usageModel === model)?.focus({ preventScroll: true });
 };
 $('subscriptionPricesRefresh').onclick = async () => {
   $('subscriptionPricesRefresh').disabled = true;
@@ -801,7 +1328,8 @@ $('balanceSearch').oninput = renderBalances;
 $('refreshBalances').onclick = () => refreshBalances();
 $('exportUsage').onclick = () => {
   const field = value => { let text = String(value ?? ''); if (/^[=+@\-\t\r]/.test(text)) text = "'" + text; return '"' + text.replace(/"/g, '""') + '"'; };
-  const rows = [["Model", "Provider", 'Account / Key', "Successful requests / turns", "Input tokens", "Output tokens", "Cache-read tokens", "Failed", "Cancel", "Source", "Cache-write tokens", "Reasoning tokens (included in output)", "Standard API estimate (USD)", "Unpriced tokens", "Historical estimate tokens", "Incomplete usage", "Account / Key ID"], ...usageData.map(r => [r.model, r.provider, r.key, r.requests, r.inputTokens, r.outputTokens, r.cacheReadTokens, r.failures, r.cancelled, r.source, r.cacheWriteTokens, r.reasoningTokens, r.source === 'subscription' && r.pricedTokens > 0 ? r.estimatedCostUsd : '', r.unpricedTokens, r.approximateTokens, r.unreported, r.keyId])];
+  const rows = [["Model", "Provider", "Account / Key", "Source", "Total tokens", "Input tokens", "Output tokens", "Cache-read tokens", "Cache-write tokens", "Calls / turns", "Standard API estimate (USD)", "Priced tokens", "Unpriced tokens", "Historical estimate tokens", "Incomplete usage", "Account / Key ID"],
+    ...visibleUsageRows().map(r => [r.model, r.provider, r.key, r.source, usageTokens(r), r.inputTokens, r.outputTokens, r.cacheReadTokens, r.cacheWriteTokens, usageCalls(r), r.source === 'subscription' && r.pricedTokens > 0 ? r.estimatedCostUsd : '', r.pricedTokens, r.unpricedTokens, r.approximateTokens, r.unreported, r.keyId])];
   const url = URL.createObjectURL(new Blob(['\ufeff' + rows.map(r => r.map(field).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
   const link = document.createElement('a'); link.href = url; link.download = `workbench-usage-${localDay(new Date())}.csv`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
@@ -1117,7 +1645,7 @@ function renderWebToolsSettings() {
   const settings = config?.webTools || { provider: 'native' };
   const unavailable = settings.provider === 'deepseek' && !providers.some(provider => provider.id === settings.providerId);
   const fetchMode = settings.fetchMode || 'deepseek';
-  const hint = t(unavailable ? 'The selected official API key is unavailable. Enable it in API Keys or choose another source.'
+  const hint = t(unavailable ? 'The selected official API key is unavailable. Enable it in API access or choose another source.'
     : settings.provider === 'deepseek' ? 'Search with DeepSeek and choose how pages are fetched from the next message. Google subscription sessions are not supported.'
       : providers.length ? 'Use the engine default, or choose a configured DeepSeek official API.' : 'Add an enabled DeepSeek official API key to use its web tools.');
   const fetchHint = t({
@@ -1127,7 +1655,8 @@ function renderWebToolsSettings() {
   }[fetchMode] || 'Use only DeepSeek to fetch pages. Local fallback is off.');
   for (const prefix of ['webTools', 'networkWebTools']) {
     const select = $(prefix + 'Provider');
-    select.replaceChildren(new Option(t('Engine default'), 'native'));
+    select.options.length = 0;
+    select.add(new Option(t('Engine default'), 'native'));
     for (const provider of providers) select.add(new Option(provider.name === 'DeepSeek' ? 'DeepSeek' : 'DeepSeek · ' + provider.name, 'deepseek:' + provider.id));
     if (unavailable) {
       const option = new Option(t('DeepSeek (unavailable)'), 'deepseek:' + settings.providerId);
@@ -1141,13 +1670,6 @@ function renderWebToolsSettings() {
     $(prefix + 'FetchMode').value = fetchMode;
     $(prefix + 'FetchMode').disabled = !config || saving || unavailable;
     $(prefix + 'FetchHint').textContent = fetchHint;
-  }
-  const networkStatus = $('networkWebToolsStatus');
-  if (networkStatus) {
-    networkStatus.textContent = unavailable ? t('DeepSeek (unavailable)')
-      : settings.provider === 'deepseek' ? `DeepSeek · ${t('Takes effect next message')}`
-        : t('Engine default');
-    networkStatus.classList.toggle('bad', unavailable);
   }
 }
 for (const prefix of ['webTools', 'networkWebTools']) {
@@ -1569,213 +2091,231 @@ api.onAdvancedAnimationsChanged?.(enabled => {
   applyAdvancedAnimations(enabled);
 });
 api.onHoverHintsChanged?.(enabled => { $('showHoverHints').checked = enabled; });
-// General connection preference: serialized saves preserve the latest choice.
-let networkSaveQueue = Promise.resolve(), networkSaving = false, networkReapplying = false;
-function renderNetworkModeHint(value = lastNetworkValue) {
+let lastNetworkValue = null;
+let networkConnectionBusy = false;
+const networkConnectionControls = ['networkMode', 'detectSystemProxy', 'networkReapply'];
+function networkProxyHost(url) {
+  try { return new URL(url).host; } catch {
+    return String(url || '').replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+  }
+}
+
+function renderNetworkSettings() {
   const t = window.CamelliaI18n.t;
-  const mode = value?.configured || $('networkMode').value || 'direct';
-  const text = {
-    auto: 'Prefer direct connections if all tests pass; otherwise use the system proxy. Sent requests are not replayed.',
+  const value = lastNetworkValue;
+  const loaded = value?.ok === true;
+  const mode = value?.configured || (['auto', 'direct', 'system'].includes(value?.mode) ? value.mode : 'direct');
+  const directFirst = loaded && (value.directFirst || value.degraded);
+  const usingProxy = loaded && !directFirst && (mode === 'system' || value.autoFallback)
+    && Boolean(value.verification?.expected ?? value.detectedUrl);
+  const autoRoutes = Array.isArray(value?.autoRoutes) ? value.autoRoutes : [];
+  const autoDirectCount = autoRoutes.filter(route => route.direct).length;
+  const autoProxyCount = autoRoutes.filter(route => !route.direct && route.proxy).length;
+  // For Auto on the system proxy, verification compares the environment to the
+  // last applied URL. Compare the newly detected URL to that as well.
+  const proxyChanged = usingProxy && value.verification?.expected && value.verification.expected !== value.detectedUrl;
+  const stale = loaded && (value.environmentConsistent === false || proxyChanged);
+  const proxyHost = loaded ? networkProxyHost(value.detectedUrl) : '';
+  const title = mode === 'auto' ? 'Automatic route' : usingProxy ? 'System proxy route' : directFirst ? 'Automatic route'
+    : mode === 'system' ? 'System proxy unavailable' : 'Direct route';
+  const proxyWarning = loaded && (value.degraded || (mode === 'system' && !usingProxy));
+
+  $('networkOverviewTitle').textContent = t(!loaded
+    ? value ? 'Network status unavailable' : 'Loading settings…'
+    : stale ? 'Needs reapply' : title);
+  const connectionState = $('networkConnectionState');
+  connectionState.classList.toggle('bad', Boolean(loaded && !stale && proxyWarning));
+  connectionState.textContent = loaded && !stale
+    ? t(proxyWarning ? 'Proxy unavailable' : 'Applied')
+    : '';
+  connectionState.hidden = !loaded || stale;
+  let note = '';
+  if (!loaded) {
+    note = '';
+  } else if (stale) {
+    note = t('Network settings changed outside Camellia; reapply the network to update running engines.');
+  } else if (value?.degraded) {
+    note = t('The detected system proxy is not reachable, so connections are using Auto. Repair the proxy, then choose Use system proxy again.');
+  } else if (mode === 'auto' && value?.autoFallback && autoRoutes.length) {
+    note = t('Automatic route · Direct: {0} · System proxy: {1}')
+      .replace('{0}', String(autoDirectCount)).replace('{1}', String(autoProxyCount));
+  } else if (usingProxy) {
+    note = '';
+  } else if (directFirst) {
+    note = proxyHost
+      ? t('Prefer direct connections; the system proxy {0} is the fallback.').replace('{0}', proxyHost)
+      : t('Connections use direct routes; no system proxy was detected.');
+  } else if (mode === 'system') {
+    note = value?.unsupported
+      ? t('The detected proxy protocol is not supported. Enable an HTTP or mixed proxy port.')
+      : proxyHost ? t('The system proxy is not active. Reapply the network settings.')
+        : t('No system proxy detected. Enable the system proxy and detect again.');
+  } else {
+    note = t('Direct connection; no proxy is used.');
+  }
+  $('networkOverviewDescription').textContent = note;
+  $('networkOverviewDescription').hidden = !note;
+  $('networkReapply').classList.toggle('primary', stale);
+
+  $('networkMode').value = loaded ? mode : '';
+  $('networkModeHint').textContent = loaded ? t({
+    auto: 'Test each service independently: use direct where reachable and the system proxy for the rest. Sent requests are not replayed.',
     direct: 'Connect without a proxy, including subscriptions and downloads.',
     system: 'Use the system proxy; switch to Auto if it becomes unreachable.',
-  }[mode] || '';
-  $('networkModeHint').textContent = t(text);
+  }[mode] || '') : '';
+  const proxyStatus = $('systemProxyStatus');
+  const proxyAddress = loaded && value.detectedUrl && !value.error;
+  proxyStatus.textContent = !loaded ? '' : value.error ? t(value.error)
+    : proxyAddress ? value.detectedUrl
+      : t(value.unsupported ? 'The detected proxy protocol is not supported. Enable an HTTP or mixed proxy port.' : 'No proxy detected');
+  proxyStatus.classList.toggle('proxy-address', Boolean(proxyAddress));
+  proxyStatus.classList.toggle('bad', loaded && Boolean(value.degraded || value.error || value.unsupported));
 }
-function renderNetworkSettings(value) {
+
+async function runNetworkConnectionAction(request, report) {
+  if (networkConnectionBusy) return false;
+  networkConnectionBusy = true;
+  for (const id of networkConnectionControls) $(id).disabled = true;
+  try {
+    const value = await request();
+    if (!value.ok) throw new Error(value.error);
+    lastNetworkValue = value;
+    renderNetworkSettings();
+    window.CamelliaNetworkNotice?.sync({ degraded: value.degraded, proxy: value.detectedUrl });
+    report?.(value);
+    return true;
+  } catch (error) {
+    lastNetworkValue ||= { ok: false };
+    renderNetworkSettings();
+    status(window.CamelliaI18n.t(error.message), true);
+    return false;
+  } finally {
+    networkConnectionBusy = false;
+    for (const id of networkConnectionControls) $(id).disabled = false;
+    $('networkMode').disabled = !lastNetworkValue?.ok;
+  }
+}
+
+async function loadNetworkSettings(focus) {
+  const loaded = await runNetworkConnectionAction(() => api.networkSettings());
+  if (loaded && view === 'network' && focus === 'networkTest') $('networkTest').click();
+}
+
+api.onNetworkHealth(payload => {
+  window.CamelliaNetworkNotice?.sync(payload);
+  if (view === 'network') void loadNetworkSettings();
+});
+
+$('networkMode').onchange = () => {
+  const mode = $('networkMode').value;
+  return runNetworkConnectionAction(() => api.networkSaveSettings({ mode }), value => {
+    const t = window.CamelliaI18n.t;
+    status(value.restartRequired
+      ? t('Network connection saved, but some engines could not restart. Fully restart Camellia to finish applying the network.')
+      : value.engineRestart ? t('Network connection saved and applied to running engines')
+        : t('Network connection saved; it applies once the current response finishes'), value.restartRequired);
+  });
+};
+$('detectSystemProxy').onclick = () => loadNetworkSettings();
+$('networkReapply').onclick = () => runNetworkConnectionAction(async () => {
   const t = window.CamelliaI18n.t;
-  $('networkMode').value = value.configured || (['auto', 'direct', 'system'].includes(value.mode) ? value.mode : 'direct');
-  // A downgraded proxy is why the connection is direct-first even though the
-  // saved choice was "Use system proxy"; say so instead of only listing it.
-  const environmentStale = value.environmentConsistent === false;
-  const status = environmentStale
-    ? t('Network settings changed outside Camellia; reapply the network to update running engines.')
-    : value.degraded
-      ? t('The detected system proxy is not reachable, so connections are using Auto. Repair the proxy, then choose Use system proxy again.')
-      : value.autoFallback
-        ? t('Auto kept the system proxy because a direct connection did not work everywhere.')
-        : value.detectedUrl ? t('Detected system proxy') + ': ' + value.detectedUrl
-        : value.error ? t(value.error)
-        : t(value.unsupported ? 'The detected proxy protocol is not supported. Enable an HTTP or mixed proxy port.' : 'No system proxy detected. Enable the system proxy and detect again.');
-  $('systemProxyStatus').textContent = status + (value.degraded || value.autoFallback ? (value.detectedUrl ? ' · ' + value.detectedUrl : '') : '');
-  $('systemProxyStatus').classList.toggle('bad', Boolean(environmentStale || value.degraded || value.error));
-  $('networkReapply').classList.toggle('primary', environmentStale);
-  const connectionState = $('networkConnectionState');
-  connectionState.textContent = environmentStale ? t('Needs reapply')
-    : value.degraded || value.error ? t('Proxy unavailable')
-      : $('networkMode').selectedOptions[0]?.textContent || '';
-  connectionState.classList.toggle('bad', Boolean(environmentStale || value.degraded || value.error));
-  renderNetworkModeHint(value);
-}
+  status(t('Reapplying network…'));
+  const value = await api.networkReapply();
+  if (!value.ok && value.restartRequired) {
+    throw new Error(t('Network hot reload could not finish. Fully restart Camellia to apply the connection.')
+      + (value.error ? ' ' + value.error : ''));
+  }
+  return value;
+}, value => {
+  const t = window.CamelliaI18n.t;
+  if (value.restartRequired) {
+    status(t('Network hot reload could not finish. Fully restart Camellia to apply the connection.'), true);
+  } else if (value.deferred?.length) {
+    status(t('Network reapplied. Restarting these engines when their current responses finish:') + ' ' + value.deferred.join(', '));
+  } else {
+    status(t('Network reapplied and running engines restarted'));
+  }
+});
+
+let networkTesting = false;
 let lastConnectivityResult = null;
-function renderConnectivity(result) {
+
+function renderConnectivity() {
   const t = window.CamelliaI18n.t;
   const container = $('networkResults');
-  lastConnectivityResult = result;
-  if (!result) {
-    container.innerHTML = `<p class="network-empty">${esc(t('Not tested yet'))}</p>`;
+  const result = lastConnectivityResult;
+  if (networkTesting) {
+    container.innerHTML = `<p class="network-result-note network-loading">${esc(t('Testing connections…'))}</p>`;
     return;
   }
-  if (result.ok === false) {
-    container.innerHTML = `<p class="network-error">${esc(t(result.error || 'The connectivity test failed.'))}</p>`;
+  if (!result?.ok) {
+    container.innerHTML = `<p class="network-result-note network-error">${esc(t(result?.error || 'The connectivity test failed.'))}</p>`;
     return;
   }
-  const { summary = {}, results = [] } = result;
-  const total = Math.max(0, Number(summary.total) || 0);
-  const direct = Math.max(0, Number(summary.direct) || 0);
-  const proxy = Math.max(0, Number(summary.proxy) || 0);
-  const unreachable = Array.isArray(summary.unreachable) ? summary.unreachable : [];
-  const summaryText = total === 0
-    ? t('No configured provider hosts or added subscriptions to test yet.')
-    : `${direct} / ${total} ${t('reachable directly')} · ${proxy} / ${total} ${t('reachable through the proxy')}` +
-      (unreachable.length ? ` · ${t('No route to')}: ${unreachable.join(', ')}` : '');
+  const { results = [], summary = {} } = result;
   if (!results.length) {
-    container.innerHTML = `<p class="network-empty">${esc(summaryText)}</p>`;
+    container.innerHTML = `<p class="network-result-note">${esc(t('No configured provider hosts or added subscriptions to test yet.'))}</p>`;
     return;
   }
-  const routeMark = (ok, label) => `<span class="route-mark ${ok ? 'good' : 'bad'}" role="img" aria-label="${esc(t(label))}: ${esc(t(ok ? 'Reachable' : 'Unreachable'))}">${ok ? '✓' : '—'}</span>`;
+
+  const total = results.length;
+  const { direct = 0, proxy = 0, unreachable = [] } = summary;
+  const proxyTested = Boolean(result.detectedUrl);
+  const routeMark = (ok, tested = true) => {
+    const label = t(tested ? (ok ? 'Reachable' : 'Unreachable') : 'Not tested yet');
+    const state = tested ? (ok ? 'good' : 'bad') : 'untested';
+    const mark = tested ? (ok ? '✓' : '×') : '—';
+    return `<span class="route-mark ${state}" role="img" aria-label="${esc(label)}" title="${esc(label)}">${mark}</span>`;
+  };
   const rows = results.map(row => {
-    const label = row.label || row.host;
     const models = (row.models || []).slice(0, 4).map(model => `<span class="model-chip">${esc(model)}</span>`).join('');
     return `<tr class="connectivity-row">
       <th scope="row"><div class="connectivity-target">
-        <strong>${esc(label)}</strong>
-        <small class="connectivity-host">${esc(row.host)}:${esc(String(row.port))}</small>
+        <strong>${esc(row.label || row.host)}</strong>
+        <small class="connectivity-host">${esc(row.host)}:${esc(row.port)}</small>
         ${row.kind === 'subscription' ? `<span class="connectivity-kind">${esc(t('Subscription sign-in'))}</span>` : ''}
         ${models ? `<div class="connectivity-models">${models}</div>` : ''}
       </div></th>
-      <td>${routeMark(row.direct, 'Direct')}</td>
-      <td>${routeMark(row.proxy, 'Proxy')}</td>
+      <td>${routeMark(row.direct)}</td>
+      <td>${routeMark(row.proxy, proxyTested)}</td>
     </tr>`;
   }).join('');
-  const alert = unreachable.length
-    ? `<p class="network-error">${esc(t('No route to'))}: ${esc(unreachable.join(', '))}</p>`
-    : '';
+  const note = !proxyTested ? `<p class="network-result-note">${esc(t('Proxy testing requires a detected system proxy.'))}</p>`
+    : unreachable.length ? `<p class="network-result-note network-error">${esc(t('No route to'))} · ${esc(unreachable.join(', '))}</p>`
+      : '';
   container.innerHTML = `<table class="connectivity-table">
-    <caption class="sr-only">${esc(summaryText)}</caption>
+    <caption class="sr-only">${esc(t('Connectivity test'))}</caption>
     <colgroup><col><col class="route-col"><col class="route-col"></colgroup>
     <thead><tr>
       <th scope="col">${esc(t('Service'))}</th>
       <th scope="col">${esc(t('Direct'))}<small>${direct} / ${total}</small></th>
-      <th scope="col">${esc(t('Proxy'))}<small>${proxy} / ${total}</small></th>
+      <th scope="col">${esc(t('Proxy'))}<small>${proxyTested ? `${proxy} / ${total}` : '—'}</small></th>
     </tr></thead>
     <tbody>${rows}</tbody>
-  </table>${alert}`;
+  </table>${note}`;
 }
-let lastNetworkValue = null;
-async function loadDownloadSettings(focus) {
-  if (networkSaving || networkReapplying) return;
-  try {
-    const value = await api.networkSettings();
-    if (!value.ok) throw new Error(value.error);
-    lastNetworkValue = value;
-    if (networkSaving) return;
-    renderNetworkSettings(value);
-    if (focus === 'networkTest') void $('networkTest').click();
-    window.CamelliaNetworkNotice?.sync({ degraded: value.degraded, proxy: value.detectedUrl });
-  } catch (error) { status(error.message, true); }
-}
-let networkTesting = false;
+
 $('networkTest').onclick = async () => {
   if (networkTesting) return;
-  const t = window.CamelliaI18n.t;
   networkTesting = true;
   $('networkTest').disabled = true;
-  lastConnectivityResult = null;
-  $('networkResults').innerHTML = `<div class="network-loading">${esc(t('Testing connections…'))}</div>`;
+  renderConnectivity();
   try {
-    const result = await api.networkTest();
-    if (!result.ok) throw new Error(result.error);
-    renderConnectivity(result);
+    lastConnectivityResult = await api.networkTest();
   } catch (error) {
-    renderConnectivity({ ok: false, error: error.message });
-  } finally { networkTesting = false; $('networkTest').disabled = false; }
-};
-$('networkMode').onchange = () => {
-  if (networkSaving || networkReapplying) return;
-  const t = window.CamelliaI18n.t;
-  const mode = $('networkMode').value;
-  networkSaving = true;
-  $('networkMode').disabled = true;
-  $('networkReapply').disabled = true;
-  $('detectSystemProxy').disabled = true;
-  renderNetworkModeHint({ configured: mode });
-  networkSaveQueue = networkSaveQueue.then(async () => {
-    try {
-      const value = await api.networkSaveSettings({ mode });
-      if (!value.ok) throw new Error(value.error);
-      renderNetworkSettings(value);
-      // Say whether the change is already live, or waiting for a running
-      // response to finish, rather than leaving the user to restart Camellia.
-      status(value.restartRequired
-        ? t('Network connection saved, but some engines could not restart. Fully restart Camellia to finish applying the network.')
-        : value.engineRestart ? t('Network connection saved and applied to running engines')
-        : t('Network connection saved; it applies once the current response finishes'), value.restartRequired);
-    } catch (error) { status(t(error.message), true); }
-    finally {
-      networkSaving = false;
-      $('networkMode').disabled = false;
-      $('networkReapply').disabled = false;
-      $('detectSystemProxy').disabled = false;
-      await loadDownloadSettings();
-    }
-  });
-};
-$('detectSystemProxy').onclick = async () => {
-  if (networkSaving || networkReapplying) return;
-  $('detectSystemProxy').disabled = true;
-  $('networkReapply').disabled = true;
-  try {
-    await loadDownloadSettings();
-    if ($('networkMode').value !== 'direct') {
-      $('networkMode').onchange();
-      await networkSaveQueue;
-    }
+    lastConnectivityResult = { ok: false, error: error.message };
   } finally {
-    $('detectSystemProxy').disabled = false;
-    $('networkReapply').disabled = false;
+    networkTesting = false;
+    $('networkTest').disabled = false;
+    renderConnectivity();
   }
 };
-$('networkReapply').onclick = () => {
-  if (networkSaving || networkReapplying) return;
-  const t = window.CamelliaI18n.t;
-  networkReapplying = true;
-  $('networkMode').disabled = true;
-  $('networkReapply').disabled = true;
-  $('detectSystemProxy').disabled = true;
-  status(t('Reapplying network…'));
-  networkSaveQueue = networkSaveQueue.then(async () => {
-    try {
-      const value = await api.networkReapply();
-      if (!value.ok) {
-        throw new Error(value.restartRequired
-          ? t('Network hot reload could not finish. Fully restart Camellia to apply the connection.') + (value.error ? ' ' + value.error : '')
-          : value.error);
-      }
-      lastNetworkValue = value;
-      renderNetworkSettings(value);
-      if (value.restartRequired) {
-        status(t('Network hot reload could not finish. Fully restart Camellia to apply the connection.'), true);
-      } else if (value.deferred?.length) {
-        status(t('Network reapplied. Restarting these engines when their current responses finish:') + ' ' + value.deferred.join(', '));
-      } else {
-        status(t('Network reapplied and running engines restarted'));
-      }
-      window.CamelliaNetworkNotice?.sync({ degraded: value.degraded, proxy: value.detectedUrl });
-    } catch (error) {
-      status(t(error.message), true);
-    } finally {
-      networkReapplying = false;
-      $('networkMode').disabled = false;
-      $('networkReapply').disabled = false;
-      $('detectSystemProxy').disabled = false;
-      await loadDownloadSettings();
-    }
-  });
-};
+renderNetworkSettings();
+
 function applyProviderInsights(state) {
   insight = state; insightsLoaded = true; insightsRevision++;
   if (!config) return;
-  updateKeyStats(); renderBalances();
+  updateKeyStats(); showLive(); renderBalances();
   if (!isDirty() && !current()) renderProviders();
   if (view === 'usage') { fillUsageFilters(); renderUsage(); }
 }
@@ -1799,6 +2339,7 @@ async function refreshPreferences() {
     const preferences = await api.workbenchSettings();
     if (!preferences.ok) throw new Error(preferences.error);
     $('language').value = preferences.language || 'en';
+    if (['7', '30', '90', 'month', 'all'].includes(preferences.usageRange)) $('usageRange').value = preferences.usageRange;
     $('theme').value = preferences.theme; syncThemeChoices(); $('autoRefreshBalances').checked = preferences.autoRefreshBalances; $('closeToTray').checked = !!preferences.closeToTray;
     $('antigravityAutoRefresh').checked = preferences.subscriptionAutoRefresh?.antigravity !== false;
     $('chatContentWidth').value = preferences.chatContentWidth || 'standard';
@@ -1960,7 +2501,15 @@ $('confirmCleanStorage').onclick = async () => {
 };
 // ---------- Archived conversations ----------
 const engineNames = { claude: 'Claude Code', codex: 'Codex CLI', dsh: 'DeepSeek Harness', kimi: 'Kimi Code', antigravity: 'Antigravity', grok: 'Grok Build' };
-let archivedPendingDelete = null, archivedCount = 0, archivedDeleting = false, archivedRenderSeq = 0;
+let archivedPendingDelete = null, archivedPendingBulkDelete = [], archivedCount = 0, archivedDeleting = false, archivedRenderSeq = 0;
+let archivedSessions = [], archivedFilter = 'all', archivedQuery = '';
+const archivedSelected = new Set();
+const archivedKey = session => `${session.source}:${session.id}`;
+const archivedTarget = key => {
+  const separator = key.indexOf(':');
+  return separator < 0 ? null : { source: key.slice(0, separator), id: key.slice(separator + 1) };
+};
+const archivedBucket = session => Number(session.archivedAt) >= Date.now() - 7 * 24 * 60 * 60 * 1000 ? 'week' : 'earlier';
 function archivedDeleteProgress({ processed, total }) {
   const t = window.CamelliaI18n.t;
   $('archivedDeleteStatus').textContent = t('Deleting archived conversations: {0} of {1}')
@@ -1972,12 +2521,82 @@ function archivedDeleteProgress({ processed, total }) {
 }
 api.onArchivedDeleteProgress(archivedDeleteProgress);
 api.onArchivedChanged?.(() => { if (view === 'archived') void renderArchived(); });
-function setArchivedDeleting(busy) {
+function archivedVisibleSessions() {
+  const query = archivedQuery.trim().toLocaleLowerCase();
+  return archivedSessions.filter(session => {
+    if (archivedFilter !== 'all' && archivedBucket(session) !== archivedFilter) return false;
+    if (!query) return true;
+    return `${session.title || ''} ${engineNames[session.origin || session.source] || session.source || ''}`.toLocaleLowerCase().includes(query);
+  });
+}
+function updateArchivedSelection() {
+  const t = window.CamelliaI18n.t;
+  const visible = archivedVisibleSessions();
+  const selectedVisible = visible.filter(session => archivedSelected.has(archivedKey(session))).length;
+  $('archivedCount').textContent = fmt(archivedCount);
+  $('archivedFilterAll').textContent = fmt(archivedSessions.length);
+  $('archivedFilterWeek').textContent = fmt(archivedSessions.filter(session => archivedBucket(session) === 'week').length);
+  $('archivedFilterEarlier').textContent = fmt(archivedSessions.filter(session => archivedBucket(session) === 'earlier').length);
+  $('deleteAllArchived').disabled = archivedDeleting || !archivedCount;
+  $('archivedResultSummary').textContent = !archivedSessions.length ? ''
+    : archivedFilter === 'all' && !archivedQuery.trim()
+      ? t('Showing all {0} archived conversations').replace('{0}', () => fmt(archivedCount))
+      : t('Showing {0} of {1} archived conversations').replace('{0}', () => fmt(visible.length)).replace('{1}', () => fmt(archivedCount));
+  $('archivedSelectAll').textContent = selectedVisible && selectedVisible === visible.length ? t('Deselect all') : t('Select all');
+  $('archivedSelectAll').disabled = archivedDeleting || !visible.length;
+  $('archivedBulk').hidden = archivedSelected.size === 0;
+  $('archivedSelectionLabel').textContent = t('{0} selected').replace('{0}', () => fmt(archivedSelected.size));
+  $('archivedBulkRestore').disabled = archivedDeleting || archivedSelected.size === 0;
+  $('archivedBulkDelete').disabled = archivedDeleting || archivedSelected.size === 0;
+  $('archivedClearSelection').disabled = archivedDeleting;
+  $('archivedSearch').disabled = archivedDeleting;
+  $('archivedList').setAttribute('aria-busy', String(archivedDeleting));
+  document.querySelectorAll('[data-archived-filter]').forEach(button => {
+    const active = button.dataset.archivedFilter === archivedFilter;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+    button.disabled = archivedDeleting;
+  });
+  $('archivedList').querySelectorAll('button, input').forEach(control => { control.disabled = archivedDeleting; });
+  $('archivedList').querySelectorAll('[data-archived-select]').forEach(input => {
+    input.checked = archivedSelected.has(input.dataset.archivedSelect);
+    input.closest('.archived-row')?.classList.toggle('selected', input.checked);
+  });
+}
+function renderArchivedRows() {
+  const t = window.CamelliaI18n.t;
+  const visible = archivedVisibleSessions();
+  if (!archivedSessions.length) {
+    $('archivedList').innerHTML = `<div class="archived-empty">
+      <span class="archived-empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3.5v3m8-3v3M8 11h8m-8 4h5"/></svg></span>
+      <div><h2>${esc(t('No archived conversations'))}</h2><p class="hint">${esc(t("Archive conversations from the sidebar's ⋯ menu."))}</p></div>
+    </div>`;
+  } else if (!visible.length) {
+    $('archivedList').innerHTML = `<div class="archived-empty">
+      <span class="archived-empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg></span>
+      <div><h2>${esc(t('No matching archived conversations'))}</h2><p class="hint">${esc(t('Adjust the search or date filter to see more conversations.'))}</p></div>
+      <button type="button" class="archived-empty-action" data-archived-clear-filters>${esc(t('Clear filters'))}</button>
+    </div>`;
+  } else {
+    $('archivedList').innerHTML = `<div class="archived-list-head" aria-hidden="true">
+      <span></span><span>${esc(t('Conversation'))}</span><span>${esc(t('Archived'))}</span><span></span>
+    </div>${visible.map(session => {
+      const key = archivedKey(session);
+      const engine = engineNames[session.origin || session.source] || session.source || '';
+      return `<div class="archived-row${archivedSelected.has(key) ? ' selected' : ''}" data-archived-key="${esc(key)}" role="listitem">
+        <label class="archived-check"><input type="checkbox" data-archived-select="${esc(key)}" aria-label="${esc(t('Select conversation {0}').replace('{0}', () => session.title || engine))}"><span></span></label>
+        <div class="archived-main"><div class="archived-title-line"><h2>${esc(session.title || t('Untitled conversation'))}</h2>${session.missing ? `<span class="archived-missing">${esc(t('Files missing'))}</span>` : ''}</div><p class="hint">${esc(engine)}<span class="archived-mobile-time"> · ${esc(t('Archived'))} ${esc(when(session.archivedAt))}</span></p></div>
+        <time class="archived-time" datetime="${session.archivedAt ? new Date(session.archivedAt).toISOString() : ''}">${esc(when(session.archivedAt))}</time>
+        <div class="archived-actions"><button data-restore="${esc(key)}">${esc(t('Restore'))}</button><button class="danger" data-delete="${esc(key)}">${esc(t('Delete'))}</button></div>
+      </div>`;
+    }).join('')}`;
+  }
+  updateArchivedSelection();
+}
+function setArchivedDeleting(busy, showActivity = busy) {
   archivedDeleting = busy;
-  $('archivedDeleteActivity').hidden = !busy;
-  $('deleteAllArchived').disabled = busy || !archivedCount;
-  $('archivedList').setAttribute('aria-busy', String(busy));
-  $('archivedList').querySelectorAll('button').forEach(button => { button.disabled = busy; });
+  $('archivedDeleteActivity').hidden = !showActivity;
+  updateArchivedSelection();
 }
 async function renderArchived() {
   if (archivedDeleting) return;
@@ -1986,22 +2605,48 @@ async function renderArchived() {
     const result = await api.archivedSessionsList();
     if (!result.ok) throw new Error(result.error);
     if (sequence !== archivedRenderSeq || archivedDeleting) return;
-    archivedCount = result.sessions.length;
-    $('deleteAllArchived').disabled = !archivedCount;
-    const t = window.CamelliaI18n.t;
-    $('archivedList').innerHTML = result.sessions.map(s => `<div class="setting-row archived-row">
-      <div><h2>${esc(s.title)}</h2><p class="hint">${esc(engineNames[s.origin || s.source] || s.source)} · ${esc(t("Archived"))} ${when(s.archivedAt)}${s.missing ? ' · ' + esc(t("Files missing")) : ''}</p></div>
-      <div class="archived-actions"><button data-restore="${esc(s.source)}:${esc(s.id)}" data-i18n>Restore</button><button class="danger" data-delete="${esc(s.source)}:${esc(s.id)}" data-i18n>Delete</button></div>
-    </div>`).join('') || `<div class="empty"><h2 data-i18n>No archived conversations</h2><p class="hint" data-i18n>Archive conversations from the sidebar's ⋯ menu.</p></div>`;
+    archivedSessions = [...(Array.isArray(result.sessions) ? result.sessions : [])]
+      .sort((a, b) => Number(b.archivedAt) - Number(a.archivedAt));
+    archivedCount = archivedSessions.length;
+    for (const key of archivedSelected) if (!archivedSessions.some(session => archivedKey(session) === key)) archivedSelected.delete(key);
+    renderArchivedRows();
   } catch (e) { if (sequence === archivedRenderSeq && !archivedDeleting) status(e.message, true); }
 }
+$('archivedSearch').oninput = event => { archivedQuery = event.target.value; renderArchivedRows(); };
+document.querySelectorAll('[data-archived-filter]').forEach(button => {
+  button.onclick = () => {
+    if (archivedDeleting) return;
+    archivedFilter = button.dataset.archivedFilter;
+    renderArchivedRows();
+  };
+});
+$('archivedSelectAll').onclick = () => {
+  const visible = archivedVisibleSessions();
+  const allSelected = visible.length && visible.every(session => archivedSelected.has(archivedKey(session)));
+  for (const session of visible) {
+    const key = archivedKey(session);
+    if (allSelected) archivedSelected.delete(key); else archivedSelected.add(key);
+  }
+  updateArchivedSelection();
+};
+$('archivedClearSelection').onclick = () => { archivedSelected.clear(); updateArchivedSelection(); };
+$('archivedList').onchange = event => {
+  const input = event.target.closest('[data-archived-select]');
+  if (!input) return;
+  if (input.checked) archivedSelected.add(input.dataset.archivedSelect);
+  else archivedSelected.delete(input.dataset.archivedSelect);
+  updateArchivedSelection();
+};
 $('archivedList').onclick = async e => {
   if (archivedDeleting) return;
+  if (e.target.closest('[data-archived-clear-filters]')) {
+    archivedQuery = ''; archivedFilter = 'all'; $('archivedSearch').value = ''; renderArchivedRows(); return;
+  }
   const button = e.target.closest('button'); if (!button) return;
   const key = button.dataset.restore ?? button.dataset.delete;
   if (key === undefined) return;
-  const sep = key.indexOf(':');
-  const target = { source: key.slice(0, sep), id: key.slice(sep + 1) };
+  const target = archivedTarget(key);
+  if (!target) return;
   if (button.dataset.delete !== undefined) {
     archivedPendingDelete = target;
     $('deleteArchivedTitle').textContent = button.closest('.archived-row').querySelector('h2').textContent;
@@ -2012,9 +2657,69 @@ $('archivedList').onclick = async e => {
   try {
     const result = await api.archivedSessionAction({ ...target, action: 'restore' });
     if (!result.ok) throw new Error(result.error);
-    status("Conversation restored");
+    status(window.CamelliaI18n.t('Conversation restored'));
   } catch (err) { status(err.message, true); }
   await renderArchived();
+};
+async function restoreArchivedSelection() {
+  if (archivedDeleting || !archivedSelected.size) return;
+  const keys = [...archivedSelected];
+  setArchivedDeleting(true, false);
+  status(window.CamelliaI18n.t('Restoring selected conversations…'));
+  let failed = 0;
+  try {
+    for (const key of keys) {
+      const target = archivedTarget(key);
+      if (!target) { failed++; continue; }
+      const result = await api.archivedSessionAction({ ...target, action: 'restore' });
+      if (!result.ok) failed++;
+    }
+    archivedSelected.clear();
+    status(failed
+      ? window.CamelliaI18n.t('Restored {0} conversations; {1} could not be restored.').replace('{0}', () => fmt(keys.length - failed)).replace('{1}', () => fmt(failed))
+      : window.CamelliaI18n.t('Restored {0} conversations.').replace('{0}', () => fmt(keys.length)), failed > 0);
+  } finally {
+    archivedDeleting = false;
+    await renderArchived();
+    setArchivedDeleting(false);
+  }
+}
+$('archivedBulkRestore').onclick = () => { void restoreArchivedSelection(); };
+$('archivedBulkDelete').onclick = () => {
+  if (archivedDeleting || !archivedSelected.size) return;
+  archivedPendingBulkDelete = [...archivedSelected];
+  $('deleteArchivedSelectionCount').textContent = window.CamelliaI18n.t('{0} selected conversations will be deleted.')
+    .replace('{0}', () => fmt(archivedPendingBulkDelete.length));
+  $('deleteArchivedSelectionDialog').showModal();
+};
+async function deleteArchivedKeys(keys) {
+  if (archivedDeleting || !keys.length) return;
+  setArchivedDeleting(true);
+  archivedDeleteProgress({ processed: 0, total: keys.length });
+  let failed = 0;
+  try {
+    for (let index = 0; index < keys.length; index++) {
+      const target = archivedTarget(keys[index]);
+      if (!target) { failed++; continue; }
+      const result = await api.archivedSessionAction({ ...target, action: 'delete' });
+      if (!result.ok) failed++;
+      archivedDeleteProgress({ processed: index + 1, total: keys.length });
+    }
+    archivedSelected.clear();
+    status(failed
+      ? window.CamelliaI18n.t('Deleted {0} archived conversations; {1} failed.').replace('{0}', () => fmt(keys.length - failed)).replace('{1}', () => fmt(failed))
+      : window.CamelliaI18n.t('Deleted {0} archived conversations.').replace('{0}', () => fmt(keys.length)), failed > 0);
+  } finally {
+    archivedDeleting = false;
+    await renderArchived();
+    setArchivedDeleting(false);
+  }
+}
+$('confirmDeleteArchivedSelection').onclick = async () => {
+  $('deleteArchivedSelectionDialog').close();
+  const keys = archivedPendingBulkDelete;
+  archivedPendingBulkDelete = [];
+  await deleteArchivedKeys(keys);
 };
 $('confirmDeleteArchived').onclick = async () => {
   if (archivedDeleting) return;
@@ -2025,13 +2730,14 @@ $('confirmDeleteArchived').onclick = async () => {
   try {
     const result = await api.archivedSessionAction({ ...target, action: 'delete' });
     if (!result.ok) throw new Error(result.error);
-    status("Conversation deleted");
+    status(window.CamelliaI18n.t('Conversation deleted'));
   } catch (err) { status(err.message, true); }
   await renderArchived();
 };
 $('deleteAllArchived').onclick = () => {
   if (archivedDeleting || !archivedCount) return;
-  $('deleteAllArchivedCount').textContent = window.CamelliaI18n.t(`All ${archivedCount} archived conversations will be deleted.`);
+  $('deleteAllArchivedCount').textContent = window.CamelliaI18n.t('All {0} archived conversations will be deleted.')
+    .replace('{0}', () => fmt(archivedCount));
   $('deleteAllArchivedDialog').showModal();
 };
 $('confirmDeleteAllArchived').onclick = async () => {
@@ -2042,6 +2748,7 @@ $('confirmDeleteAllArchived').onclick = async () => {
   try {
     const result = await api.archivedSessionAction({ action: 'delete-all' });
     if (!result.ok) throw new Error(result.error);
+    archivedSelected.clear();
     status(window.CamelliaI18n.t('Deleted {0} archived conversations.').replace('{0}', () => fmt(result.deleted)));
   } catch (err) { status(err.message, true); }
   finally {
@@ -2088,6 +2795,7 @@ new ResizeObserver(() => {
 navigateSettings(Object.fromEntries(new URLSearchParams(location.search)));
 void refresh(true);
 window.flushApiSettings = async () => {
+  await window.feishuChannelUI?.flush();
   if (!config) return { ok: !isDirty() };
   await flushSave();
   if (!draftComplete()) {
@@ -2105,13 +2813,15 @@ window.addEventListener('beforeunload', () => {
 window.addEventListener('camellia:language', () => {
   // This status is rendered by script, not by data-i18n, so it needs an
   // explicit re-render to leave the previous language.
-  $('pageTitle').textContent = titles[view] || titles.general;
+  renderPageHeader();
   renderShortcuts();
-  if (lastNetworkValue) renderNetworkSettings(lastNetworkValue);
-  if (lastConnectivityResult) renderConnectivity(lastConnectivityResult);
+  renderNetworkSettings();
+  if (networkTesting || lastConnectivityResult) renderConnectivity();
   if (dataDirectory && !dataMigrationBusy) renderDataDirectory(dataDirectory);
   if (!dataMigrationBusy) renderPluginCacheMaintenance(pluginCacheState);
   if (!live) return;
+  showLive();
+  if (!current()) renderProviders();
   if (view === 'usage') { fillUsageFilters(); renderUsage(); }
   if (view === 'providers') { renderBalances(); if (current()) renderKeys(); }
   if (view === 'archived') void renderArchived();

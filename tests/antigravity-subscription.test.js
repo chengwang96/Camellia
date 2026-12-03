@@ -30,11 +30,12 @@ test('Google subscription strips API auth, preserves unrelated environment and s
   assert.equal(spec.env.GEMINI_API_KEY, undefined);
   assert.deepEqual(JSON.parse(spec.env.CAMELLIA_ANTIGRAVITY_CLI), { exe: 'official-agy', home: '/profile', model: '', effort: '' });
   const managed = subscriptionEnvironment({ CAMELLIA_NETWORK_MODE: 'auto', CAMELLIA_NETWORK_PROXY: 'http://127.0.0.1:54321',
-    CAMELLIA_SUBSCRIPTION_PROXY: 'http://127.0.0.1:7890', HTTPS_PROXY: 'http://stale:1' });
+    CAMELLIA_SUBSCRIPTION_PROXY: 'http://127.0.0.1:7890', CAMELLIA_NETWORK_DIRECT_HOSTS: 'cloudcode-pa.googleapis.com',
+    HTTPS_PROXY: 'http://stale:1' });
   assert.equal(managed.HTTPS_PROXY, 'http://127.0.0.1:7890');
   assert.equal(managed.HTTP_PROXY, 'http://127.0.0.1:7890');
   assert.equal(managed.ALL_PROXY, '');
-  assert.equal(managed.NO_PROXY, 'localhost,127.0.0.1,::1');
+  assert.equal(managed.NO_PROXY, 'localhost,127.0.0.1,::1,cloudcode-pa.googleapis.com');
 });
 
 test('Background Google checks stay headless so a stalled credential read cannot open a browser', () => {

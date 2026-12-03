@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto');
 const { nativeHistoryModule } = require('./native-history-module');
 const { patchKimiAcpTurns } = require('./kimi-acp-turns');
 
-const kimiAcpVersions = new Set(['2.4.0', '2.4.1', '2.5.1', '2.5.2', '2.6.2', '2.6.3', '2.7.0', '2.8.1']);
+const kimiAcpVersions = new Set(['2.4.0', '2.4.1', '2.5.1', '2.5.2', '2.6.2', '2.6.3', '2.7.0', '2.8.1', '2.9.0']);
 function kimiAcpVerificationFile(runtime) {
   return path.join(path.dirname(runtime), '.camellia-acp-verified');
 }

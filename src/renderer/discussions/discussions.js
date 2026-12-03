@@ -247,7 +247,7 @@ function closeGroupMenu(restore = false) {
 }
 function openGroupMenu(anchor, row, position) {
   closeGroupMenu(); row = groups.find(value => value.id === row.id) || row;
-  const menu = node('div', 'dsh-pop'); menu.setAttribute('role', 'menu');
+  const menu = node('div', 'dsh-pop action-menu'); menu.setAttribute('role', 'menu');
   const actions = [
     { label: 'Rename', action: 'rename', run: () => renameGroup(row) },
     { label: row.pinned ? 'Unpin' : 'Pin discussion', action: 'pin', run: async () => {
@@ -271,8 +271,13 @@ function openGroupMenu(anchor, row, position) {
     if (event.key === 'Tab') closeGroupMenu(true);
   };
   body.append(menu); const rect = anchor.getBoundingClientRect();
-  menu.style.left = Math.max(8, Math.min(position?.x ?? rect.left, innerWidth - menu.offsetWidth - 8)) + 'px';
-  menu.style.top = Math.max(8, Math.min(position?.y ?? rect.bottom + 4, innerHeight - menu.offsetHeight - 8)) + 'px';
+  const width = menu.offsetWidth, height = menu.offsetHeight;
+  let left = position?.x ?? rect.left;
+  let top = position?.y ?? rect.bottom + 4;
+  if (left + width > innerWidth - 8) left -= width;
+  if (top + height > innerHeight - 8) top -= height;
+  menu.style.left = Math.max(8, Math.min(innerWidth - width - 8, left)) + 'px';
+  menu.style.top = Math.max(8, Math.min(innerHeight - height - 8, top)) + 'px';
   groupMenu = { element: menu, id: row.id }; menu.querySelector('button')?.focus();
 }
 function renameGroup(row) {

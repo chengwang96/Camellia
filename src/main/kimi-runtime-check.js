@@ -34,7 +34,9 @@ async function verifyKimiRuntime({ node, runtime, version }) {
       }
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
-      const { messages } = JSON.parse(Buffer.concat(chunks));
+      const request = JSON.parse(Buffer.concat(chunks));
+      const { messages } = request;
+      const waitForAvailable = JSON.stringify(request.tools || []).includes('"WaitFor"');
       let tool;
       switch (++requestCount) {
         case 1:
@@ -46,7 +48,7 @@ async function verifyKimiRuntime({ node, runtime, version }) {
         case 2: {
           const taskId = JSON.stringify(messages).match(/task_id(?:\\?"|[^a-z])*([a-z]+-[a-z0-9]+)/i)?.[1];
           if (!taskId) throw new Error('The background tool did not return a task ID.');
-          tool = { name: 'WaitFor', arguments: JSON.stringify({ task_id: taskId, timeout: 10 }) };
+          if (waitForAvailable) tool = { name: 'WaitFor', arguments: JSON.stringify({ task_id: taskId, timeout: 10 }) };
           releaseTimer = setTimeout(() => {
             try { fs.writeFileSync(release, 'release'); } catch (error) { result.reject(error); }
           }, 150);
@@ -85,12 +87,14 @@ async function verifyKimiRuntime({ node, runtime, version }) {
       onEvent(event) {
         if (event.type === 'gui:permission') session.answerPermission(event.requestId, true);
       },
-      onResult: result.resolve });
+      onResult(reply) {
+        if (reply.is_error) result.reject(new Error('The local ACP check failed: ' + reply.result));
+        else if (reply.subtype === 'success' && reply.result?.includes(answer)) result.resolve(reply);
+      } });
     timer = setTimeout(() => result.reject(new Error('The local ACP check timed out.')), 30000);
     session.start();
     session.sendUserMessage('Verify that a background task can finish and deliver its reply.');
     const reply = await result.promise;
-    if (reply.is_error) throw new Error('The local ACP check failed: ' + reply.result);
     if (reply.subtype !== 'success' || !reply.result?.includes(answer))
       throw new Error('The ACP turn ended before the background task delivered its reply.');
     fs.writeFileSync(kimiAcpVerificationFile(runtime), kimiAcpFingerprint(metadata, source));

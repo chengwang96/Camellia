@@ -24,7 +24,7 @@ function resources(home, source, names = ['skills', 'commands', 'plugins']) {
     fs.symlinkSync(path.resolve(origin), target, process.platform === 'win32' ? 'junction' : 'dir');
   }
 }
-function nativeToolSpec({ runtime, home, cwd, env, node, profile, route, permissionMode, native = {}, models }) {
+function nativeToolSpec({ runtime, home, cwd, env, node, profile, route, permissionMode, native = {}, models, accountProfile = null }) {
   const { engine, model, contextWindow, connection } = profile;
   resources(home, native.home);
   if (engine === 'codex') return codexSpawnSpec({ runtime, home, configHome: native.home || home,
@@ -51,9 +51,10 @@ function nativeToolSpec({ runtime, home, cwd, env, node, profile, route, permiss
     const legacy = path.join(cwd, '.agents/agents/camellia-discussion.md');
     if (fs.existsSync(legacy) && fs.lstatSync(legacy).isFile()
       && fs.readFileSync(legacy, 'utf8') === require('./text-runtimes').LEGACY_GOOGLE_AGENT) fs.unlinkSync(legacy);
-    const google = path.join(env.HOME, '.gemini');
+    const google = accountProfile?.geminiRoot || path.join(env.HOME, '.gemini');
     resources(google, native.home, ['config', 'skills', 'extensions']);
-    writeJson(path.join(google, 'antigravity-cli/settings.json'), { ...native.config, modelProvider: 'antigravity',
+    const settingsFile = accountProfile?.settingsFile || path.join(google, 'antigravity-cli/settings.json');
+    writeJson(settingsFile, { ...native.config, modelProvider: 'antigravity',
       permissions: { ...native.config?.permissions,
         allow: [...new Set([...(native.config?.permissions?.allow || []), 'read_file(*)', ...(permissionMode !== 'ask' ? ['write_file(*)'] : [])])] },
       toolPermission: permissionMode === 'full' ? 'always-proceed' : permissionMode === 'auto' ? 'proceed-in-sandbox' : 'request-review' });
@@ -61,7 +62,7 @@ function nativeToolSpec({ runtime, home, cwd, env, node, profile, route, permiss
     // With literal input CLI 1.2.3 ignores --mode (it relies on slash expansion).
     // Apply the chosen native toolPermission in the private settings above.
     return { ...subscriptionSpawnSpec({ runtime, home, env, model: selected.model, effort: selected.thinking, literalInput: true,
-      skipPermissions: permissionMode === 'full' }), noModes: true, exe: node, cwd };
+      skipPermissions: permissionMode === 'full', profile: accountProfile, accountId: profile.accountRef }), noModes: true, exe: node, cwd };
   }
   throw new Error('Unknown discussion transport');
 }

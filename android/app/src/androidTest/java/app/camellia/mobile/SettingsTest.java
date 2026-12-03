@@ -259,12 +259,138 @@ public class SettingsTest extends InstrumentationTestCase {
         } finally { ui(activity::finish); }
     }
 
-    public void testProviderScreenshotsMaskKeysAndKeepImportProtectedInBothThemes() throws Throwable {
+    public void testProviderToggleUpdatesOverviewAndCardInPlace() throws Throwable {
         Context context = getInstrumentation().getTargetContext();
+        MobilePreferences.set(context, "language", "zh-CN");
+        MobilePreferences.set(context, "theme", "light");
+        org.json.JSONArray providers = new org.json.JSONArray();
+        for (int index = 0; index < 2; index++) providers.put(new JSONObject()
+            .put("id", "toggle-" + index).put("name", "测试供应商 " + (index + 1))
+            .put("protocol", "openai").put("baseUrl", "https://example.com/v1")
+            .put("keys", new org.json.JSONArray().put(new JSONObject().put("key", "test-key-" + index)))
+            .put("models", new org.json.JSONArray().put(new JSONObject()
+                .put("id", "model-" + index).put("upstream", "model-" + index))));
+        new LocalChatFixture(context).importConfig(new JSONObject().put("providers", providers));
+        Activity activity = launch("providers");
+        try {
+            ui(() -> {
+                assertEquals("2 个供应商已启用 · 2 个模型可用",
+                    ((TextView) root(activity).findViewWithTag("providerSummaryDetail")).getText().toString());
+                assertEquals("OpenAI · 1 个模型 · 1 个密钥",
+                    ((TextView) root(activity).findViewWithTag("providerMeta:0")).getText().toString());
+                ((android.widget.Switch) root(activity).findViewWithTag("providerEnabled:0")).performClick();
+            });
+            LocalChatFixture.idle(getInstrumentation());
+            assertFalse(LocalChatConfig.routes(new LocalChatFixture(activity).config()).stream()
+                .anyMatch(route -> route.providerName().equals("测试供应商 1")));
+            capture(activity, "settings-providers-disabled");
+            ui(() -> {
+                assertTrue(((TextView) root(activity).findViewWithTag("providerMeta:0")).getText().toString()
+                    .startsWith("已停用 · "));
+                assertEquals("1 个供应商已启用 · 1 个模型可用",
+                    ((TextView) root(activity).findViewWithTag("providerSummaryDetail")).getText().toString());
+                ((android.widget.Switch) root(activity).findViewWithTag("providerEnabled:0")).performClick();
+            });
+            LocalChatFixture.idle(getInstrumentation());
+            ui(() -> {
+                assertEquals("2 个供应商已启用 · 2 个模型可用",
+                    ((TextView) root(activity).findViewWithTag("providerSummaryDetail")).getText().toString());
+                assertEquals("OpenAI · 1 个模型 · 1 个密钥",
+                    ((TextView) root(activity).findViewWithTag("providerMeta:0")).getText().toString());
+            });
+        } finally { ui(activity::finish); }
+    }
+
+    public void testProviderRemovalIsInsideEditorAndReturnsToEmptyState() throws Throwable {
+        Context context = getInstrumentation().getTargetContext();
+        MobilePreferences.set(context, "language", "zh-CN");
+        JSONObject provider = new JSONObject().put("id", "remove-me").put("name", "待移除供应商")
+            .put("protocol", "openai").put("baseUrl", "https://example.com/v1")
+            .put("keys", new org.json.JSONArray().put(new JSONObject().put("key", "remove-key")))
+            .put("models", new org.json.JSONArray().put(new JSONObject()
+                .put("id", "remove-model").put("upstream", "remove-model")));
+        new LocalChatFixture(context).importConfig(new JSONObject().put("providers",
+            new org.json.JSONArray().put(provider)));
+        Activity activity = launch("providers");
+        try {
+            ui(() -> {
+                assertNotNull(root(activity).findViewWithTag("providerEdit:0"));
+                assertNull("The list card no longer carries a destructive row",
+                    root(activity).findViewWithTag("providerDelete:0"));
+                root(activity).findViewWithTag("providerEdit:0").performClick();
+            });
+            ui(() -> {
+                View delete = dialog(activity).getWindow().getDecorView().findViewWithTag("providerDelete:0");
+                assertNotNull(delete);
+                delete.performClick();
+            });
+            ui(() -> {
+                AlertDialog confirm = dialog(activity);
+                assertTrue(message(confirm.getWindow().getDecorView()).contains("聊天记录"));
+                confirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            });
+            LocalChatFixture.idle(getInstrumentation());
+            assertEquals(0, new LocalChatFixture(activity).config().getJSONArray("providers").length());
+            ui(() -> {
+                assertNull(root(activity).findViewWithTag("providerEdit:0"));
+                assertNotNull(root(activity).findViewWithTag("settingsEmptyState"));
+                assertNotNull(root(activity).findViewWithTag("providerAdd"));
+                assertNotNull(root(activity).findViewWithTag("providerImport"));
+                assertNull("Nothing is configured to export", root(activity).findViewWithTag("providerExport"));
+            });
+        } finally { ui(activity::finish); }
+    }
+
+    public void testProviderListStaysCompactWithSeveralRows() throws Throwable {
+        Context context = getInstrumentation().getTargetContext();
+        MobilePreferences.set(context, "language", "zh-CN");
+        org.json.JSONArray providers = new org.json.JSONArray();
+        String[] names = {"Ollama Cloud", "DeepSeek", "Codex 池", "OpenCode Go"};
+        int[] modelCounts = {2, 1, 2, 1};
+        int[] keyCounts = {3, 4, 1, 1};
+        for (int index = 0; index < names.length; index++) {
+            org.json.JSONArray models = new org.json.JSONArray();
+            for (int model = 0; model < modelCounts[index]; model++) models.put(new JSONObject()
+                .put("id", "model-" + index + "-" + model).put("upstream", "upstream-" + index + "-" + model));
+            org.json.JSONArray keys = new org.json.JSONArray();
+            for (int key = 0; key < keyCounts[index]; key++)
+                keys.put(new JSONObject().put("id", "key-" + index + "-" + key).put("key", "test-key-" + index + "-" + key));
+            providers.put(new JSONObject().put("id", "multi-" + index).put("name", names[index])
+                .put("protocol", index == 0 ? "dual" : "openai").put("baseUrl", "https://example.com/v1")
+                .put("keys", keys).put("models", models));
+        }
+        new LocalChatFixture(context).importConfig(new JSONObject().put("providers", providers));
         for (String theme : new String[]{"light", "dark"}) {
             MobilePreferences.set(context, "theme", theme);
             Activity activity = launch("providers");
             try {
+                ui(() -> {
+                    assertEquals("4 个供应商已启用 · 6 个模型可用",
+                        ((TextView) root(activity).findViewWithTag("providerSummaryDetail")).getText().toString());
+                    View first = root(activity).findViewWithTag("providerEdit:0");
+                    View last = root(activity).findViewWithTag("providerEdit:3");
+                    assertNotNull(first);
+                    assertNotNull(last);
+                    assertSame(first.getParent(), last.getParent());
+                    float density = activity.getResources().getDisplayMetrics().density;
+                    assertTrue("Provider rows must stay scannable rather than stretching like settings sections",
+                        first.getHeight() <= Math.round(112 * density));
+                    assertNull(root(activity).findViewWithTag("providerDelete:0"));
+                    assertNotNull(root(activity).findViewWithTag("providerAdd"));
+                });
+                capture(activity, "settings-providers-multi-" + theme);
+            } finally { ui(activity::finish); }
+        }
+    }
+
+    public void testProviderScreenshotsMaskKeysAndKeepImportProtectedInBothThemes() throws Throwable {
+        Context context = getInstrumentation().getTargetContext();
+        MobilePreferences.set(context, "language", "zh-CN");
+        for (String theme : new String[]{"light", "dark"}) {
+            MobilePreferences.set(context, "theme", theme);
+            Activity activity = launch("providers");
+            try {
+                capture(activity, "settings-providers-empty-" + theme);
                 ui(() -> root(activity).findViewWithTag("providerAdd").performClick());
                 ui(() -> {
                     AlertDialog sheet = dialog(activity); View form = sheet.getWindow().getDecorView();
@@ -702,11 +828,19 @@ public class SettingsTest extends InstrumentationTestCase {
                     View toggle = root.findViewWithTag("providerEnabled:0");
                     assertTrue(toggle instanceof android.widget.Switch);
                     assertEquals("settingsGroup", ((View) toggle.getParent().getParent()).getTag());
-                    assertSame(root.findViewWithTag("providerEdit:0").getParent(), root.findViewWithTag("providerDelete:0").getParent());
+                    assertSame(root.findViewWithTag("providerEdit:0"), toggle.getParent());
+                    assertNotNull(root.findViewWithTag("providerSummary"));
+                    assertNull("Removal belongs to the provider editor, not the list card",
+                        root.findViewWithTag("providerDelete:0"));
                     assertSame(root.findViewWithTag("providerImport").getParent(), root.findViewWithTag("providerExport").getParent());
                     assertSame(root.findViewWithTag("providerImport").getParent(), root.findViewWithTag("providerImportComputer").getParent());
                 });
                 capture(providers, "settings-providers-cards-" + theme);
+                ui(() -> root(providers).findViewWithTag("providerEdit:0").performClick());
+                ui(() -> {
+                    assertNotNull(dialog(providers).getWindow().getDecorView().findViewWithTag("providerDelete:0"));
+                    dialog(providers).cancel();
+                });
             } finally { ui(providers::finish); }
             EmbeddedNetwork.initialize(context); EmbeddedNetwork.setEnabled(false);
             Activity network = LocalChatFixture.start(getInstrumentation(), new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -743,8 +877,8 @@ public class SettingsTest extends InstrumentationTestCase {
     private String status(Activity activity) { return ((TextView) root(activity).findViewWithTag("settingsStatus")).getText().toString(); }
     private String message(View decor) { return ((TextView) decor.findViewById(android.R.id.message)).getText().toString(); }
     private String rowDetail(Activity activity, String tag) {
-        android.view.ViewGroup copy = (android.view.ViewGroup) ((android.view.ViewGroup) root(activity).findViewWithTag(tag)).getChildAt(0);
-        return ((TextView) copy.getChildAt(1)).getText().toString();
+        TextView detail = root(activity).findViewWithTag(tag).findViewWithTag(SettingsStyle.ACTION_DESCRIPTION);
+        return detail.getText().toString();
     }
     private String rowLabel(View row) { return ((TextView) ((android.view.ViewGroup) row).getChildAt(0)).getText().toString(); }
     private AlertDialog dialog(Activity activity) {

@@ -122,7 +122,13 @@ async function main() {
     // after reload instead of pinning a value that belongs to DSH's runtime.
     // The permission control may settle on its explicit "Unavailable" state.
     const saved = process.platform === 'darwin'
-      ? `[...document.querySelectorAll('${dropdowns}')].length === ${dropdownCount} && [...document.querySelectorAll('${dropdowns}')].every(button => !button.disabled || button.textContent.trim() === 'Unavailable')`
+      ? `(() => {
+        const buttons = [...document.querySelectorAll('${dropdowns}')];
+        const expected = ${JSON.stringify(selections)};
+        return buttons.length === ${dropdownCount} && buttons.every((button, index) =>
+          (button.textContent.trim() === expected[index] || index === 0 && button.textContent.trim() === 'Unavailable')
+          && (!button.disabled || index === 0 && button.textContent.trim() === 'Unavailable'));
+      })()`
       : `JSON.stringify([...document.querySelectorAll('${dropdowns}')].map(button => button.textContent.trim())) === ${JSON.stringify(JSON.stringify(selections))}`;
     await wait(() => native.executeJavaScript(saved), 'saved native controls', 15000).catch(async error => {
       throw new Error(error.message + '\n' + JSON.stringify({ expected: selections,
@@ -148,6 +154,7 @@ async function main() {
     // Removing the runtime or leaving a stale explicit path must not leave the
     // native view above Settings, where it would swallow every click.
     await settings.webContents.executeJavaScript("document.querySelector('[data-engine=dsh]').click()");
+    await settings.webContents.executeJavaScript("document.querySelector('#dshSettingsSurface').scrollIntoView({block:'start'})");
     try {
       await wait(() => view.getVisible(), 'native view before runtime loss', 30000);
     } catch {

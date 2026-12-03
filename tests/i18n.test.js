@@ -10,6 +10,11 @@ test('UI translations preserve values and fall back to English for unknown copy'
   assert.equal(translate('  Settings\n', 'zh-CN'), '  设置\n');
   assert.equal(translate('Download & open Codex', 'zh-CN'), '下载并进入 Codex');
   assert.equal(translate('Providers: 2 · Keys: 3', 'zh-CN'), '供应商：2 · Key：3');
+  assert.equal(translate('API access', 'zh-CN'), 'API 接入');
+  assert.equal(translate('Manage keys', 'zh-CN'), '管理 Key');
+  assert.equal(translate('Priority', 'zh-CN'), '优先级');
+  assert.equal(translate('All {0} keys available', 'zh-CN'), '全部 {0} 个 Key 可用');
+  assert.equal(translate('{0} of {1} keys available', 'zh-CN'), '{1} 个 Key 中 {0} 个可用');
   assert.equal(translate('gpt-5.4', 'zh-CN'), 'gpt-5.4');
   assert.equal(translate('constructor', 'zh-CN'), 'constructor');
   assert.equal(translate('Mobile access', 'zh-CN'), '手机访问');

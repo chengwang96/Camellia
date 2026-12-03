@@ -218,6 +218,33 @@ public class RemoteFeedbackTest extends InstrumentationTestCase {
         });
     }
 
+    public void testUnsyncedSendPrecedesItsLiveReplyAndStopsSayingWaitingForSync() {
+        ui(() -> {
+            field("conversationId", ID); field("conversationTitle", "Remote session");
+            var detail = MainActivity.class.getDeclaredMethod("detailScreen"); detail.setAccessible(true); detail.invoke(activity);
+            JSONObject payload = new JSONObject().put("action", "send").put("requestId", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+                .put("prompt", "New question").put("expectedSeq", 11).put("instanceId", "server");
+            field("outgoingMessage", new JSONObject().put("conversationId", ID).put("payload", payload)
+                .put("delivery", "accepted").put("userSeq", 12));
+            JSONObject snapshot = snapshot().put("cursor", 2)
+                .put("live", new JSONObject().put("runId", 9).put("userSeq", 12).put("text", ""));
+            invoke("applySnapshot", snapshot);
+            ViewGroup messages = (ViewGroup) field("messages");
+            int outgoing = -1, waiting = -1;
+            String waitingLabel = (Boolean) field("chinese") ? "等待输出…" : "Waiting for output…";
+            for (int index = 0; index < messages.getChildCount(); index++) {
+                View child = messages.getChildAt(index);
+                if (countText(child, "New question") > 0) outgoing = index;
+                if (countText(child, waitingLabel) > 0) waiting = index;
+            }
+            assertTrue("outgoing=" + outgoing + ", waiting=" + waiting, outgoing >= 0 && waiting > outgoing);
+            String started = (Boolean) field("chinese") ? "电脑已开始处理…" : "Computer started processing…";
+            String accepted = (Boolean) field("chinese") ? "电脑已接收，等待同步…" : "Accepted; waiting for sync…";
+            assertEquals(1, countText(messages, started));
+            assertEquals(0, countText(messages, accepted));
+        });
+    }
+
     public void testStoppedPartialReplyRetainsItsTextProcessAndUsage() {
         ui(() -> {
             JSONArray process = new JSONArray().put(new JSONObject().put("type", "tool").put("title", "Shell").put("text", "output").put("status", "cancelled"));

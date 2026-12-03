@@ -2,9 +2,8 @@
 
 // Subscription accounts are the signed-in provider logins that the official
 // CLIs own: Kimi, ChatGPT, Google and Grok. Each engine keeps one entry per account.
-// Kimi and Codex isolate credentials by home directory, so several accounts can
-// stay signed in at once. Antigravity's official CLI keeps a single global
-// Google credential, so it exposes one account (the default one).
+// The default account can retain an engine's original location. Added accounts
+// use isolated locations so multiple accounts can stay signed in at once.
 const path = require('node:path');
 const fs = require('node:fs');
 
@@ -136,10 +135,15 @@ function boundAccountId({ engine, accounts, states, activeId, preferId, autoSwit
 
 function accountSummary(engine, account, state = {}) {
   const detail = engine === 'codex' ? { email: state.account?.email || '', plan: state.account?.planType || '',
-    rateLimitResetCredits: state.rateLimitResetCredits || null, credits: state.account ? codexCredits(state.rateLimits) : null }
+    rateLimitResetCredits: state.rateLimitResetCredits || null, credits: state.account ? codexCredits(state.rateLimits) : null,
+    // Reported so the card can keep showing the last good reading and say why
+    // the newest one is missing. `verifiedAt` then marks that last success.
+    quotaError: state.quotaError || '', quotaCheckedAt: state.quotaCheckedAt || null }
     : engine === 'kimi' ? { email: state.account?.name || '', region: state.account?.region || '' }
       : engine === 'grok' ? { email: state.account?.name || '', plan: state.account?.plan || '',
         credits: state.account && Number.isFinite(state.usage?.latest?.prepaidBalance) ? { balance: state.usage.latest.prepaidBalance, unlimited: false } : null } : {};
+  if (engine === 'antigravity' && state.email) detail.email = state.email;
+  if (engine === 'antigravity' && state.credentialPresent) detail.credentialPresent = true;
   return { id: account.id, label: account.label, active: false, signedIn: accountSignedIn(engine, state),
     ...(engine === 'antigravity' && state.verification === 'stale' ? { stale: true } : {}),
     quotaWindows: engine === 'codex' ? rateLimitWindows(state.rateLimits).map(window => ({ usedPercent: window.usedPercent,
@@ -159,6 +163,7 @@ function accountSummaries({ engine, accounts, states, activeId }) {
 function createAccountPool({ engine, userData, root, bindingsKey, loadConfig, saveConfig, createService, onState = () => {} }) {
   const services = new Map();
   let pending = null;
+  let addError = '';
   let selectionRevision = 0;
   const list = () => accountsFor(loadConfig(), engine);
   const activeId = () => activeAccountId(loadConfig(), engine);
@@ -187,14 +192,26 @@ function createAccountPool({ engine, userData, root, bindingsKey, loadConfig, sa
   function states() { return Object.fromEntries(list().map(account => [account.id, safeState(account.id)])); }
   function state(id = activeId()) {
     const draft = pending && safeState(pending.id);
-    if (pending && draft.error && !draft.loginPending) pending = null;
+    if (pending && draft.error && !draft.loginPending) {
+      const failedId = pending.id;
+      pending = null;
+      if (engine === 'antigravity') {
+        addError = draft.error;
+        const failed = services.get(failedId);
+        services.delete(failedId);
+        // Discard credentials written into a new profile that failed verification.
+        void Promise.resolve().then(() => failed?.signOut()).catch(() => {});
+      }
+    }
     if (pending && accountSignedIn(engine, draft)) {
       const completed = pending; pending = null;
       persist({ accounts: [...list(), completed], activeId: completed.id });
       id = completed.id;
     }
     const current = activeId();
-    return { ...safeState(id), ...(pending ? { ...draft, loginPending: true } : {}), activeId: current, selectionRevision,
+    return { ...safeState(id), ...(pending ? { ...draft, loginPending: true } : {}),
+      ...(engine === 'antigravity' && pending ? { pendingAccount: { ...pending } } : {}),
+      ...(addError ? { addError } : {}), activeId: current, selectionRevision,
       accounts: accountSummaries({ engine, accounts: list(), states: states(), activeId: current }) };
   }
   function select(id) {
@@ -218,6 +235,7 @@ function createAccountPool({ engine, userData, root, bindingsKey, loadConfig, sa
   async function beginAdd(label = '') {
     if (pending) return state();
     if (list().length >= MAX_ACCOUNTS) throw new Error('Too many accounts for this provider');
+    addError = '';
     pending = { id: 'account-' + require('node:crypto').randomUUID().slice(0, 20), label: normalizeLabel(label) };
     const id = pending.id;
     onState(state());

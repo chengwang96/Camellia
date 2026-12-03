@@ -6,6 +6,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.text.InputType;
@@ -13,6 +14,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -513,37 +515,23 @@ public final class SettingsActivity extends Activity {
 
     private void providers() throws Exception {
         shell(tr("供应商与 Key", "Providers & keys"));
-        LinearLayout setup = settingsStyle.group(content, "");
-        settingsStyle.action(setup, tr("添加供应商", "Add provider"), tr("设置 Endpoint、API Key 和模型", "Set an endpoint, API key and models"), "providerAdd", false, () -> editProvider(-1));
-        settingsStyle.note(content, tr("供本地聊天使用，配置加密保存在这台手机上。导入或从电脑读取会替换现有 API 配置，聊天记录不受影响。",
-            "Used by local chat. Configuration is encrypted on this phone. Importing or reading from a computer replaces the API configuration; chats are kept."));
         JSONArray providers = store.config().optJSONArray("providers");
-        if (providers == null || providers.length() == 0) {
-            // No card, no chevron, and no group heading above it: this reports a
-            // state, and a card with a heading and an arrow reads as a fifth
-            // thing to tap. The group's own label said "My providers" and the
-            // heading said "No providers yet" — the same fact twice.
-            settingsStyle.emptyState(content, tr("暂无供应商", "No providers yet"),
-                tr("手动添加、粘贴导入，或从已连接的电脑读取。", "Add one manually, paste an export, or import from a paired computer."),
-                tr("添加供应商", "Add provider"), () -> editProvider(-1));
+        int providerCount = providers == null ? 0 : providers.length();
+        if (providerCount == 0) {
+            providerEmptyState();
+        } else {
+            providerOverview(providers);
         }
-        for (int index = 0; providers != null && index < providers.length(); index++) {
-            final int selected = index; JSONObject provider = providers.getJSONObject(index);
-            LinearLayout card = settingsStyle.group(content, index == 0 ? tr("我的供应商", "My providers") : "");
-            settingsStyle.toggle(card, provider.optString("name", provider.optString("id")), provider.optString("baseUrl"), "providerEnabled:" + index,
-                provider.optBoolean("enabled", true), (view, checked) -> {
-                try { JSONObject config = copyConfig(); config.getJSONArray("providers").getJSONObject(selected).put("enabled", checked); store.importConfig(config, stored(result -> {})); }
-                catch (Exception error) { failure(error); view.setOnCheckedChangeListener(null); view.setChecked(provider.optBoolean("enabled", true)); view.setEnabled(false); }
-            });
-            settingsStyle.action(card, tr("模型与密钥", "Models & keys"), provider.optString("protocol", "openai") + " · " + provider.getJSONArray("models").length() + tr(" 个模型", " models")
-                + " · " + provider.getJSONArray("keys").length() + tr(" 个密钥", " keys"), "providerEdit:" + index, false, () -> editProvider(selected));
-            settingsStyle.action(card, tr("移除供应商", "Remove provider"), "", "providerDelete:" + index, true, () -> {
-                dialog = new CamelliaDialog.Builder(this).setTitle(tr("移除供应商？", "Remove provider?"))
-                    .setMessage(tr("仅删除 API 配置，保留聊天记录。", "Only removes the API configuration. Chats are kept."))
-                    .setNegativeButton(tr("取消", "Cancel"), null).setPositiveButton(tr("移除", "Remove"), (prompt, which) -> {
-                        try { JSONObject config = copyConfig(); config.getJSONArray("providers").remove(selected); store.importConfig(config, stored(result -> providers())); } catch (Exception error) { failure(error); }
-                    }).show();
-            });
+        settingsStyle.note(content, tr("API Key 加密保存在本机。\n导入会替换现有配置，聊天记录保留。",
+            "API keys stay encrypted on this phone.\nImporting replaces provider setup; chats are kept."));
+        if (providerCount > 0) {
+            providerSectionHeader(providerCount);
+            LinearLayout cards = settingsStyle.group(content, "");
+            for (int index = 0; index < providerCount; index++) {
+                if (index > 0) providerDivider(cards);
+                cards.addView(providerCard(providers.getJSONObject(index), index),
+                    new LinearLayout.LayoutParams(-1, -2));
+            }
         }
         LinearLayout transfer = settingsStyle.group(content, tr("配置迁移", "Configuration transfer"));
         List<JSONObject> computers = pairedComputers();
@@ -553,9 +541,424 @@ public final class SettingsActivity extends Activity {
         else if (computers.size() > 1) importDetail = tr("从已配对的电脑中选择要读取的一台", "Choose one of the paired computers");
         else if (computerName.isEmpty()) importDetail = tr("读取已连接电脑端的 API Key 与模型配置", "Reads API keys and models from the paired computer");
         else importDetail = tr("使用「" + computerName + "」的 API Key 与模型配置", "Uses API keys and models from “" + computerName + "”");
-        settingsStyle.action(transfer, tr("从电脑导入", "Import from computer"), importDetail, "providerImportComputer", false, this::importFromComputer);
-        settingsStyle.action(transfer, tr("粘贴导入", "Paste import"), tr("兼容电脑端配置，不影响聊天记录", "Compatible with desktop exports; chats are kept"), "providerImport", false, this::importConfig);
-        settingsStyle.action(transfer, tr("复制导出", "Copy export"), tr("包含 API Key，仅粘贴到可信设备", "Includes API keys; paste only on trusted devices"), "providerExport", false, this::exportConfig);
+        settingsStyle.actionWithIcon(transfer, "computer", tr("从电脑导入", "Import from computer"), importDetail,
+            "providerImportComputer", false, this::importFromComputer);
+        settingsStyle.actionWithIcon(transfer, "copy", tr("粘贴导入", "Paste import"),
+            tr("兼容电脑端配置，不影响聊天记录", "Compatible with desktop exports; chats are kept"),
+            "providerImport", false, this::importConfig);
+        if (providerCount > 0) {
+            settingsStyle.actionWithIcon(transfer, "share", tr("复制导出", "Copy export"),
+                tr("包含 API Key，仅粘贴到可信设备", "Includes API keys; paste only on trusted devices"),
+                "providerExport", false, this::exportConfig);
+        }
+    }
+
+    private void providerOverview(JSONArray providers) {
+        Palette palette = settingsStyle.palette();
+        int enabledCount = enabledProviderCount(providers);
+        int routeCount = providerRouteCount();
+        boolean ready = enabledCount > 0 && routeCount > 0;
+        int signal = ready ? palette.accent : palette.warning;
+
+        LinearLayout summary = new LinearLayout(this);
+        summary.setOrientation(LinearLayout.HORIZONTAL);
+        summary.setGravity(Gravity.CENTER_VERTICAL);
+        summary.setPadding(dp(14), dp(14), dp(12), dp(14));
+        summary.setTag("providerSummary");
+        int fill = blend(palette.card, palette.accent, palette.dark ? .14f : .055f);
+        var background = settingsStyle.round(fill, Palette.RADIUS_GROUP);
+        background.setStroke(dp(1), blend(palette.cardBorder, palette.accent, palette.dark ? .24f : .10f));
+        summary.setBackground(background);
+
+        FrameLayout iconSurface = new FrameLayout(this);
+        iconSurface.setTag("providerSummaryIconSurface");
+        iconSurface.setBackground(providerSignalSurface(signal));
+        ImageView icon = new ImageView(this);
+        icon.setTag("providerSummaryIcon");
+        icon.setImageDrawable(new LineIcon("key", signal));
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        iconSurface.addView(icon, new FrameLayout.LayoutParams(dp(21), dp(21), Gravity.CENTER));
+        summary.addView(iconSurface, new LinearLayout.LayoutParams(dp(42), dp(42)));
+
+        LinearLayout copy = new LinearLayout(this);
+        copy.setOrientation(LinearLayout.VERTICAL);
+        copy.setPadding(dp(12), 0, dp(10), 0);
+        TextView title = settingsStyle.label(providerOverviewTitle(providers, routeCount),
+            Palette.TEXT_ROW_STRONG, settingsStyle.ink);
+        title.setTag("providerSummaryTitle");
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        copy.addView(title);
+        TextView detail = settingsStyle.label(providerOverviewDetail(providers, routeCount),
+            Palette.TEXT_NOTE, settingsStyle.secondary);
+        detail.setTag("providerSummaryDetail");
+        detail.setMaxLines(2);
+        detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        copy.addView(detail);
+        summary.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+
+        TextView add = new TextView(this);
+        add.setText(tr("+ 添加", "+ Add"));
+        add.setTag("providerAdd");
+        add.setContentDescription(tr("添加供应商", "Add provider"));
+        ActionStyle.page(add, true);
+        add.setOnClickListener(view -> editProvider(-1));
+        LinearLayout.LayoutParams addParams = new LinearLayout.LayoutParams(-2, -2);
+        addParams.setMarginStart(dp(8));
+        summary.addView(add, addParams);
+
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = dp(4);
+        content.addView(summary, params);
+    }
+
+    private void providerSectionHeader(int providerCount) {
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(4), dp(16), dp(4), dp(6));
+        header.setTag("providerSectionHeader");
+        TextView title = settingsStyle.label(tr("我的供应商", "My providers"), Palette.TEXT_NOTE, settingsStyle.secondary);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView count = new TextView(this);
+        count.setText(String.valueOf(providerCount));
+        count.setTextSize(Palette.TEXT_TINY);
+        count.setTextColor(settingsStyle.secondary);
+        count.setGravity(Gravity.CENTER);
+        count.setMinWidth(dp(24));
+        count.setPadding(dp(7), dp(3), dp(7), dp(3));
+        var countBackground = settingsStyle.round(settingsStyle.card, 8);
+        countBackground.setStroke(dp(1), settingsStyle.palette().cardBorder);
+        count.setBackground(countBackground);
+        count.setContentDescription(tr(providerCount + " 个供应商", providerCount == 1 ? "1 provider" : providerCount + " providers"));
+        header.addView(count);
+        content.addView(header, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private void providerDivider(LinearLayout group) {
+        View line = new View(this);
+        line.setBackgroundColor(settingsStyle.divider);
+        line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, Math.max(1, dp(1) / 2));
+        params.setMargins(dp(66), 0, dp(16), 0);
+        group.addView(line, params);
+    }
+
+    private LinearLayout providerCard(JSONObject provider, int index) {
+        String name = provider.optString("name", provider.optString("id"));
+        String endpoint = provider.optString("baseUrl");
+        boolean enabled = provider.optBoolean("enabled", true);
+        int signal = providerSignal(provider);
+        Palette palette = settingsStyle.palette();
+
+        LinearLayout card = new LinearLayout(this);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setMinimumHeight(dp(84));
+        card.setPadding(dp(14), dp(12), dp(10), dp(12));
+        card.setTag("providerEdit:" + index);
+        card.setFocusable(true);
+        card.setContentDescription(providerCardDescription(provider));
+        card.setBackground(new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(Palette.RIPPLE_ON_CARD), null,
+            new android.graphics.drawable.ColorDrawable(Color.WHITE)));
+        card.setOnClickListener(view -> editProvider(index));
+
+        TextView avatar = new TextView(this);
+        avatar.setText(providerMonogram(name));
+        avatar.setTextSize(Palette.TEXT_NOTE);
+        avatar.setTextColor(settingsStyle.accent);
+        avatar.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        avatar.setGravity(Gravity.CENTER);
+        avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        var avatarSurface = settingsStyle.round(blend(palette.card, palette.accent, palette.dark ? .20f : .09f), 12);
+        avatarSurface.setStroke(dp(1), blend(palette.cardBorder, palette.accent, palette.dark ? .24f : .10f));
+        avatar.setBackground(avatarSurface);
+        LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(dp(42), dp(42));
+        avatarParams.setMarginEnd(dp(12));
+        card.addView(avatar, avatarParams);
+
+        LinearLayout copy = new LinearLayout(this);
+        copy.setOrientation(LinearLayout.VERTICAL);
+        copy.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText(name);
+        title.setTextSize(Palette.TEXT_ROW_STRONG);
+        title.setTextColor(settingsStyle.ink);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titleRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        copy.addView(titleRow);
+
+        TextView endpointView = new TextView(this);
+        endpointView.setText(endpoint);
+        endpointView.setTextSize(Palette.TEXT_NOTE);
+        endpointView.setTextColor(settingsStyle.secondary);
+        endpointView.setSingleLine(true);
+        endpointView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        endpointView.setPadding(0, dp(1), 0, 0);
+        copy.addView(endpointView);
+
+        LinearLayout metaRow = new LinearLayout(this);
+        metaRow.setGravity(Gravity.CENTER_VERTICAL);
+        metaRow.setPadding(0, dp(5), 0, 0);
+        View dot = new View(this);
+        dot.setTag("providerStatusDot:" + index);
+        dot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        dot.setBackground(settingsStyle.round(signal, Palette.RADIUS_GRIP));
+        LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(dp(6), dp(6));
+        dotParams.setMarginEnd(dp(6));
+        metaRow.addView(dot, dotParams);
+        TextView meta = new TextView(this);
+        meta.setTag("providerMeta:" + index);
+        meta.setText(providerCardMeta(provider));
+        meta.setTextSize(Palette.TEXT_SMALL);
+        meta.setTextColor(enabled ? settingsStyle.secondary : palette.faint);
+        meta.setMaxLines(2);
+        meta.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        meta.setLineSpacing(dp(1), 1);
+        metaRow.addView(meta, new LinearLayout.LayoutParams(0, -2, 1));
+        copy.addView(metaRow);
+        card.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+
+        SettingsToggle toggle = new SettingsToggle(this);
+        toggle.setTag("providerEnabled:" + index);
+        toggle.setChecked(enabled);
+        toggle.setContentDescription(name + tr("，供应商开关", ", provider switch"));
+        final boolean[] syncing = {false};
+        toggle.setOnCheckedChangeListener((button, checked) -> {
+            if (syncing[0]) return;
+            boolean previous = provider.optBoolean("enabled", true);
+            try {
+                JSONObject config = copyConfig();
+                config.getJSONArray("providers").getJSONObject(index).put("enabled", checked);
+                store.importConfig(config, new LocalChatStore.Callback<>() {
+                    public void done(JSONObject value) {
+                        if (isDestroyed()) return;
+                        try {
+                            provider.put("enabled", checked);
+                            updateProviderCard(card, provider, index);
+                            refreshProviderOverview();
+                        } catch (Exception error) { failure(error); }
+                    }
+                    public void failed(Exception error) {
+                        if (isDestroyed()) return;
+                        syncing[0] = true;
+                        button.setChecked(previous);
+                        syncing[0] = false;
+                        storageFailure(error);
+                    }
+                });
+            } catch (Exception error) {
+                syncing[0] = true;
+                button.setChecked(previous);
+                syncing[0] = false;
+                failure(error);
+            }
+        });
+        LinearLayout.LayoutParams toggleParams = new LinearLayout.LayoutParams(-2, -2);
+        toggleParams.setMarginStart(dp(6));
+        card.addView(toggle, toggleParams);
+        return card;
+    }
+
+    private void updateProviderCard(LinearLayout card, JSONObject provider, int index) {
+        boolean enabled = provider.optBoolean("enabled", true);
+        TextView meta = card.findViewWithTag("providerMeta:" + index);
+        if (meta != null) {
+            meta.setText(providerCardMeta(provider));
+            meta.setTextColor(enabled ? settingsStyle.secondary : settingsStyle.palette().faint);
+        }
+        View dot = card.findViewWithTag("providerStatusDot:" + index);
+        if (dot != null) dot.setBackground(settingsStyle.round(providerSignal(provider), Palette.RADIUS_GRIP));
+        card.setContentDescription(providerCardDescription(provider));
+    }
+
+    private void refreshProviderOverview() {
+        View summary = content == null ? null : content.findViewWithTag("providerSummary");
+        JSONArray providers = store.config().optJSONArray("providers");
+        if (!(summary instanceof LinearLayout) || providers == null) return;
+        int routeCount = providerRouteCount();
+        TextView title = summary.findViewWithTag("providerSummaryTitle");
+        if (title != null) title.setText(providerOverviewTitle(providers, routeCount));
+        TextView detail = summary.findViewWithTag("providerSummaryDetail");
+        if (detail != null) detail.setText(providerOverviewDetail(providers, routeCount));
+        int enabledCount = enabledProviderCount(providers);
+        int signal = enabledCount > 0 && routeCount > 0 ? settingsStyle.accent : settingsStyle.palette().warning;
+        View iconSurface = summary.findViewWithTag("providerSummaryIconSurface");
+        if (iconSurface != null) iconSurface.setBackground(providerSignalSurface(signal));
+        View icon = summary.findViewWithTag("providerSummaryIcon");
+        if (icon instanceof ImageView)
+            ((ImageView) icon).setImageDrawable(new LineIcon("key", signal));
+    }
+
+    private String providerOverviewTitle(JSONArray providers, int routeCount) {
+        int enabledCount = enabledProviderCount(providers);
+        if (enabledCount == 0) return tr("供应商均已停用", "All providers are off");
+        if (routeCount == 0) return tr("暂无可用模型", "No models available");
+        return tr("本地聊天已就绪", "Local chat is ready");
+    }
+
+    private String providerOverviewDetail(JSONArray providers, int routeCount) {
+        int enabledCount = enabledProviderCount(providers);
+        if (enabledCount == 0)
+            return tr("开启任意供应商后，模型会重新出现在本机聊天中。",
+                "Turn on a provider to make its models available in local chat.");
+        if (routeCount == 0)
+            return tr("检查已启用的密钥与模型配置。", "Check the enabled keys and models.");
+        return tr(enabledCount + " 个供应商已启用 · " + routeCount + " 个模型可用",
+            enabledCount + (enabledCount == 1 ? " provider on" : " providers on")
+                + " · " + routeCount + (routeCount == 1 ? " model ready" : " models ready"));
+    }
+
+    private int enabledProviderCount(JSONArray providers) {
+        int count = 0;
+        for (int index = 0; index < providers.length(); index++) {
+            JSONObject candidate = providers.optJSONObject(index);
+            if (candidate != null && candidate.optBoolean("enabled", true)) count++;
+        }
+        return count;
+    }
+
+    private int providerRouteCount() {
+        try {
+            return LocalChatConfig.routes(store.config()).size();
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    private int providerSignal(JSONObject provider) {
+        Palette palette = settingsStyle.palette();
+        if (!provider.optBoolean("enabled", true)) return palette.faint;
+        JSONArray keys = provider.optJSONArray("keys");
+        boolean hasEnabledKey = false;
+        if (keys != null) for (int index = 0; index < keys.length(); index++) {
+            JSONObject entry = keys.optJSONObject(index);
+            if (entry != null && entry.optBoolean("enabled", true)) {
+                hasEnabledKey = true;
+                break;
+            }
+        }
+        JSONArray models = provider.optJSONArray("models");
+        return hasEnabledKey && models != null && models.length() > 0 ? palette.success : palette.warning;
+    }
+
+    private String providerCardMeta(JSONObject provider) {
+        String protocol = providerProtocolLabel(provider.optString("protocol", "openai"));
+        JSONArray models = provider.optJSONArray("models");
+        JSONArray keys = provider.optJSONArray("keys");
+        int modelCount = models == null ? 0 : models.length();
+        int keyCount = keys == null ? 0 : keys.length();
+        int enabledKeys = 0;
+        if (keys != null) for (int index = 0; index < keys.length(); index++) {
+            JSONObject entry = keys.optJSONObject(index);
+            if (entry != null && entry.optBoolean("enabled", true)) enabledKeys++;
+        }
+        String modelText = tr(modelCount + " 个模型", modelCount == 1 ? "1 model" : modelCount + " models");
+        String keyText;
+        if (keyCount == 0) keyText = tr("未配置密钥", "No keys");
+        else if (enabledKeys == keyCount) keyText = tr(keyCount + " 个密钥", keyCount == 1 ? "1 key" : keyCount + " keys");
+        else keyText = tr(enabledKeys + "/" + keyCount + " 个密钥可用",
+            enabledKeys + " of " + keyCount + " keys usable");
+        String detail = protocol + " · " + modelText + " · " + keyText;
+        return provider.optBoolean("enabled", true) ? detail : tr("已停用 · ", "Off · ") + detail;
+    }
+
+    private String providerCardDescription(JSONObject provider) {
+        String name = provider.optString("name", provider.optString("id"));
+        return tr("编辑 ", "Edit ") + name + ", " + providerCardMeta(provider);
+    }
+
+    private String providerProtocolLabel(String protocol) {
+        if ("anthropic".equals(protocol)) return "Anthropic";
+        if ("dual".equals(protocol)) return "Dual";
+        return "OpenAI";
+    }
+
+    private String providerMonogram(String name) {
+        String trimmed = name == null ? "" : name.trim();
+        if (trimmed.isEmpty()) return "AI";
+        boolean nonAscii = false;
+        for (int index = 0; index < trimmed.length();) {
+            int codePoint = trimmed.codePointAt(index);
+            if (codePoint > 127) {
+                nonAscii = true;
+                break;
+            }
+            index += Character.charCount(codePoint);
+        }
+        if (nonAscii) return new String(Character.toChars(trimmed.codePointAt(0))).toUpperCase();
+        String[] words = trimmed.split("[\\s._-]+");
+        if (words.length == 1)
+            return words[0].substring(0, Math.min(2, words[0].length())).toUpperCase();
+        StringBuilder initials = new StringBuilder();
+        for (String word : words) {
+            if (word.isEmpty()) continue;
+            initials.append(Character.toUpperCase(word.charAt(0)));
+            if (initials.length() == 2) break;
+        }
+        return initials.length() == 0 ? "AI" : initials.toString();
+    }
+
+    private android.graphics.drawable.GradientDrawable providerSignalSurface(int color) {
+        Palette palette = settingsStyle.palette();
+        return settingsStyle.round(blend(palette.card, color, palette.dark ? .18f : .10f), 12);
+    }
+
+    private int blend(int from, int to, float amount) {
+        return Color.rgb(
+            Math.round(Color.red(from) * (1 - amount) + Color.red(to) * amount),
+            Math.round(Color.green(from) * (1 - amount) + Color.green(to) * amount),
+            Math.round(Color.blue(from) * (1 - amount) + Color.blue(to) * amount));
+    }
+
+    private void providerEmptyState() {
+        Palette palette = settingsStyle.palette();
+        LinearLayout empty = new LinearLayout(this);
+        empty.setOrientation(LinearLayout.VERTICAL);
+        empty.setGravity(Gravity.CENTER_HORIZONTAL);
+        empty.setPadding(dp(22), dp(28), dp(22), dp(24));
+        empty.setTag("settingsEmptyState");
+
+        FrameLayout iconSurface = new FrameLayout(this);
+        iconSurface.setBackground(providerSignalSurface(palette.accent));
+        ImageView icon = new ImageView(this);
+        icon.setImageDrawable(new LineIcon("key", palette.accent));
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        iconSurface.addView(icon, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
+        LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(dp(52), dp(52));
+        iconParams.bottomMargin = dp(16);
+        empty.addView(iconSurface, iconParams);
+
+        TextView title = settingsStyle.label(tr("连接第一个供应商", "Connect your first provider"),
+            Palette.TEXT_TITLE, settingsStyle.ink);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        title.setGravity(Gravity.CENTER);
+        if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
+        empty.addView(title);
+        TextView detail = settingsStyle.label(
+            tr("添加 API Key 后，本机聊天会在这里列出可用模型。也可以从电脑或 JSON 导入。",
+                "Add an API key and its models become available in local chat. You can also import from a computer or JSON."),
+            Palette.TEXT_BODY, settingsStyle.secondary);
+        detail.setGravity(Gravity.CENTER);
+        detail.setLineSpacing(dp(3), 1);
+        LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(-1, -2);
+        detailParams.topMargin = dp(6);
+        empty.addView(detail, detailParams);
+        TextView add = new TextView(this);
+        add.setText(tr("添加供应商", "Add provider"));
+        add.setTag("providerAdd");
+        add.setContentDescription(tr("添加供应商", "Add provider"));
+        ActionStyle.page(add, true);
+        add.setOnClickListener(view -> editProvider(-1));
+        LinearLayout.LayoutParams addParams = new LinearLayout.LayoutParams(-2, -2);
+        addParams.topMargin = dp(20);
+        empty.addView(add, addParams);
+        content.addView(empty, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private List<JSONObject> pairedComputers() {
@@ -685,6 +1088,12 @@ public final class SettingsActivity extends Activity {
                 modelLines.append(model.getString("id")); if (!model.getString("id").equals(model.getString("upstream"))) modelLines.append('=').append(model.getString("upstream"));
             }
             EditText modelInput = field(form, tr("模型（每行一个 ID，或 别名=上游模型）", "Models (one ID or alias=upstream per line)"), "providerModels", modelLines.toString(), false, true);
+            if (index >= 0) {
+                LinearLayout manage = settingsStyle.group(form, "");
+                settingsStyle.action(manage, tr("移除供应商", "Remove provider"),
+                    tr("删除 API 配置，保留聊天记录。", "Delete the API configuration and keep chats."),
+                    "providerDelete:" + index, true, () -> confirmRemoveProvider(index, original, dialog));
+            }
             TextView errorLabel = text("", Palette.TEXT_NOTE, settingsStyle.error); errorLabel.setTag("providerError");
             errorLabel.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); form.addView(errorLabel);
             ScrollView scroll = ScrollViews.plain(this); scroll.addView(form);
@@ -740,6 +1149,40 @@ public final class SettingsActivity extends Activity {
             dialog.setOnDismissListener(closed -> keys.setText(""));
             dialog.show();
         } catch (Exception error) { failure(error); }
+    }
+
+    private void confirmRemoveProvider(int index, JSONObject provider, AlertDialog editor) {
+        String name = provider.optString("name", provider.optString("id"));
+        String id = provider.optString("id");
+        dialog = new CamelliaDialog.Builder(this)
+            .setTitle(tr("移除「" + name + "」？", "Remove “" + name + "”?"))
+            .setMessage(tr("仅删除这个供应商的 API 配置与密钥，聊天记录不受影响。",
+                "Only this provider’s API configuration and keys are removed. Chats are kept."))
+            .setNegativeButton(tr("取消", "Cancel"), null)
+            .setPositiveButton(tr("移除", "Remove"), (prompt, which) -> {
+                try {
+                    JSONObject config = copyConfig();
+                    JSONArray providers = config.getJSONArray("providers");
+                    int target = -1;
+                    for (int current = 0; current < providers.length(); current++) {
+                        JSONObject candidate = providers.optJSONObject(current);
+                        if (candidate != null && !id.isEmpty() && id.equals(candidate.optString("id"))) {
+                            target = current;
+                            break;
+                        }
+                    }
+                    if (target < 0 && index >= 0 && index < providers.length()) target = index;
+                    if (target < 0) throw new IllegalArgumentException(tr("供应商已不存在，请返回后重试。",
+                        "This provider no longer exists. Go back and try again."));
+                    providers.remove(target);
+                    store.importConfig(config, stored(result -> {
+                        if (isDestroyed()) return;
+                        if (dialog != null && dialog.isShowing()) dialog.dismiss();
+                        if (editor != null && editor.isShowing()) editor.dismiss();
+                        providers();
+                    }));
+                } catch (Exception error) { failure(error); }
+            }).show();
     }
 
     private void importConfig() {

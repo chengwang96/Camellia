@@ -2226,6 +2226,22 @@ test('remote compaction progress streams without usage data and keeps failure di
   connection.close();
 });
 
+test('mobile live snapshots expose bounded API-route progress and clear it', context => {
+  const { reader, manager, visible, access, pair } = fixture(context);
+  const device = access.authenticate(pair().token);
+  const events = [{ type: 'gui:api-route', state: 'waiting', provider: 'Ollama Cloud',
+    failure: { provider: 'OpenCode Go', reason: 'Connection failed or timed out' },
+    attempt: 2, elapsedMs: 61000, apiKey: 'private-key', detail: 'private diagnostic' }];
+  manager.active.set(visible.id, { facade: { gen: 9 }, eventSeq: 1, startedAt: Date.now(), userSeq: 12,
+    text: '', assistant: [], permissions: new Map(), events });
+  let live = reader.snapshot(device, visible.id).live;
+  assert.deepEqual(live.apiRoute, { state: 'waiting', provider: 'Ollama Cloud',
+    failure: { provider: 'OpenCode Go', reason: 'Connection failed or timed out' }, attempt: 2, elapsedMs: 61000 });
+  assert.equal(JSON.stringify(live.apiRoute).includes('private'), false);
+  events.push({ type: 'gui:api-route', state: 'clear' });
+  assert.equal(reader.snapshot(device, visible.id).live.apiRoute, null);
+});
+
 test('remote projection carries bounded folded process for live and persisted replies', context => {
   const { reader, manager, visible, access, pair } = fixture(context);
   const device = access.authenticate(pair().token);

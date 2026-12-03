@@ -17,6 +17,7 @@ struct ProviderSettingsView: View {
     @EnvironmentObject private var local: LocalChatModel
     @EnvironmentObject private var model: AppModel
     @Environment(\.locale) private var locale
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var importing = false
     @State private var editing: ProviderEditorTarget?
@@ -93,9 +94,12 @@ struct ProviderSettingsView: View {
     private var page: some View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 0) {
-                addProviderSection
-                providerSection
-                transferSection
+                if local.providers.isEmpty {
+                    emptyProviderSection
+                } else {
+                    populatedProviderSection
+                }
+                transferSection(includeExport: !local.providers.isEmpty)
             }
             .padding(.horizontal, PageGutter.horizontal)
             .padding(.top, 12)
@@ -104,81 +108,158 @@ struct ProviderSettingsView: View {
         .settingsPage(title: "供应商与 Key", onBack: onClose)
     }
 
-    private var addProviderSection: some View {
-        Group {
+    private var populatedProviderSection: some View {
+        VStack(spacing: 0) {
+            providerSummary
+            SettingsNote(text: "API Key 加密保存在本机。\n导入会替换现有配置，聊天记录保留。")
+            ProviderSectionLabel(title: "我的供应商", count: local.providers.count)
             SettingsCard {
-                Button { editing = .new } label: {
-                    SettingsRowLabel(icon: "", title: "添加供应商",
-                                     detail: "设置 Endpoint、API Key 和模型")
+                ForEach(Array(local.providers.enumerated()), id: \.element.id) { index, provider in
+                    ProviderRow(provider: provider,
+                                edit: { editing = .edit(provider) })
+                        .environmentObject(local)
+                    if index < local.providers.count - 1 {
+                        SettingsDivider(leading: 70)
+                    }
                 }
-                .buttonStyle(.plain)
             }
-            SettingsNote(text: UIDevice.current.userInterfaceIdiom == .pad
-                ? "供本地聊天使用，配置加密保存在这台平板上。导入或从电脑读取会替换现有 API 配置，聊天记录不受影响。"
-                : "供本地聊天使用，配置加密保存在这台手机上。导入或从电脑读取会替换现有 API 配置，聊天记录不受影响。")
         }
     }
 
-    @ViewBuilder private var providerSection: some View {
-        if local.providers.isEmpty {
+    private var providerSummary: some View {
+        let providers = local.providers
+        let enabledCount = providers.filter(\.enabled).count
+        let routeCount = local.routes.count
+        let ready = enabledCount > 0 && routeCount > 0
+        let signal = ready ? Palette.accent : Palette.warning
+
+        return HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Palette.accent.opacity(colorScheme == .dark ? 0.18 : 0.09))
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Palette.accent.opacity(colorScheme == .dark ? 0.24 : 0.10), lineWidth: 1)
+                MobileLineIcon(name: "key", size: 21)
+                    .foregroundColor(signal)
+            }
+            .frame(width: 42, height: 42)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(providerSummaryTitle(enabledCount: enabledCount, routeCount: routeCount))
+                    .font(.system(size: Palette.textRow, weight: .semibold))
+                    .foregroundColor(Palette.ink)
+                    .lineLimit(1)
+                Text(providerSummaryDetail(enabledCount: enabledCount, routeCount: routeCount))
+                    .font(.system(size: Palette.textNote))
+                    .foregroundColor(Palette.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            ProviderAddButton(title: isChinese ? "+ 添加" : "+ Add",
+                              compact: true) { editing = .new }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: Palette.groupRadius, style: .continuous)
+            .fill(Palette.userBubble))
+        .overlay(RoundedRectangle(cornerRadius: Palette.groupRadius, style: .continuous)
+            .strokeBorder(Palette.accent.opacity(colorScheme == .dark ? 0.24 : 0.12), lineWidth: 1))
+        .padding(.bottom, 4)
+        .accessibilityIdentifier("providerSummary")
+    }
+
+    private var emptyProviderSection: some View {
+        VStack(spacing: 0) {
             VStack(spacing: 0) {
-                Text("暂无供应商")
+                ZStack {
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .fill(Palette.accent.opacity(colorScheme == .dark ? 0.18 : 0.09))
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .strokeBorder(Palette.accent.opacity(colorScheme == .dark ? 0.24 : 0.10), lineWidth: 1)
+                    MobileLineIcon(name: "key", size: 25)
+                        .foregroundColor(Palette.accent)
+                }
+                .frame(width: 52, height: 52)
+                .padding(.bottom, 16)
+                .accessibilityHidden(true)
+
+                Text("连接第一个供应商")
                     .font(.system(size: Palette.textDisplay, weight: .medium))
                     .foregroundColor(Palette.ink)
-                Text("手动添加、粘贴导入，或从已连接的电脑读取。")
-                    .font(.system(size: Palette.textBody))
-                    .foregroundColor(Palette.muted)
                     .multilineTextAlignment(.center)
-                    .padding(.top, 8)
-                Button("添加供应商") { editing = .new }
-                    .font(.system(size: Palette.textInput, weight: .medium))
-                    .foregroundColor(Palette.ink)
-                    .padding(.horizontal, 20)
-                    .frame(minHeight: 48)
-                    .background(RoundedRectangle(cornerRadius: Palette.settingsControlRadius, style: .continuous)
-                        .fill(Palette.field))
-                    .padding(.top, 20)
+                    .accessibilityAddTraits(.isHeader)
+                Text("添加 API Key 后，本机聊天会在这里列出可用模型。也可以从电脑或 JSON 导入。")
+                    .font(.system(size: Palette.textBody))
+                    .foregroundColor(Palette.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 7)
+                ProviderAddButton(title: "添加供应商", compact: false) { editing = .new }
+                    .padding(.top, 18)
             }
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, 20)
-            .padding(.top, 50)
-            .padding(.bottom, 20)
+            .padding(.top, 32)
+            .padding(.bottom, 18)
             .accessibilityElement(children: .contain)
-        } else {
-            SettingsGroupLabel(title: "我的供应商")
-            ForEach(local.providers) { provider in
-                ProviderCard(provider: provider,
-                             edit: { editing = .edit(provider) },
-                             remove: { prompt = .delete(provider) })
-                    .environmentObject(local)
-                    .padding(.bottom, 12)
-            }
+            .accessibilityIdentifier("providerEmptyState")
+
+            SettingsNote(text: "API Key 加密保存在本机。\n导入会替换现有配置，聊天记录保留。")
         }
     }
 
-    private var transferSection: some View {
+    @ViewBuilder private func transferSection(includeExport: Bool) -> some View {
         Group {
             SettingsGroupLabel(title: "配置迁移")
             SettingsCard {
                 Button(action: importFromComputer) {
-                    SettingsRowLabel(icon: "", title: "从电脑导入",
+                    SettingsRowLabel(icon: "computer", title: "从电脑导入",
                                      detail: computerImportDetail)
                 }
                 .buttonStyle(.plain)
                 SettingsDivider(leading: 16)
                 Button { importing = true } label: {
-                    SettingsRowLabel(icon: "", title: "粘贴导入",
+                    SettingsRowLabel(icon: "copy", title: "粘贴导入",
                                      detail: "兼容电脑端配置，不影响聊天记录")
                 }
                 .buttonStyle(.plain)
-                SettingsDivider(leading: 16)
-                Button { prompt = .export } label: {
-                    SettingsRowLabel(icon: "", title: "复制导出",
-                                     detail: "包含 API Key，仅粘贴到可信设备")
+                if includeExport {
+                    SettingsDivider(leading: 16)
+                    Button { prompt = .export } label: {
+                        SettingsRowLabel(icon: "share", title: "复制导出",
+                                         detail: "包含 API Key，仅粘贴到可信设备")
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
         }
+    }
+
+    private var isChinese: Bool {
+        locale.identifier.lowercased().hasPrefix("zh")
+    }
+
+    private func providerSummaryTitle(enabledCount: Int, routeCount: Int) -> LocalizedStringKey {
+        if enabledCount == 0 { return "供应商均已停用" }
+        if routeCount == 0 { return "暂无可用模型" }
+        return "本地聊天已就绪"
+    }
+
+    private func providerSummaryDetail(enabledCount: Int, routeCount: Int) -> String {
+        if enabledCount == 0 {
+            return isChinese
+                ? "开启任意供应商后，模型会重新出现在本机聊天中。"
+                : "Turn on a provider to make its models available in local chat."
+        }
+        if routeCount == 0 {
+            return isChinese ? "检查已启用的密钥与模型配置。" : "Check the enabled keys and models."
+        }
+        if isChinese {
+            return "\(enabledCount) 个供应商已启用 · \(routeCount) 个模型可用"
+        }
+        return "\(enabledCount) \(enabledCount == 1 ? "provider" : "providers") on"
+            + " · \(routeCount) \(routeCount == 1 ? "model ready" : "models ready")"
     }
 
     private var pairedComputers: [PairedComputer] {
@@ -302,57 +383,152 @@ private enum ProviderPrompt {
     case notice(LocalChatModel.Notice)
 }
 
-private struct ProviderCard: View {
+private struct ProviderSectionLabel: View {
+    let title: String
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(LocalizedStringKey(title))
+                .font(.system(size: Palette.textNote, weight: .medium))
+                .foregroundColor(Palette.secondary)
+            Spacer(minLength: 8)
+            Text("\(count)")
+                .font(.system(size: Palette.textTiny, weight: .medium))
+                .foregroundColor(Palette.secondary)
+                .frame(minWidth: 24, minHeight: 22)
+                .padding(.horizontal, 5)
+                .background(RoundedRectangle(cornerRadius: Palette.smallRadius, style: .continuous)
+                    .fill(Palette.card))
+                .overlay(RoundedRectangle(cornerRadius: Palette.smallRadius, style: .continuous)
+                    .strokeBorder(Palette.cardBorder, lineWidth: 1))
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(LocalizedStringKey(title)))
+        .accessibilityValue(Text("\(count)"))
+    }
+}
+
+private struct ProviderAddButton: View {
+    let title: String
+    let compact: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(LocalizedStringKey(title))
+                .font(.system(size: compact ? Palette.textNote : Palette.textBody, weight: .semibold))
+                .foregroundColor(Palette.onAccent)
+                .padding(.horizontal, compact ? 14 : 20)
+                .frame(minHeight: compact ? 44 : 48)
+                .background(Capsule().fill(Palette.accent))
+        }
+        .buttonStyle(ComposerPressStyle())
+        .accessibilityIdentifier("providerAdd")
+    }
+}
+
+private struct ProviderRow: View {
     @EnvironmentObject private var local: LocalChatModel
     @Environment(\.locale) private var locale
+    @Environment(\.colorScheme) private var colorScheme
 
     let provider: LocalProviderDefinition
     let edit: () -> Void
-    let remove: () -> Void
 
     var body: some View {
-        SettingsCard {
-            Toggle(isOn: enabled) {
-                HStack(spacing: 14) {
-                    Image(systemName: "key")
-                        .font(.system(size: Palette.textDialog))
-                        .foregroundColor(Palette.ink)
-                        .frame(width: 26, height: 26)
-                    VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 8) {
+            Button(action: edit) {
+                HStack(spacing: 12) {
+                    Text(monogram)
+                        .font(.system(size: Palette.textNote, weight: .semibold))
+                        .foregroundColor(Palette.accent)
+                        .frame(width: 42, height: 42)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Palette.accent.opacity(colorScheme == .dark ? 0.18 : 0.09)))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Palette.accent.opacity(colorScheme == .dark ? 0.24 : 0.10),
+                                          lineWidth: 1))
+                        .opacity(provider.enabled ? 1 : 0.6)
+                        .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(provider.name)
-                            .font(.system(size: Palette.textRowStrong))
+                            .font(.system(size: Palette.textRow, weight: .semibold))
                             .foregroundColor(Palette.ink)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                         Text(provider.baseURL)
                             .font(.system(size: Palette.textNote))
                             .foregroundColor(Palette.secondary)
                             .lineLimit(1)
+                            .truncationMode(.tail)
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(statusColor)
+                                .frame(width: 6, height: 6)
+                                .accessibilityHidden(true)
+                            Text(meta)
+                                .font(.system(size: Palette.textSmall))
+                                .foregroundColor(provider.enabled ? Palette.secondary : Palette.faint)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .padding(.top, 3)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-            }
-            .toggleStyle(SettingsToggleStyle())
-            .padding(.horizontal, 16)
-            .padding(.vertical, 13)
-            SettingsDivider()
-            Button(action: edit) {
-                SettingsRowLabel(icon: "slider.horizontal.3", title: "模型与密钥",
-                                 detail: providerDetail)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            SettingsDivider()
-            Button(action: remove) {
-                SettingsRowLabel(icon: "trash", title: "移除供应商",
-                                 showsChevron: false, destructive: true)
+            .accessibilityLabel(Text((isChinese ? "编辑 " : "Edit ")
+                + provider.name + (isChinese ? "，" : ", ") + meta))
+
+            ProviderSwitch(isOn: provider.enabled,
+                           label: provider.name + (isChinese ? "，供应商开关" : ", provider switch"),
+                           providerID: provider.id) {
+                local.setProvider(provider.id, enabled: !provider.enabled)
             }
-            .buttonStyle(.plain)
         }
+        .padding(.leading, 14)
+        .padding(.trailing, 10)
+        .padding(.vertical, 10)
+        .frame(minHeight: 82)
+        .contentShape(Rectangle())
+        .accessibilityIdentifier("providerRow.\(provider.id)")
     }
 
-    private var enabled: Binding<Bool> {
-        Binding(get: {
-            local.providers.first(where: { $0.id == provider.id })?.enabled ?? provider.enabled
-        }, set: {
-            local.setProvider(provider.id, enabled: $0)
-        })
+    private var isChinese: Bool {
+        locale.identifier.lowercased().hasPrefix("zh")
+    }
+
+    private var hasEnabledKey: Bool {
+        provider.keys.contains(where: \.enabled)
+    }
+
+    private var statusColor: Color {
+        if !provider.enabled { return Palette.faint }
+        return hasEnabledKey && !provider.models.isEmpty ? Palette.success : Palette.warning
+    }
+
+    private var monogram: String {
+        let trimmed = provider.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "AI" }
+        if trimmed.unicodeScalars.contains(where: { $0.value > 127 }) {
+            return String(trimmed.prefix(1)).uppercased()
+        }
+        let words = trimmed.components(separatedBy: CharacterSet(charactersIn: " \t\r\n._-"))
+            .filter { !$0.isEmpty }
+        if words.count == 1 {
+            return String(words[0].prefix(2)).uppercased()
+        }
+        return words.prefix(2).compactMap { $0.first }
+            .map { String($0).uppercased() }
+            .joined()
     }
 
     private var protocolLabel: String {
@@ -363,11 +539,58 @@ private struct ProviderCard: View {
         }
     }
 
-    private var providerDetail: String {
-        if locale.identifier.lowercased().hasPrefix("zh") {
-            return "\(protocolLabel) · \(provider.models.count) 个模型 · \(provider.keys.count) 个密钥"
+    private var meta: String {
+        let modelCount = provider.models.count
+        let keyCount = provider.keys.count
+        let enabledKeys = provider.keys.filter(\.enabled).count
+        let modelText = isChinese
+            ? "\(modelCount) 个模型"
+            : "\(modelCount) \(modelCount == 1 ? "model" : "models")"
+        let keyText: String
+        if keyCount == 0 {
+            keyText = isChinese ? "未配置密钥" : "No keys"
+        } else if enabledKeys == keyCount {
+            keyText = isChinese
+                ? "\(keyCount) 个密钥"
+                : "\(keyCount) \(keyCount == 1 ? "key" : "keys")"
+        } else {
+            keyText = isChinese
+                ? "\(enabledKeys)/\(keyCount) 个密钥可用"
+                : "\(enabledKeys) of \(keyCount) keys usable"
         }
-        return "\(protocolLabel) · \(provider.models.count) models · \(provider.keys.count) keys"
+        let prefix = provider.enabled ? "" : (isChinese ? "已停用 · " : "Off · ")
+        return prefix + "\(protocolLabel) · \(modelText) · \(keyText)"
+    }
+}
+
+private struct ProviderSwitch: View {
+    let isOn: Bool
+    let label: String
+    let providerID: String
+    let action: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Button(action: action) {
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(isOn ? Palette.ink : Palette.trackOff)
+                    .frame(width: 48, height: 28)
+                Circle()
+                    .fill(isOn && colorScheme == .dark ? Palette.grouped : Color.white)
+                    .frame(width: 24, height: 24)
+                    .overlay(Circle().strokeBorder(Palette.cardBorder, lineWidth: 0.75))
+                    .shadow(color: .black.opacity(isOn ? 0.16 : 0.20), radius: 1.5, y: 1)
+                    .offset(x: isOn ? 22 : 2)
+            }
+            .frame(width: 52, height: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(label))
+        .accessibilityValue(Text(LocalizedStringKey(isOn ? "已开启" : "已关闭")))
+        .accessibilityHint(Text("双击切换"))
+        .accessibilityIdentifier("providerEnabled.\(providerID)")
     }
 }
 
@@ -405,6 +628,7 @@ private struct ProviderEditorView: View {
     @State private var protocolDropdown: ChoiceDropdownRequest?
     @State private var failure = ""
     @State private var editingKeys = false
+    @State private var confirmingRemoval = false
 
     init(provider: LocalProviderDefinition?) {
         originalID = provider?.id ?? ""
@@ -513,6 +737,29 @@ private struct ProviderEditorView: View {
                                 .accessibilityAddTraits(.updatesFrequently)
                                 .id("provider-error")
                         }
+
+                        if !originalID.isEmpty {
+                            Button { confirmingRemoval = true } label: {
+                                HStack(spacing: 10) {
+                                    MobileLineIcon(name: "trash", size: 18)
+                                    Text("移除供应商")
+                                        .font(.system(size: Palette.textRow, weight: .medium))
+                                    Spacer(minLength: 0)
+                                }
+                                .foregroundColor(Palette.error)
+                                .padding(.horizontal, 16)
+                                .frame(maxWidth: .infinity, minHeight: 52)
+                                .background(RoundedRectangle(cornerRadius: Palette.settingsControlRadius,
+                                                             style: .continuous)
+                                    .fill(Palette.card))
+                                .overlay(RoundedRectangle(cornerRadius: Palette.settingsControlRadius,
+                                                          style: .continuous)
+                                    .strokeBorder(Palette.cardBorder, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 8)
+                            .accessibilityIdentifier("providerRemove")
+                        }
                     }
                     .padding(.top, 4)
                     .padding(.bottom, 8)
@@ -536,6 +783,15 @@ private struct ProviderEditorView: View {
         .padding(.bottom, 18)
         .background(Palette.grouped.ignoresSafeArea())
         .choiceDropdownHost($protocolDropdown)
+        .alert("移除供应商？", isPresented: $confirmingRemoval) {
+            Button("取消", role: .cancel) {}
+            Button("移除", role: .destructive) {
+                local.removeProvider(originalID)
+                presentation.wrappedValue.dismiss()
+            }
+        } message: {
+            Text("仅删除 API 配置，保留聊天记录。")
+        }
         .onDisappear { replacementKeys = [] }
     }
 

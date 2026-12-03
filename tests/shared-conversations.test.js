@@ -85,6 +85,40 @@ test('context snapshot commands expose the current request without changing its 
   assert.equal(h.manager.rows(h.manager.get(run.sessionId)).length, 2);
 });
 
+test('API route progress stays live-only and records the last failure on an interrupted turn', async t => {
+  const h = fixture(t);
+  const run = await h.manager.send('codex', { prompt: 'Wait for a route' });
+  const active = h.manager.active.get(run.sessionId);
+  const rowsBefore = h.manager.rows(h.manager.get(run.sessionId)).map(row => row.seq);
+  delete active.firstEventMs;
+  const observer = h.manager.observeApiRequest(run.sessionId);
+  assert.equal(typeof observer, 'function');
+  observer({ state: 'waiting', provider: 'slow' });
+  observer({ state: 'waiting', provider: 'fast',
+    failure: { provider: 'slow', reason: 'Connection failed or timed out' } });
+  await h.flush();
+  const updates = h.events.filter(event => event.type === 'gui:api-route');
+  assert.deepEqual(updates.map(event => [event.state, event.provider, event.failure?.reason]), [
+    ['waiting', 'slow', undefined],
+    ['waiting', 'fast', 'Connection failed or timed out'],
+  ]);
+  assert.ok(updates.every(event => event.session_id === run.sessionId && event.runId === run.runId));
+  assert.equal(active.firstEventMs, undefined, 'route progress is not model output');
+  assert.deepEqual(h.manager.rows(h.manager.get(run.sessionId)).map(row => row.seq), rowsBefore,
+    'route progress must not enter the saved transcript');
+
+  h.finish('codex', 'stopped', '');
+  const result = await run.done;
+  assert.deepEqual(result.apiRouteFailure, { provider: 'slow', reason: 'Connection failed or timed out' });
+  const stored = h.manager.rows(h.manager.get(run.sessionId)).at(-1);
+  assert.deepEqual(stored.runResult.apiRouteFailure, { provider: 'slow', reason: 'Connection failed or timed out' });
+
+  observer({ state: 'exhausted' });
+  await h.flush();
+  assert.equal(h.events.filter(event => event.type === 'gui:api-route').length, 2,
+    'a finished run ignores late route progress');
+});
+
 test('context snapshots work for every supported engine', async t => {
   const h = fixture(t);
   for (const engine of ENGINES) {
@@ -1712,6 +1746,33 @@ function codexSelectionFixture(t, rateLimits = { primary: { usedPercent: 20 } })
     event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Working' } } });
   return { ...h, codex, accountUpdates, progress, options };
 }
+
+test('a subscription turn resolves the saved model against the serving account before it starts', async t => {
+  const h = subscriptionFixture(t), notices = [];
+  h.manager.onStatus = notice => notices.push(notice);
+  h.drivers.codex.resolveSubscriptionModel = async (accountId, model) =>
+    model === 'fixture' ? { model: 'account-model', name: 'Account Model', previous: model } : null;
+  const run = await h.manager.send('codex', { prompt: 'Continue on this account' });
+  assert.equal(h.sent[0].opts.settings.model, 'account-model');
+  assert.match(notices.map(notice => notice.text).join('\n'),
+    /This account does not offer fixture\. Continuing with Account Model\./);
+  assert.ok(h.events.some(event => event.type === 'conversation:model-changed'
+    && event.session_id === run.sessionId && event.model === 'account-model'));
+  // The resolved model is what the conversation keeps for its next turn.
+  assert.equal(h.manager.settings('codex', run.sessionId).model, 'account-model');
+  h.finish('codex'); await run.done;
+});
+
+test('a subscription turn keeps its model when the account offers it', async t => {
+  const h = subscriptionFixture(t), notices = [];
+  h.manager.onStatus = notice => notices.push(notice);
+  h.drivers.codex.resolveSubscriptionModel = async () => null;
+  const run = await h.manager.send('codex', { prompt: 'Continue on this account' });
+  assert.equal(h.sent[0].opts.settings.model, 'fixture');
+  assert.deepEqual(notices, []);
+  assert.equal(h.events.some(event => event.type === 'conversation:model-changed'), false);
+  h.finish('codex'); await run.done;
+});
 
 for (const [name, credits] of [['positive', { balance: '15', hasCredits: true }], ['unknown', null],
   ['unlimited', { balance: '0', unlimited: true }]]) test('Codex retains its selected account and native thread with full windows and ' + name + ' credits', async t => {
@@ -4574,6 +4635,11 @@ test('composer cancellation ends all unfinished tasks only in its conversation',
   assert.deepEqual(h.manager.tasks.get(ended.id, conversation.id).history, oldHistory);
   const stored = JSON.parse(fs.readFileSync(h.manager.tasks.file, 'utf8'));
   assert.equal(stored.filter(task => task.sessionId === conversation.id && task.status === 'cancelled').length, 4);
+  const deleted = await h.manager.command('codex', 'task-delete', { sessionId: conversation.id, id: ended.id });
+  assert.equal(deleted.ok, true);
+  assert.equal(deleted.task.id, ended.id);
+  assert.equal(h.manager.tasks.list(conversation.id).length, 3);
+  assert.equal(h.manager.tasks.list(other.id).length, 1);
   assert.equal((await h.manager.command('codex', 'task-cancel-all', { sessionId: conversation.id })).ok, true);
   await h.manager.tasks.tick(); await h.flush(); assert.equal(h.sent.length, 1);
 });
@@ -9442,6 +9508,17 @@ test('late events from a previous native turn cannot finish a conversation durin
   f.finish('claude', 'success', 'New reply');
   assert.equal((await next.done).result, 'New reply');
   assert.ok(!f.manager.messages(f.manager.get(first.sessionId)).some(m => m.text === 'Late old reply'));
+});
+
+test('account-scoped activity ignores work on other accounts and API routes', t => {
+  const f = fixture(t), other = f.manager.create('codex', null, 'Other account');
+  const first = f.manager.create('codex', null, 'First account');
+  f.manager.active.set(first.id, { engine: 'codex', subscriptionSettings: { connection: 'subscription', subscriptionId: 'account-1' } });
+  f.manager.active.set(other.id, { engine: 'codex', subscriptionSettings: { connection: 'api' } });
+  assert.equal(f.manager.isBusyWithAccount('codex', 'account-1'), true);
+  assert.equal(f.manager.isBusyWithAccount('codex', 'account-2'), false);
+  f.manager.active.delete(first.id);
+  assert.equal(f.manager.isBusyWithAccount('codex', 'account-1'), false);
 });
 
 test('a routable model compacts through parallel router summaries and starts no engine session', async context => {

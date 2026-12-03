@@ -164,7 +164,7 @@ public class RemoteRichControlsTest extends InstrumentationTestCase {
             snapshot.put("live", new JSONObject().put("text", "").put("userSeq", 1));
             apply.invoke(activity, snapshot);
             ContextCompactionView marker = messages.findViewWithTag("remoteCompaction:compaction:live");
-            assertNotNull(marker); assertSame(marker, messages.getChildAt(1));
+            assertNotNull(marker); assertEquals(2, messages.getChildCount()); assertSame(marker, messages.getChildAt(1));
             assertEquals(View.VISIBLE, marker.getChildAt(0).getVisibility());
             String runningText = ((TextView) marker.findViewWithTag("compactionStatus")).getText().toString();
             assertTrue(runningText.contains("2/5") || runningText.contains("2／5"));

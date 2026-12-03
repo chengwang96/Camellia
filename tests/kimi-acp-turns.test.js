@@ -20,11 +20,20 @@ async function fixture() {
     NativeSession = vm.runInNewContext('(' + patched.slice(start, end).trim().replace(/;$/, '') + ')', {
       globalThis: { crypto: require('node:crypto') }, DEFAULT_MODE_ID: 'manual',
       looseObject: () => ({}), literal: () => ({}), string: () => ({}),
-      AcpInteractionBridge: class {}, log: { warn() {} }, isAuthError: error => error?.code === 'provider.auth',
+      AcpInteractionBridge: class {}, LiveToolOutput: class { append() {} end() {} },
+      log: { warn() {} }, isAuthError: error => error?.code === 'provider.auth',
+      isAgentStartedOrigin: origin => ['task', 'cron_job', 'cron_missed', 'system_trigger'].includes(origin?.kind),
       RequestError$1: {
         internalError: (data, message) => Object.assign(new Error(message), { code: -32603, data }),
         authRequired: (_, message) => Object.assign(new Error(message), { code: -32000 }),
         invalidRequest: (_, message) => new Error(message),
+      },
+      answerForTurnEnd: (reason, error) => {
+        if (reason === 'completed') return { stopReason: 'end_turn' };
+        if (reason === 'cancelled') return { stopReason: 'cancelled' };
+        if (reason === 'blocked' || error?.code === 'provider.filtered') return { stopReason: 'refusal' };
+        if (error?.code === 'provider.auth') return { error: Object.assign(new Error(error.message), { code: -32000 }) };
+        return { error: Object.assign(new Error(error?.message || 'The turn failed.'), { code: -32603 }) };
       },
       mapPromptLaunchError: error => error,
       turnEndReasonToStopReason: (reason, error) => reason === 'cancelled' ? 'cancelled'
@@ -33,7 +42,12 @@ async function fixture() {
     });
   }
   const listeners = new Map(), updates = [], submissions = [], cancellations = [];
-  const events = { on(type, callback) { listeners.set(type, callback); return { dispose() {} }; } };
+  const events = { on(type, callback) {
+    const callbacks = listeners.get(type) || [];
+    callbacks.push(callback);
+    listeners.set(type, callbacks);
+    return { dispose() {} };
+  } };
   const agent = { events, getModel: async () => 'fixture', getThinking: async () => 'off',
     prompt: async input => { submissions.push(input); }, cancel: async input => { cancellations.push(input); } };
   const session = { agent: () => agent, events: { on: () => ({ dispose() {} }) }, skills: { list: async () => [] } };
@@ -41,7 +55,8 @@ async function fixture() {
     'fixture', { onTerminalCreated: () => () => {} });
   native.emitUsageUpdate = () => {};
   await native.init();
-  return { native, agent, submissions, cancellations, updates, emit: (type, event) => listeners.get(type)({ type, ...event }) };
+  return { native, agent, submissions, cancellations, updates,
+    emit: (type, event) => { for (const callback of listeners.get(type) || []) callback({ type, ...event }); } };
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
 

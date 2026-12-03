@@ -8,7 +8,12 @@ const { jsonLines } = require('../../shared/json-lines');
 const { isTailscaleIPv4 } = require('./tailscale');
 
 function bundleDirectory(app) {
-  return app.isPackaged ? path.join(process.resourcesPath, 'runtime') : path.resolve(__dirname, '../../../build/runtime-assets');
+  // A renamed Electron binary reports a packaged app even when it was started
+  // with a source directory; `defaultApp` keeps describing that source run, so
+  // the helpers built into `build/runtime-assets` stay reachable.
+  return process.defaultApp || !app.isPackaged
+    ? path.resolve(__dirname, '../../../build/runtime-assets')
+    : path.join(process.resourcesPath, 'runtime');
 }
 
 function loginURL(value) {

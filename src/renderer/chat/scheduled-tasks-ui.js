@@ -149,8 +149,9 @@ function createScheduledTasksUI({ $, context, setStatus }) {
         const evidence = element('p', translate('Last check result') + ': ' + task.lastCheck.summary); evidence.className = 'task-result'; instruction.append(evidence);
       }
       const actions = element('div', ''); actions.className = 'task-actions';
-      function button(label, handler) {
-        const control = element('button', label, true); control.type = 'button'; control.className = 'btn-secondary';
+      function button(label, handler, className = '') {
+        const control = element('button', label, true); control.type = 'button';
+        control.className = 'btn-secondary' + (className ? ' ' + className : '');
         control.dataset.action = label;
         control.addEventListener('click', async () => {
           await perform(handler);
@@ -174,6 +175,10 @@ function createScheduledTasksUI({ $, context, setStatus }) {
         });
       }
       if (!task.stopping && !['complete', 'cancelled'].includes(task.status)) button('Cancel task', () => call('cancel', { id: task.id }));
+      if (!task.stopping && ['complete', 'cancelled'].includes(task.status)) button('Delete task', async () => {
+        if (!window.confirm(translate('Delete this task and its saved check history? The experiment and workspace files are kept.'))) return;
+        await call('delete', { id: task.id });
+      }, 'task-delete');
       card.append(actions);
       if (task.history?.length || task.lastResult) {
         const details = element('details', ''); details.className = 'task-history'; details.id = 'task-history-' + task.id;

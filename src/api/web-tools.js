@@ -46,7 +46,7 @@ function createWebTools({ getConfig, fetchImpl = fetch, timeoutMs = 55000, local
       if (config.webTools?.provider !== 'deepseek') throw new Error('DeepSeek web tools are disabled in Model Settings');
       const provider = availableProviders(config).find(provider => provider.id === config.webTools.providerId);
       const key = provider?.keys.find(key => key.enabled !== false && key.key?.trim());
-      if (!key) throw new Error('Add or enable the selected DeepSeek official API key in API Keys');
+      if (!key) throw new Error('Add or enable the selected DeepSeek official API key in API access');
       let endpoint, body;
       if (name === 'camellia_web_search') {
         if (typeof args.query !== 'string' || !args.query.trim() || [...args.query].length > 128

@@ -18,6 +18,23 @@ test('direct explicitly clears inherited proxy variants; fallback uses shared tr
   assert.equal(env.PATH, 'keep');
   assert.equal(networkEnvironment(env, { mode: 'prefer-direct', url: 'http://localhost:42' }).HTTPS_PROXY, 'http://localhost:42');
 });
+test('automatic routing can bypass the proxy for individual services', () => {
+  const env = networkEnvironment({}, { mode: 'auto', url: 'http://127.0.0.1:7890/',
+    directHosts: ['ollama.com', 'opencode.ai'] });
+  assert.equal(env.HTTPS_PROXY, 'http://127.0.0.1:7890/');
+  assert.equal(env.CAMELLIA_NETWORK_MODE, 'auto');
+  assert.match(env.NO_PROXY, /(?:^|,)ollama\.com(?:,|$)/);
+  assert.match(env.NO_PROXY, /(?:^|,)opencode\.ai(?:,|$)/);
+  assert.equal(env.CAMELLIA_NETWORK_DIRECT_HOSTS, 'ollama.com,opencode.ai');
+  const subscription = subscriptionEnvironment(env);
+  assert.equal(subscription.HTTPS_PROXY, 'http://127.0.0.1:7890/');
+  assert.match(subscription.NO_PROXY, /(?:^|,)ollama\.com(?:,|$)/);
+  assert.match(subscription.NO_PROXY, /(?:^|,)opencode\.ai(?:,|$)/);
+  const { proxyFor } = require('../src/api/api-transport');
+  assert.equal(proxyFor(new URL('https://ollama.com/v1/models'), env), '');
+  assert.equal(proxyFor(new URL('https://opencode.ai/inference/go/openai/v1/models'), env), '');
+  assert.equal(proxyFor(new URL('https://api.b.example/v1/models'), env), 'http://127.0.0.1:7890/');
+});
 test('subscription engines honor central preference over legacy per-account proxies', () => {
   const { codexEnvironment } = require('../src/engines/codex-client');
   const { subscriptionEnvironment } = require('../src/engines/antigravity/subscription');
@@ -267,6 +284,37 @@ test('auto falls back to the system proxy when a direct connection fails', async
   assert.equal(applied.HTTPS_PROXY, 'http://localhost:7890/');
   assert.equal(result.mode, 'auto'); assert.equal(result.autoFallback, true); assert.equal(result.directFirst, false);
   assert.equal(config.network.mode, 'auto');
+  service.close();
+});
+test('auto chooses direct or proxy independently for each service', async () => {
+  const targets = [
+    { id: 'ollama.com:443', kind: 'provider', host: 'ollama.com', port: 443, secure: true, label: 'Ollama Cloud', models: [] },
+    { id: 'api.b.example:443', kind: 'provider', host: 'api.b.example', port: 443, secure: true, label: 'Provider B', models: [] },
+  ];
+  let config = {}, applied, electronProxy;
+  const service = createNetworkSettings({ loadConfig: () => config, saveConfig: value => Object.assign(config, value),
+    sessions: () => ({ fromPartition: () => ({ setProxy: async () => {}, resolveProxy: async () => 'PROXY localhost:7890' }),
+      defaultSession: { setProxy: async value => { electronProxy = value; } } }),
+    applyEnvironment: env => { applied = env; },
+    createFallback: async () => { throw new Error('Mixed Auto must use the system proxy with per-host bypasses'); },
+    providerTargetsImpl: () => targets, subscriptionEngines: () => [],
+    probeImpl: async list => list.map(target => ({ ...target, direct: target.host === 'ollama.com', proxy: true,
+      preferred: target.host === 'ollama.com' ? 'direct' : 'proxy', durationMs: 1 })) });
+  const result = await service.save({ mode: 'auto' });
+  assert.equal(applied.HTTPS_PROXY, 'http://localhost:7890/');
+  assert.equal(applied.CAMELLIA_NETWORK_MODE, 'auto');
+  assert.match(applied.NO_PROXY, /(?:^|,)ollama\.com(?:,|$)/);
+  assert.doesNotMatch(applied.NO_PROXY, /api\.b\.example/);
+  assert.equal(applied.CAMELLIA_NETWORK_DIRECT_HOSTS, 'ollama.com');
+  assert.match(electronProxy.proxyBypassRules, /ollama\.com/);
+  assert.doesNotMatch(electronProxy.proxyBypassRules, /api\.b\.example/);
+  assert.equal(result.mode, 'auto');
+  assert.equal(result.autoFallback, true);
+  assert.equal(result.directFirst, false);
+  assert.deepEqual(result.autoDirectHosts, ['ollama.com']);
+  assert.deepEqual(result.autoRoutes.map(route => [route.host, route.direct]), [
+    ['ollama.com', true], ['api.b.example', false],
+  ]);
   service.close();
 });
 test('auto keeps Kimi direct when another subscription needs the system proxy', async () => {

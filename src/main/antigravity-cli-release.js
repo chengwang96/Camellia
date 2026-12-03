@@ -2,15 +2,14 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { createHash } = require('node:crypto');
-const { Readable, Transform } = require('node:stream');
-const { pipeline } = require('node:stream/promises');
 const { setTimeout: delay } = require('node:timers/promises');
 const { writeJson } = require('../shared/json-store');
 const { checkedAntigravityCliVersion } = require('./antigravity-cli-runtime');
+const { downloadLargeFile } = require('./large-download');
 
 // The endpoint used by Google's own cli/install.ps1 and cli/install.sh.
 const MANIFEST_BASE = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/';
+const MAX_VERIFIED_CLI_VERSION = '1.5.20';
 const PLATFORMS = Object.freeze({ 'win32-x64': 'windows_amd64', 'win32-arm64': 'windows_arm64',
   'darwin-x64': 'darwin_amd64', 'darwin-arm64': 'darwin_arm64', 'linux-x64': 'linux_amd64', 'linux-arm64': 'linux_arm64' });
 const STAGING_NAME = /^\.update-[A-Za-z0-9]{6}$/;
@@ -87,15 +86,14 @@ async function upgradeAntigravityCli({ dir, release, connection, run, report = (
   let moved = false, promoted = false;
   try {
     const archive = platform === 'win32' ? candidate : path.join(staging, 'download.tar.gz');
-    const response = await releaseResponse(connection, release.url, AbortSignal.timeout(600000));
-    const hash = createHash('sha512');
-    let bytes = 0, lastReport = 0;
-    await pipeline(Readable.fromWeb(response.body), new Transform({ transform(chunk, _encoding, callback) {
-      hash.update(chunk); bytes += chunk.length;
-      if (Date.now() - lastReport > 1000) { lastReport = Date.now(); report(`Downloading Antigravity CLI… ${Math.round(bytes / 1048576)} MB`); }
-      callback(null, chunk);
-    } }), fs.createWriteStream(archive));
-    if (hash.digest('hex') !== release.sha512) throw new Error('Antigravity CLI checksum mismatch; the installed version was kept');
+    try {
+      await downloadLargeFile({ connection, url: release.url, file: archive, expectedSha512: release.sha512,
+        report, label: 'Downloading Antigravity CLI' });
+    } catch (error) {
+      if (/checksum mismatch/.test(error.message))
+        throw new Error('Antigravity CLI checksum mismatch; the installed version was kept', { cause: error });
+      throw error;
+    }
     if (platform !== 'win32') {
       // Extract only the known executable; archive paths cannot escape staging.
       await run('tar', ['-xzf', archive, '-C', staging, 'antigravity']);
@@ -131,4 +129,5 @@ async function upgradeAntigravityCli({ dir, release, connection, run, report = (
   }
 }
 
-module.exports = { manifestUrl, validateRelease, latestAntigravityCli, cleanupAntigravityStaging, upgradeAntigravityCli };
+module.exports = { manifestUrl, validateRelease, latestAntigravityCli, cleanupAntigravityStaging, upgradeAntigravityCli,
+  MAX_VERIFIED_CLI_VERSION };

@@ -64,6 +64,25 @@ test('detailed logging defaults off, applies immediately, persists and validates
   }
 });
 
+test('usage date range persists across restart and rejects invalid values', () => {
+  const first = createHarness();
+  let reopened;
+  try {
+    assert.equal(first.call('workbench-settings').usageRange, '30');
+    assert.equal(first.call('workbench-save-settings', { usageRange: '90' }).ok, true);
+    assert.equal(first.call('workbench-settings').usageRange, '90');
+    reopened = createHarness(first.root);
+    assert.equal(reopened.call('workbench-settings').usageRange, '90');
+    assert.equal(reopened.call('workbench-save-settings', { usageRange: 'invalid' }).ok, false);
+    assert.equal(reopened.call('workbench-settings').usageRange, '90');
+    assert.equal(reopened.call('workbench-save-settings', { usageRange: 'month' }).ok, true);
+    assert.equal(first.call('workbench-settings').usageRange, 'month');
+  } finally {
+    reopened?.cleanup();
+    first.cleanup();
+  }
+});
+
 test('shared skills preference persists and updates the portable bridge at runtime', () => {
   const first = createHarness();
   try {
@@ -164,12 +183,12 @@ test('keyboard shortcuts persist, clear and reject conflicts', () => {
 test('settings separates general, data, engine and model preferences and starts on General', () => {
   const html = fs.readFileSync(path.join(__dirname, '../src/renderer/settings/api-settings.html'), 'utf8');
   const categories = [...html.matchAll(/<button data-view="([^"]+)"/g)].map(match => match[1]);
-  assert.deepEqual(categories, ['subscriptions', 'providers', 'usage', 'general', 'shortcuts', 'engines', 'models',
+  assert.deepEqual(categories, ['general', 'shortcuts', 'subscriptions', 'providers', 'usage', 'engines', 'models',
     'network', 'mobile', 'channels', 'data', 'calendar', 'archived']);
   assert.match(html, /<button data-view="general" class="active" aria-current="page"/);
   assert.match(html, /<section id="generalPage" class="page">/);
   assert.match(html, /<section id="shortcutsPage" class="page" hidden>/);
-  assert.match(html, /<section id="providersPage" class="page" hidden>/);
+  assert.match(html, /<section id="providersPage" class="page api-page" hidden>/);
   assert.match(html, /<section id="dataPage" class="page" hidden>/);
 });
 

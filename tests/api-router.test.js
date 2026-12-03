@@ -64,7 +64,8 @@ async function fixture(t, respond, makeProviders, options = {}) {
   for (let attempt = 0; ; attempt++) {
     writeConfig(file, normalizeConfig({ port:await port(), providers:makeProviders(url) }));
     router = startApiRouter({ configPath:file, timeoutMs:options.timeoutMs || 2000, onContextEvidence: options.onContextEvidence,
-      quotaCheck: options.quotaCheck, modelDiscovery: options.modelDiscovery || { enabled: false }, log: options.log });
+      observeRequest: options.observeRequest, quotaCheck: options.quotaCheck,
+      modelDiscovery: options.modelDiscovery || { enabled: false }, log: options.log });
     try { await router.ready; break; }
     catch (error) { // Another parallel test file may claim a probed port first.
       if (attempt >= 2 || !/EADDRINUSE/.test(error.message)) throw error;
@@ -319,7 +320,7 @@ test(`${type} routes OpenAI and Anthropic requests to distinct paths with provid
 test('scoped requests preserve the actual output cap and stream finish reason after a recovered quota error', async t => {
   const f = await fixture(t, (request, res) => {
     if (request.headers.authorization === 'Bearer exhausted') return reply(res, 402, { error: 'monthly usage limit reached' });
-    const events = openEvents('');
+    const events = openEvents('truncated reply');
     events.find(event => event.choices?.[0]?.finish_reason).choices[0].finish_reason = 'length';
     stream(res, events);
   }, url => [provider('p', url, ['exhausted', 'working'])]);
@@ -824,6 +825,53 @@ test('priority failover tries higher-priority keys first and returns after coold
   t.mock.method(Date, 'now', () => afterCooldown);
   assert.equal((await harness.post({})).status, 200);
   assert.equal(harness.requests.at(-1).headers.authorization, 'Bearer high-one');
+});
+
+test('provider-wide timeouts open a circuit and leave remaining keys untouched', async t => {
+  let unavailable = true;
+  const logs = [];
+  const harness = await fixture(t, (request, response) => unavailable
+    ? reply(response, 502, { error: { message: 'upstream unavailable' } })
+    : reply(response, 200, completion(request.body.model)),
+  url => [provider('ollama', url, ['one', 'two', 'three'])],
+  { timeoutMs: 5000, log: message => logs.push(message) });
+
+  let response = await harness.post({});
+  assert.equal(response.status, 503);
+  assert.deepEqual(harness.requests.map(request => request.headers.authorization), ['Bearer one', 'Bearer two']);
+  assert.match((await response.json()).error.message, /paused after repeated connection failures/);
+  assert.match(response.headers.get('retry-after'), /^\d+$/);
+  assert.ok(logs.some(message => /paused after repeated route failures/.test(message)));
+
+  const attempts = harness.requests.length;
+  response = await harness.post({});
+  assert.equal(response.status, 503);
+  assert.equal(harness.requests.length, attempts, 'an open provider circuit skips every key without new I/O');
+
+  unavailable = false;
+  const afterCooldown = Date.now() + 61000;
+  t.mock.method(Date, 'now', () => afterCooldown);
+  response = await harness.post({});
+  assert.equal(response.status, 200);
+  assert.equal(harness.requests.length, attempts + 1);
+});
+
+test('a circuit for one provider still permits failover to another provider', async t => {
+  const harness = await fixture(t, (request, response) => request.url.startsWith('/first')
+    ? reply(response, 502, { error: { message: 'upstream unavailable' } })
+    : reply(response, 200, completion(request.body.model)),
+  url => [
+    { ...provider('first', url + '/first', ['one', 'two', 'three']), priority: 1 },
+    provider('peer', url + '/peer', ['peer-key']),
+  ], { timeoutMs: 5000 });
+
+  assert.equal((await harness.post({})).status, 200);
+  assert.deepEqual(harness.requests.map(request => request.headers.authorization),
+    ['Bearer one', 'Bearer two', 'Bearer peer-key']);
+
+  assert.equal((await harness.post({})).status, 200);
+  assert.equal(harness.requests.at(-1).headers.authorization, 'Bearer peer-key');
+  assert.equal(harness.requests.filter(request => request.url.startsWith('/first')).length, 2);
 });
 
 test('manual rotation respects priority and preserves equal-priority key rotation', async t => {
@@ -1351,22 +1399,78 @@ test('a quota SSE error before content can fail over, while partial output never
 });
 
 test('timeout before output retries another line of the same model', async t => {
+  const updates = [];
+  const observeRequest = id => update => updates.push({ id, ...update });
   const f=await fixture(t,(r,res)=> {
     if (r.url.startsWith('/slow')) return;
     stream(res,openEvents());
-  },url=>[provider('slow',url+'/slow'),provider('fast',url+'/fast')],{timeoutMs:60});
-  assert.equal((await f.post({stream:true},'/v1/messages')).status,200);
+  },url=>[provider('slow',url+'/slow'),provider('fast',url+'/fast')],{timeoutMs:60, observeRequest});
+  const res = await f.post({ stream: true }, '/session/chat-a/v1/messages');
+  assert.equal(res.status, 200);
+  await res.text();
   assert.equal(f.requests.length,2);
+  assert.deepEqual(updates.map(({ id, state, provider }) => [id, state, provider]), [
+    ['chat-a', 'waiting', 'slow'], ['chat-a', 'waiting', 'fast'], ['chat-a', 'clear', undefined],
+  ]);
+  assert.deepEqual(updates.map(update => update.attempt), [1, 2, 2]);
+  assert.ok(updates.every(update => Number.isFinite(update.elapsedMs) && update.elapsedMs >= 0));
+  assert.deepEqual(updates[1].failure, { provider: 'slow', reason: 'Connection failed or timed out' });
+});
+
+test('reasoning-only streams fail instead of ending as an empty turn', async t => {
+  let visible = false;
+  const f = await fixture(t, (request, response) => visible ? stream(response, openEvents('visible reply')) : stream(response, [
+    { choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: 'Thinking without a reply.' } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: 'length' }],
+      usage: { prompt_tokens: 10, completion_tokens: 64, completion_tokens_details: { reasoning_tokens: 64 } } },
+    '[DONE]',
+  ]), url => [provider('only', url)]);
+  const response = await f.post({ stream: true, input: 'Use the full budget' }, '/v1/responses');
+  assert.equal(response.status, 200);
+  const output = await response.text();
+  assert.match(output, /response\.failed/);
+  assert.match(output, /only reasoning and no visible reply/);
+  assert.doesNotMatch(output, /response\.completed/);
+  const usage = f.router.getState().usage['only-key-0'];
+  assert.equal(usage.models['kimi-k3'], undefined, 'an empty reply does not cool down a healthy route');
+  assert.equal(usage.lastError.kind, 'empty_response');
+
+  visible = true;
+  const retry = await f.post({ stream: true, input: 'Use less thinking' }, '/v1/responses');
+  assert.equal(retry.status, 200);
+  assert.match(await retry.text(), /response\.completed/);
+  assert.equal(f.requests.length, 2);
 });
 
 test('timeout after a partial response ends with an error and never replays', async t => {
+  const updates = [];
   const f=await fixture(t,(_r,res)=>{
     res.writeHead(200,{'content-type':'text/event-stream'});
     res.write(frame({choices:[{index:0,delta:{content:'partial'}}]}));
-  },url=>[provider('a',url,['a','b'])],{timeoutMs:60});
-  const res=await f.post({stream:true},'/v1/messages'); const text=await res.text();
+  },url=>[provider('a',url,['a','b'])],{timeoutMs:60, observeRequest: () => update => updates.push(update)});
+  const res=await f.post({stream:true},'/session/chat-a/v1/messages'); const text=await res.text();
   assert.match(text,/partial/); assert.match(text,/"type":"error"/);
   assert.equal(f.requests.length,1); assert.equal(f.router.getState().usage['a-key-0'].requests,0);
+  assert.deepEqual(updates.map(update => update.state), ['waiting', 'clear', 'interrupted']);
+  assert.equal(updates.at(-1).failure.reason, 'Connection failed or timed out');
+});
+
+test('exhausted API routes show the connection failure only for scoped chat traffic', async t => {
+  const updates = [];
+  const f = await fixture(t, () => {}, url => [provider('slow', url)], {
+    timeoutMs: 60, observeRequest: id => update => updates.push({ id, ...update }),
+  });
+  for (const [endpoint, opts] of [
+    ['/v1/messages', { headers: { 'x-session-id': 'chat-a' } }],
+    ['/session/chat-a/v1/messages', { headers: { 'x-camellia-aux': 'title' } }],
+    ['/session/chat-a/v1/messages', {}],
+  ]) {
+    const response = await f.post({ stream: true }, endpoint, opts);
+    assert.equal(response.status, 503);
+    const error = (await response.json()).error;
+    assert.equal(error.code || error.type, 'model_routes_exhausted');
+  }
+  assert.deepEqual(updates.map(({ id, state }) => [id, state]), [['chat-a', 'exhausted']]);
 });
 
 test('a key removed during failover is never tried from an old route snapshot', async t => {

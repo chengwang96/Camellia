@@ -3,6 +3,6 @@
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@moonshot-ai/kimi-code": "2.8.1"
+    "@moonshot-ai/kimi-code": "2.9.0"
   }
 }

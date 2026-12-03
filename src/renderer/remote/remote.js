@@ -67,6 +67,26 @@ Object.assign(copy.zh, {
   lanPinHidden: 'PIN 已设置。若系统安全存储不可用，输入新的 6 位 PIN 可以替换。',
   lanPinSaved: 'PIN 已保存。', lanPinInvalid: 'PIN 必须是 6 位数字。',
   lanNoNetwork: '未找到可用的私网 IPv4 地址。',
+  overviewTitle: '访问状态',
+  overviewChannelsLabel: '连接方式',
+  overviewChannelsHint: 'Tailscale 用于跨网络；同一 Wi-Fi 可用局域网直连。',
+  overviewApprovalLabel: '设备授权',
+  overviewApprovalHint: '新设备用配对码接入，默认需在本机确认，可随时撤销。',
+  overviewNoChannel: '未启用',
+  overviewTailscaleOnly: '仅 Tailscale',
+  overviewLanOnly: '仅局域网',
+  overviewBothChannels: 'Tailscale + 局域网',
+  overviewApprovalWaiting: '有 {0} 个请求待确认',
+  overviewApprovalActive: '{0} 台设备可访问',
+  devicesMore: '显示其余 {0} 台设备',
+  devicesLess: '收起设备列表',
+  overviewChannels: '{0} 条通道可用',
+  overviewDevices: '{0} 台设备已授权',
+  overviewPending: '{0} 个请求待批准',
+  pendingApproval: '等待批准',
+  remoteAccess: '远程访问',
+  remoteAccessHint: '跨网络访问，不需要公网 IP',
+  localNetwork: '本机网络',
 });
 Object.assign(copy.en, {
   lanTitle: 'Local network', lanToggleLabel: 'Allow phones on the same Wi-Fi to connect directly',
@@ -91,6 +111,26 @@ Object.assign(copy.en, {
   lanPinHidden: 'A PIN is set. If secure storage is unavailable, enter six digits to replace it.',
   lanPinSaved: 'PIN saved.', lanPinInvalid: 'The PIN must contain exactly six digits.',
   lanNoNetwork: 'No private IPv4 address is available.',
+  overviewTitle: 'Access status',
+  overviewChannelsLabel: 'Connection',
+  overviewChannelsHint: 'Use Tailscale across networks, or connect directly on the same Wi-Fi.',
+  overviewApprovalLabel: 'Device approval',
+  overviewApprovalHint: 'Pair with a code; new devices wait here by default. Access can be revoked at any time.',
+  overviewNoChannel: 'Off',
+  overviewTailscaleOnly: 'Tailscale only',
+  overviewLanOnly: 'Local network only',
+  overviewBothChannels: 'Tailscale + local network',
+  overviewApprovalWaiting: '{0} requests waiting for approval',
+  overviewApprovalActive: '{0} devices have access',
+  devicesMore: 'Show {0} more devices',
+  devicesLess: 'Show fewer devices',
+  overviewChannels: 'Active channels: {0}',
+  overviewDevices: 'Authorized devices: {0}',
+  overviewPending: 'Pending approval: {0}',
+  pendingApproval: 'Pending approval',
+  remoteAccess: 'Remote access',
+  remoteAccessHint: 'Reach this computer across networks without a public IP',
+  localNetwork: 'Local network',
 });
 const element = id => document.getElementById(embedded ? `mobile-${id}` : id);
 Object.assign(copy.zh, { login: '登录 Tailscale', openLogin: '打开浏览器授权', logout: '退出 Tailscale 登录', confirmLogout: '退出内置 Tailscale 登录？手机会断开连接。下次使用时需重新登录 Tailscale。',
@@ -163,7 +203,8 @@ Object.assign(copy.en, { pathTitle: 'Network path', pathHint: 'Off selects paths
   tailscaleSaved: 'Verified and saved with encrypted storage.', tailscaleRemoved: 'Credentials removed.', tailscaleOpened: 'Opened the Tailscale credentials page in the browser.',
   tailscaleReady: 'Admin API connected', tailscaleNeedsSetup: 'Admin API not configured',
   tailscaleUnlock: 'Secure system storage is unavailable. Unlock your system keychain first.' });
-let state = null, language = 'zh', working = false, invitationExpiry = 0, invitationDeviceIds = new Set(), pairingRequestId = '', pairingRequestSeen = false, pairedDeviceId = '', relayError = '', lanPinNotice = '';
+const DEVICE_PREVIEW_LIMIT = 5;
+let state = null, language = 'zh', working = false, invitationExpiry = 0, invitationDeviceIds = new Set(), pairingRequestId = '', pairingRequestSeen = false, pairedDeviceId = '', relayError = '', lanPinNotice = '', devicesExpanded = false;
 Object.assign(copy.zh, {
   tailnetUpdateTitle: '内置 Tailscale', tailnetCheck: '检查更新', tailnetInstall: '升级至 {0}', tailnetApply: '重试启用',
   tailnetChecking: '正在检查更新…', tailnetInstalling: '正在下载、校验并启用…', tailnetApplying: '正在重启手机访问组件…', tailnetCurrent: '已是最新版本。',
@@ -349,6 +390,43 @@ function renderTailnetTrust() {
   if (discovery) discovery.textContent = !trust.enabled ? translate('tailnetDiscoveryOff')
     : state.running ? translate('tailnetDiscoveryOn') : translate('tailnetDiscoveryWaiting');
 }
+function renderOverview() {
+  if (!state) return;
+  const status = element('overviewStatus');
+  const meta = element('overviewMeta');
+  const tailscale = Boolean(state.running);
+  const lan = Boolean(state.lan?.running);
+  const activeChannels = Number(tailscale) + Number(lan);
+  const starting = Boolean(state.enabled || state.lan?.enabled);
+  if (status) {
+    status.textContent = translate(activeChannels ? 'online' : starting ? 'connecting' : 'offline');
+    status.classList.toggle('online', activeChannels > 0);
+    status.classList.remove('error');
+  }
+  if (meta) {
+    const devices = Array.isArray(state.devices) ? state.devices.length : 0;
+    const pending = Array.isArray(state.pending) ? state.pending.length : 0;
+    const parts = [
+      translate('overviewChannels').replace('{0}', String(activeChannels)),
+      translate('overviewDevices').replace('{0}', String(devices)),
+    ];
+    if (pending) parts.push(translate('overviewPending').replace('{0}', String(pending)));
+    meta.textContent = parts.join(' · ');
+  }
+  if (element('channelAvailability')) {
+    element('channelAvailability').textContent = translate(
+      tailscale && lan ? 'overviewBothChannels' : tailscale ? 'overviewTailscaleOnly'
+        : lan ? 'overviewLanOnly' : 'overviewNoChannel');
+  }
+  if (element('approvalState')) {
+    const devices = Array.isArray(state.devices) ? state.devices.length : 0;
+    const pending = Array.isArray(state.pending) ? state.pending.length : 0;
+    element('approvalState').textContent = pending
+      ? translate('overviewApprovalWaiting').replace('{0}', String(pending))
+      : translate('overviewApprovalActive').replace('{0}', String(devices));
+  }
+  if (element('pendingCount')) element('pendingCount').textContent = String(Array.isArray(state.pending) ? state.pending.length : 0);
+}
 function renderLan() {
   const info = state?.lan;
   if (!info) return;
@@ -403,6 +481,18 @@ function renderUnavailable(error) {
   renderCopy();
   element('status').textContent = translate('unavailable');
   element('status').classList.remove('online');
+  if (element('overviewStatus')) {
+    element('overviewStatus').textContent = translate('unavailable');
+    element('overviewStatus').classList.remove('online');
+    element('overviewStatus').classList.add('error');
+  }
+  if (element('overviewMeta')) element('overviewMeta').textContent = '';
+  if (element('channelAvailability')) element('channelAvailability').textContent = '';
+  if (element('approvalState')) element('approvalState').textContent = '';
+  if (element('pendingCount')) element('pendingCount').textContent = '';
+  if (element('devicesSummary')) element('devicesSummary').textContent = '';
+  if (element('pairSummary')) element('pairSummary').textContent = '';
+  if (element('devicesMore')) element('devicesMore').hidden = true;
   element('address').textContent = translate('loadFailed');
   element('toggle').textContent = translate('start');
   element('lifetime').textContent = '';
@@ -429,6 +519,26 @@ function renderUnavailable(error) {
   if (embedded) element('openPanel').disabled = false;
   showError(error);
 }
+function renderDeviceDisclosure(entries, pending) {
+  const more = element('devicesMore');
+  if (!more || pending) return;
+  const hiddenCount = Math.max(0, entries.length - DEVICE_PREVIEW_LIMIT);
+  more.hidden = hiddenCount === 0;
+  more.disabled = working;
+  more.setAttribute('aria-expanded', String(devicesExpanded));
+  more.textContent = devicesExpanded
+    ? translate('devicesLess')
+    : translate('devicesMore').replace('{0}', String(hiddenCount));
+}
+function applyDeviceVisibility(target, entries, pending) {
+  const more = element('devicesMore');
+  if (!more || pending) return;
+  const limit = devicesExpanded ? entries.length : DEVICE_PREVIEW_LIMIT;
+  [...target.querySelectorAll('.device-row')].forEach((row, index) => {
+    row.hidden = index >= limit;
+  });
+  renderDeviceDisclosure(entries, pending);
+}
 function renderDevices(target, entries, pending) {
   if (!pending) {
     for (const button of target.querySelectorAll('.device-rename-start')) button.disabled = working || Boolean(renameEditor);
@@ -445,6 +555,7 @@ function renderDevices(target, entries, pending) {
       // this branch deliberately keeps their DOM instead of rebuilding it.
       for (const button of target.querySelectorAll('.device-rename-start')) button.disabled = working || Boolean(renameEditor);
       row.querySelector('.device-meta small').textContent = translate('lastConnected') + (renameEditor.entry.lastSeenAt ? relativeTime(renameEditor.entry.lastSeenAt) : '—');
+      applyDeviceVisibility(target, entries, pending);
       return;
     }
     for (const button of target.querySelectorAll('.device-rename-start')) button.disabled = working;
@@ -496,6 +607,7 @@ function renderDevices(target, entries, pending) {
     row.append(icon, name, actions); target.append(row);
   }
   if (!entries.length && !pending) target.textContent = translate('noDevices');
+  applyDeviceVisibility(target, entries, pending);
 }
 function tailscaleStatusLabel(value) {
   return translate({ unconfigured: 'tailscaleUnconfigured', connected: 'tailscaleConnected', scope: 'tailscaleScope',
@@ -828,6 +940,7 @@ function render() {
     document.documentElement.dataset.theme = state.theme;
   }
   renderCopy();
+  renderOverview();
   element('retry').hidden = true;
   if (embedded) element('openPanel').hidden = true;
   if (element('deviceName') && document.activeElement !== element('deviceName')) element('deviceName').value = state.computerName || '';
@@ -1058,7 +1171,15 @@ async function generateInvitation() {
   renderQr(element('qr'), pairingPayload(invitation));
   element('expires').textContent = translate('expires') + new Date(invitation.expiresAt).toLocaleTimeString();
 }
-element('invite').addEventListener('click', () => run(generateInvitation));
+element('invite').addEventListener('click', () => {
+  void run(generateInvitation).then(() => {
+    const invitation = element('invitation');
+    if (!invitation || invitation.hidden) return;
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    invitation.scrollIntoView({ block: 'nearest', behavior: reducedMotion ? 'auto' : 'smooth' });
+    element('refreshInvite')?.focus({ preventScroll: true });
+  });
+});
 element('refreshInvite')?.addEventListener('click', () => run(generateInvitation));
 element('continuePair')?.addEventListener('click', () => run(generateInvitation));
 element('copyAddress')?.addEventListener('click', async () => {
@@ -1163,6 +1284,11 @@ element('tailscaleRemove')?.addEventListener('click', () => {
     element('tailscaleFeedback').textContent = translate('tailscaleRemoved');
     relayError = '';
   }, showError);
+});
+element('devicesMore')?.addEventListener('click', () => {
+  if (renameEditor) closeRenameEditor(renameEditor);
+  devicesExpanded = !devicesExpanded;
+  applyDeviceVisibility(element('devices'), state?.devices || [], false);
 });
 renderCopy();
 element('toggle').textContent = translate('loading');

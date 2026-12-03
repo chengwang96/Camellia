@@ -460,6 +460,19 @@ class SharedConversations {
     return this.busy(id) ? 'conversation' : null;
   }
   isBusy(engine) { return [...this.items.values()].some(c => (!engine || c.currentEngine === engine || this.active.get(c.id)?.engine === engine || this.switching.get(c.id)?.target === engine) && this.busy(c.id)); }
+  // Several subscription accounts share an engine. A turn belongs to the
+  // account it selected, so account maintenance only waits for work that uses
+  // that account rather than for every conversation on the engine.
+  isBusyWithAccount(engine, accountId) {
+    return [...this.items.values()].some(c => {
+      if (!this.busy(c.id)) return false;
+      const active = this.active.get(c.id), recovering = this.recovering.get(c.id), switching = this.switching.get(c.id);
+      if ((active?.engine || recovering?.engine || switching?.target || c.currentEngine) !== engine) return false;
+      const settings = active?.subscriptionSettings || active?.settings || recovering?.subscriptionSettings || recovering?.settings;
+      return settings ? settings.connection === 'subscription' && settings.subscriptionId === accountId
+        : this.settings(engine, c.id).connection === 'subscription' && this.settings(engine, c.id).subscriptionId === accountId;
+    });
+  }
   activity(id) {
     const a = this.active.get(id);
     if (a?.permissions.size) return [...a.permissions.values()].some(event => !event.questions?.length) ? 'permission' : 'question';
@@ -1275,21 +1288,24 @@ class SharedConversations {
     c.segments = {};
     this.save(c);
   }
-  create(engine, workspaceId, title = 'New session', cwd, { internal = false } = {}) {
+  create(engine, workspaceId, title = 'New session', cwd, { internal = false, draftId, fastMode } = {}) {
     this.validateEngine(engine);
     const context = this.workspaces.resolveContext({}, { workspaceId });
-    const c = { id: randomUUID(), origin: engine, currentEngine: engine, title, cwd: cwd || context.cwd,
+    const c = { id: draftId || randomUUID(), origin: engine, currentEngine: engine, title, cwd: cwd || context.cwd,
       workspaceId: workspaceId || null, createdAt: Date.now(), updatedAt: this.stamp(), seq: 0, segments: {}, handoffs: [], engineSettings: {},
-      ...(internal ? { internal: true } : {}) };
+      ...(internal ? { internal: true } : {}), ...(draftId ? { createdFromDraft: true } : {}) };
     const selected = this.settings(engine);
+    if (engine === 'codex' && typeof fastMode === 'boolean') selected.fastMode = fastMode;
     c.engineSettings[engine] = conversationSettings(selected);
     if (selected.connection !== 'subscription' && selected.model) c.apiModel = selected.model;
     if (!cwd) {
       if (workspaceId) {
-        if (!directoryExists(c.cwd)) throw new Error('Workspace folder not found. Relocate it from the workspace menu.');
+        if (!draftId && !directoryExists(c.cwd)) throw new Error('Workspace folder not found. Relocate it from the workspace menu.');
       } else fs.mkdirSync(c.cwd, { recursive: true });
     }
-    this.save(c); this.workspaces.recordContext(c.id, c.workspaceId, c.cwd);
+    if (draftId) this.workspaces.recordContext(c.id, c.workspaceId, c.cwd);
+    this.save(c);
+    if (!draftId) this.workspaces.recordContext(c.id, c.workspaceId, c.cwd);
     this.onEvent({ type: 'conversation:created', session_id: c.id, engine });
     return c;
   }
@@ -2176,6 +2192,23 @@ class SharedConversations {
           : account && (!account.signedIn || account.loginPending) ? 'native-account-unavailable'
             : compacted && !unchanged ? 'preferred-account-changed' : 'preferred-account';
     }
+    // A saved model can belong to the account that was active when it was
+    // chosen. The native backend rejects a model the serving account does not
+    // offer for the whole turn, so resolve it before a binding is recorded.
+    if (settings.connection === 'subscription' && this.drivers[engine].resolveSubscriptionModel) {
+      const resolved = await this.drivers[engine].resolveSubscriptionModel(settings.subscriptionId, settings.model);
+      if (resolved?.model && resolved.model !== settings.model) {
+        const previous = settings.model;
+        settings.model = resolved.model;
+        this.log('subscription model resolved: ' + JSON.stringify({ sessionId: c.id, engine,
+          account: settings.subscriptionId, previous, model: resolved.model }));
+        if (!internal) {
+          this.onStatus({ sessionId: c.id, text: translate('This account does not offer ' + previous
+            + '. Continuing with ' + (resolved.name || resolved.model) + '.', this.loadConfig().language) });
+          this.onEvent({ type: 'conversation:model-changed', session_id: c.id, engine, model: resolved.model });
+        }
+      }
+    }
     const nativeFork = !internal && !continuation && !edit && c.nativeFork?.engine === engine && c.nativeFork.cursor === c.seq
       && c.nativeFork.bindingKey === this.bindingKey(engine, settings) && fs.existsSync(this.forkSnapshotFile(c)) ? c.nativeFork : null;
     const destination = { engine, settings, pendingTokens, subscriptionSelection, subscriptionAttempts,
@@ -2425,6 +2458,8 @@ class SharedConversations {
         : this.context(c, engine, a.userSeq)) + String(a.promptSuffix ?? payload.prompt ?? '')),
       facade: facade || { gen: ++this.sequence, sessionId: c.id, opts: { workspaceId: c.workspaceId } }, priorCursor: nativeFork?.cursor ?? c.segments[engine]?.cursor ?? 0 };
     a.settings = { ...settings };
+    delete a.apiRequestObserver;
+    delete a.apiRouteFailure;
     a.usageKey ||= engine + ':' + a.facade.gen + ':' + a.startedAt;
     a.memoryView = memoryView;
     a.memorySnapshot = memorySnapshot;
@@ -2692,8 +2727,20 @@ class SharedConversations {
     this.publishActivity(c.id);
     this.onEvent({ type: 'conversation:turn-end', session_id: c.id, engine });
   }
+  observeApiRequest(id) {
+    const run = this.active.get(id);
+    if (!run || run.internal || run.cancelled || run.settings?.connection === 'subscription') return;
+    const observer = update => {
+      if (this.active.get(id) !== run || run.cancelled || run.apiRequestObserver !== observer) return;
+      if (update.state === 'clear') delete run.apiRouteFailure;
+      else if (update.failure) run.apiRouteFailure = update.failure;
+      this.captureRun(run, run.engine, { ...update, type: 'gui:api-route' });
+    };
+    run.apiRequestObserver = observer;
+    return observer;
+  }
   captureRun(a, engine, event) {
-    a.firstEventMs ??= Date.now() - a.startedAt;
+    if (event.type !== 'gui:api-route') a.firstEventMs ??= Date.now() - a.startedAt;
     event = retainEvent(event, path.join(this.dir, 'tool-output', a.c.id));
     if (['gui:tool', 'gui:permission', 'gui:plan'].includes(event.type)
         || event.type === 'assistant' && event.message?.content?.length
@@ -2701,6 +2748,8 @@ class SharedConversations {
           || event.event?.type === 'content_block_start' && event.event.content_block?.type === 'tool_use')) a.nativeSessionProgress = true;
     if (a.steering && event.type === 'result') { a.steerResult = event; return true; }
     if (event.type === 'result' && a.cancelled) event = { ...event, subtype: 'stopped', is_error: false };
+    if (event.type === 'result' && event.subtype === 'stopped' && a.apiRouteFailure)
+      event = { ...event, apiRouteFailure: a.apiRouteFailure };
     const c = a.c;
     if (event.type === 'result') for (const id of a.tools) {
       const latest = a.events.findLast(item => item.type === 'gui:tool' && item.id === id);
@@ -2953,6 +3002,7 @@ class SharedConversations {
       const mobileOutput = projectOutput(a.events, true), process = mobileOutput.process;
       const terminal = event.is_error || event.subtype === 'stopped' || event.subtype === 'error_max_turns';
       const runResult = terminal ? { subtype: event.subtype, is_error: Boolean(event.is_error), result: String(event.result || ''),
+        ...(event.apiRouteFailure ? { apiRouteFailure: event.apiRouteFailure } : {}),
         ...(event.submission ? { submission: event.submission } : {}),
         ...(event.subscriptionIssue ? { subscriptionIssue: event.subscriptionIssue } : {}),
         duration_ms: Number.isFinite(event.duration_ms) ? event.duration_ms : Date.now() - a.startedAt,
@@ -3386,7 +3436,12 @@ class SharedConversations {
   // the configured context window are deliberately excluded: changing them does
   // not move a session, it only changes how much history is replayed into it.
   bindingKey(engine, settings = {}) {
-    return JSON.stringify([engine, settings.connection || 'api', settings.model || '', settings.subscriptionId || null]);
+    const key = [engine, settings.connection || 'api', settings.model || '', settings.subscriptionId || null];
+    // Antigravity's native conversations are tied to one CLI profile. Bumping
+    // this epoch during migration invalidates the old native id without
+    // touching every saved conversation segment.
+    if (engine === 'antigravity' && settings.connection === 'subscription' && settings.nativeEpoch > 1) key.push(settings.nativeEpoch);
+    return JSON.stringify(key);
   }
   // Park the active native session under its binding and restore the session
   // already recorded for the new binding, if any. A restored session keeps its
@@ -4231,7 +4286,7 @@ class SharedConversations {
     if (['antigravity', 'codex', 'claude', 'dsh', 'kimi', 'grok'].includes(engine)
         && ['medium', 'high', 'xhigh', 'max', 'ultra'].includes(settings.thinkingBudget))
       summarySettings.thinkingBudget = 'low';
-    if (byteLimited) summarySettings.thinkingBudget = this.drivers[engine].summaryThinkingBudget?.(settings.model) || summarySettings.thinkingBudget;
+    if (byteLimited) summarySettings.thinkingBudget = this.drivers[engine].summaryThinkingBudget?.(settings.model, settings.subscriptionId) || summarySettings.thinkingBudget;
     diagnostics.thinkingBudget = summarySettings.thinkingBudget || 'default';
     const checkpoint = this.summaryCheckpoint({ c, engine, settings, cacheSettings: summarySettings, units, budget, boundary, maxSummaryChars, diagnostics });
     let currentBudget = budget, recent = null;
@@ -4559,6 +4614,18 @@ class SharedConversations {
       case 'save-settings': return this.saveSettings(engine, payload || {});
       case 'list-sessions': return this.list(engine, payload);
       case 'load-session': return this.load(engine, payload, historyPage);
+      case 'create-draft-session': {
+        const { draftId, workspaceId, fastMode } = payload || {};
+        if (typeof draftId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(draftId))
+          throw new Error('Invalid draft ID');
+        const existing = this.items.get(draftId);
+        if (existing && !existing.createdFromDraft) throw new Error('This conversation ID is already in use');
+        if (!existing) {
+          const workspace = this.workspaces.sessionMeta().workspaces.find(entry => entry.id === workspaceId);
+          this.create(engine, workspace?.id, undefined, undefined, { draftId, fastMode });
+        }
+        return { ok: true, sessionId: draftId };
+      }
       case 'mark-reply-read': return this.markReplyRead(payload.id, payload.at);
       case 'fork-session': {
         const source = this.get(payload.sessionId), child = this.fork(engine, payload);
@@ -4668,6 +4735,10 @@ class SharedConversations {
         const conversation = this.get(payload.sessionId);
         this.assertTaskEngine(conversation.currentEngine, conversation.id);
         return { ok: true, task: this.tasks.create(conversation.id, conversation.currentEngine, payload) };
+      }
+      case 'task-delete': {
+        const conversation = this.get(payload.sessionId);
+        return { ok: true, task: this.tasks.remove(payload.id, conversation.id) };
       }
       case 'task-update':
       case 'task-pause':

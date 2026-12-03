@@ -6291,7 +6291,10 @@ public final class MainActivity extends Activity {
             if (role.equals("assistant")) { pendingProcess = new JSONArray(); pendingVisualizations = new JSONArray(); }
         }
         if (showCompaction) { retained.add("compaction:live"); addCompaction("compaction:live", remoteCompaction); }
-        if (live != null) {
+        boolean outgoingBeforeLive = liveMatchesOutgoing(live);
+        if (outgoingBeforeLive) renderOutgoing(retained);
+        boolean suppressWaitingLive = live != null && emptyLive(live) && compactionRunning();
+        if (live != null && !suppressWaitingLive) {
             retained.add("live");
             JSONArray process = live.optJSONArray("process");
             if (process == null || process.length() == 0) process = pendingProcess;
@@ -6302,7 +6305,7 @@ public final class MainActivity extends Activity {
             addMessage("pendingProcess", "", "", false, false, pendingProcess, false, "turn:" + turn, 0, 0,
                 null, null, pendingVisualizations);
         }
-        if (!historyDetached) renderOutgoing(retained);
+        if (!historyDetached && !outgoingBeforeLive) renderOutgoing(retained);
         java.util.Iterator<java.util.Map.Entry<String, ReplyMessage>> replies = replyMessages.entrySet().iterator();
         while (replies.hasNext()) {
             java.util.Map.Entry<String, ReplyMessage> entry = replies.next();
@@ -6476,7 +6479,8 @@ public final class MainActivity extends Activity {
         }
         String label = state.equals("sending") ? tr("正在发送…", "Sending…")
             : state.equals("preparing") ? tr("电脑正在准备…", "Computer is preparing…")
-            : state.equals("accepted") ? tr("电脑已接收，等待同步…", "Accepted; waiting for sync…")
+            : state.equals("accepted") ? liveMatchesOutgoing(lastLive) ? tr("电脑已开始处理…", "Computer started processing…")
+                : tr("电脑已接收，等待同步…", "Accepted; waiting for sync…")
             : state.equals("failed") ? tr("发送失败，内容已恢复到输入框", "Send failed; draft restored")
             : tr("未收到确认：连接失败或超时，点击重试", "Unconfirmed: connection failed or timed out. Tap to retry.");
         TextView deliveryText = text(label, Palette.TEXT_SMALL, muted);
@@ -6521,6 +6525,25 @@ public final class MainActivity extends Activity {
         if (workStatus != null) workStatus.clear();
         setStatusNotice(tr("电脑已接收消息", "Message received by the computer"));
         return true;
+    }
+
+    private boolean emptyLive(JSONObject live) {
+        if (live == null || !live.optString("text").isEmpty()) return false;
+        JSONArray process = live.optJSONArray("process");
+        return process == null || process.length() == 0;
+    }
+
+    private boolean compactionRunning() {
+        return remoteCompaction != null && remoteCompaction.optString("state").equals("running");
+    }
+
+    private boolean liveMatchesOutgoing(JSONObject live) {
+        if (outgoingMessage == null || live == null) return false;
+        JSONObject payload = outgoingMessage.optJSONObject("payload");
+        if (payload == null || !(payload.optString("action").equals("send") || payload.optString("action").equals("resend"))) return false;
+        long expectedSeq = payload.optLong("expectedSeq", -1);
+        long userSeq = outgoingMessage.optLong("userSeq", expectedSeq >= 0 ? expectedSeq + 1 : -1);
+        return userSeq > 0 && live.optLong("userSeq", -1) == userSeq;
     }
 
     private void outgoingState(String state) {
@@ -6649,7 +6672,8 @@ public final class MainActivity extends Activity {
         binding.run = run; binding.process.update(process, live, new TurnDetails(details), processFiles);
         TurnUsage.bind(binding.wrapper, live ? null : details, chinese);
         binding.truncated.setVisibility(truncated ? View.VISIBLE : View.GONE);
-        binding.waiting.setVisibility(live && value.isEmpty() && (process == null || process.length() == 0) ? View.VISIBLE : View.GONE);
+        binding.waiting.setVisibility(live && value.isEmpty() && (process == null || process.length() == 0) && !compactionRunning()
+            ? View.VISIBLE : View.GONE);
         binding.body.setVisibility(value.isEmpty() ? View.GONE : View.VISIBLE); binding.body.update(value, !live);
         binding.wrapper.findViewWithTag("messageFooter").setVisibility(value.isEmpty() && !new TurnDetails(details).hasUsage() ? View.GONE : View.VISIBLE);
         if (binding.at != at) { binding.at = at; chatStyle.updateMessageTimestamp(binding.wrapper, at, chinese); }

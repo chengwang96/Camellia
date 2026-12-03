@@ -312,13 +312,14 @@
     let stateLoaded = card.state !== undefined;
     // A transcript row mounts the revision recorded in that message. Live
     // streaming mounts unpinned, so the current turn keeps the shared card.
-    const pinnedRevision = pinned && Number.isSafeInteger(card.revision) && card.revision >= 1
+    let pinnedRevision = pinned && Number.isSafeInteger(card.revision) && card.revision >= 1
       ? card.revision : null;
     let historicalSnapshot = false;
     const block = document.createElement('section');
     block.className = 'visualize-block';
     block.dataset.visualizeCardId = String(card.cardId);
     block.dataset.visualizeStyle = STYLES.has(card.style) ? card.style : 'whale';
+    block.dataset.visualizeRevision = Number.isSafeInteger(card.revision) ? String(card.revision) : '';
     block.innerHTML =
       '<div class="visualize-head">' +
       '  <div class="visualize-heading"><span class="visualize-mark" aria-hidden="true">◇</span>' +
@@ -328,11 +329,12 @@
       '    <button type="button" class="visualize-present" aria-label="Present visualization" title="Present visualization" aria-pressed="false">Present</button>' +
       '    <button type="button" class="visualize-expand" aria-label="Expand visualization" title="Expand visualization">Expand</button>' +
       '    <details class="visualize-more"><summary aria-label="More card actions" title="More card actions">•••</summary>' +
-      '      <div class="visualize-menu" role="menu">' +
-      '        <button type="button" data-card-action="copy" role="menuitem">Copy snapshot</button>' +
-      '        <button type="button" data-card-action="export" role="menuitem">Export HTML</button>' +
-      '        <button type="button" data-card-action="reset" role="menuitem">Reset state</button>' +
-      '        <button type="button" data-card-action="delete" role="menuitem" class="visualize-delete">Delete card</button>' +
+      '      <div class="visualize-menu dsh-pop action-menu" role="menu">' +
+      '        <button type="button" class="pop-row" data-card-action="copy" role="menuitem">Copy snapshot</button>' +
+      '        <button type="button" class="pop-row" data-card-action="export" role="menuitem">Export HTML</button>' +
+      '        <button type="button" class="pop-row" data-card-action="reload" role="menuitem">Reload latest</button>' +
+      '        <button type="button" class="pop-row" data-card-action="reset" role="menuitem">Reset state</button>' +
+      '        <button type="button" class="pop-row danger visualize-delete" data-card-action="delete" role="menuitem">Delete card</button>' +
       '      </div></details>' +
       '  </div>' +
       '</div>' +
@@ -370,6 +372,7 @@
     const menuButtons = {
       copy: block.querySelector('[data-card-action="copy"]'),
       export: block.querySelector('[data-card-action="export"]'),
+      reload: block.querySelector('[data-card-action="reload"]'),
       reset: block.querySelector('[data-card-action="reset"]'),
       delete: block.querySelector('[data-card-action="delete"]'),
     };
@@ -377,12 +380,12 @@
     const staleText = staleBanner.querySelector('.visualize-stale-text');
     const staleRevert = staleBanner.querySelector('.visualize-revert');
     const presentMenu = document.createElement('div');
-    presentMenu.className = 'visualize-present-menu';
+    presentMenu.className = 'visualize-present-menu dsh-pop action-menu';
     presentMenu.setAttribute('role', 'menu');
     presentMenu.hidden = true;
-    presentMenu.innerHTML = '<button type="button" role="menuitem" data-present-command="previous"></button>' +
-      '<button type="button" role="menuitem" data-present-command="next"></button>' +
-      '<hr><button type="button" role="menuitem" data-present-command="exit"></button>';
+    presentMenu.innerHTML = '<button type="button" class="pop-row" role="menuitem" data-present-command="previous"></button>' +
+      '<button type="button" class="pop-row" role="menuitem" data-present-command="next"></button>' +
+      '<hr><button type="button" class="pop-row" role="menuitem" data-present-command="exit"></button>';
     block.appendChild(presentMenu);
     const presentMenuButtons = Object.fromEntries([...presentMenu.querySelectorAll('button')]
       .map(button => [button.dataset.presentCommand, button]));
@@ -416,6 +419,7 @@
       menuSummary.title = tr('More card actions');
       menuButtons.copy.textContent = tr('Copy snapshot');
       menuButtons.export.textContent = tr('Export HTML');
+      menuButtons.reload.textContent = tr('Reload latest');
       menuButtons.reset.textContent = tr('Reset state');
       menuButtons.delete.textContent = tr('Delete card');
       staleRevert.textContent = tr('Restore recorded version');
@@ -619,6 +623,7 @@
     function applyHeader(value) {
       block.dataset.visualizeStyle = STYLES.has(value.style) ? value.style : 'whale';
       block.dataset.visualizeMode = value.mode === 'wide' ? 'wide' : 'card';
+      block.dataset.visualizeRevision = Number.isSafeInteger(value.revision) ? String(value.revision) : '';
       block.querySelector('.visualize-title').textContent = value.title;
       block.querySelector('.visualize-summary').textContent = value.summary || '';
       block.querySelector('.visualize-summary').hidden = !value.summary;
@@ -733,6 +738,20 @@
       }
     }
 
+    async function reloadLatest() {
+      if (!window.dshDesktop.visualizeGet && !window.dshDesktop.conversationCommand) {
+        onStatus(tr('Card reload is unavailable.'));
+        return;
+      }
+      const joiningLiveCard = pinnedRevision !== null || historicalSnapshot;
+      pinnedRevision = null;
+      historicalSnapshot = false;
+      if (joiningLiveCard) stateLoaded = false;
+      renderedDocument = '';
+      const loaded = await load();
+      if (loaded) onStatus(tr('Loaded the latest card revision.'));
+    }
+
     function showDeleted(message) {
       disposed = true;
       cancelAnimationFrame(columnFrame);
@@ -795,6 +814,7 @@
         more.open = false;
         if (button.dataset.cardAction === 'copy') void copyCard();
         if (button.dataset.cardAction === 'export') void exportCard();
+        if (button.dataset.cardAction === 'reload') void reloadLatest();
         if (button.dataset.cardAction === 'reset') void resetState();
         if (button.dataset.cardAction === 'delete') void deleteCard();
       });
@@ -948,7 +968,7 @@
         // red load failure.
         if (result?.deleted === true) {
           showDeleted(tr('This card was deleted. Ask the agent to create a new one if you still need it.'));
-          return;
+          return false;
         }
         if (!result?.ok || !result.card?.html) throw new Error(result?.error || 'Visualization not available');
         if (!frame) {
@@ -984,13 +1004,15 @@
         applyFrameHeight();
         currentTheme = resolvedTheme();
         renderDocument();
+        return true;
       } catch (error) {
-        if (disposed) return;
+        if (disposed) return false;
         const failure = document.createElement('div');
         failure.className = 'visualize-error';
         failure.textContent = tr(error.message || 'Could not load visualization');
         frameWrap.replaceChildren(failure);
         onStatus(failure.textContent);
+        return false;
       }
     }
     void load();
@@ -1037,11 +1059,19 @@
       if (--mountedCards === 0) { removalObserver?.disconnect(); removalObserver = null; }
     };
     block.updateVisualize = next => {
-      const previousRevision = currentCard.revision;
+      const previousRevision = Number.isSafeInteger(currentCard.revision) ? currentCard.revision : 0;
+      const nextRevision = Number.isSafeInteger(next.revision) ? next.revision : previousRevision;
+      if (nextRevision < previousRevision) return;
+      if (nextRevision > previousRevision && (pinnedRevision !== null || historicalSnapshot)) {
+        pinnedRevision = null;
+        historicalSnapshot = false;
+        stateLoaded = false;
+      }
       currentCard = { ...currentCard, ...next };
       applyHeader(currentCard);
       refreshCardLabels();
-      if (next.revision !== undefined && next.revision === previousRevision) return;
+      if (nextRevision === previousRevision) return;
+      renderedDocument = '';
       void load();
     };
     watchCardRemoval();

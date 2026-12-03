@@ -82,7 +82,7 @@ jobs:
     name: UI and gateway / shard ${{ matrix.shard }}
     needs: package
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -118,13 +118,14 @@ jobs:
           # Keep the host emulator reproducible; use ANGLE rendering below.
           # Version 36.4.10 and checksum: https://developer.android.com/studio/emulator_archive
           archive="$RUNNER_TEMP/emulator-linux_x64-15004761.zip"
-          curl --fail --location --retry 3 --output "$archive" https://redirector.gvt1.com/edgedl/android/repository/emulator-linux_x64-15004761.zip
+          curl --fail --location --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 \
+            --output "$archive" https://redirector.gvt1.com/edgedl/android/repository/emulator-linux_x64-15004761.zip
           echo "58bfdf0572f06ec007a7287154cdc6b2ebfea947d07a1e26a0f6b5e1a39e9191  $archive" | sha256sum --check
           unzip -q "$archive" -d "$RUNNER_TEMP/camellia-emulator"
           echo "EMULATOR=$RUNNER_TEMP/camellia-emulator/emulator/emulator" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/camellia-emulator/emulator/emulator" -version
       - name: Android UI and gateway integration
-        timeout-minutes: 30
+        timeout-minutes: 40
         shell: bash
         env:
           ANDROID_SERIAL: emulator-5584

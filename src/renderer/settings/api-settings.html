@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="../remote/diagnostics.css">
 <link rel="stylesheet" href="./device-settings.css">
 <link rel="stylesheet" href="./settings-surface.css">
+<link rel="stylesheet" href="./settings-page-layout.css">
 <link rel="stylesheet" href="../shared/calendar-ui.css">
 <link rel="stylesheet" href="./calendar-settings.css">
 </head><body>
@@ -19,12 +20,12 @@
 <aside class="settings-nav">
   <div class="settings-brand"><span data-i18n>Settings</span></div>
   <nav aria-label="Settings categories" data-i18n-attrs="aria-label">
-    <button data-view="subscriptions" data-i18n><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></svg>Subscription accounts</button>
-    <button data-view="providers" data-i18n><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="4.5"/><path d="m11.2 11.2 9.3 9.3m-3-3 3-3m-6 0 3-3"/></svg>API Keys</button>
-    <button data-view="usage" data-i18n><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 4v16h16M8 15v-4m5 4V6m5 9V9"/></svg>Usage</button>
-    <div class="nav-divider"></div>
     <button data-view="general" class="active" aria-current="page" data-i18n><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m9.5 3-.6 2.3-2 .9-2.3-.7-2.5 4.3 1.7 1.6v2.2l-1.7 1.6 2.5 4.3 2.3-.7 2 .9.6 2.3h5l.6-2.3 2-.9 2.3.7 2.5-4.3-1.7-1.6v-2.2l1.7-1.6-2.5-4.3-2.3.7-2-.9L14.5 3Z"/><circle cx="12" cy="12.5" r="3"/></svg>General</button>
     <button data-view="shortcuts" data-i18n><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/><path d="M6 9h.01M9 9h.01M12 9h.01M15 9h.01M18 9h.01M7 12.5h10M7 16h6"/></svg>Keyboard shortcuts</button>
+    <div class="nav-divider"></div>
+    <button data-view="subscriptions" data-i18n><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></svg>Subscription accounts</button>
+    <button data-view="providers" data-i18n><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="4.5"/><path d="m11.2 11.2 9.3 9.3m-3-3 3-3m-6 0 3-3"/></svg>API access</button>
+    <button data-view="usage" data-i18n><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 4v16h16M8 15v-4m5 4V6m5 9V9"/></svg>Usage</button>
     <div class="nav-divider"></div>
     <button data-view="engines" data-i18n><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h6m4 0h6M4 17h10m4 0h2"/><circle cx="12" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></svg>Engine Settings</button>
     <button data-view="models" data-i18n><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>Model Settings</button>
@@ -34,50 +35,221 @@
     <button data-view="channels" data-i18n><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16v11H8l-4 4V5Z"/><path d="M8 9h8M8 12h5"/></svg>Third-party integrations</button>
     <div class="nav-divider"></div>
     <button data-view="data" data-i18n><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 16h.01M2.212 11.577a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zM21.946 12.013H2.054M6 16h.01"/></svg>Data &amp; backups</button>
-    <button data-view="calendar" data-i18n><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><rect x="4" y="6" width="16" height="14" rx="2"/><path d="M4 10h16M8 4v4m8-4v4"/></svg>Calendar</button>
+    <button data-view="calendar" data-i18n><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false"><rect x="4" y="6" width="16" height="14" rx="2"/><path d="M4 10h16M8 4v4m8-4v4"/></svg>Calendar</button>
     <button data-view="archived" data-i18n><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/></svg>Archived</button>
   </nav>
   <div class="nav-foot"><span class="status-dot" id="routerDot"></span><span id="routerLabel" data-i18n>Connecting</span></div>
 </aside>
 <div class="settings-main">
   <header class="page-head">
-    <h1 id="pageTitle" data-i18n>General</h1>
+    <div class="page-head-copy">
+      <h1 id="pageTitle" data-i18n>General</h1>
+      <p id="pageSubtitle" class="page-subtitle" data-i18n hidden>Manage provider keys, model availability, and the local shared route.</p>
+    </div>
     <button id="closeSettings" class="settings-close-window" type="button" aria-label="Close" title="Close" data-i18n-attrs="aria-label title" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
   </header>
   <main class="scroll-content">
     <section id="subscriptionsPage" class="page" hidden>
       <section class="account-connections" aria-label="Subscription accounts" data-i18n-attrs="aria-label">
-        <p class="hint" data-i18n>Account changes apply from the next message. Quota errors can switch accounts automatically.</p>
-        <div id="accountShortcuts" role="group" aria-label="Subscription accounts" data-i18n-attrs="aria-label" class="account-shortcuts"><button data-account-engine="codex" data-i18n>ChatGPT account</button><button data-account-engine="kimi" data-i18n>Kimi account</button><button data-account-engine="grok" data-i18n>Grok account</button><button data-account-engine="antigravity" data-i18n>Google account</button></div>
+        <div id="accountShortcuts" role="tablist" aria-orientation="horizontal" aria-label="Subscription accounts" data-i18n-attrs="aria-label" class="account-shortcuts">
+          <button id="accountTabCodex" type="button" role="tab" data-account-engine="codex" aria-controls="codexAccountPanel" aria-selected="true" tabindex="0" data-i18n>ChatGPT account</button>
+          <button id="accountTabKimi" type="button" role="tab" data-account-engine="kimi" aria-controls="kimiAccountPanel" aria-selected="false" tabindex="-1" data-i18n>Kimi account</button>
+          <button id="accountTabGrok" type="button" role="tab" data-account-engine="grok" aria-controls="grokAccountPanel" aria-selected="false" tabindex="-1" data-i18n>Grok account</button>
+          <button id="accountTabGoogle" type="button" role="tab" data-account-engine="antigravity" aria-controls="googleAccountPanel" aria-selected="false" tabindex="-1" data-i18n>Google account</button>
+        </div>
         <div id="subscriptionAccounts"></div>
       </section>
     </section>
-    <section id="providersPage" class="page" hidden>
-      <section id="providersHeading" class="providers-heading" aria-labelledby="providersTitle">
-        <h2 id="providersTitle" data-i18n>API providers and keys</h2>
-        <div class="toolbar"><p class="hint" id="providerSummary" data-i18n></p><div class="toolbar-actions"><button id="addProvider" class="primary" data-i18n>+ Add provider</button></div></div>
+    <section id="providersPage" class="page api-page" hidden>
+      <section id="apiStatusRail" class="api-status-rail" aria-label="API status" data-i18n-attrs="aria-label">
+        <div class="api-rail-status">
+          <span id="apiStatusDot" class="status-dot" aria-hidden="true"></span>
+          <strong id="apiStatusLabel" data-i18n>Setup required</strong>
+          <span class="api-rail-endpoint">
+            <code id="apiEndpoint">—</code>
+            <button id="copyApiEndpoint" class="api-copy-button" type="button" aria-label="Copy shared route address" title="Copy shared route address" data-i18n-attrs="aria-label title" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+            </button>
+          </span>
+        </div>
+        <div class="api-rail-actions">
+          <span id="apiKeyHealth" class="api-rail-health" hidden></span>
+          <button id="refreshApiStatus" class="api-rail-refresh" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.1M20 4v7h-7"/></svg>
+            <span data-i18n>Refresh</span>
+          </button>
+        </div>
       </section>
-      <div id="providers" class="provider-grid"></div>
-      <div id="editor" hidden></div>
-      <section class="router-options" aria-labelledby="routerOptionsTitle"><h3 id="routerOptionsTitle" data-i18n>Router options</h3><div class="row"><label data-i18n><input id="enabled" type="checkbox">Enable shared router</label><label data-i18n>Local port <input id="port" type="number" min="1024" max="65535"></label></div><div id="live" class="hint" data-i18n></div></section>
-      <section id="balancesSection" class="balances-section" aria-labelledby="balancesTitle">
-        <h2 id="balancesTitle" class="usage-api-title" data-i18n>Balances &amp; Quotas</h2>
-        <div class="toolbar"><div class="toolbar-actions"><button id="refreshBalances" class="primary" data-i18n>Refresh all</button></div></div>
-        <div class="balance-filter"><select id="balanceProvider" aria-label="Balance provider" data-i18n-attrs="aria-label"></select><input id="balanceSearch" aria-label="Filter accounts" placeholder="Filter by account label or masked key" data-i18n-attrs="aria-label placeholder"></div>
-        <div id="balanceCards" class="balance-grid"></div>
-        <p class="hint footnote" data-i18n>Keys can share a balance; amounts are not summed.</p>
-      </section>
+
+      <div id="apiTabs" class="api-tabs" role="tablist" aria-label="API views" data-i18n-attrs="aria-label">
+        <button id="apiConnectTab" class="api-tab active" type="button" role="tab" aria-selected="true" aria-controls="providersConnectPanel" data-api-tab="connect">
+          <span data-i18n>Connect</span><span id="apiProviderTabCount" class="api-tab-count">0</span>
+        </button>
+        <button id="apiQuotaTab" class="api-tab" type="button" role="tab" aria-selected="false" aria-controls="providersQuotaPanel" data-api-tab="quota" tabindex="-1">
+          <span data-i18n>Balances &amp; Quotas</span><span id="apiQuotaTabCount" class="api-tab-count">0</span>
+        </button>
+      </div>
+
+      <div id="providersConnectPanel" class="api-panel" role="tabpanel" aria-labelledby="apiConnectTab">
+        <section id="providersHeading" class="providers-heading" aria-labelledby="providersTitle">
+          <div class="api-section-heading">
+            <h2 id="providersTitle" data-i18n>Providers</h2>
+            <p class="hint" id="providerSummary" data-i18n></p>
+          </div>
+          <div class="toolbar"><div class="toolbar-actions"><button id="addProvider" class="primary" data-i18n>+ Add provider</button></div></div>
+        </section>
+        <div id="providers" class="provider-list"></div>
+        <div id="editor" hidden></div>
+        <section id="routerOptions" class="router-options" aria-labelledby="routerOptionsTitle">
+          <div class="api-route-heading">
+            <div class="api-route-title">
+              <span class="api-route-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M7.5 12h2.8a3 3 0 0 0 2.9-2.4l.1-.5A3 3 0 0 1 16.2 6h.4M7.5 12h2.8a3 3 0 0 1 2.9 2.4l.1.5a3 3 0 0 0 2.9 2.1h.4"/></svg></span>
+              <div>
+                <h3 id="routerOptionsTitle" data-i18n>Shared router</h3>
+                <p class="hint" data-i18n>Local apps and third-party clients use this address to reach the configured models.</p>
+              </div>
+            </div>
+            <label class="api-route-switch" data-i18n><input id="enabled" type="checkbox">Enable shared router</label>
+          </div>
+          <div class="api-route-fields">
+            <label class="api-field api-port-field" data-i18n>Local port <input id="port" type="number" min="1024" max="65535"></label>
+            <div class="api-field api-endpoint-field">
+              <span class="api-field-label" data-i18n>Client address</span>
+              <div class="api-endpoint">
+                <code id="routerEndpoint">—</code>
+                <button id="copyRouterUrl" class="api-copy-button" type="button" aria-label="Copy address" title="Copy address" data-i18n-attrs="aria-label title" disabled>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+          <div id="live" class="api-route-live hint" data-i18n></div>
+        </section>
+      </div>
+
+      <div id="providersQuotaPanel" class="api-panel" role="tabpanel" aria-labelledby="apiQuotaTab" hidden>
+        <section id="balancesSection" class="balances-section" aria-labelledby="balancesTitle">
+          <div class="api-section-heading api-quota-heading">
+            <div>
+              <h2 id="balancesTitle" class="usage-api-title" data-i18n>Balances &amp; Quotas</h2>
+              <p class="hint" data-i18n>Balances and quota are read per account. Shared balances are not summed.</p>
+            </div>
+            <button id="refreshBalances" type="button" data-i18n>Refresh all</button>
+          </div>
+          <div class="api-quota-summary" aria-label="Quota summary" data-i18n-attrs="aria-label">
+            <div class="api-quota-metric"><span data-i18n>Quota accounts</span><strong id="quotaAccountCount">0</strong></div>
+            <div class="api-quota-metric"><span data-i18n>Needs attention</span><strong id="quotaAttentionCount">0</strong></div>
+            <div class="api-quota-metric"><span data-i18n>Last refreshed</span><strong id="quotaLastRefreshed">—</strong></div>
+          </div>
+          <div class="api-quota-toolbar">
+            <div class="balance-filter"><select id="balanceProvider" aria-label="Balance provider" data-i18n-attrs="aria-label"></select><input id="balanceSearch" aria-label="Filter accounts" placeholder="Filter by account label or masked key" data-i18n-attrs="aria-label placeholder"></div>
+          </div>
+          <div class="api-quota-table-head" aria-hidden="true">
+            <span data-i18n>Provider / account</span><span data-i18n>Remaining</span><span data-i18n>Reset</span><span data-i18n>Updated</span><span></span>
+          </div>
+          <div id="balanceCards" class="balance-grid"></div>
+          <p class="hint footnote" data-i18n>Keys can share a balance; amounts are not summed.</p>
+        </section>
+      </div>
     </section>
-    <section id="usagePage" class="page" hidden>
-      <h2 class="usage-api-title" data-i18n>Usage history</h2>
-      <div class="filter-row"><label data-i18n>Date<select id="usageRange"><option value="7" data-i18n>Last 7 days</option><option value="30" data-i18n>Last 30 days</option><option value="90" data-i18n>Last 90 days</option><option value="month" data-i18n>This month</option><option value="all" selected data-i18n>Total</option></select></label><label data-i18n>Provider<select id="usageProvider"></select></label><label data-i18n>Account / Key<select id="usageKey"></select></label><label data-i18n>Model<select id="usageModel"></select></label></div>
-      <div id="usageSummary" class="usage-summary"></div>
-      <div id="subscriptionCostCard" class="subscription-cost"><div id="subscriptionCostSummary" role="group" aria-label="Subscription estimate (USD)" data-i18n-attrs="aria-label"><small data-i18n>Subscription estimate (USD)</small><strong id="subscriptionCost"></strong></div><div class="subscription-cost-actions"><button id="subscriptionPricesRefresh" type="button" title="Refresh and recalculate" data-i18n data-i18n-attrs="title">Refresh</button><p id="subscriptionPriceStatus" class="hint" aria-live="polite" hidden></p></div></div>
-      <div class="section-head"><h2 data-i18n>Account/model usage trends</h2><select id="usageMetric" aria-label="Usage chart metric" data-i18n-attrs="aria-label"><option value="tokens" data-i18n>Token usage</option><option value="requests" data-i18n>Successful requests</option><option value="inputTokens" data-i18n>Input tokens</option><option value="outputTokens" data-i18n>Output tokens</option><option value="failures" data-i18n>Failed / Canceled</option><option value="estimatedCostUsd" data-i18n>Subscription estimate (USD)</option></select></div>
-      <div id="usageChart" class="chart-grid-layout"></div>
-      <div id="usageChartNotes"></div>
-      <div class="section-head table-head"><h2 data-i18n>Model and account details</h2><button id="exportUsage" data-i18n>Export CSV</button></div>
-      <div class="table-scroll"><table class="usage-table"><thead><tr><th data-i18n>Model / Provider</th><th data-i18n>Account / Key</th><th data-i18n>Success</th><th data-i18n>Input</th><th data-i18n>Output</th><th data-i18n>Cache read</th><th data-i18n>Cache write</th><th data-i18n>Failed / Canceled</th><th data-i18n>Subscription estimate (USD)</th></tr></thead><tbody id="usageRows"></tbody></table></div>
+    <section id="usagePage" class="page usage-page" hidden>
+      <div class="usage-toolbar">
+        <div class="usage-source-tabs" role="group" aria-label="Usage source" data-i18n-attrs="aria-label">
+          <button type="button" data-usage-source="all" aria-pressed="true" data-i18n>All sources</button>
+          <button type="button" data-usage-source="api" aria-pressed="false" data-i18n>API usage</button>
+          <button type="button" data-usage-source="subscription" aria-pressed="false" data-i18n>Subscription usage</button>
+        </div>
+        <div class="usage-filter-controls">
+          <label class="usage-filter"><span class="sr-only" data-i18n>Model</span><select id="usageModel" aria-label="Model" data-i18n-attrs="aria-label"></select></label>
+          <button id="usageMoreFilters" class="usage-more-filters" type="button" aria-expanded="false" aria-controls="usageMoreFiltersPanel"><span data-i18n>More filters</span><span id="usageMoreFiltersCount" class="usage-more-filters-count" hidden></span></button>
+        </div>
+        <button id="usageClearFilters" class="usage-clear-filters" type="button" data-i18n hidden>Clear filters</button>
+        <label class="usage-range-filter"><span class="sr-only" data-i18n>Date range</span><select id="usageRange" aria-label="Date range" data-i18n-attrs="aria-label"><option value="7" data-i18n>Last 7 days</option><option value="30" selected data-i18n>Last 30 days</option><option value="90" data-i18n>Last 90 days</option><option value="month" data-i18n>This month</option><option value="all" data-i18n>All history</option></select></label>
+        <div id="usageMoreFiltersPanel" class="usage-more-filters-panel" role="group" aria-label="Provider and account filters" data-i18n-attrs="aria-label" hidden>
+          <label class="usage-filter"><span class="usage-filter-label" data-i18n>Provider</span><select id="usageProvider" aria-label="Provider" data-i18n-attrs="aria-label"></select></label>
+          <label class="usage-filter"><span class="usage-filter-label" data-i18n>Account / Key</span><select id="usageKey" aria-label="Account / Key" data-i18n-attrs="aria-label"></select></label>
+        </div>
+      </div>
+
+      <section id="usageSummary" class="usage-summary" aria-label="Usage summary" data-i18n-attrs="aria-label">
+        <div class="usage-summary-total">
+          <div class="usage-summary-head">
+            <span class="usage-summary-label" data-i18n>Current period usage</span>
+            <span class="usage-summary-scope" id="usageScope"></span>
+          </div>
+          <div class="usage-total-line"><strong id="usageTotalTokens">—</strong><span class="usage-total-unit">Token</span></div>
+          <p class="usage-token-detail" id="usageTokenDetail"></p>
+        </div>
+        <div class="usage-summary-cost" id="subscriptionCostCard">
+          <div class="usage-summary-head usage-cost-head">
+            <span class="usage-summary-label" id="usageCostLabel">Subscription estimate</span>
+            <div class="usage-cost-meta">
+              <span id="subscriptionPriceMeta"></span>
+              <button id="subscriptionPricesRefresh" type="button" title="Refresh and recalculate" data-i18n data-i18n-attrs="title">Refresh prices</button>
+            </div>
+          </div>
+          <div id="subscriptionCostSummary" class="usage-cost-copy" role="group" aria-label="Subscription estimate (USD)" data-i18n-attrs="aria-label">
+            <strong id="subscriptionCost">—</strong>
+            <span class="usage-cost-detail" id="subscriptionCostDetail"></span>
+          </div>
+          <p id="subscriptionPriceStatus" class="hint usage-price-status" aria-live="polite" hidden></p>
+        </div>
+        <div class="usage-summary-source">
+          <div class="usage-summary-head">
+            <span class="usage-summary-label" data-i18n>Source mix</span>
+            <span class="usage-summary-hint" data-i18n>By token share</span>
+          </div>
+          <div class="usage-source-bar" aria-hidden="true"><span class="api" id="usageSourceApiBar"></span><span class="subscription" id="usageSourceSubscriptionBar"></span></div>
+          <div id="usageSourceLegend" class="usage-source-legend"></div>
+        </div>
+      </section>
+
+      <div class="usage-analysis">
+        <section class="usage-panel usage-trend-panel" aria-labelledby="usageTrendTitle">
+          <div class="usage-panel-head">
+            <div>
+              <h2 id="usageTrendTitle" class="usage-panel-title">Usage trend</h2>
+              <p id="usageTrendSub" class="usage-panel-sub"></p>
+            </div>
+            <div class="usage-metric-tabs" role="group" aria-label="Usage chart metric" data-i18n-attrs="aria-label">
+              <button type="button" data-usage-metric="tokens" aria-pressed="true" data-i18n>Token</button>
+              <button type="button" data-usage-metric="calls" aria-pressed="false" data-i18n>Calls</button>
+            </div>
+            <select id="usageMetric" hidden aria-hidden="true"><option value="tokens">Token usage</option><option value="calls">Calls / turns</option></select>
+          </div>
+          <div id="usageChart" class="usage-chart" data-chart-kind="usage"></div>
+          <div id="usageChartNotes" class="usage-chart-notes"></div>
+        </section>
+        <aside class="usage-panel usage-destinations-panel" aria-labelledby="usageDestinationsTitle">
+          <div class="usage-panel-head">
+            <div>
+              <h2 id="usageDestinationsTitle" class="usage-panel-title" data-i18n>Destinations</h2>
+              <p id="usageDestinationsSub" class="usage-panel-sub"></p>
+            </div>
+            <button type="button" id="usageViewAll" class="usage-text-button" data-i18n>View all details</button>
+          </div>
+          <div id="usageDestinations" class="usage-destinations"></div>
+        </aside>
+      </div>
+
+      <section id="usageDetails" class="usage-details">
+        <div class="usage-details-head">
+          <div>
+            <h2 data-i18n>Usage details</h2>
+            <p class="hint" data-i18n>Model, account, token volume and cost basis.</p>
+          </div>
+          <div class="usage-details-actions">
+            <label class="usage-search"><span class="sr-only" data-i18n>Search model or account</span><input id="usageSearch" type="search" placeholder="Search model or account" aria-label="Search model or account" data-i18n-attrs="placeholder aria-label"></label>
+            <button id="exportUsage" data-i18n>Export CSV</button>
+          </div>
+        </div>
+        <div class="usage-table-wrap">
+          <table class="usage-details-table">
+            <thead><tr><th data-i18n>Model / source</th><th data-i18n>Account / Key</th><th data-i18n>Token</th><th data-i18n>Cost basis</th></tr></thead>
+            <tbody id="usageRows"></tbody>
+          </table>
+        </div>
+      </section>
     </section>
     <section id="generalPage" class="page">
       <div class="setting-row"><div><h2 data-i18n>Language</h2></div><select id="language" aria-label="Language" data-i18n-attrs="aria-label"><option value="en" lang="en">English</option><option value="zh-CN" data-i18n>Chinese (Simplified)</option></select></div>
@@ -111,23 +283,28 @@
       <div class="setting-row"><div><h2>Camellia</h2></div><span id="version" class="hint"></span></div>
     </section>
     <section id="shortcutsPage" class="page" hidden>
-      <p class="hint" data-i18n>Click a shortcut, then press the new key combination. Press Esc to cancel, or Backspace to clear it. A cleared shortcut stays off.</p>
+      <div class="shortcuts-intro">
+        <svg class="shortcut-intro-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/><path d="M6 9h.01M9 9h.01M12 9h.01M15 9h.01M18 9h.01M7 12.5h10M7 16h6"/></svg>
+        <p data-i18n>Click a shortcut, then press the new key combination. Press Esc to cancel, or Backspace to clear it. A cleared shortcut stays off.</p>
+      </div>
+      <h2 class="shortcut-group-title" id="shortcutCommandsTitle" data-i18n>App commands</h2>
       <div class="setting-row shortcut-row" id="shortcutSettingsRow">
-        <div><h2 data-i18n>Open Settings</h2><p class="hint sr-only" data-i18n>Open the Settings window from anywhere.</p></div>
+        <div><h2 data-i18n>Open Settings</h2></div>
         <div class="shortcut-field"><button type="button" class="shortcut-record" data-shortcut-record="settings" title="Click to record a shortcut" data-i18n-attrs="title"></button><button type="button" class="shortcut-clear" data-shortcut-clear="settings" aria-label="Clear shortcut" title="Clear shortcut" data-i18n data-i18n-attrs="aria-label title" hidden>Clear</button></div>
       </div>
       <div class="setting-row shortcut-row" id="shortcutHomeRow">
-        <div><h2 data-i18n>Go to Home</h2><p class="hint sr-only" data-i18n>Leave the conversation and open the home panel.</p></div>
+        <div><h2 data-i18n>Go to Home</h2></div>
         <div class="shortcut-field"><button type="button" class="shortcut-record" data-shortcut-record="home" title="Click to record a shortcut" data-i18n-attrs="title"></button><button type="button" class="shortcut-clear" data-shortcut-clear="home" aria-label="Clear shortcut" title="Clear shortcut" data-i18n data-i18n-attrs="aria-label title" hidden>Clear</button></div>
       </div>
       <div class="setting-row shortcut-row" id="shortcutGoalRow">
-        <div><h2 data-i18n>Toggle Goal mode</h2><p class="hint sr-only" data-i18n>Open or close the Goal composer in the current conversation.</p></div>
+        <div><h2 data-i18n>Toggle Goal mode</h2><p class="hint" data-i18n>Open or close the Goal composer in the current conversation.</p></div>
         <div class="shortcut-field"><button type="button" class="shortcut-record" data-shortcut-record="goal" title="Click to record a shortcut" data-i18n-attrs="title"></button><button type="button" class="shortcut-clear" data-shortcut-clear="goal" aria-label="Clear shortcut" title="Clear shortcut" data-i18n data-i18n-attrs="aria-label title" hidden>Clear</button></div>
       </div>
       <div class="setting-row shortcut-row" id="shortcutReviewRow">
-        <div><h2 data-i18n>Open Review</h2><p class="hint sr-only" data-i18n>Open the Review panel for the current conversation.</p></div>
+        <div><h2 data-i18n>Open Review</h2><p class="hint" data-i18n>Open the Review panel for the current conversation.</p></div>
         <div class="shortcut-field"><button type="button" class="shortcut-record" data-shortcut-record="review" title="Click to record a shortcut" data-i18n-attrs="title"></button><button type="button" class="shortcut-clear" data-shortcut-clear="review" aria-label="Clear shortcut" title="Clear shortcut" data-i18n data-i18n-attrs="aria-label title" hidden>Clear</button></div>
       </div>
+      <h2 class="shortcut-group-title" id="shortcutZoomTitle" data-i18n>Interface zoom</h2>
       <div class="setting-row shortcut-row" id="shortcutZoomInRow">
         <div><h2 data-i18n>Zoom in</h2><p class="hint sr-only" data-i18n>Make the interface larger.</p></div>
         <div class="shortcut-field"><button type="button" class="shortcut-record" data-shortcut-record="zoomIn" title="Click to record a shortcut" data-i18n-attrs="title"></button><button type="button" class="shortcut-clear" data-shortcut-clear="zoomIn" aria-label="Clear shortcut" title="Clear shortcut" data-i18n data-i18n-attrs="aria-label title" hidden>Clear</button></div>
@@ -142,17 +319,19 @@
       </div>
     </section>
     <section id="dataPage" class="page" hidden>
-      <div class="setting-row app-update" id="dataDirectorySection"><div><h2 data-i18n>Local data</h2><p class="hint" id="dataPath"></p><p class="hint" id="dataDirectoryStatus" role="status" aria-live="polite" hidden></p></div><div class="app-update-actions"><button id="migrateDataDirectory" hidden data-i18n>Move to camellia folder</button><button id="openLogs" data-i18n>View logs</button></div></div>
+      <div class="setting-row app-update data-location-row" id="dataDirectorySection"><div class="data-location-copy"><span class="data-location-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3.5 7.5h6l2 2h9v9.5a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5Z"/><path d="M3.5 9.5V5A1.5 1.5 0 0 1 5 3.5h5l2 2h5.5A1.5 1.5 0 0 1 19 7v2.5"/></svg></span><div><h2 data-i18n>Data folder</h2><p class="hint data-path-line" id="dataPath"></p><p class="hint" id="dataDirectoryStatus" role="status" aria-live="polite" hidden></p></div></div><div class="app-update-actions"><button id="migrateDataDirectory" hidden data-i18n>Move to camellia folder</button><button id="openLogs" data-i18n>View logs</button></div></div>
       <div class="setting-row" id="verboseLoggingSection"><div><h2><label for="verboseLogging" data-i18n>Detailed diagnostic logs</label></h2><p class="hint" id="verboseLoggingHint" data-i18n>Record timing and outcomes, not conversation or tool content. Logs stay local; review before sharing.</p><p class="hint" id="verboseLoggingStatus" role="status" aria-live="polite" data-i18n>Off</p></div><input id="verboseLogging" type="checkbox" role="switch" aria-label="Detailed diagnostic logs" aria-describedby="verboseLoggingHint verboseLoggingStatus" data-i18n-attrs="aria-label"></div>
-      <div class="setting-row app-update" id="dataMigrationSection"><div><h2 id="dataMigrationTitle" data-i18n>Move to another installation</h2><p class="hint" id="dataMigrationStatus" role="status" aria-live="polite" hidden data-i18n>Transfer API configuration, settings or conversations. Subscription sign-ins are excluded.</p><progress id="dataMigrationProgress" max="100" aria-labelledby="dataMigrationTitle" aria-describedby="dataMigrationStatus" hidden></progress></div><div class="app-update-actions"><button id="exportData" aria-describedby="dataMigrationStatus" data-i18n>Export data</button><button id="importData" aria-describedby="dataMigrationStatus" data-i18n>Import data</button></div></div>
+      <div class="setting-row app-update" id="dataMigrationSection"><div><h2 id="dataMigrationTitle" data-i18n>Export or import</h2><p class="hint" id="dataMigrationHint" data-i18n>Transfer API configuration, settings or conversations. Subscription sign-ins are excluded.</p><p class="hint" id="dataMigrationStatus" role="status" aria-live="polite" hidden></p><progress id="dataMigrationProgress" max="100" aria-labelledby="dataMigrationTitle" aria-describedby="dataMigrationStatus" hidden></progress></div><div class="app-update-actions"><button id="exportData" aria-describedby="dataMigrationStatus" data-i18n>Export data</button><button id="importData" aria-describedby="dataMigrationStatus" data-i18n>Import data</button></div></div>
       <div class="section" id="storageSection">
         <div class="setting-row app-update"><div><h2 data-i18n>Codex plugin caches</h2><p class="hint" id="pluginCacheStatus" role="status" aria-live="polite" data-i18n>Share duplicate plugin caches after restarting. Keeps conversations and accounts.</p></div><div class="app-update-actions"><button id="maintainPluginCaches" aria-describedby="pluginCacheStatus" data-i18n>Deduplicate and restart</button></div></div>
         <div class="setting-row app-update"><div><h2 data-i18n>Space cleanup</h2><p class="hint" data-i18n>Unused attachments and expired import backups are cleaned when idle.</p></div><div class="app-update-actions"><button id="scanStorage" class="primary" data-i18n>Scan for unused files</button></div></div>
         <details id="storageCleanupHelp" class="settings-help"><summary data-i18n>What cleanup includes</summary><p class="hint" data-i18n>Protects active, archived and forked conversations, saved drafts, recent attachment copies and the newest import backup. Workspace files, exported packages and shared native engine histories are excluded. Deleted conversations' dedicated engine directories may be cleaned.</p></details>
-        <p id="storageStatus" role="status" aria-live="polite" data-i18n>No scan yet.</p>
-        <div id="storageSummary"></div>
-        <details id="storageDetails" hidden><summary data-i18n>Review candidate paths</summary><p class="hint" data-i18n>Paths are relative to the Camellia data folder. Actual recovered disk space may differ.</p><div id="storageFiles"></div></details>
-        <button id="cleanStorage" class="danger" disabled data-i18n>Clean reviewed files</button>
+        <div class="storage-review">
+          <div class="storage-review-head"><span class="storage-review-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7.5h16M6.5 7.5l.8 12h9.4l.8-12M9 7.5V5h6v2.5"/><path d="M10 11v5m4-5v5"/></svg></span><p id="storageStatus" role="status" aria-live="polite" data-i18n>No scan yet.</p></div>
+          <div id="storageSummary" class="storage-review-summary"></div>
+          <details id="storageDetails" hidden><summary data-i18n>Review candidate paths</summary><p class="hint" data-i18n>Paths are relative to the Camellia data folder. Actual recovered disk space may differ.</p><div id="storageFiles"></div></details>
+          <div class="storage-review-footer"><span class="hint" data-i18n>Nothing is removed until you review the candidates and confirm.</span><button id="cleanStorage" class="danger" disabled data-i18n>Clean reviewed files</button></div>
+        </div>
       </div>
     </section>
     <section id="modelsPage" class="page" hidden>
@@ -189,42 +368,65 @@
       <div class="setting-row"><div><h2 data-i18n>Allow agent-requested reviews</h2><p class="hint" id="reviewDefaultAgentConsentHint" data-i18n>Agents may start a read-only review after the conversation enables portable review tools.</p></div><input id="reviewDefaultAgentConsent" type="checkbox" aria-label="Allow agent-requested reviews" aria-describedby="reviewDefaultAgentConsentHint" data-i18n-attrs="aria-label"></div>
     </section>
     <section id="networkPage" class="page network-page" hidden>
+      <section class="network-overview" aria-labelledby="networkOverviewTitle">
+        <div class="network-overview-copy">
+          <p class="network-eyebrow" data-i18n>Current route</p>
+          <div class="network-overview-heading" aria-live="polite">
+            <h2 id="networkOverviewTitle"></h2>
+            <span id="networkConnectionState" class="network-state-pill" hidden></span>
+          </div>
+          <p id="networkOverviewDescription" class="network-overview-description" hidden></p>
+        </div>
+        <button id="networkReapply" class="network-panel-action" type="button" aria-label="Reapply network" aria-describedby="networkOverviewDescription" data-i18n-attrs="aria-label" data-i18n>Reapply</button>
+      </section>
       <div class="network-card-grid">
-        <section class="network-panel network-connection-panel" aria-labelledby="networkConnectionTitle">
+        <section class="network-panel" aria-labelledby="networkConnectionTitle">
           <header class="network-panel-head">
-            <div class="network-panel-title">
-              <h2 id="networkConnectionTitle" data-i18n>Network connection</h2>
-              <p class="network-panel-status" id="networkConnectionState" aria-live="polite"></p>
-            </div>
-            <button id="networkReapply" class="network-panel-action" type="button" aria-label="Reapply network" aria-describedby="systemProxyStatus" data-i18n-attrs="aria-label" data-i18n>Reapply</button>
+            <span class="network-panel-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h5m4 0h7M4 17h9m4 0h3"/><circle cx="11" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></span>
+            <h2 id="networkConnectionTitle" data-i18n>Network connection</h2>
           </header>
           <div class="network-panel-body">
             <div class="network-setting-row">
-              <div class="network-setting-label"><h3 data-i18n>Connection mode</h3><p class="hint sr-only" id="networkModeHint"></p></div>
-              <select id="networkMode" aria-label="Connection mode" aria-describedby="networkModeHint" data-i18n-attrs="aria-label"><option value="auto" data-i18n>Auto</option><option value="direct" data-i18n>Direct connection</option><option value="system" data-i18n>Use system proxy</option></select>
+              <label for="networkMode" data-i18n>Connection mode</label>
+              <select id="networkMode" aria-describedby="networkModeHint" disabled>
+                <button type="button"><selectedcontent></selectedcontent></button>
+                <option value="" disabled hidden selected data-i18n>Loading…</option>
+                <option value="auto" data-i18n>Auto</option>
+                <option value="direct" data-i18n>Direct connection</option>
+                <option value="system" data-i18n>Use system proxy</option>
+              </select>
+              <p class="hint" id="networkModeHint"></p>
             </div>
-            <div class="network-setting-row network-proxy-row">
-              <div class="network-setting-label"><h3 data-i18n>System proxy</h3><p class="hint network-status-copy" id="systemProxyStatus" role="status"></p></div>
+            <div class="network-proxy-row">
+              <span class="network-proxy-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.4 2.9 8.1 7 10 4.1-1.9 7-5.6 7-10V6l-7-3Z"/><path d="M9 12.2 11.1 14l3.9-4.2"/></svg></span>
+              <div class="network-proxy-info"><h3 data-i18n>System proxy</h3><p id="systemProxyStatus" role="status"></p></div>
               <button id="detectSystemProxy" class="network-panel-action" type="button" aria-label="Detect system proxy" aria-describedby="systemProxyStatus" data-i18n-attrs="aria-label" data-i18n>Detect</button>
             </div>
           </div>
         </section>
         <section id="networkWebToolsSection" class="network-panel web-tools-section" aria-labelledby="networkWebToolsTitle">
           <header class="network-panel-head">
-            <div class="network-panel-title">
-              <h2 id="networkWebToolsTitle" data-i18n>Web search and fetch</h2>
-              <p class="network-panel-status is-info" id="networkWebToolsStatus" aria-live="polite"></p>
-              <p id="networkWebToolsHint" class="hint sr-only" aria-live="polite"></p>
-            </div>
+            <span class="network-panel-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5M8 10.5h5M10.5 8v5"/></svg></span>
+            <h2 id="networkWebToolsTitle" data-i18n>Web search and fetch</h2>
           </header>
           <div class="network-panel-body">
             <div class="network-setting-row">
-              <div class="network-setting-label"><h3 data-i18n>Search service</h3></div>
-              <select id="networkWebToolsProvider" disabled aria-label="Web search and fetch" aria-describedby="networkWebToolsHint" data-i18n-attrs="aria-label"><option value="native" data-i18n>Engine default</option></select>
+              <label for="networkWebToolsProvider" data-i18n>Search service</label>
+              <select id="networkWebToolsProvider" disabled aria-describedby="networkWebToolsHint">
+                <button type="button"><selectedcontent></selectedcontent></button>
+                <option value="native" data-i18n>Engine default</option>
+              </select>
+              <p id="networkWebToolsHint" class="hint"></p>
             </div>
             <div class="network-setting-row" id="networkWebToolsFetchRow" hidden>
-              <div class="network-setting-label"><h3 data-i18n>Page fetching</h3><p id="networkWebToolsFetchHint" class="hint sr-only"></p></div>
-              <select id="networkWebToolsFetchMode" disabled aria-label="Page fetching" aria-describedby="networkWebToolsFetchHint" data-i18n-attrs="aria-label"><option value="auto" data-i18n>Smart fallback (recommended)</option><option value="deepseek" data-i18n>DeepSeek only</option><option value="local" data-i18n>Local only</option></select>
+              <label for="networkWebToolsFetchMode" data-i18n>Page fetching</label>
+              <select id="networkWebToolsFetchMode" disabled aria-describedby="networkWebToolsFetchHint">
+                <button type="button"><selectedcontent></selectedcontent></button>
+                <option value="auto" data-i18n>Smart fallback (recommended)</option>
+                <option value="deepseek" data-i18n>DeepSeek only</option>
+                <option value="local" data-i18n>Local only</option>
+              </select>
+              <p id="networkWebToolsFetchHint" class="hint"></p>
             </div>
             <button id="networkWebToolsAddApi" type="button" class="network-inline-action" hidden data-i18n>Add DeepSeek API key</button>
           </div>
@@ -232,85 +434,176 @@
       </div>
       <section class="network-panel network-diagnostics" aria-labelledby="networkTestTitle">
         <header class="network-panel-head">
-          <div class="network-panel-title">
+          <span class="network-panel-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 18V9m5 9V5m5 13v-7m5 7V8"/><path d="M2.5 21h19"/></svg></span>
+          <div class="network-diagnostics-title">
             <h2 id="networkTestTitle" data-i18n>Connectivity test</h2>
-            <p class="hint sr-only" id="networkTestHint" data-i18n>Test direct and proxy access for all providers and subscriptions, including disabled or signed-out entries. Your connection mode stays unchanged.</p>
+            <p class="hint" id="networkTestHint" data-i18n>Compare direct and proxy access for all added providers and subscriptions, including disabled and signed-out entries.</p>
           </div>
           <button id="networkTest" class="network-test-button" type="button" aria-label="Test all connections" aria-describedby="networkTestHint" data-i18n-attrs="aria-label" data-i18n>Test</button>
         </header>
         <div id="networkResults" class="network-results" aria-live="polite">
-          <p class="network-empty" data-i18n>Not tested yet</p>
+          <div class="network-empty-state">
+            <span class="network-empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7"/></svg></span>
+            <span class="network-empty-copy"><strong data-i18n>Not tested yet</strong><small data-i18n>Run a test to see which configured services are reachable directly or through the system proxy.</small></span>
+          </div>
         </div>
       </section>
     </section>
     <section id="calendarPage" class="page calendar-ui" hidden></section>
-    <section id="archivedPage" class="page" hidden>
-      <div class="toolbar"><div class="toolbar-actions"><button id="deleteAllArchived" class="danger" disabled data-i18n>Delete all</button></div></div>
+    <section id="archivedPage" class="page archived-page" hidden>
+      <div class="archived-overview">
+        <span class="archived-overview-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/></svg></span>
+        <div class="archived-overview-copy">
+          <div class="archived-overview-title"><strong id="archivedCount">0</strong> <span data-i18n>archived conversations</span></div>
+          <p class="hint" data-i18n>Hidden from the sidebar. Restore one to continue it, or delete it permanently.</p>
+        </div>
+        <button id="deleteAllArchived" class="archived-delete-all" disabled data-i18n>Delete all</button>
+      </div>
       <div id="archivedDeleteActivity" class="archived-delete-activity" hidden>
         <span class="archived-delete-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7"/></svg></span>
         <p id="archivedDeleteStatus" role="status" aria-live="polite" aria-atomic="true"></p>
         <span id="archivedDeletePercent" class="archived-delete-percent" aria-hidden="true">0%</span>
         <progress id="archivedDeleteProgress" max="1" value="0" aria-labelledby="archivedDeleteStatus"></progress>
       </div>
-      <div id="archivedList"></div>
+      <div class="archived-toolbar">
+        <label class="archived-search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+          <input id="archivedSearch" type="search" placeholder="Search archived conversations" aria-label="Search archived conversations" data-i18n-attrs="placeholder aria-label">
+        </label>
+        <div class="archived-filters" role="group" aria-label="Archived conversations by date" data-i18n-attrs="aria-label">
+          <button type="button" class="active" data-archived-filter="all" aria-pressed="true"><span data-i18n>All</span><span class="archived-filter-count" id="archivedFilterAll">0</span></button>
+          <button type="button" data-archived-filter="week" aria-pressed="false"><span data-i18n>Last 7 days</span><span class="archived-filter-count" id="archivedFilterWeek">0</span></button>
+          <button type="button" data-archived-filter="earlier" aria-pressed="false"><span data-i18n>Earlier</span><span class="archived-filter-count" id="archivedFilterEarlier">0</span></button>
+        </div>
+      </div>
+      <div id="archivedBulk" class="archived-bulk" hidden>
+        <span id="archivedSelectionLabel" role="status" aria-live="polite"></span>
+        <div class="archived-bulk-actions">
+          <button id="archivedBulkRestore" type="button" data-i18n>Restore selected</button>
+          <button id="archivedBulkDelete" type="button" class="danger" data-i18n>Delete selected</button>
+          <button id="archivedClearSelection" type="button" data-i18n>Clear</button>
+        </div>
+      </div>
+      <div class="archived-result-bar">
+        <span id="archivedResultSummary" role="status" aria-live="polite"></span>
+        <button id="archivedSelectAll" type="button" data-i18n>Select all</button>
+      </div>
+      <div id="archivedList" class="archived-list" role="list"></div>
     </section>
     <section id="mobilePage" class="page device-settings mobile-access" hidden>
-      <section class="device-section device-card device-connection" aria-labelledby="mobile-connectionTitle">
-        <div class="device-heading"><h2 id="mobile-connectionTitle" data-copy="connection">连接</h2><span id="mobile-status" class="device-status" role="status"></span></div>
-        <div class="device-toolbar"><p id="mobile-address" class="device-address"></p><button id="mobile-copyAddress" data-copy="copyAddress">复制地址</button><button id="mobile-toggle" class="primary" disabled>…</button><span id="mobile-copyStatus" class="hint" role="status" aria-live="polite"></span></div>
-        <div id="mobile-networkControls" hidden><p id="mobile-networkState" class="hint" role="status"></p><button id="mobile-login" hidden data-copy="login">登录 Tailscale</button></div>
-        <details class="mobile-help device-help">
-          <summary data-copy="connectionHelp">连接与权限说明</summary>
-          <p class="hint" data-copy="network"></p><p id="mobile-lifetime" class="hint"></p>
-          <p class="hint" data-copy="footer"></p>
-          <button id="mobile-logout" hidden data-copy="logout">退出 Tailscale 登录</button>
-        </details>
+      <section class="mobile-console-summary" aria-labelledby="mobile-overviewTitle">
+        <div class="mobile-console-main">
+          <div class="mobile-console-head">
+            <h2 id="mobile-overviewTitle" data-copy="overviewTitle">访问状态</h2>
+            <div class="mobile-console-statusline">
+              <span id="mobile-overviewStatus" class="mobile-overview-state" role="status"></span>
+              <span id="mobile-overviewMeta" class="mobile-overview-meta"></span>
+            </div>
+            <div class="mobile-console-actions">
+              <button id="mobile-invite" disabled data-copy="generate" class="primary mobile-add-device">生成配对码</button>
+            </div>
+          </div>
+          <dl class="mobile-console-facts">
+            <div>
+              <dt data-copy="overviewChannelsLabel">连接方式</dt>
+              <dd><span class="mobile-console-fact-state" id="mobile-channelAvailability"></span><span data-copy="overviewChannelsHint">Tailscale 用于跨网络；同一 Wi-Fi 可用局域网直连。</span></dd>
+            </div>
+            <div>
+              <dt data-copy="overviewApprovalLabel">设备授权</dt>
+              <dd><span class="mobile-console-fact-state" id="mobile-approvalState"></span><span data-copy="overviewApprovalHint">新设备用配对码接入，默认需在本机确认，可随时撤销。</span></dd>
+            </div>
+          </dl>
+        </div>
+        <section class="mobile-console-devices" aria-labelledby="mobile-devicesTitle">
+          <div class="device-heading mobile-devices-heading">
+            <h2 id="mobile-devicesTitle" data-copy="devices">已授权设备</h2>
+            <span id="mobile-devicesSummary" class="device-status mobile-device-count"></span>
+          </div>
+          <div id="mobile-devices"></div>
+          <button id="mobile-devicesMore" class="mobile-devices-more" type="button" aria-controls="mobile-devices" aria-expanded="false" hidden></button>
+          <div class="mobile-pending-block" id="mobile-pendingBlock">
+            <div class="mobile-pending-heading"><span data-copy="pendingApproval">等待批准</span><span id="mobile-pendingCount" class="device-status mobile-device-count"></span></div>
+            <div id="mobile-pending"></div>
+          </div>
+        </section>
       </section>
-      <section id="mobile-tailnetTrust" class="device-section device-card tailnet-trust" aria-labelledby="mobile-tailnetTrustTitle">
-        <div class="device-heading"><h2 id="mobile-tailnetTrustTitle" data-copy="tailnetTrustTitle">Tailnet 信任</h2><span id="mobile-tailnetTrustStatus" class="device-status" role="status"></span></div>
-        <div class="relay-setting"><span id="mobile-tailnetTrustToggleLabel" data-copy="tailnetTrustToggle">信任我的 Tailnet 设备</span><input id="mobile-tailnetTrustToggle" type="checkbox" role="switch" aria-labelledby="mobile-tailnetTrustToggleLabel" aria-describedby="mobile-tailnetTrustHint"></div>
-        <p id="mobile-tailnetTrustHint" class="hint" data-copy="tailnetTrustHint"></p>
-        <div id="mobile-tailnetTrustScope" class="tailnet-scope"></div>
-        <div class="relay-setting"><span id="mobile-tailnetAutoApproveLabel" data-copy="tailnetAutoApprove">自动批准我的设备</span><input id="mobile-tailnetAutoApprove" type="checkbox" role="switch" aria-labelledby="mobile-tailnetAutoApproveLabel" aria-describedby="mobile-tailnetAutoApproveHint"></div>
-        <p id="mobile-tailnetAutoApproveHint" class="hint" data-copy="tailnetAutoApproveHint"></p>
-        <p id="mobile-tailnetDiscovery" class="hint" role="status"></p>
-      </section>
-      <section class="device-section device-card device-lan" aria-labelledby="mobile-lanTitle">
-        <div class="device-heading"><h2 id="mobile-lanTitle" data-copy="lanTitle">局域网访问</h2><span id="mobile-lanStatus" class="device-status" role="status"></span></div>
-        <div class="relay-setting"><span id="mobile-lanToggleLabel" data-copy="lanToggleLabel">允许同一 Wi-Fi 的手机直连</span><input id="mobile-lanToggle" type="checkbox" role="switch" aria-labelledby="mobile-lanToggleLabel" aria-describedby="mobile-lanHint"></div>
-        <p id="mobile-lanHint" class="hint" data-copy="lanHint"></p>
-        <div class="device-name-row"><label for="mobile-lanPin" data-copy="lanPin">连接 PIN</label><input id="mobile-lanPin" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" spellcheck="false"><button id="mobile-lanSavePin" data-copy="lanSavePin">保存 PIN</button></div>
-        <p id="mobile-lanAddress" class="device-address"></p>
-        <p id="mobile-lanPinStatus" class="hint" role="status" aria-live="polite"></p>
-        <button id="mobile-lanFirewallRetry" type="button" hidden></button>
-        <details id="mobile-lanMacPermissions" class="mobile-help device-help" hidden>
-          <summary data-copy="lanMacPermissions">macOS 连接权限</summary>
-          <p id="mobile-lanMacPrivacyHint" class="hint" data-copy="lanMacPrivacyHint"></p>
-          <button id="mobile-lanMacPrivacy" type="button" data-copy="lanMacPrivacy"></button>
-          <p class="hint" data-copy="lanMacFirewallHint"></p>
-          <button id="mobile-lanMacFirewall" type="button" data-copy="lanMacFirewall"></button>
-        </details>
-        <div class="relay-setting"><span id="mobile-lanJoinLabel" data-copy="lanAllowJoin">允许新设备加入</span><input id="mobile-lanAllowJoin" type="checkbox" role="switch" aria-labelledby="mobile-lanJoinLabel"></div>
-        <p class="hint" data-copy="lanSecurity"></p>
-      </section>
-      <section id="mobile-guardSection" class="device-section device-card" aria-labelledby="mobile-guardTitle" hidden>
-        <div class="device-heading"><h2 id="mobile-guardTitle" data-copy="guardTitle">后台守护</h2><span id="mobile-guardStatus" class="device-status" role="status"></span></div>
-        <div class="relay-setting"><span id="mobile-guardToggleLabel" data-copy="guardToggleLabel">自动恢复手机访问</span><input id="mobile-guardToggle" type="checkbox" role="switch" aria-labelledby="mobile-guardToggleLabel" aria-describedby="mobile-guardHint"></div>
-        <p id="mobile-guardHint" class="hint" data-copy="guardHint"></p>
-      </section>
-      <section class="device-section device-card device-pair" aria-labelledby="mobile-pairTitle">
+
+      <section id="mobile-pairSection" class="device-section device-card device-pair mobile-pair-card" aria-labelledby="mobile-pairTitle">
         <div class="device-heading"><h2 id="mobile-pairTitle" data-copy="pair">配对设备</h2><span id="mobile-pairSummary" class="device-status"></span></div>
-        <div class="device-name-row"><label for="mobile-deviceName" data-copy="deviceName">本机名称</label><input id="mobile-deviceName" maxlength="80" autocomplete="off"><button id="mobile-saveDeviceName" data-copy="deviceNameSave">保存名称</button><button id="mobile-invite" disabled data-copy="generate" class="primary">生成配对码</button></div>
-        <div class="relay-setting"><span id="mobile-tailscaleFollowLabel" data-copy="tailscaleFollow">跟随本机名称</span><input id="mobile-tailscaleFollow" type="checkbox" role="switch" aria-labelledby="mobile-tailscaleFollowLabel" aria-describedby="mobile-tailscaleFollowHint"></div>
+        <div class="device-name-row"><label for="mobile-deviceName" data-copy="deviceName">本机名称</label><input id="mobile-deviceName" maxlength="80" autocomplete="off"><button id="mobile-saveDeviceName" data-copy="deviceNameSave">保存名称</button></div>
+        <div class="relay-setting mobile-follow-row"><span id="mobile-tailscaleFollowLabel" data-copy="tailscaleFollow">跟随本机名称</span><input id="mobile-tailscaleFollow" type="checkbox" role="switch" aria-labelledby="mobile-tailscaleFollowLabel" aria-describedby="mobile-tailscaleFollowHint"></div>
         <p id="mobile-tailscaleFollowHint" class="hint" data-copy="tailscaleFollowHint"></p>
         <p id="mobile-deviceNameStatus" class="hint" role="status"></p>
         <div id="mobile-invitation" hidden><div class="mobile-pair-layout"><div id="mobile-qr" class="qr"></div><div class="mobile-pair-details"><code id="mobile-code"></code><p id="mobile-expires" class="hint" role="timer"></p><p class="hint sr-only" data-copy="scanHint"></p><div class="pair-code-actions"><button id="mobile-refreshInvite" hidden data-copy="refreshCode">刷新二维码</button></div></div></div></div>
         <div id="mobile-pairPending" class="mobile-pair-success" role="status" hidden><span class="mobile-success-mark" aria-hidden="true">…</span><div><strong id="mobile-pairPendingLabel" data-copy="pairWaiting">等待电脑授权</strong><span id="mobile-pendingName"></span></div></div>
         <div id="mobile-pair-success" class="mobile-pair-success" role="status" hidden><span class="mobile-success-mark" aria-hidden="true">✓</span><div><strong data-copy="pairSuccess">配对成功</strong><span id="mobile-pairedName"></span></div><button id="mobile-continuePair" data-copy="continuePair">继续配对</button></div>
         <p id="mobile-pairFailed" class="hint" role="status" hidden data-copy="pairFailed">配对请求已结束，请重新生成二维码。</p>
-        <div id="mobile-pending"></div>
       </section>
-      <section class="device-section device-card" aria-labelledby="mobile-devicesTitle"><div class="device-heading"><h2 id="mobile-devicesTitle" data-copy="devices">已授权设备</h2><span id="mobile-devicesSummary" class="device-status"></span></div><div id="mobile-devices"></div></section>
+
+      <div class="mobile-channel-grid">
+        <section class="device-section device-card device-connection mobile-channel-card" aria-labelledby="mobile-connectionTitle">
+          <div class="device-heading mobile-channel-heading">
+            <div class="mobile-channel-title">
+              <span class="mobile-channel-kicker" data-copy="remoteAccess">远程访问</span>
+              <h2 id="mobile-connectionTitle">Tailscale</h2>
+              <p class="hint" data-copy="remoteAccessHint">跨网络访问，不需要公网 IP</p>
+            </div>
+            <div class="mobile-channel-actions">
+              <span id="mobile-status" class="device-status" role="status"></span>
+              <button id="mobile-toggle" class="mobile-channel-toggle" disabled>…</button>
+            </div>
+          </div>
+          <div class="device-toolbar mobile-address-row"><p id="mobile-address" class="device-address"></p><button id="mobile-copyAddress" data-copy="copyAddress">复制地址</button><span id="mobile-copyStatus" class="hint" role="status" aria-live="polite"></span></div>
+          <div id="mobile-networkControls" hidden><p id="mobile-networkState" class="hint" role="status"></p><button id="mobile-login" hidden data-copy="login">登录 Tailscale</button></div>
+          <details class="mobile-help device-help">
+            <summary data-copy="connectionHelp">连接与权限说明</summary>
+            <p class="hint" data-copy="network"></p><p id="mobile-lifetime" class="hint"></p>
+            <p class="hint" data-copy="footer"></p>
+            <button id="mobile-logout" hidden data-copy="logout">退出 Tailscale 登录</button>
+          </details>
+          <section id="mobile-tailnetTrust" class="mobile-policy tailnet-trust" aria-labelledby="mobile-tailnetTrustTitle">
+            <div class="device-heading"><h2 id="mobile-tailnetTrustTitle" data-copy="tailnetTrustTitle">Tailnet 信任</h2><span id="mobile-tailnetTrustStatus" class="device-status" role="status"></span></div>
+            <div class="relay-setting"><span id="mobile-tailnetTrustToggleLabel" data-copy="tailnetTrustToggle">信任我的 Tailnet 设备</span><input id="mobile-tailnetTrustToggle" type="checkbox" role="switch" aria-labelledby="mobile-tailnetTrustToggleLabel" aria-describedby="mobile-tailnetTrustHint"></div>
+            <p id="mobile-tailnetTrustHint" class="hint" data-copy="tailnetTrustHint"></p>
+            <div id="mobile-tailnetTrustScope" class="tailnet-scope"></div>
+            <div class="relay-setting"><span id="mobile-tailnetAutoApproveLabel" data-copy="tailnetAutoApprove">自动批准我的设备</span><input id="mobile-tailnetAutoApprove" type="checkbox" role="switch" aria-labelledby="mobile-tailnetAutoApproveLabel" aria-describedby="mobile-tailnetAutoApproveHint"></div>
+            <p id="mobile-tailnetAutoApproveHint" class="hint" data-copy="tailnetAutoApproveHint"></p>
+            <p id="mobile-tailnetDiscovery" class="hint" role="status"></p>
+          </section>
+        </section>
+
+        <section class="device-section device-card device-lan mobile-channel-card" aria-labelledby="mobile-lanTitle">
+          <div class="device-heading mobile-channel-heading">
+            <div class="mobile-channel-title">
+              <span class="mobile-channel-kicker" data-copy="localNetwork">本机网络</span>
+              <h2 id="mobile-lanTitle" data-copy="lanTitle">局域网访问</h2>
+            </div>
+            <div class="mobile-channel-actions"><span id="mobile-lanStatus" class="device-status" role="status"></span></div>
+          </div>
+          <div class="relay-setting"><span id="mobile-lanToggleLabel" data-copy="lanToggleLabel">允许同一 Wi-Fi 的手机直连</span><input id="mobile-lanToggle" type="checkbox" role="switch" aria-labelledby="mobile-lanToggleLabel" aria-describedby="mobile-lanHint"></div>
+          <p id="mobile-lanHint" class="hint" data-copy="lanHint"></p>
+          <div class="device-name-row mobile-pin-row"><label for="mobile-lanPin" data-copy="lanPin">连接 PIN</label><input id="mobile-lanPin" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" spellcheck="false"><button id="mobile-lanSavePin" data-copy="lanSavePin">保存 PIN</button></div>
+          <p id="mobile-lanAddress" class="device-address"></p>
+          <p id="mobile-lanPinStatus" class="hint" role="status" aria-live="polite"></p>
+          <button id="mobile-lanFirewallRetry" type="button" hidden></button>
+          <details id="mobile-lanMacPermissions" class="mobile-help device-help" hidden>
+            <summary data-copy="lanMacPermissions">macOS 连接权限</summary>
+            <p id="mobile-lanMacPrivacyHint" class="hint" data-copy="lanMacPrivacyHint"></p>
+            <button id="mobile-lanMacPrivacy" type="button" data-copy="lanMacPrivacy"></button>
+            <p class="hint" data-copy="lanMacFirewallHint"></p>
+            <button id="mobile-lanMacFirewall" type="button" data-copy="lanMacFirewall"></button>
+          </details>
+          <div class="relay-setting"><span id="mobile-lanJoinLabel" data-copy="lanAllowJoin">允许新设备加入</span><input id="mobile-lanAllowJoin" type="checkbox" role="switch" aria-labelledby="mobile-lanJoinLabel"></div>
+          <p class="hint" data-copy="lanSecurity"></p>
+        </section>
+      </div>
+
+      <section id="mobile-guardSection" class="device-section device-card" aria-labelledby="mobile-guardTitle" hidden>
+        <div class="device-heading"><h2 id="mobile-guardTitle" data-copy="guardTitle">后台守护</h2><span id="mobile-guardStatus" class="device-status" role="status"></span></div>
+        <div class="relay-setting"><span id="mobile-guardToggleLabel" data-copy="guardToggleLabel">自动恢复手机访问</span><input id="mobile-guardToggle" type="checkbox" role="switch" aria-labelledby="mobile-guardToggleLabel" aria-describedby="mobile-guardHint"></div>
+        <p id="mobile-guardHint" class="hint" data-copy="guardHint"></p>
+      </section>
+
       <section class="device-section device-card tailscale-settings-group" aria-labelledby="mobile-tailscaleSettingsTitle">
         <div class="tailscale-settings-intro">
           <div class="device-heading"><h2 id="mobile-tailscaleSettingsTitle" data-copy="tailnetUpdateTitle">内置 Tailscale</h2><span id="mobile-tailnetVersion" class="device-status"></span></div>
@@ -362,134 +655,144 @@
       <p id="mobile-error" class="device-feedback" role="alert"></p>
       <div class="mobile-page-actions"><button id="mobile-retry" hidden data-copy="retry">重试</button><button id="mobile-openPanel" hidden data-copy="openPanel">打开独立手机访问面板</button></div>
     </section>
-    <section id="channelsPage" class="page device-settings feishu-page" hidden>
+    <section id="channelsPage" class="page feishu-page" hidden>
       <div class="feishu-sheet">
-        <header class="feishu-pagehead">
-          <div class="feishu-titleblock">
-            <span class="feishu-kicker" data-i18n>Integration</span>
-            <div class="feishu-titleline"><h1 id="feishuTitle" data-i18n>Feishu</h1></div>
+        <section class="feishu-channel" aria-labelledby="feishuChannelTitle">
+          <div class="feishu-channel-row">
+            <div class="feishu-channel-identity">
+              <span class="feishu-channel-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 13a3 3 0 0 1-3 3h-6l-5.5 3.5V16A3 3 0 0 1 4 13.5V7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v6Z"/><path d="M8 8.5h8m-8 3.5h5"/></svg></span>
+              <div>
+                <div class="feishu-channel-titleline">
+                  <h2 id="feishuChannelTitle" data-i18n>Feishu</h2>
+                  <span id="feishuStatus" class="feishu-status" role="status"></span>
+                </div>
+                <p data-i18n>Enterprise self-built app · long connection</p>
+              </div>
+            </div>
+            <div class="feishu-channel-actions">
+              <button id="feishuVerify" type="button" class="feishu-button" hidden data-i18n><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12h4l2.5-5 3.5 10 3-7 1.5 2h4.5"/></svg>Verify connection</button>
+              <button id="feishuRepair" type="button" class="feishu-button" hidden><span id="feishuRepairLabel"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15m-5-5 5 5-5 5"/></svg></button>
+              <label class="feishu-switch">
+                <span data-i18n>Enable Feishu</span>
+                <input id="feishuEnabled" class="settings-switch" type="checkbox" role="switch" disabled>
+              </label>
+            </div>
           </div>
-          <span id="feishuStatus" class="device-status feishu-status" role="status" data-i18n>Not configured</span>
-        </header>
-
-        <section class="feishu-summary" aria-label="Feishu channel summary">
-          <div class="feishu-summary-logo" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 3v-3.2A2.5 2.5 0 0 1 4 13.5v-7Z"/><path d="M8 8.5h8M8 11.5h5"/></svg>
+          <div class="feishu-channel-feedback">
+            <p id="feishuFeedback" class="feishu-feedback" role="status"></p>
+            <p id="feishuToggleStatus" class="feishu-feedback" role="status"></p>
           </div>
-          <div class="feishu-summary-copy">
-            <strong id="feishuSummaryTitle" data-i18n>Feishu channel</strong>
-            <span id="feishuSummaryMeta" data-i18n>Enterprise self-built app · long connection</span>
-            <small id="feishuToggleStatus" class="feishu-summary-status" role="status" aria-live="polite"></small>
-          </div>
-          <label class="feishu-switch" aria-label="Enable Feishu channel" data-i18n-attrs="aria-label">
-            <input id="feishuEnabled" type="checkbox" role="switch"><span></span>
-          </label>
         </section>
 
-        <div class="feishu-steps" aria-label="Feishu setup steps">
-          <div class="feishu-step" data-step="credentials">
-            <span class="feishu-step-num" id="feishuStepCredential">01</span>
-            <span class="feishu-step-copy"><b data-i18n>Application credentials</b><small data-i18n>Stored locally, encrypted</small></span>
-          </div>
-          <div class="feishu-step" data-step="binding">
-            <span class="feishu-step-num" id="feishuStepBinding">02</span>
-            <span class="feishu-step-copy"><b data-i18n>Bound account</b><small id="feishuStepBindingMeta" data-i18n>No bound account</small></span>
-          </div>
-          <div class="feishu-step" data-step="usage">
-            <span class="feishu-step-num">03</span>
-            <span class="feishu-step-copy"><b data-i18n>Use in Feishu</b><small data-i18n>Messages, files and approvals</small></span>
-          </div>
+        <div id="feishuSections" class="feishu-sections">
+          <section id="feishuAccounts" aria-labelledby="feishuBindingTitle">
+            <header class="feishu-section-head">
+              <div><h2 id="feishuBindingTitle" data-i18n>Bound account</h2><span id="feishuBindingSummary" class="feishu-count" hidden></span></div>
+              <button id="feishuGenerateCode" type="button" class="feishu-button" aria-controls="feishuBindingPanel" aria-expanded="false" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span id="feishuGenerateLabel"></span>
+              </button>
+            </header>
+            <div id="feishuBindingPanel" class="feishu-binding-panel" hidden>
+              <div class="feishu-command-row"><strong data-i18n>Send this command in the bot's direct chat</strong><span id="feishuBindExpiry"></span></div>
+              <div class="feishu-command-row">
+                <code id="feishuBindCode" tabindex="0"></code>
+                <button id="feishuCopyCode" type="button" class="feishu-button" data-i18n><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/></svg>Copy command</button>
+              </div>
+              <p id="feishuCodeHint" class="feishu-feedback" role="status"></p>
+            </div>
+            <div class="feishu-panel">
+              <div id="feishuUsers"></div>
+              <template id="feishuAccountRow">
+                <div class="feishu-item">
+                  <span class="feishu-item-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="7.5" r="3.4"/><path d="M5 20v-1.5a5.5 5.5 0 0 1 5.5-5.5h3a5.5 5.5 0 0 1 5.5 5.5V20"/></svg></span>
+                  <div class="feishu-item-copy"><h3></h3><span class="feishu-account-meta"><code></code><time></time></span></div>
+                  <button class="feishu-button quiet" type="button"></button>
+                </div>
+              </template>
+              <p id="feishuBindingEmpty" class="feishu-empty" hidden></p>
+              <div id="feishuProbeRow" class="feishu-item" hidden>
+                <span class="feishu-item-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 11.5 21 3l-8.5 18-2.1-7.4L3 11.5Zm7.4 2.1L16 8"/></svg></span>
+                <div class="feishu-item-copy"><h3 data-i18n>Direct chat test</h3><p data-i18n>Send one test message to every bound account</p></div>
+                <button id="feishuProbe" type="button" class="feishu-button primary" data-i18n>Send test message</button>
+              </div>
+              <p id="feishuBindingStatus" class="feishu-feedback feishu-panel-feedback" role="status"></p>
+            </div>
+          </section>
+
+          <section aria-labelledby="feishuUsageTitle">
+            <header class="feishu-section-head"><h2 id="feishuUsageTitle" data-i18n>Usage settings</h2></header>
+            <div class="feishu-panel">
+              <details id="feishuDefaults">
+                <summary class="feishu-item feishu-disclosure">
+                  <span class="feishu-item-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h4m4 0h8M4 17h10m4 0h2"/><circle cx="10" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></svg></span>
+                  <span class="feishu-item-copy"><strong id="feishuDefaultsTitle" data-i18n>New conversation defaults</strong><span id="feishuDefaultsSummary"></span></span>
+                  <svg class="feishu-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                </summary>
+                <div class="feishu-details">
+                  <div class="feishu-fields">
+                    <label for="feishuEngine"><span data-i18n>Engine</span>
+                      <select id="feishuEngine"><option value="dsh">DeepSeek Harness</option><option value="codex">Codex CLI</option><option value="claude">Claude Code</option><option value="kimi">Kimi Code</option><option value="antigravity">Antigravity</option><option value="grok">Grok Build</option></select>
+                    </label>
+                    <label for="feishuWorkspace"><span data-i18n>Workspace</span><select id="feishuWorkspace"></select></label>
+                  </div>
+                  <p id="feishuDefaultsStatus" class="feishu-feedback" role="status"></p>
+                  <button id="feishuRetryDefaults" type="button" class="feishu-button" hidden data-i18n>Retry</button>
+                </div>
+              </details>
+              <div class="feishu-item">
+                <span class="feishu-item-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2.5"/><path d="M8 9h8m-8 3h8m-8 3h5"/></svg></span>
+                <div class="feishu-item-copy"><h3 data-i18n>Chat menu</h3><p id="feishuMenuDescription"></p></div>
+                <button id="feishuMenu" type="button" class="feishu-button" disabled data-i18n>Install menu</button>
+              </div>
+              <p id="feishuMenuStatus" class="feishu-feedback feishu-panel-feedback" role="status"></p>
+            </div>
+          </section>
+
+          <details id="feishuCredentials" class="feishu-panel">
+            <summary class="feishu-item feishu-disclosure">
+              <span class="feishu-item-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10.5" rx="2.4"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v2.7"/></svg></span>
+              <span class="feishu-item-copy"><strong data-i18n>Application credentials</strong><span id="feishuCredentialSummary"></span></span>
+              <svg class="feishu-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+            <form id="feishuCredentialForm" class="feishu-details" autocomplete="off">
+              <div class="feishu-fields">
+                <label for="feishuAppId"><span data-i18n>App ID</span><input id="feishuAppId" name="appId" type="text" spellcheck="false" placeholder="cli_…" required></label>
+                <label for="feishuAppSecret"><span data-i18n>App Secret</span><input id="feishuAppSecret" name="appSecret" type="password" autocomplete="new-password" required></label>
+              </div>
+              <p class="feishu-feedback" data-i18n>App Secret is encrypted on this computer and hidden after saving.</p>
+              <div class="feishu-form-actions">
+                <button id="feishuSave" type="submit" class="feishu-button primary" disabled></button>
+                <button id="feishuRemove" type="button" class="feishu-button quiet danger" hidden data-i18n>Remove credentials</button>
+              </div>
+              <p id="feishuCredentialStatus" class="feishu-feedback" role="status"></p>
+            </form>
+          </details>
         </div>
 
-        <p id="feishuFeedback" class="hint feishu-feedback" role="status" aria-live="polite"></p>
-
-        <section class="feishu-block" aria-labelledby="feishuCredentialTitle">
-          <div class="feishu-block-head">
-            <span class="feishu-block-num" aria-hidden="true">01</span>
-            <div><h2 id="feishuCredentialTitle" data-i18n>Application credentials</h2>
-              <p data-i18n>Saved only on this computer with encrypted storage.</p></div>
-            <span id="feishuCredentialBadge" class="feishu-badge" data-i18n>Not saved</span>
-          </div>
-          <div class="feishu-fields feishu-fields-pair">
-            <div class="feishu-field">
-              <label for="feishuAppId" data-i18n>App ID</label><input id="feishuAppId" type="text" autocomplete="off" spellcheck="false" placeholder="cli_…">
-            </div>
-            <div class="feishu-field">
-              <label for="feishuAppSecret" data-i18n>App Secret</label><input id="feishuAppSecret" type="password" autocomplete="new-password" spellcheck="false" placeholder="Never shown after saving" data-i18n-attrs="placeholder">
-            </div>
-          </div>
-          <div class="feishu-row">
-            <button id="feishuSave" class="primary" data-i18n>Save and connect</button>
-            <button id="feishuConnect" data-i18n>Connect</button>
-            <button id="feishuVerify" data-i18n>Verify connection</button>
-            <button id="feishuDisconnect" class="feishu-link" data-i18n>Disconnect</button>
-          </div>
-          <p id="feishuCredentialStatus" class="feishu-action-status" role="status" aria-live="polite"></p>
-        </section>
-
-        <section class="feishu-block" aria-labelledby="feishuBindingTitle">
-          <div class="feishu-block-head">
-            <span class="feishu-block-num" aria-hidden="true">02</span>
-            <div><h2 id="feishuBindingTitle" data-i18n>Bound account</h2></div>
-            <span id="feishuBindingSummary" class="feishu-badge"></span>
-          </div>
-          <div id="feishuUsers" class="feishu-users"></div>
-          <div class="feishu-row">
-            <code id="feishuBindCode" class="device-address" data-i18n>No active code</code>
-            <button id="feishuGenerateCode" data-i18n>Generate code</button>
-            <button id="feishuProbe" data-i18n>Send test message</button>
-          </div>
-          <p id="feishuBindingStatus" class="feishu-action-status" role="status" aria-live="polite"></p>
-          <p class="hint feishu-block-note" data-i18n>Generate a one-time code, then send /bind CODE to the bot in a direct chat.</p>
-        </section>
-
-        <section class="feishu-block" aria-labelledby="feishuUsageTitle">
-          <div class="feishu-block-head">
-            <span class="feishu-block-num" aria-hidden="true">03</span>
-            <div><h2 id="feishuUsageTitle" data-i18n>Use in Feishu</h2></div>
-          </div>
-          <div class="feishu-row">
-            <button id="feishuMenu" data-i18n>Install chat menu</button>
-            <span class="feishu-optional" data-i18n>Optional</span>
-          </div>
-          <p id="feishuMenuStatus" class="feishu-action-status" role="status" aria-live="polite"></p>
-        </section>
-
-        <section class="feishu-block feishu-block-compact" aria-labelledby="feishuDefaultsTitle">
-          <div class="feishu-block-head">
-            <span class="feishu-block-num" aria-hidden="true">04</span>
-            <div><h2 id="feishuDefaultsTitle" data-i18n>New conversation defaults</h2></div>
-          </div>
-          <div class="feishu-defaults">
-            <div class="feishu-default-field">
-              <label for="feishuEngine" data-i18n>Engine</label>
-              <select id="feishuEngine"><option value="claude">Claude Code</option><option value="codex">Codex CLI</option><option value="dsh">DeepSeek Harness</option><option value="kimi">Kimi Code</option><option value="antigravity">Antigravity</option><option value="grok">Grok Build</option></select>
-            </div>
-            <div class="feishu-default-field">
-              <label for="feishuWorkspace" data-i18n>Workspace</label>
-              <select id="feishuWorkspace"><option value="" data-i18n>Independent conversation</option></select>
-            </div>
-          </div>
-          <div class="feishu-row"><button id="feishuSaveDefaults" data-i18n>Save defaults</button></div>
-          <p id="feishuDefaultsStatus" class="feishu-action-status" role="status" aria-live="polite"></p>
-        </section>
-
-        <footer class="feishu-footer">
-          <span class="feishu-transport" data-i18n>Messages and files are transported by Feishu.</span>
-          <div class="feishu-remove-action">
-            <p id="feishuRemoveStatus" class="feishu-action-status" role="status" aria-live="polite"></p>
-            <button id="feishuRemove" class="danger" data-i18n>Remove credentials</button>
-          </div>
-        </footer>
+        <footer class="feishu-footer" data-i18n><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Messages and files are transported by Feishu.</footer>
       </div>
+
+      <dialog id="feishuDialog" aria-labelledby="feishuDialogTitle" aria-describedby="feishuDialogCopy">
+        <form method="dialog">
+          <h2 id="feishuDialogTitle"></h2>
+          <p id="feishuDialogCopy" class="feishu-feedback"></p>
+          <label id="feishuMenuTargetField" for="feishuMenuTarget" hidden><span data-i18n>Target account</span><select id="feishuMenuTarget"></select></label>
+          <div class="feishu-form-actions">
+            <button class="feishu-button" value="cancel" autofocus data-i18n>Cancel</button>
+            <button id="feishuDialogConfirm" class="feishu-button primary" value="confirm"></button>
+          </div>
+        </form>
+      </dialog>
     </section>
     <section id="enginesPage" class="page" hidden>
-      <div class="engine-tabs" role="tablist" aria-label="Engine" data-i18n-attrs="aria-label"><button role="tab" data-engine="claude">Claude Code</button><button role="tab" data-engine="codex">Codex CLI</button><button role="tab" data-engine="dsh">DeepSeek Harness</button><button role="tab" data-engine="kimi">Kimi Code</button><button role="tab" data-engine="antigravity">Antigravity</button><button role="tab" data-engine="grok">Grok Build</button></div>
+      <div class="engine-tabbar">
+        <div class="engine-tabs" role="tablist" aria-label="Engine" data-i18n-attrs="aria-label"><button role="tab" data-engine="claude">Claude Code</button><button role="tab" data-engine="codex">Codex CLI</button><button role="tab" data-engine="dsh">DeepSeek Harness</button><button role="tab" data-engine="kimi">Kimi Code</button><button role="tab" data-engine="antigravity">Antigravity</button><button role="tab" data-engine="grok">Grok Build</button></div>
+        <span id="engineTabsHint" class="engine-tabs-hint" hidden data-i18n>Scroll for more engines</span>
+      </div>
       <section class="engine-runtime" aria-label="Engine installation" data-i18n-attrs="aria-label">
         <div class="download-save"><p class="hint" id="runtimeUpdateHint" data-i18n>Updating temporarily pauses this engine.</p><button id="checkRuntimeUpdates" type="button" aria-describedby="runtimeUpdateHint" data-i18n>Check for updates</button></div>
         <div id="runtimeCards"></div>
       </section>
-      <div class="global-notice"><strong id="engineScopeTitle" data-i18n>These settings also apply to the CLI</strong><p id="engineScopeDescription" data-i18n>Saving overwrites the CLI's global settings and affects other CLI sessions.</p><details id="engineScopeDetails"><summary data-i18n>Connection details and affected files</summary><p class="hint" id="engineRouteHint" data-i18n>CLI sessions using Camellia's API router need the app running. Project settings follow each engine's precedence rules.</p><p class="hint" id="engineBackupHint" data-i18n>The original configuration is backed up as .workbench.bak before the first save.</p><div id="enginePaths"></div></details></div>
       <div id="engineLoading" class="hint" role="status" data-i18n>Loading settings…</div>
       <div id="engineContent" hidden>
         <div id="codexConnectionPanel" class="engine-connection" hidden>
@@ -527,13 +830,15 @@
             <details id="googleQuotaErrorDetails" class="account-error-details" hidden><summary data-i18n>Error details</summary><pre id="googleQuotaErrorRaw" translate="no"></pre></details>
             <div id="googleAccountList" class="account-list" role="radiogroup" aria-label="Google accounts" data-i18n-attrs="aria-label"></div>
             <div id="googleAccountActions" class="account-actions" hidden><button id="googleSignIn" class="primary" data-i18n>Sign in with Google</button><button id="googleVerify" data-i18n>Verify sign-in</button><button id="googleSignOut" data-i18n>Sign out</button></div>
-            <p class="hint" data-i18n>Sign in through the official CLI and browser, then verify here. Signing out also signs out the CLI.</p>
+            <div id="googleProfileActions" class="account-actions" hidden><button id="googleAddAccount" class="primary" data-i18n>Add another account</button><button id="googleMigrate" class="primary" data-i18n>Migrate to isolated profiles</button></div>
+            <p id="googleProfileHint" class="hint" hidden></p>
+            <p id="googleLegacySignInHelp" class="hint" data-i18n>Sign in through the official CLI and browser, then verify here. Signing out also signs out the CLI.</p>
             <p class="hint" data-i18n>Gemini and Claude/GPT have separate weekly and 5-hour limits.</p>
           </div>
         </div>
         <div id="dshNative" hidden><p class="hint native-save-note" data-i18n>Saves immediately; models and keys use the shared pool.</p><div id="nativeLoading" class="hint" role="status" data-i18n></div><div id="dshSettingsSurface" aria-label="DSH native settings" data-i18n-attrs="aria-label"></div><button id="retryNative" hidden data-i18n>Reload panel</button></div>
         <div id="engineCommon"></div>
-        <details class="advanced native-documents" id="nativeDocuments"><summary data-i18n>Advanced configuration · MCP · Global instructions</summary><p class="hint" id="engineAdvancedHint" data-i18n>Edit tools, hooks, plugins and permission rules. Options above are applied on save.</p><div class="document-toolbar"><select id="engineDocument" aria-label="Configuration file" data-i18n-attrs="aria-label"></select><span id="documentFormat" class="badge"></span></div><textarea id="engineSource" aria-label="Native configuration" spellcheck="false" data-i18n-attrs="aria-label"></textarea></details>
+        <details class="advanced native-documents" id="nativeDocuments"><summary data-i18n>Advanced configuration · MCP · Global instructions</summary><p class="hint" id="engineAdvancedHint" data-i18n>Edit tools, hooks, plugins and permission rules. Options above are applied on save.</p><div class="engine-scope"><strong id="engineScopeTitle" class="sr-only" data-i18n>These settings also apply to the CLI</strong><p id="engineScopeDescription" class="sr-only" data-i18n>Saving overwrites the CLI's global settings and affects other CLI sessions.</p><details id="engineScopeDetails"><summary data-i18n>Configuration scope and affected files</summary><p class="hint" id="engineRouteHint" data-i18n>CLI sessions using Camellia's API router need the app running. Project settings follow each engine's precedence rules.</p><p class="hint" id="engineBackupHint" data-i18n>The original configuration is backed up as .workbench.bak before the first save.</p><div id="enginePaths"></div></details></div><div class="document-toolbar"><select id="engineDocument" aria-label="Configuration file" data-i18n-attrs="aria-label"></select><span id="documentFormat" class="badge"></span></div><textarea id="engineSource" aria-label="Native configuration" spellcheck="false" data-i18n-attrs="aria-label"></textarea></details>
         <div class="engine-save"><span class="hint" id="engineSaveHint" role="status" aria-live="polite" data-i18n>Applies to the next message</span><button id="reloadEngine" aria-describedby="engineSaveHint" data-i18n>Reload</button><button id="saveEngine" class="primary" aria-describedby="engineSaveHint" disabled data-i18n>Save engine settings</button></div>
       </div>
     </section>
@@ -581,6 +886,7 @@
 </dialog>
 <dialog id="deleteArchivedDialog"><form method="dialog" class="dialog-head"><h2 data-i18n>Delete conversation</h2><button aria-label="Close" data-i18n-attrs="aria-label">×</button></form><p id="deleteArchivedTitle"></p><p class="hint" data-i18n>Deleting removes this conversation and its files permanently. This cannot be undone.</p><button id="confirmDeleteArchived" class="danger" data-i18n>Delete permanently</button></dialog>
 <dialog id="deleteAllArchivedDialog"><form method="dialog" class="dialog-head"><h2 data-i18n>Delete all archived conversations</h2><button aria-label="Close" data-i18n-attrs="aria-label">×</button></form><p id="deleteAllArchivedCount"></p><p class="hint" data-i18n>Deleting removes every archived conversation and its files permanently. This cannot be undone.</p><button id="confirmDeleteAllArchived" class="danger" data-i18n>Delete permanently</button></dialog>
+<dialog id="deleteArchivedSelectionDialog"><form method="dialog" class="dialog-head"><h2 data-i18n>Delete selected conversations</h2><button aria-label="Close" data-i18n-attrs="aria-label">×</button></form><p id="deleteArchivedSelectionCount"></p><p class="hint" data-i18n>Deleting removes the selected conversations and their files permanently. This cannot be undone.</p><button id="confirmDeleteArchivedSelection" class="danger" data-i18n>Delete permanently</button></dialog>
       <dialog id="cleanStorageDialog"><form method="dialog" class="dialog-head"><h2 data-i18n>Clean unused files</h2><button aria-label="Close" data-i18n-attrs="aria-label">×</button></form><p id="cleanStorageEstimate"></p><p class="hint" data-i18n>Files are permanently deleted, not moved to the recycle bin. References are checked again; changed or newly referenced files are skipped.</p><button id="confirmCleanStorage" class="danger" data-i18n>Confirm cleanup</button></dialog>
 <dialog id="importDataDialog" aria-labelledby="dataScopeTitle">
   <form method="dialog" class="dialog-head">

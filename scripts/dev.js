@@ -9,6 +9,7 @@
 const { spawn } = require('node:child_process');
 const electron = require('electron');
 const { StringDecoder } = require('node:string_decoder');
+const { prepareDevelopmentExecutable } = require('./prepare-dev-executable.cjs');
 
 // ERR_CONNECTION_CLOSED (-100) and ERR_CONNECTION_RESET (-101) during a TLS
 // handshake. Other net_error values are different faults and stay visible.
@@ -60,13 +61,23 @@ if (require.main === module) {
   const forwarded = args.filter(arg => arg !== '--raw-output');
   // The override exists so the launcher's filtering can be tested without
   // starting a real desktop window.
-  const executable = process.env.CAMELLIA_DEV_ELECTRON || electron;
+  let executable = process.env.CAMELLIA_DEV_ELECTRON || electron;
+  let developmentIdentity = false;
+  if (!process.env.CAMELLIA_DEV_ELECTRON) {
+    try {
+      const prepared = prepareDevelopmentExecutable({ electronPath: electron });
+      executable = prepared.executable;
+      developmentIdentity = prepared.developmentIdentity;
+    } catch (error) {
+      process.stderr.write('Camellia development identity setup failed: ' + error.message + '\n');
+    }
+  }
   const electronArgs = process.env.CAMELLIA_DEV_ELECTRON_SCRIPT
     ? [process.env.CAMELLIA_DEV_ELECTRON_SCRIPT, ...forwarded]
     : ['.', ...forwarded];
   const child = spawn(executable, electronArgs, {
     stdio: ['inherit', 'pipe', 'pipe'],
-    env: process.env,
+    env: { ...process.env, ...(developmentIdentity ? { CAMELLIA_DEV_IDENTITY: '1' } : {}) },
   });
   let stopping = false;
   filterStream(child.stdout, process.stdout, { verbose });
