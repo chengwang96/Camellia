@@ -62,6 +62,7 @@ bridge = r"""(() => {
         if(action==='task-pause') task.status='paused';
         if(action==='task-resume') task.status='scheduled';
         if(action==='task-cancel') task.status='cancelled';
+        if(action==='task-delete') window.tasks=window.tasks.filter(entry=>entry!==task);
         if(action==='task-update') Object.assign(task,payload);
         return {ok:true};
       }
@@ -202,6 +203,14 @@ with sync_playwright() as playwright:
         expect(page.locator('#input')).to_be_focused()
         expect(page.locator('#statusLine')).to_contain_text('已取消当前会话的定时任务')
         assert page.evaluate("calls.filter(call=>call.action==='task-cancel-all').every(call=>call.payload.sessionId==='task-conversation')")
+        page.locator('#tasksToggle').click()
+        expect(page.locator('#tasksDialog')).to_be_visible()
+        page.once('dialog', lambda dialog: dialog.accept())
+        page.locator('.task-card[data-task-id="waiting"] .task-actions button').filter(has_text='删除任务').click()
+        page.wait_for_function("!tasks.some(task=>task.id==='waiting')")
+        assert page.evaluate("calls.some(call=>call.action==='task-delete' && call.payload.id==='waiting' && call.payload.sessionId==='task-conversation')")
+        expect(page.locator('.task-card[data-task-id="waiting"]')).to_have_count(0)
+        page.locator('#tasksClose').click()
         page.locator('#newSessionBtn').click()
         expect(page.locator('#tasksToggle')).not_to_be_visible()
         assert not errors, errors

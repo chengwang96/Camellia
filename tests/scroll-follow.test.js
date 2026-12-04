@@ -216,7 +216,7 @@ test('composer draft writes coalesce and an immediate save cancels the pending w
     context: { sessionId: 'session', workspaceId: null },
     pendingConversationSend: () => null, draftKey: () => 'session', input: { value: 'draft' },
     attachments: [], pendingForkId: null, harnessId: 'claude', currentFastMode: false,
-    writeUi: () => { writes++; }, readUi: () => null,
+    writeUi: () => { writes++; return true; }, readUi: () => null,
     setTimeout(callback) { const id = ++nextTimer; timers.set(id, callback); return id; },
     clearTimeout(id) { timers.delete(id); },
   };

@@ -18,7 +18,8 @@ const ENGINES = Object.freeze(['claude', 'codex', 'dsh', 'kimi', 'antigravity', 
 const SUBSCRIPTIONS = new Set(['codex', 'kimi', 'antigravity', 'grok']);
 async function discussionCatalog({ router, codex, kimi, antigravity, grok, contextWindow = () => 0 }) {
   const rows = [], google = await antigravity?.handlers['account-state']() || { accounts: [] };
-  const sources = { router, codex: id => codex?.accountState(id), kimi: id => kimi?.state(id), antigravity: () => google, grok: id => grok?.state(id) };
+  const sources = { router, codex: id => codex?.accountState(id), kimi: id => kimi?.state(id),
+    antigravity: id => id ? antigravity?.accountStateFor?.(id) || google : google, grok: id => grok?.state(id) };
   const config = router();
   for (const engine of ENGINES) {
     // Pin the provider and route. Its keys remain a router-managed pool, just

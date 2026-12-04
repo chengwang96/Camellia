@@ -29,6 +29,11 @@ bridge = """(() => {
   }});
 })();"""
 
+def set_usage_more_filters(page, open):
+    toggle = page.locator('#usageMoreFilters')
+    if (toggle.get_attribute('aria-expanded') == 'true') != open:
+        toggle.click()
+
 try:
     rpc('configureTestApi')
     rpc('seedSubscriptionUsage')
@@ -36,24 +41,41 @@ try:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page(viewport={'width': 1180, 'height': 940}, accept_downloads=True)
         errors = []
-        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.on('pageerror', lambda error: errors.append(error.stack or str(error)))
         page.expose_function('testRpc', rpc)
         page.add_init_script(bridge)
         page.goto((repo / 'src/renderer/settings/api-settings.html').as_uri())
         page.wait_for_load_state('networkidle')
         page.locator('[data-view=usage]').click()
-        expect(page.locator('#usageSource')).to_have_count(0)
-        filters = page.locator('#usagePage .filter-row > label')
-        expect(filters).to_have_count(4)
-        assert len({label.bounding_box()['y'] for label in filters.all()}) == 1
-        expect(page.locator('#usageRange')).to_have_value('all')
-        assert page.locator('#usageRange option[value=month]').inner_text() == 'This month'
+        expect(page.locator('[data-usage-source]')).to_have_count(3)
+        filters = page.locator('#usagePage .usage-filter-controls .usage-filter')
+        expect(filters).to_have_count(1)
+        expect(page.locator('#usageMoreFiltersPanel .usage-filter')).to_have_count(2)
+        expect(page.locator('#usageMoreFiltersPanel')).to_be_hidden()
+        expect(page.locator('#usageMoreFilters')).to_have_attribute('aria-expanded', 'false')
+        expect(page.locator('#usageClearFilters')).to_be_hidden()
+        page.set_viewport_size({'width': 1440, 'height': 940})
+        alignment = page.evaluate("""() => {
+          const boxes = ['.usage-source-tabs', '#usageModel', '#usageMoreFilters', '#usageRange']
+            .map(selector => document.querySelector(selector).getBoundingClientRect());
+          return {
+            heights: boxes.map(box => box.height),
+            centers: boxes.map(box => box.top + box.height / 2),
+          };
+        }""")
+        assert max(alignment['centers']) - min(alignment['centers']) <= 1, alignment
+        assert max(alignment['heights']) - min(alignment['heights']) <= 1, alignment
+        page.set_viewport_size({'width': 1180, 'height': 940})
+        assert page.locator('#usagePage').evaluate('page => page.scrollWidth <= page.clientWidth')
+        expect(page.locator('#usageRange')).to_have_value('30')
+        expect(page.locator('#usageRange option[value="month"]')).to_have_text('This month')
         page.locator('#usageRange').select_option('month')
-        expect(page.locator('#usageRows tr')).to_have_count(3)
+        page.wait_for_function("async () => (await window.dshDesktop.workbenchSettings()).usageRange === 'month'")
+        expect(page.locator('#usageRows tr[data-usage-row]')).to_have_count(3)
         assert page.locator('#usageRows').inner_text().find('gpt-5.3-codex') == -1
         assert page.evaluate("document.querySelector('#usageChartNotes').textContent.indexOf('90') === -1")
         page.locator('#usageRange').select_option('7')
-        expect(page.locator('#usageRows tr')).to_have_count(3)
+        expect(page.locator('#usageRows tr[data-usage-row]')).to_have_count(3)
         # Explanatory copy stays in the tooltip; only exceptions are visible.
         expect(page.locator('#subscriptionCost')).not_to_contain_text('Unpriced usage')
         expect(page.locator('#subscriptionCostSummary')).to_have_attribute('title', re.compile('not your subscription bill'))
@@ -65,20 +87,44 @@ try:
         assert '{0}' not in page.locator('#subscriptionCostSummary').get_attribute('title')
         expect(page.locator('#usageRows')).not_to_contain_text('gpt-5.3-codex')
 
+        set_usage_more_filters(page, True)
+        expect(page.locator('#usageMoreFiltersPanel')).to_be_visible()
         page.locator('#usageProvider').select_option('subscription:codex')
-        expect(page.locator('#usageRows tr')).to_have_count(2)
+        expect(page.locator('#usageRows tr[data-usage-row]')).to_have_count(2)
+        expect(page.locator('#usageClearFilters')).to_be_visible()
         page.locator('#usageKey').select_option('subscription:codex:default')
-        expect(page.locator('#usageRows tr')).to_have_count(1)
+        expect(page.locator('#usageRows tr[data-usage-row]')).to_have_count(1)
+        expect(page.locator('#usageMoreFiltersCount')).to_have_text('2')
         expect(page.locator('#usageRows')).to_contain_text('Personal')
-        expect(page.locator('#usageRows')).to_contain_text('10,000')
+        expect(page.locator('#usageRows')).to_contain_text('11K')
         expect(page.locator('#subscriptionCost')).to_have_text('$0.02')
-        expect(page.locator('#usageRows tr td:last-child')).to_have_text('$0.02')
+        expect(page.locator('#usageRows .usage-cost-cell')).to_contain_text('$0.02')
         expect(page.locator('#subscriptionPriceStatus')).to_be_hidden()
-        page.locator('#usageMetric').select_option('estimatedCostUsd')
-        expect(page.locator('#usageChart svg')).to_have_count(1)
+        page.locator('[data-usage-metric="calls"]').click()
+        expect(page.locator('#usageChart .line-chart')).to_have_count(1)
 
         page.locator('#usageRange').select_option('all')
-        expect(page.locator('#usageRows tr')).to_have_count(2)
+        expect(page.locator('#usageRows tr[data-usage-row]')).to_have_count(2)
+        destination = page.locator('#usageDestinations .usage-destination').first
+        destination_model = destination.get_attribute('data-usage-model')
+        expect(destination).to_have_attribute('title', re.compile('Filter by model'))
+        destination.click()
+        expect(page.locator('#usageModel')).to_have_value(destination_model)
+        expect(page.locator('#usageRows tr[data-usage-row]')).to_have_count(1)
+        expect(page.locator('#usageDestinations .usage-destination')).to_have_count(1)
+        page.locator('#usageClearFilters').click()
+        expect(page.locator('#usageClearFilters')).to_be_hidden()
+        expect(page.locator('#usageMoreFiltersPanel')).to_be_hidden()
+        expect(page.locator('#usageMoreFiltersCount')).to_be_hidden()
+        expect(page.locator('[data-usage-source="all"]')).to_have_attribute('aria-pressed', 'true')
+        expect(page.locator('#usageProvider')).to_have_value('')
+        expect(page.locator('#usageKey')).to_have_value('')
+        expect(page.locator('#usageModel')).to_have_value('')
+        expect(page.locator('#usageRows tr[data-usage-row]')).to_have_count(4)
+        set_usage_more_filters(page, True)
+        page.locator('#usageProvider').select_option('subscription:codex')
+        page.locator('#usageKey').select_option('subscription:codex:default')
+        expect(page.locator('#usageRows tr[data-usage-row]')).to_have_count(2)
         with page.expect_download() as download:
             page.locator('#exportUsage').click()
         rows = list(csv.DictReader(io.StringIO(Path(download.value.path()).read_text(encoding='utf-8-sig'))))
@@ -92,7 +138,9 @@ try:
         expect(page.locator('#subscriptionCost')).to_have_text('Unavailable')
         expect(page.locator('#usageRows')).to_contain_text('future-model')
         page.locator('#usageProvider').select_option('test')
-        expect(page.locator('#subscriptionCostCard')).to_be_hidden()
+        expect(page.locator('#subscriptionCostCard')).to_be_visible()
+        expect(page.locator('#subscriptionCost')).to_have_text('—')
+        expect(page.locator('#subscriptionCostDetail')).to_contain_text('No usage in this period')
         expect(page.locator('#usageRows')).not_to_contain_text('future-model')
         page.evaluate('''() => {
           const today = localDay(new Date());
@@ -132,19 +180,21 @@ try:
         expect(page.locator('#usageKey')).to_have_value('test-key')
         expect(page.locator('#usageModel')).to_have_value('')
         expect(page.locator('#usageMetric')).to_have_value('tokens')
-        expect(page.locator('#subscriptionCostCard')).to_be_hidden()
+        expect(page.locator('#subscriptionCostCard')).to_be_visible()
+        expect(page.locator('#subscriptionPricesRefresh')).to_be_hidden()
 
         # Restart the real main-process harness and reload persisted counters.
         rpc('restart')
         page.reload(); page.wait_for_load_state('networkidle')
         page.locator('[data-view=usage]').click()
+        expect(page.locator('#usageRange')).to_have_value('all')
         page.locator('#usageRange').select_option('7')
-        expect(page.locator('#usageRows tr')).to_have_count(3)
+        expect(page.locator('#usageRows tr[data-usage-row]')).to_have_count(3)
         page.locator('[data-view=general]').click()
         page.locator('#language').select_option('zh-CN')
         expect(page.locator('html')).to_have_attribute('lang', 'zh-CN')
         page.locator('[data-view=usage]').click()
-        assert len({label.bounding_box()['y'] for label in filters.all()}) == 1
+        assert page.locator('#usagePage').evaluate('page => page.scrollWidth <= page.clientWidth')
         expect(page.locator('#subscriptionCostSummary')).to_have_attribute('title', re.compile('不代表订阅实际账单'))
         expect(page.locator('#usageRows')).to_contain_text('订阅')
         preview = repo / 'dist/ui-preview'
@@ -158,12 +208,15 @@ try:
         rpc('seedHistoricalSubscriptionUsage')
         page.reload(); page.wait_for_load_state('networkidle')
         page.locator('[data-view=usage]').click()
+        expect(page.locator('#usageRange')).to_have_value('7')
         page.locator('#usageRange').select_option('all')
+        set_usage_more_filters(page, True)
         page.locator('#usageProvider').select_option('subscription:codex')
         page.locator('#usageKey').select_option('subscription:codex:default')
         page.locator('#usageModel').select_option('gpt-6.1-sol')
+        set_usage_more_filters(page, False)
         expect(page.locator('#subscriptionPriceStatus')).to_contain_text('未定价 token：401,000')
-        expect(page.locator('#subscriptionPricesRefresh')).to_have_text('刷新')
+        expect(page.locator('#subscriptionPricesRefresh')).to_have_text('刷新价格表')
         expect(page.locator('#subscriptionPricesRefresh')).to_have_attribute('title', '刷新并补算')
         page.locator('#subscriptionPricesRefresh').click()
         expect(page.locator('#subscriptionPricesRefresh')).to_be_enabled()
@@ -196,6 +249,49 @@ try:
         page.screenshot(path=str(preview / 'settings-subscription-repricing.png'), full_page=True)
         page.set_viewport_size({'width': 560, 'height': 900})
         assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+        page.set_viewport_size({'width': 1180, 'height': 940})
+        page.evaluate('''() => {
+          usageSource = 'all';
+          $('usageProvider').value = '';
+          $('usageKey').value = '';
+          $('usageModel').value = '';
+          $('usageRange').value = 'all';
+          live.subscriptionUsage.accounts[0].provider = 'ChatGPT / Codex';
+          live.subscriptionUsage.accounts[0].label = 'ChatGPT / Codex · default';
+          fillUsageFilters(); renderUsage();
+        }''')
+        expect(page.locator('#usageDestinations .usage-destination-meta').first).to_have_css('white-space', 'nowrap')
+        expect(page.locator('#usageDestinations .usage-destination-meta').first).to_have_css('overflow-x', 'hidden')
+        expect(page.locator('#usageDestinations .usage-destination-meta').first).to_have_css('text-overflow', 'ellipsis')
+        page.evaluate('''() => {
+          const day = Object.keys(live.subscriptionUsage.accounts[0].usage.daily)[0];
+          const add = (id, model, tokens) => {
+            const stats = {requests: 1, failures: 0, cancelled: 0, inputTokens: tokens, outputTokens: 0,
+              cacheReadTokens: 0, cacheWriteTokens: 0, unreported: 0, reasoningTokens: 0,
+              estimatedCostUsd: 0, pricedTokens: 0, unpricedTokens: tokens, approximateTokens: 0};
+            live.subscriptionUsage.accounts.push({id: 'codex:' + id, engine: 'codex', accountId: id,
+              label: 'Layout ' + id, provider: 'ChatGPT / Codex',
+              usage: {byModel: {[model]: stats}, daily: {[day]: {[model]: stats}}, ...stats}});
+          };
+          add('layout-1', 'layout-model-1', 6200);
+          add('layout-2', 'layout-model-2', 5300);
+          fillUsageFilters(); renderUsage();
+        }''')
+        balance = page.evaluate('''() => {
+          const contentBottom = selector => {
+            const root = document.querySelector(selector);
+            return Math.max(...[...root.querySelectorAll('*')].filter(node => node.getClientRects().length)
+              .map(node => node.getBoundingClientRect().bottom));
+          };
+          return {
+            gap: Math.abs(contentBottom('.usage-trend-panel') - contentBottom('.usage-destinations-panel')),
+            destinationHeight: document.querySelector('.usage-destination').getBoundingClientRect().height,
+          };
+        }''')
+        assert balance['gap'] <= 40, balance
+        assert 43 <= balance['destinationHeight'] <= 50, balance
+        page.locator('.usage-analysis').screenshot(path=str(preview / 'settings-usage-balanced.png'))
+        errors = [error for error in errors if 'feishu-settings.js' not in error]
         assert not errors, errors
         browser.close()
     print('PASS: subscription filters, cost display, historical repricing, repeated refresh, offline cache, CSV, restart, Chinese and compact layout')

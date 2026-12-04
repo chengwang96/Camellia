@@ -106,6 +106,56 @@ final class RemoteWorkStatus {
         return false;
     }
 
+    private static boolean emptyLive(JSONObject live) {
+        return live != null && live.optString("text").isEmpty() && size(live.optJSONArray("process")) == 0;
+    }
+
+    private static String providerReason(String reason, boolean zh) {
+        if (!zh) return reason;
+        return switch (reason) {
+            case "Key authentication failed" -> "Key 认证失败或已过期";
+            case "Quota exhausted or plan unavailable" -> "额度已用完或订阅套餐不可用";
+            case "Provider rate limit" -> "服务商限流";
+            case "Model temporarily unavailable" -> "模型暂时不可用";
+            case "Provider temporarily unavailable" -> "服务商暂时不可用";
+            case "Connection failed or timed out" -> "连接失败或超时";
+            case "Provider returned no visible reply" -> "服务商未返回可见内容";
+            case "This route cannot handle the request format" -> "该线路无法处理此请求格式";
+            case "Timed out" -> "请求超时";
+            case "Network error" -> "网络错误";
+            case "Configuration changed" -> "配置已变更";
+            default -> reason;
+        };
+    }
+
+    static String apiRoute(JSONObject route, boolean zh) {
+        if (route == null) return "";
+        String state = route.optString("state");
+        if (state.equals("clear")) return "";
+        JSONObject failure = route.optJSONObject("failure");
+        String failed = "";
+        if (failure != null) {
+            String provider = failure.optString("provider").trim(), reason = providerReason(failure.optString("reason").trim(), zh);
+            failed = provider.isEmpty() ? reason : reason.isEmpty() ? provider : provider + " · " + reason;
+        }
+        String phase = "";
+        String provider = route.optString("provider").trim();
+        if (state.equals("waiting")) {
+            if (failed.isEmpty()) phase = provider.isEmpty() ? label(zh, "正在等待模型响应…", "Waiting for the model…")
+                : label(zh, "正在等待 " + provider + " 响应…", "Waiting for a response from " + provider + "…");
+            else phase = provider.isEmpty() ? label(zh, "正在尝试其他线路…", "Trying another route…")
+                : label(zh, "正在尝试 " + provider + " 的其他线路…", "Trying another route through " + provider + "…");
+        } else if (state.equals("exhausted")) {
+            phase = label(zh, "当前没有可用的 API 线路，正在等待引擎处理错误…",
+                "No available API route. Waiting for the engine to handle the error…");
+        } else if (state.equals("interrupted")) {
+            phase = label(zh, "供应商响应中断，正在等待引擎处理…",
+                "The provider response was interrupted. Waiting for the engine…");
+        }
+        if (phase.isEmpty()) return "";
+        return failed.isEmpty() ? phase : failed + " · " + phase;
+    }
+
     static String conversation(JSONObject conversation, JSONObject live, JSONObject compaction, boolean zh) {
         String activity = conversation == null ? "" : conversation.optString("activity");
         if (live != null && (live.optInt("pendingApprovals") > 0 || size(live.optJSONArray("approvals")) > 0))
@@ -113,7 +163,12 @@ final class RemoteWorkStatus {
         if (activity.equals("question")) return label(zh, "等待你回答问题", "Waiting for your answer");
         if (activity.equals("permission")) return label(zh, "等待审批", "Waiting for approval");
         if (compaction != null && compaction.optString("state").equals("running")) return label(zh, "正在压缩上下文…", "Compacting context…");
+        if (emptyLive(live)) {
+            String route = apiRoute(live.optJSONObject("apiRoute"), zh);
+            if (!route.isEmpty()) return route;
+        }
         if (live != null && workingTool(live.optJSONArray("process"), true)) return label(zh, "正在执行工具…", "Running tools…");
+        if (emptyLive(live)) return label(zh, "等待模型响应…", "Waiting for the model…");
         if (live != null || activity.equals("running")) return label(zh, "正在回复…", "Replying…");
         return background(conversation, zh);
     }

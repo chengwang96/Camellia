@@ -387,6 +387,54 @@ test('Codex resolves Fast mode only from the selected subscription model, with s
   assert.equal(engine.settings().fastMode, false);
 });
 
+test('Codex does not start a subscription turn with a model the serving account does not list', async t => {
+  const root = temporary(t), home = path.join(root, 'codex'), logs = [];
+  const config = { codex: { connection: 'subscription', subscriptionModel: 'gpt-6.2-sol', apiModel: 'gpt-6.2-sol' } };
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, 'account-state.json'), JSON.stringify({ account: { type: 'chatgpt' }, models: [
+    { id: 'gpt-6-luna', isDefault: true, supportedReasoningEfforts: [], serviceTiers: [] },
+    { id: 'gpt-5.6-luna', supportedReasoningEfforts: [], serviceTiers: [] },
+  ] }));
+  t.mock.method(CodexSession.prototype, 'start', () => {});
+  const engine = createCodex({ dataDir: root, loadConfig: () => config, saveConfig: patch => Object.assign(config, patch),
+    runtimes: () => ({ locate: () => ({ file: path.join(root, 'fixture.exe') }) }), getModels: () => [], log: text => logs.push(text) });
+  t.after(() => engine.shutdown());
+  // Another account's model must fall back to this account's default.
+  assert.equal((await engine.ensureSession({ cwd: root })).settings.model, 'gpt-6-luna');
+  assert.match(logs.join('\n'), /gpt-6\.2-sol is not offered by account/);
+  // A model the account does list is left untouched, including when it is not the default.
+  assert.equal((await engine.ensureSession({ cwd: root, settings: { connection: 'subscription', model: 'gpt-5.6-luna' } })).settings.model, 'gpt-5.6-luna');
+});
+
+test('Codex resolves a saved subscription model against a refreshed catalog before falling back', async t => {
+  const root = temporary(t), home = path.join(root, 'codex');
+  let config = { codex: { connection: 'subscription', subscriptionModel: 'gpt-6.2-sol' } }, listed = ['gpt-6-luna', 'gpt-6.2-sol'], modelReads = 0;
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, 'account-state.json'), JSON.stringify({ account: { type: 'chatgpt' }, models: [
+    { id: 'gpt-6-luna', isDefault: true, supportedReasoningEfforts: [], serviceTiers: [] },
+  ] }));
+  const engine = createCodex({ dataDir: root, loadConfig: () => config, saveConfig: patch => Object.assign(config, patch),
+    runtimes: () => ({ locate: () => ({ file: path.join(root, 'fixture.exe') }) }),
+    createAccountClient: () => ({ ready: Promise.resolve(), shutdown: async () => {}, request: async method => {
+      if (method === 'account/read') return { account: { type: 'chatgpt' } };
+      if (method === 'model/list') { modelReads++; return { data: listed.map((model, index) => ({ model, isDefault: index === 0,
+        supportedReasoningEfforts: [], serviceTiers: [] })), nextCursor: null }; }
+      if (method === 'account/rateLimits/read') return {};
+      return {};
+    } }) });
+  t.after(() => engine.shutdown());
+  // The cached catalog predates the entitlement; a refresh keeps the saved model.
+  assert.equal(await engine.resolveSubscriptionModel(undefined, 'gpt-6.2-sol'), null);
+  assert.equal(modelReads, 1);
+  // A model the catalog omits resolves to the account default. The catalog was
+  // just verified, so this costs no second refresh.
+  listed = ['gpt-6-luna'];
+  assert.deepEqual(await engine.resolveSubscriptionModel(undefined, 'gpt-6.2-astra'), { model: 'gpt-6-luna', name: 'gpt-6-luna', previous: 'gpt-6.2-astra' });
+  assert.equal(modelReads, 1);
+  // A model the account lists needs no change.
+  assert.equal(await engine.resolveSubscriptionModel(undefined, 'gpt-6-luna'), null);
+});
+
 test('Codex terminal missing-thread failure reaches the shared recovery layer', async context => {
   const { session, events, notify } = await outputFixture(context);
   const message = 'thread native-fixture not found';
@@ -833,8 +881,8 @@ test('Codex gives every ChatGPT account its own home and switches to the one wit
   assert.equal(engine.accountState('account-1').home, second);
   assert.equal(engine.accountState('account-1').account.email, 'backup@example.com');
   assert.deepEqual(engine.accountState().accounts, [
-    { id: 'default', label: '', active: true, signedIn: true, exhausted: true, installed: false, loginPending: false, error: '', models: 1, email: 'primary@example.com', plan: '', rateLimitResetCredits: null, credits: { balance: 0, hasCredits: false, unlimited: false }, verifiedAt: null, quotaWindows: [{ label: 'Usage', usedPercent: 100, resetsAt: null }] },
-    { id: 'account-1', label: 'Backup', active: false, signedIn: true, exhausted: false, installed: false, loginPending: false, error: '', models: 1, email: 'backup@example.com', plan: '', rateLimitResetCredits: null, credits: null, verifiedAt: null, quotaWindows: [{ label: 'Usage', usedPercent: 20, resetsAt: null }] },
+    { id: 'default', label: '', active: true, signedIn: true, exhausted: true, installed: false, loginPending: false, error: '', models: 1, email: 'primary@example.com', plan: '', rateLimitResetCredits: null, credits: { balance: 0, hasCredits: false, unlimited: false }, verifiedAt: null, quotaWindows: [{ label: 'Usage', usedPercent: 100, resetsAt: null }], quotaError: '', quotaCheckedAt: null },
+    { id: 'account-1', label: 'Backup', active: false, signedIn: true, exhausted: false, installed: false, loginPending: false, error: '', models: 1, email: 'backup@example.com', plan: '', rateLimitResetCredits: null, credits: null, verifiedAt: null, quotaWindows: [{ label: 'Usage', usedPercent: 20, resetsAt: null }], quotaError: '', quotaCheckedAt: null },
   ]);
   // A conversation that already ran on an account reports that account, so the
   // composer lists the right models and the thread is resumed in its home.
@@ -1005,7 +1053,7 @@ test('Codex API metadata adds native patch support without overriding known mode
   fs.writeFileSync(path.join(home, 'config.toml'), TOML.stringify({ developer_instructions: 'Use short replies.' }));
   assert.equal(codexSpawnSpec({ ...options, allowUserQuestions: true }).developerInstructions,
     'Use short replies.\n\n' + QUESTION_INSTRUCTIONS + '\n\n' + COMPLETION_INSTRUCTIONS);
-  assert.equal(require('../runtimes/codex/package.json').dependencies['@openai/codex'], '0.172.0', 'Review native metadata when upgrading Codex');
+  assert.equal(require('../runtimes/codex/package.json').dependencies['@openai/codex'], '0.173.0', 'Review native metadata when upgrading Codex');
 });
 
 test('Codex API window ignores an accepted lower bound but honors explicit route limits', () => {
@@ -1061,7 +1109,7 @@ test('shutting down a Codex process settles even when a helper keeps its stdio o
 });
 
 
-test('adding an account during a reply preserves the session and commits only after authenticated completion', async t => {
+test('adding and removing an unused account leaves a reply on another account running', async t => {
   const root = temporary(t); let config = { codexSessionAccounts: { existing: 'default' } }, callbacks, starts = 0, stops = 0, busy = true;
   const runningSession = { running: true, settings: { subscriptionId: 'default' }, shutdown: async () => { throw new Error('Existing reply must not be stopped'); } };
   const engine = createCodex({ dataDir: root, loadConfig: () => config, saveConfig: patch => Object.assign(config, patch),
@@ -1094,11 +1142,26 @@ test('adding an account during a reply preserves the session and commits only af
   assert.equal(runningSession.settings.subscriptionId, 'default');
   assert.deepEqual(config.codexSessionAccounts, { existing: 'default' });
   assert.equal(engine.accountState().account.email, 'new@example.test');
-  await assert.rejects(engine.handlers['account-remove']({ id: added }), /Stop the Codex response/);
-  engine.sessions.legacy = null; busy = false;
+  // A reply on the default account does not own the added account's home.
   await engine.handlers['account-remove']({ id: added });
+  assert.equal(engine.sessions.legacy, runningSession);
+  assert.equal(runningSession.running, true);
   assert.equal(stops, 1);
   assert.equal(fs.existsSync(path.join(root, 'subscription-accounts', 'codex', added)), false);
+  assert.equal(engine.accountState().accounts.length, 1);
+  // A reply bound to the account being removed still has to stop first.
+  await engine.handlers['account-add']({});
+  callbacks.onNotification('account/login/completed', { success: true });
+  await new Promise(resolve => setImmediate(resolve));
+  const bound = engine.accountState().activeId;
+  assert.notEqual(bound, 'default');
+  const boundSession = { running: true, settings: { connection: 'subscription', subscriptionId: bound }, shutdown: async () => { stops++; } };
+  engine.sessions.legacy = boundSession;
+  await assert.rejects(engine.handlers['account-remove']({ id: bound }), /using this account/);
+  engine.sessions.legacy = null; busy = false;
+  await engine.handlers['account-remove']({ id: bound });
+  assert.equal(stops, 2);
+  assert.equal(engine.sessions.legacy, null);
   assert.equal(engine.accountState().accounts.length, 1);
   await engine.handlers['account-add']({});
   await engine.handlers['cancel-login']();
@@ -1106,4 +1169,16 @@ test('adding an account during a reply preserves the session and commits only af
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(engine.accountState().accounts.length, 1);
   assert.equal(engine.accountState().loginPending, false);
+});
+
+test('an armed Codex goal blocks only the account it will use', async t => {
+  const root = temporary(t), config = { subscriptionAccounts: { codex: [{ id: 'default' }, { id: 'account-1' }] },
+    subscriptionActive: { codex: 'default' } };
+  const engine = createCodex({ dataDir: root, loadConfig: () => config, saveConfig: () => {}, onGoal: () => {},
+    runtimes: () => ({ locate: () => null }) });
+  t.after(() => engine.shutdown());
+  engine.goal.start({ objective: 'Finish the account-specific work', sessionId: null });
+  assert.equal(engine.goal.armed, true);
+  await assert.rejects(engine.handlers['account-remove']({ id: 'default' }), /using this account/);
+  engine.goal.setPhase('paused');
 });

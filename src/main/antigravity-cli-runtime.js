@@ -2,11 +2,9 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { createHash } = require('node:crypto');
-const { Readable, Transform } = require('node:stream');
-const { pipeline } = require('node:stream/promises');
 const { writeJson } = require('../shared/json-store');
 const { execFile, execFileSync, spawnSync } = require('node:child_process');
+const { downloadLargeFile } = require('./large-download');
 const versions = new Map();
 const checkedPaths = new Map();
 const checkedPending = new Map();
@@ -146,16 +144,8 @@ async function installAntigravityCli({ source, dir, connection, run, report }) {
   const cliDir = path.join(dir, 'cli');
   fs.mkdirSync(cliDir, { recursive: true });
   const staging = path.join(cliDir, 'download');
-  const response = await connection.fetch(platform.url, { signal: AbortSignal.timeout(600000) });
-  if (!response.ok) { await response.body.cancel(); throw new Error(`Could not download Antigravity CLI (HTTP ${response.status})`); }
-  const hash = createHash('sha512');
-  let bytes = 0, lastReport = 0;
-  await pipeline(Readable.fromWeb(response.body), new Transform({ transform(chunk, _encoding, callback) {
-    hash.update(chunk); bytes += chunk.length;
-    if (Date.now() - lastReport > 1000) { lastReport = Date.now(); report(`Downloading Antigravity CLI… ${Math.round(bytes / 1048576)} MB`); }
-    callback(null, chunk);
-  } }), fs.createWriteStream(staging));
-  if (hash.digest('hex') !== platform.sha512) throw new Error('Antigravity CLI checksum mismatch');
+  await downloadLargeFile({ connection, url: platform.url, file: staging, expectedSha512: platform.sha512,
+    report, label: 'Downloading Antigravity CLI' });
   const file = path.join(cliDir, process.platform === 'win32' ? 'agy.exe' : 'agy');
   if (process.platform === 'win32') fs.renameSync(staging, file);
   else {

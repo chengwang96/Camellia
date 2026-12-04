@@ -319,4 +319,22 @@ public class RemoteConversationStatusTest extends InstrumentationTestCase {
             assertNull(root.findViewWithTag("outgoingRetry"));
         });
     }
+
+    public void testApiRouteProgressIsSpecificAndCompactionStillWins() throws Exception {
+        JSONObject conversation = new JSONObject().put("activity", "running");
+        JSONObject live = new JSONObject().put("text", "").put("apiRoute", new JSONObject()
+            .put("state", "waiting").put("provider", "Ollama")
+            .put("failure", new JSONObject().put("provider", "OpenCode Go").put("reason", "Connection failed or timed out")));
+        assertEquals("OpenCode Go · 连接失败或超时 · 正在尝试 Ollama 的其他线路…",
+            RemoteWorkStatus.conversation(conversation, live, null, true));
+        assertEquals("OpenCode Go · Connection failed or timed out · Trying another route through Ollama…",
+            RemoteWorkStatus.conversation(conversation, live, null, false));
+        live.put("apiRoute", new JSONObject().put("state", "waiting").put("provider", "Ollama"));
+        assertEquals("正在等待 Ollama 响应…", RemoteWorkStatus.conversation(conversation, live, null, true));
+        live.remove("apiRoute");
+        assertEquals("等待模型响应…", RemoteWorkStatus.conversation(conversation, live, null, true));
+        JSONObject compaction = new JSONObject().put("state", "running");
+        assertEquals("正在压缩上下文…", RemoteWorkStatus.conversation(conversation, live, compaction, true));
+        assertEquals("Compacting context…", RemoteWorkStatus.conversation(conversation, live, compaction, false));
+    }
 }

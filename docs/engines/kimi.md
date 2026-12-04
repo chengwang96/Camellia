@@ -1,7 +1,7 @@
 # Kimi Code runtime
 
 Official runtime: [MoonshotAI/kimi-code](https://github.com/MoonshotAI/kimi-code), MIT.
-This workbench pins `@moonshot-ai/kimi-code` to **2.8.1** and talks to its ACP stdio server.
+This workbench pins `@moonshot-ai/kimi-code` to **2.9.0** and talks to its ACP stdio server.
 The shared conversation adapter adds version-checked bridges to native undo and mid-turn steering;
 see [native conversation history](../design/native-conversation-history.md). Steering uses the same image conversion as a normal ACP prompt, confirms the native turn before acknowledging the instruction, and records accepted instructions in both native and portable history.
 

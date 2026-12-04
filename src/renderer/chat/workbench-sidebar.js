@@ -395,8 +395,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     status.classList.toggle('is-draft', tone === 'draft');
   }
   function draftChanged(key) {
-    const id = String(key || '').replace(/^draft:/, ''), newDraft = id.startsWith('new:');
-    if (newDraft && (context.sessionId || id !== 'new:' + (context.workspaceId || 'standalone'))) return;
+    const id = String(key || '').replace(/^draft:/, ''), newDraft = !context.sessionId && id === context.draftId;
     const item = $('sessionList').querySelector(newDraft ? '#sessionCurrent' : '[data-sid="' + CSS.escape(id) + '"]');
     if (!item) return;
     updateDraftStatus(item, newDraft ? null : sessionHistory.find(session => session.id === id) || { id });
@@ -1085,6 +1084,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     $('importConfirm').disabled = true;
     list.innerHTML = '<p class="hint" data-i18n>Reading local Codex sessions\u2026</p>';
     $('importMask').classList.add('visible');
+    $('importCancel').focus();
     try {
       const res = await window.dshDesktop.codexDesktopSessions();
       if (!res?.ok) throw new Error(res?.error || 'Could not read the Codex desktop state');
@@ -1139,19 +1139,35 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     toggle.setAttribute('aria-expanded', String(!collapsed));
     toggle.setAttribute('aria-label', window.CamelliaI18n.t(collapsed ? 'Expand workspace' : 'Collapse workspace'));
   };
-  const closeImportDialog = () => $('importMask').classList.remove('visible');
+  const closeImportDialog = () => {
+    if (!$('importMask').classList.contains('visible')) return;
+    $('importMask').classList.remove('visible');
+    $('importBtn').focus();
+  };
   $('importCancel').onclick = closeImportDialog;
   $('importMask').addEventListener('click', event => { if (event.target === event.currentTarget) closeImportDialog(); });
+  $('importMask').addEventListener('keydown', event => {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeImportDialog(); }
+  });
   $('importBtn').addEventListener('click', () => void openImportDialog());
 
   // ---------- manual re-sync of an imported conversation ----------
   let syncTarget = null;
+  function closeSyncDialog() {
+    if (!$('syncMask').classList.contains('visible')) return;
+    syncTarget = null;
+    $('syncMask').classList.remove('visible');
+  }
   function openSyncDialog(s) {
     syncTarget = s;
     $('syncTitle').textContent = s.title || '';
     $('syncMask').classList.add('visible');
+    $('syncCancel').focus();
   }
-  $('syncCancel').onclick = () => { syncTarget = null; $('syncMask').classList.remove('visible'); };
+  $('syncCancel').onclick = closeSyncDialog;
+  $('syncMask').addEventListener('keydown', event => {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeSyncDialog(); }
+  });
   $('syncConfirm').onclick = async () => {
     const target = syncTarget; syncTarget = null;
     $('syncMask').classList.remove('visible');

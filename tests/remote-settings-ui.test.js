@@ -63,6 +63,33 @@ test('hidden accessible text stays inside the settings page', () => {
   assert.match(remote, /main\.mobile-access \{ position: relative; max-width: 900px; \}/);
 });
 
+test('mobile access summarizes connection facts without a promotional headline', () => {
+  const settings = fs.readFileSync(path.join(__dirname, '../src/renderer/settings/api-settings.css'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '../src/renderer/settings/api-settings.html'), 'utf8');
+  const remote = fs.readFileSync(path.join(__dirname, '../src/renderer/remote/remote.js'), 'utf8');
+  assert.match(html, /<section class="mobile-console-summary" aria-labelledby="mobile-overviewTitle">/);
+  assert.match(html, /<dl class="mobile-console-facts">/);
+  assert.match(html, /id="mobile-devicesMore"[^>]*aria-controls="mobile-devices"[^>]*aria-expanded="false"/);
+  assert.match(html, /data-copy="overviewChannelsHint"/);
+  assert.match(html, /data-copy="overviewApprovalHint"/);
+  assert.doesNotMatch(html, /data-copy="overviewCopy"/);
+  assert.doesNotMatch(remote, /overviewCopy:/);
+  assert.match(settings, /#mobilePage \.mobile-console-summary \{[^}]*gap: 16px;[^}]*padding: 18px 20px;/s);
+  assert.match(settings, /#mobilePage \.mobile-console-main \{[^}]*grid-template-areas:\s*"head"\s*"facts";/s);
+  assert.match(settings, /#mobilePage \.mobile-console-head \{[^}]*grid-template-areas:\s*"title action"\s*"status action";/s);
+  assert.match(settings, /#mobilePage \.mobile-console-actions \{[^}]*grid-area: action;[^}]*justify-self: end;/s);
+  assert.match(settings, /#mobilePage \.mobile-devices-more \{/);
+  assert.match(remote, /const DEVICE_PREVIEW_LIMIT = 5;/);
+  assert.match(remote, /function renderDeviceDisclosure\(/);
+  assert.match(remote, /devicesMore: '显示其余 \{0\} 台设备'/);
+  assert.match(html, /<h2 id="mobile-overviewTitle" data-copy="overviewTitle">/);
+  assert.match(settings, /#mobilePage \.mobile-console-devices \.device-row \{[^}]*grid-template-areas: "icon info actions";/s);
+  assert.match(settings, /#mobilePage \.mobile-console-devices \.device-actions \{[^}]*grid-area: actions;[^}]*justify-content: flex-end;/s);
+  assert.match(settings, /#mobilePage #mobile-devices \{[^}]*min-width: 0;[^}]*margin-top: 7px;/s);
+  assert.doesNotMatch(settings, /#mobilePage #mobile-devices \{[^}]*max-height:/s);
+  assert.match(settings, /#mobilePage \.mobile-console-devices \.device-row \{\s*grid-template-columns: 29px minmax\(0, 1fr\);\s*grid-template-areas:\s*"icon info"\s*"actions actions";/s);
+});
+
 test('authorized devices take a local remark in place instead of opening a dialog', () => {
   const remote = fs.readFileSync(path.join(__dirname, '../src/renderer/remote/remote.js'), 'utf8');
   assert.doesNotMatch(remote, /dialog\.device-rename/);

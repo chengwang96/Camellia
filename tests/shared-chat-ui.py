@@ -1373,7 +1373,7 @@ with sync_playwright() as p:
     assert page.evaluate('window.importedIds') == ['a', 'b', 'c']
     page.locator('#importBtn').click()
     page.wait_for_function('window.importScans === 2')
-    page.locator('#importCancel').click()
+    page.keyboard.press('Escape')
     expect(page.locator('#importMask')).to_be_hidden()
     page.locator('#importBtn').click()
     page.wait_for_function('window.importScans === 3')
@@ -1462,6 +1462,11 @@ with sync_playwright() as p:
     expect(page.locator('#syncMask')).to_be_visible()
     expect(page.locator('#syncTitle')).to_contain_text('Another task')
     expect(page.locator('#syncMask')).to_contain_text('Existing Camellia messages are kept.')
+    page.keyboard.press('Escape')
+    expect(page.locator('#syncMask')).to_be_hidden()
+    assert page.evaluate('window.synced||null') is None
+    page.locator('[data-sid="another-session"] .session-more').click()
+    page.locator('.dsh-pop .pop-row',has_text='Sync from Codex desktop').click()
     page.locator('#syncCancel').click()
     expect(page.locator('#syncMask')).to_be_hidden()
     assert page.evaluate('window.synced||null') is None
@@ -1530,7 +1535,9 @@ with sync_playwright() as p:
             page.evaluate('receiveStatus({sessionId:"restored-pending",text:"",compaction:{state:"failed",error:"Summary service unavailable"}})')
             expect(page.locator('.pending-send')).to_have_count(0)
             expect(page.locator('.msg-user').last).to_contain_text('Compacting request')
-            expect(page.locator('.failed-send')).to_contain_text('Summary service unavailable')
+            failed = page.locator('.failed-send')
+            expect(failed).to_have_attribute('data-error', 'Summary service unavailable')
+            expect(failed).to_contain_text(re.compile('Failed to start.*Recover the context below'))
             assert page.evaluate('localStorage.getItem("camellia-chat-pending-send:restored-pending")') is None
         page.close()
     browser.close()

@@ -9,9 +9,29 @@ with sync_playwright() as playwright:
     page.on("pageerror", lambda error: errors.append(str(error)))
     bridge = """
       window.savedPreferences = {}; window.hiddenModels = {};
-      window.networkReapplyCalls = 0; window.networkEnvironmentStale = true;
+      window.networkReapplyCalls = 0; window.networkSaveCalls = 0; window.networkDetectCalls = 0;
+      window.archivedFixtures = [
+        { source: 'shared', id: 'archive-alpha', title: 'Archived alpha', origin: 'codex', archivedAt: Date.now() - 2 * 3600e3 },
+        { source: 'claude', id: 'archive-beta', title: 'Archived beta', origin: 'claude', archivedAt: Date.now() - 4 * 86400e3, missing: true },
+        { source: 'kimi', id: 'archive-gamma', title: 'Archived gamma', origin: 'kimi', archivedAt: Date.now() - 12 * 86400e3 },
+      ];
+      window.archivedEvents = [];
+      window.networkProxyUrl = 'http://127.0.0.1:7897/'; window.networkEnvironmentStale = true;
+      window.networkDirectFirst = false;
+      let connectionMode = 'auto';
+      let appliedProxyUrl = window.networkProxyUrl;
+      const networkState = () => ({ ok:true, mode:connectionMode, configured:connectionMode,
+        detectedUrl:window.networkProxyUrl,
+        directFirst:connectionMode === 'auto' && window.networkDirectFirst,
+        autoFallback:connectionMode === 'auto' && !window.networkDirectFirst,
+        autoRoutes:connectionMode === 'auto' && !window.networkDirectFirst
+          ? [{host:'ollama.com',direct:true,proxy:true},{host:'opencode.ai',direct:true,proxy:true},
+             {host:'chatgpt.com',direct:false,proxy:true}] : [],
+        verification:{expected:connectionMode === 'direct' ? '' : appliedProxyUrl},
+        environmentConsistent:!window.networkEnvironmentStale });
       const empty = { ok: true, result: {}, engines: [], providers: [], models: [], config: { providers: [], usage: {}, active: {} }, state: {} };
       window.dshDesktop = new Proxy({}, { get: (_target, name) => {
+        if (name === 'onFeishuState') return callback => { window.feishuPush = callback; };
         if (String(name).startsWith('on')) return () => () => {};
         if (name === 'remoteControl') return async (action, payload) =>
           window.feishuRemoteHandler
@@ -21,6 +41,16 @@ with sync_playwright() as playwright:
           if (window.failPreferences) return {ok:false,error:'Could not save preferences'};
           if (patch.hiddenSubscriptionModels) Object.assign(window.hiddenModels, patch.hiddenSubscriptionModels);
           window.savedPreferences = patch; return {ok:true};
+        };
+        if (name === 'archivedSessionsList') return async () => ({ ok: true, sessions: structuredClone(window.archivedFixtures) });
+        if (name === 'archivedSessionAction') return async payload => {
+          window.archivedEvents.push(payload);
+          if (payload.action === 'restore' || payload.action === 'delete') {
+            window.archivedFixtures = window.archivedFixtures.filter(item =>
+              !(item.source === payload.source && item.id === payload.id));
+          }
+          if (payload.action === 'delete-all') window.archivedFixtures = [];
+          return { ok: true, deleted: payload.action === 'delete-all' ? 3 : 1 };
         };
         if (name === 'apiRouterGetState') return async () => {
           const state = {...empty, enabled:true, models:['model-a','model-b'],
@@ -36,13 +66,19 @@ with sync_playwright() as playwright:
         if (name === 'kimiAccountState') return async () => ({ok:true,models:[{id:'kimi-a',name:'Kimi A',supportedReasoningEfforts:['low','high','max'],defaultReasoningEffort:'high'}]});
         if (name === 'grokAccountState') return async () => ({ok:true,models:[{id:'grok-a',name:'Grok A'}]});
         if (name === 'antigravityAccountState') return async () => ({ok:true,models:[{id:'google-a',name:'Google A'}]});
-        if (name === 'networkSettings') return async () => ({ok:true, mode:'auto', configured:'auto',
-          detectedUrl:'http://127.0.0.1:7897/', environmentConsistent: !window.networkEnvironmentStale});
+        if (name === 'networkSettings') return async () => { window.networkDetectCalls += 1; return networkState(); };
+        if (name === 'networkSaveSettings') return async ({ mode }) => {
+          window.networkSaveCalls += 1;
+          if (window.failNetworkSave) return {ok:false,error:'Fixture network save failure'};
+          connectionMode = mode;
+          appliedProxyUrl = window.networkProxyUrl;
+          return {...networkState(), engineRestart:true};
+        };
         if (name === 'networkReapply') return async () => {
           window.networkReapplyCalls += 1;
           window.networkEnvironmentStale = false;
-          return {ok:true, mode:'auto', configured:'auto', detectedUrl:'http://127.0.0.1:7897/',
-            environmentConsistent:true, engineRestart:true, deferred:[], failed:[], restartRequired:false};
+          appliedProxyUrl = window.networkProxyUrl;
+          return {...networkState(), engineRestart:true, deferred:[], failed:[], restartRequired:false};
         };
         if (name === 'networkTest') return async () => {
           const results = [
@@ -52,7 +88,12 @@ with sync_playwright() as playwright:
             {id:'subscription:antigravity',kind:'subscription',label:'Google account',host:'cloudcode-pa.googleapis.com',port:443,models:[],direct:false,proxy:true},
             {id:'subscription:kimi',kind:'subscription',label:'Kimi account',host:'api.kimi.com',port:443,models:[],direct:false,proxy:true},
           ];
-          return {ok:true,results,summary:{total:5,direct:2,proxy:5,unreachable:[]}};
+          if (!window.networkProxyUrl) for (const row of results) row.proxy = false;
+          return {ok:true, detectedUrl:window.networkProxyUrl, results, summary:{
+            total:results.length, direct:results.filter(row => row.direct).length,
+            proxy:results.filter(row => row.proxy).length,
+            unreachable:results.filter(row => !row.direct && !row.proxy).map(row => row.label)
+          }};
         };
         return () => Promise.resolve({ ...empty });
       } });
@@ -147,17 +188,34 @@ with sync_playwright() as playwright:
     # dropped page fails with a useful diff instead of an off-by-one.
     views = page.locator(".settings-nav nav [data-view]").evaluate_all(
         "els => els.map(el => el.dataset.view)")
-    assert views == ["subscriptions", "providers", "usage", "general", "shortcuts", "engines", "models", "network",
+    assert views == ["general", "shortcuts", "subscriptions", "providers", "usage", "engines", "models", "network",
                      "mobile", "channels", "data", "calendar", "archived"], views
     page.locator('[data-view=channels]').click()
     expect(page.locator('#pageTitle')).to_have_text('Third-party integrations')
     expect(page.locator('#channelsPage')).to_be_visible()
+    # Category changes only move the active highlight in the shared settings shell.
+    chrome_snapshot = """() => ['.settings-nav', '.settings-brand', '.settings-nav nav',
+      '.settings-nav button.active', '.page-head', '#pageTitle', '.scroll-content'].map(selector => {
+      const node = document.querySelector(selector), style = getComputedStyle(node);
+      return [node.getBoundingClientRect().x, style.padding, style.font, style.color,
+        style.backgroundColor, style.borderRadius, style.minHeight];
+    })"""
+    for width in [1180, 850, 393]:
+        page.set_viewport_size({'width': width, 'height': 820})
+        channels_chrome = page.evaluate(chrome_snapshot)
+        page.locator('[data-view=mobile]').click()
+        assert page.evaluate(chrome_snapshot) == channels_chrome, width
+        page.locator('[data-view=channels]').click()
+    page.set_viewport_size({'width': 1180, 'height': 820})
     available_width = page.locator('.scroll-content').evaluate(
         "el => el.clientWidth - parseFloat(getComputedStyle(el).paddingLeft) "
         "- parseFloat(getComputedStyle(el).paddingRight)")
     sheet_width = page.locator('.feishu-sheet').evaluate("el => el.getBoundingClientRect().width")
     assert abs(sheet_width - available_width) <= 1, (sheet_width, available_width)
-    expect(page.locator('#feishuStatus')).to_have_text('Not configured')
+    expect(page.locator('#feishuStatus')).to_have_text('Not yet configured')
+    expect(page.locator('#channelsPage h1')).to_have_count(0)
+    expect(page.locator('.feishu-steps')).to_have_count(0)
+    assert page.locator('#feishuDefaults').evaluate('el => !el.open')
     expect(page.locator('#feishuAppSecret')).to_have_attribute('type', 'password')
     expect(page.locator('#feishuDiagnostics')).to_have_count(0)
     expect(page.locator('.feishu-help')).to_have_count(0)
@@ -176,136 +234,182 @@ with sync_playwright() as playwright:
         '/menu reopens it.', exact=True)).to_have_count(0)
     expect(page.get_by_text('Used when a chat creates its first conversation.', exact=True)).to_have_count(0)
     page.evaluate("""() => {
-      window.feishuRemoteHandler = async action => {
-        if (window.failFeishuMenu && action === 'feishu-configure-menu')
-          return { ok: false, error: 'permission denied' };
-        if (action === 'feishu-state') return { ok: true, result: {
-          configured: true, enabled: true, state: 'connected', appId: 'cli_a1b2c3d4',
-          bindings: { users: [{ openId: 'ou_12345678', name: 'Me', boundAt: Date.now() }] },
-          preferences: {}, workspaces: [], diagnostics: []
-        } };
-        if (action === 'feishu-configure-menu') return { ok: true, result: {
-          configured: true, enabled: true, state: 'connected', appId: 'cli_a1b2c3d4', openId: 'ou_12345678',
-          bindings: { users: [{ openId: 'ou_12345678', name: 'Me', boundAt: Date.now() }] },
-          preferences: {}, workspaces: [], diagnostics: []
-        } };
-        return { ok: true, result: {} };
+      window.feishuState = {
+        configured: false, enabled: false, state: 'disabled', appId: '',
+        bindings: { users: [], bindCode: null },
+        preferences: { engine: 'dsh', workspaceId: null },
+        workspaces: [{ id: 'research', name: 'Research' }]
       };
-      feishuChannelUI.refresh();
+      window.feishuCalls = [];
+      window.feishuRemoteHandler = async (action, payload) => {
+        const state = window.feishuState;
+        window.feishuCalls.push([action, payload]);
+        if (window.feishuGate?.action === action) await window.feishuGate.promise;
+        if (window.failFeishuAction === action) return { ok: false, error: 'permission denied' };
+        if (action === 'feishu-save') Object.assign(state, { configured: true, appId: payload.appId, state: 'configured', error: '' });
+        if (action === 'feishu-enable') Object.assign(state, { enabled: true, state: 'connected', error: '' });
+        if (action === 'feishu-disable') Object.assign(state, { enabled: false, state: 'disabled' });
+        if (action === 'feishu-remove') Object.assign(state, { configured: false, enabled: false, state: 'disabled', appId: '' });
+        if (action === 'feishu-set-engine') state.preferences = payload;
+        if (action === 'feishu-unbind') state.bindings.users = state.bindings.users.filter(user => user.openId !== payload.openId);
+        if (action === 'feishu-bind-code') {
+          const expiresAt = Date.now() + 60000;
+          state.bindings.bindCode = { expiresAt };
+          return { ok: true, result: structuredClone({ ...state, code: '123456', expiresAt }) };
+        }
+        return { ok: true, result: structuredClone(state) };
+      };
+      window.gateFeishu = action => {
+        let release;
+        const promise = new Promise(resolve => { release = resolve; });
+        window.feishuGate = { promise, release, action: 'feishu-' + action };
+      };
+      return feishuChannelUI.refresh();
     }""")
-    expect(page.locator('#feishuStatus')).to_have_text('Connected')
-    page.locator('#feishuMenu').click()
-    expect(page.locator('#feishuMenuStatus')).to_contain_text('Chat menu written')
-    expect(page.locator('#feishuFeedback')).to_contain_text('Chat menu written')
-    assert page.evaluate("document.querySelectorAll('#feishuMenuStatus').length") == 1
-    assert page.evaluate("document.querySelector('#feishuMenuStatus').tagName") == 'P'
-    assert page.evaluate("document.querySelector('#feishuMenuStatus').previousElementSibling.classList.contains('feishu-row')")
+    credentials = page.locator('#feishuCredentials')
+    defaults = page.locator('#feishuDefaults')
+    channel = page.locator('#feishuStatus')
+    account_rows = page.locator('#feishuUsers .feishu-item')
+    dialog = page.locator('#feishuDialog')
+    expect(credentials).to_have_attribute('open', '')
+    expect(page.locator('#feishuSections > :first-child')).to_have_attribute('id', 'feishuCredentials')
+    expect(page.locator('#feishuEnabled')).to_be_disabled()
+    page.locator('#feishuAppId').fill('cli_demoapp55a2')
+    page.locator('#feishuAppSecret').fill('camellia_demo_secret_only')
+    page.evaluate("gateFeishu('save')")
+    page.locator('#feishuSave').click()
+    expect(page.locator('#feishuCredentialStatus')).to_have_text('Saving…')
     page.evaluate("CamelliaI18n.setLanguage('zh-CN')")
     expect(page.locator('#pageTitle')).to_have_text('第三方接入')
-    expect(page.locator('.settings-nav nav [data-view="channels"]')).to_have_text('第三方接入')
+    expect(page.locator('#feishuCredentialStatus')).to_have_text('正在保存…')
+    page.evaluate("CamelliaI18n.setLanguage('en'); feishuGate.release()")
+    expect(channel).to_have_text('Connected')
+    expect(page.locator('#feishuSections > :last-child')).to_have_attribute('id', 'feishuCredentials')
+    expect(credentials).not_to_have_attribute('open', '')
+    expect(page.locator('#feishuAppSecret')).to_have_value('')
+
+    expect(page.locator('#feishuProbe')).to_be_hidden()
+    expect(page.locator('#feishuMenu')).to_be_disabled()
+    page.evaluate("gateFeishu('bind-code')")
+    page.locator('#feishuGenerateCode').click()
+    expect(page.locator('#feishuBindingStatus')).to_have_text('Generating…')
+    page.evaluate('feishuGate.release()')
+    expect(page.locator('#feishuBindCode')).to_have_text('/bind 123456')
+    expect(page.locator('#feishuBindExpiry')).to_contain_text('Expires in')
+    page.locator('#feishuCopyCode').click()
+    expect(page.locator('#feishuCodeHint')).not_to_have_text('The binding code can be used once.')
+    page.locator('#feishuGenerateCode').click()
+    expect(page.locator('#feishuBindingPanel')).to_be_hidden()
+    page.locator('#feishuGenerateCode').click()
+    expect(page.locator('#feishuBindCode')).to_have_text('/bind 123456')
+    assert page.evaluate("feishuCalls.filter(([action]) => action === 'feishu-bind-code').length") == 1
+    page.evaluate("""() => {
+      feishuState.bindings.users.push({ openId:'ou_demo_example_8a2f', boundAt:Date.now() });
+      feishuState.bindings.bindCode = null;
+      feishuPush(structuredClone(feishuState));
+    }""")
+    expect(page.locator('#feishuBindingPanel')).to_be_hidden()
+    expect(account_rows).to_have_count(1)
+    expect(account_rows.locator('code')).to_have_text('ou_demo…8a2f')
+    expect(account_rows.locator('code')).to_have_attribute('title', 'ou_demo_example_8a2f')
+
+    page.locator('#feishuVerify').click()
+    expect(page.locator('#feishuToggleStatus')).to_have_text('Bot connection verified.')
+    assert page.evaluate('feishuCalls.filter(([action]) => action === "feishu-verify").at(-1)[1]') is None
+    page.locator('#feishuProbe').click()
+    expect(page.locator('#feishuBindingStatus')).to_have_text('Test message sent.')
+    assert page.evaluate('feishuCalls.filter(([action]) => action === "feishu-verify").at(-1)[1].probeDirectChat')
+    page.locator('#feishuMenu').click()
+    expect(page.locator('#feishuMenuStatus')).to_contain_text('Chat menu written')
+    expect(page.locator('#feishuFeedback')).not_to_contain_text('Chat menu written')
+    page.evaluate("CamelliaI18n.setLanguage('zh-CN')")
     expect(page.locator('#feishuBindingTitle')).to_have_text('绑定账号')
-    expect(page.locator('#feishuSaveDefaults')).to_have_text('保存默认设置')
     expect(page.locator('#feishuMenuStatus')).to_contain_text('聊天菜单已写入')
-    expect(page.locator('#feishuFeedback')).to_contain_text('聊天菜单已写入')
-    page.evaluate("CamelliaI18n.setLanguage('en')")
-    expect(page.locator('#pageTitle')).to_have_text('Third-party integrations')
-    page.evaluate('window.failFeishuMenu = true')
+    page.evaluate("CamelliaI18n.setLanguage('en'); failFeishuAction = 'feishu-configure-menu'")
     page.locator('#feishuMenu').click()
     expect(page.locator('#feishuMenuStatus')).to_have_text('permission denied')
-    assert page.locator('#feishuMenuStatus').evaluate("el => el.classList.contains('error')")
+    expect(page.locator('#feishuMenuStatus')).to_have_attribute('data-tone', 'danger')
     page.evaluate("""() => {
-      window.failFeishuMenu = false;
-      window.feishuGate = null;
-      window.feishuRemoteHandler = async action => {
-        const view = () => ({ configured: true, enabled: true, state: 'connected', appId: 'cli_a1b2c3d4',
-          bindings: { users: [{ openId: 'ou_12345678', name: 'Me', boundAt: Date.now() }] },
-          preferences: { engine: 'codex', workspaceId: '' }, workspaces: [], diagnostics: [] });
-        if (window.feishuGate) await window.feishuGate.promise;
-        if (action === 'feishu-bind-code') return { ok: true, result: { code: '123456', expiresAt: Date.now() + 60000, ...view() } };
-        return { ok: true, result: view() };
-      };
+      failFeishuAction = null;
+      feishuState.bindings.users.push({ openId:'ou_demo_example_9101', name:'Second account', boundAt:Date.now() });
+      feishuPush(structuredClone(feishuState));
     }""")
+    page.locator('#feishuMenu').click()
+    expect(dialog).to_be_visible()
+    page.locator('#feishuMenuTarget').select_option('ou_demo_example_9101')
+    page.locator('#feishuDialogConfirm').click()
+    expect(page.locator('#feishuMenuStatus')).to_contain_text('Chat menu written')
+    assert page.evaluate("feishuCalls.filter(([action]) => action === 'feishu-configure-menu').at(-1)[1].openId") == 'ou_demo_example_9101'
 
-    checks = [
-        ('#feishuSave', '#feishuCredentialStatus', 'Saving…', 'Feishu channel enabled.'),
-        ('#feishuVerify', '#feishuCredentialStatus', 'Verifying…', 'Feishu connection verified.'),
-        ('#feishuProbe', '#feishuBindingStatus', 'Sending…', 'Test message sent.'),
-        ('#feishuGenerateCode', '#feishuBindingStatus', 'Generating…', 'Binding code generated.'),
-        ('#feishuSaveDefaults', '#feishuDefaultsStatus', 'Saving…', 'Defaults saved.'),
-        ('#feishuRemove', '#feishuRemoveStatus', 'Removing…', 'Credentials removed.'),
-    ]
-    for selector, status_selector, pending_text, done_text in checks:
-        page.evaluate("""async () => {
-          let release;
-          const promise = new Promise(resolve => { release = resolve; });
-          window.feishuGate = { promise, release };
-          await new Promise(resolve => requestAnimationFrame(() => resolve()));
-        }""")
-        page.locator(selector).click()
-        expect(page.locator(status_selector)).to_have_text(pending_text, timeout=10000)
-        page.wait_for_timeout(120)
-        # Switching language while a request is in flight must translate the
-        # progress label instead of leaving an English fragment behind.
-        page.evaluate("CamelliaI18n.setLanguage('zh-CN')")
-        expect(page.locator(status_selector)).to_contain_text({
-            'Saving…': '正在保存', 'Verifying…': '正在核查', 'Sending…': '发送中',
-            'Generating…': '正在生成', 'Removing…': '正在移除',
-        }[pending_text])
-        page.evaluate("CamelliaI18n.setLanguage('en')")
-        expect(page.locator(status_selector)).to_have_text(pending_text)
-        page.evaluate('window.feishuGate && window.feishuGate.release()')
-        page.evaluate('window.feishuGate = null')
-        expect(page.locator(status_selector)).to_contain_text(done_text)
+    account_rows.last.locator('button').click()
+    dialog.get_by_role('button', name='Cancel').click()
+    expect(account_rows).to_have_count(2)
+    account_rows.last.locator('button').click()
+    page.locator('#feishuDialogConfirm').click()
+    expect(page.locator('#feishuBindingStatus')).to_have_text('Binding removed.')
+    expect(account_rows).to_have_count(1)
 
-    page.evaluate("""() => {
-      let release;
-      const promise = new Promise(resolve => { release = resolve; });
-      window.feishuGate = { promise, release };
-    }""")
-    page.locator('.feishu-switch').click()
-    expect(page.locator('#feishuToggleStatus')).to_have_text('Disconnecting…')
-    page.evaluate('window.feishuGate.release()')
-    page.evaluate('window.feishuGate = null')
-    expect(page.locator('#feishuToggleStatus')).to_contain_text('Feishu channel disabled.')
-
-    page.evaluate("""() => {
-      let release;
-      const promise = new Promise(resolve => { release = resolve; });
-      window.feishuGate = { promise, release };
-    }""")
-    page.locator('#feishuUsers [data-unbind]').first.click()
-    expect(page.locator('#feishuBindingStatus')).to_have_text('Removing…')
-    page.evaluate('window.feishuGate.release()')
-    page.evaluate('window.feishuGate = null')
-    expect(page.locator('#feishuBindingStatus')).to_contain_text('Binding removed.')
-
-    page.evaluate("""() => {
-      let release;
-      const promise = new Promise(resolve => { release = resolve; });
-      window.feishuGate = { promise, release };
-    }""")
-    page.locator('#feishuSaveDefaults').click()
+    defaults.locator('summary').click()
+    page.evaluate("gateFeishu('set-engine')")
+    page.locator('#feishuEngine').select_option('codex')
     expect(page.locator('#feishuDefaultsStatus')).to_have_text('Saving…')
-    page.evaluate("CamelliaI18n.setLanguage('zh-CN')")
-    expect(page.locator('#feishuDefaultsStatus')).to_have_text('正在保存…')
-    page.evaluate('window.feishuGate.release()')
-    page.evaluate('window.feishuGate = null')
-    expect(page.locator('#feishuDefaultsStatus')).to_contain_text('默认设置已保存')
-    page.evaluate("CamelliaI18n.setLanguage('en')")
+    expect(page.locator('#feishuWorkspace')).to_be_disabled()
+    page.evaluate('feishuGate.release()')
+    expect(page.locator('#feishuDefaultsSummary')).to_have_text('Codex CLI · Independent conversation')
+    page.evaluate("failFeishuAction = 'feishu-set-engine'")
+    page.locator('#feishuWorkspace').select_option('research')
+    expect(page.locator('#feishuDefaultsStatus')).to_have_text('permission denied')
+    expect(page.locator('#feishuWorkspace')).to_have_value('research')
+    expect(page.locator('#feishuDefaultsSummary')).to_have_text('Codex CLI · Independent conversation')
+    page.evaluate('failFeishuAction = null')
+    page.locator('#feishuRetryDefaults').click()
+    expect(page.locator('#feishuDefaultsSummary')).to_have_text('Codex CLI · Research')
+
     page.set_viewport_size({"width": 1180, "height": 820})
     engine_box = page.locator('#feishuEngine').bounding_box()
     workspace_box = page.locator('#feishuWorkspace').bounding_box()
     assert engine_box and workspace_box
     assert abs(engine_box['y'] - workspace_box['y']) <= 1, (engine_box, workspace_box)
     assert workspace_box['x'] >= engine_box['x'] + engine_box['width'], (engine_box, workspace_box)
-    for width in [1180, 700, 390, 320]:
-        page.set_viewport_size({"width": width, "height": 820})
-        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (width, 'channels')
-    page.set_viewport_size({"width": 390, "height": 820})
+    for language in ['en', 'zh-CN']:
+        page.evaluate('language => CamelliaI18n.setLanguage(language)', language)
+        for width in [1180, 700, 393, 320]:
+            page.set_viewport_size({"width": width, "height": 864})
+            assert page.locator('.feishu-sheet').evaluate('el => el.scrollWidth <= el.clientWidth'), (width, language)
     engine_box = page.locator('#feishuEngine').bounding_box()
     workspace_box = page.locator('#feishuWorkspace').bounding_box()
     assert workspace_box['y'] >= engine_box['y'] + engine_box['height'], (engine_box, workspace_box)
     page.set_viewport_size({"width": 1180, "height": 820})
+    page.evaluate("CamelliaI18n.setLanguage('en'); gateFeishu('disable')")
+    page.locator('.feishu-switch').click()
+    expect(page.locator('#feishuToggleStatus')).to_have_text('Disconnecting…')
+    page.evaluate('feishuGate.release()')
+    expect(channel).to_have_text('Feishu turned off')
+    expect(account_rows).to_have_count(1)
+    expect(page.locator('#feishuProbe')).to_be_disabled()
+    credentials.locator('summary').click()
+    expect(page.locator('#feishuSave')).to_have_text('Save credentials')
+    page.locator('#feishuAppSecret').fill('camellia_demo_secret_only')
+    page.locator('#feishuSave').click()
+    expect(credentials).not_to_have_attribute('open', '')
+    expect(channel).to_have_text('Feishu turned off')
+
+    page.evaluate("""() => {
+      Object.assign(feishuState, { enabled:true, state:'error', error:'Invalid app credentials' });
+      feishuPush(structuredClone(feishuState));
+    }""")
+    expect(channel).to_have_text('Connection issue')
+    expect(page.locator('#feishuFeedback')).to_have_text('Invalid app credentials')
+    page.locator('#feishuRepair').click()
+    expect(page.locator('#feishuAppSecret')).to_be_focused()
+    expect(page.locator('#feishuSave')).to_have_text('Save and reconnect')
+    page.locator('#feishuRemove').click()
+    expect(dialog).to_be_visible()
+    expect(dialog).to_contain_text('Account bindings are kept')
+    page.locator('#feishuDialogConfirm').click()
+    expect(channel).to_have_text('Not yet configured')
+    expect(account_rows).to_have_count(1)
+    expect(page.locator('#feishuEnabled')).to_be_disabled()
     page.locator('[data-view=general]').click()
     nav = page.locator(".settings-nav nav")
     page.set_viewport_size({"width": 1180, "height": 520})
@@ -389,15 +493,56 @@ with sync_playwright() as playwright:
     expect(page.locator("#generalPage")).to_be_hidden()
     expect(page.locator("#networkMode")).to_be_visible()
     expect(page.locator("#networkReapply")).to_have_text("Reapply")
-    expect(page.locator("#systemProxyStatus")).to_contain_text("changed outside Camellia")
+    expect(page.locator("#networkOverviewTitle")).to_have_text("Needs reapply")
+    expect(page.locator("#networkOverviewDescription")).to_contain_text("changed outside Camellia")
+    expect(page.locator("#networkRouteVisual")).to_have_count(0)
+    expect(page.locator("#networkConnectionState")).to_be_hidden()
+    expect(page.locator("#systemProxyStatus")).to_have_text("http://127.0.0.1:7897/")
+    expect(page.locator("#networkResults")).to_contain_text("Not tested yet")
+    expect(page.locator("#networkResults")).to_contain_text("Run a test to see which configured services are reachable")
+    page.locator("#detectSystemProxy").click()
+    expect(page.locator("#detectSystemProxy")).to_be_enabled()
+    assert page.evaluate("[window.networkDetectCalls, window.networkSaveCalls, window.networkReapplyCalls]") == [2, 0, 0]
     page.locator("#networkReapply").click()
     expect(page.locator("#status")).to_contain_text("Network reapplied and running engines restarted")
     assert page.evaluate("window.networkReapplyCalls") == 1
+    expect(page.locator("#networkMode")).to_have_value("auto")
+    expect(page.locator("#networkOverviewTitle")).to_have_text("Automatic route")
+    expect(page.locator("#networkOverviewDescription")).to_have_text(
+        "Automatic route · Direct: 2 · System proxy: 1")
+    expect(page.locator("#networkConnectionState")).to_have_text("Applied")
+    page.evaluate("window.networkProxyUrl = 'http://127.0.0.1:7898/'")
+    page.locator("#detectSystemProxy").click()
+    expect(page.locator("#networkOverviewTitle")).to_have_text("Needs reapply")
+    expect(page.locator("#systemProxyStatus")).to_have_text("http://127.0.0.1:7898/")
+    assert page.evaluate("[window.networkSaveCalls, window.networkReapplyCalls]") == [0, 1]
+    page.evaluate("window.networkDirectFirst = true")
+    page.locator("#detectSystemProxy").click()
+    expect(page.locator("#networkOverviewTitle")).to_have_text("Automatic route")
+    expect(page.locator("#networkOverviewDescription")).to_have_text(
+        "Prefer direct connections; the system proxy 127.0.0.1:7898 is the fallback.")
+    expect(page.locator("#networkConnectionState")).to_have_text("Applied")
+    page.evaluate("window.networkDirectFirst = false")
+    page.evaluate("window.failNetworkSave = true")
+    page.locator("#networkMode").select_option("direct")
+    expect(page.locator("#status")).to_contain_text("Fixture network save failure")
+    expect(page.locator("#networkMode")).to_have_value("auto")
+    page.evaluate("window.failNetworkSave = false")
+    page.locator("#networkMode").select_option("direct")
+    expect(page.locator("#networkOverviewTitle")).to_have_text("Direct route")
+    expect(page.locator("#networkOverviewDescription")).to_have_text("Direct connection; no proxy is used.")
+    expect(page.locator("#networkConnectionState")).to_have_text("Applied")
     expect(page.locator("#networkTest")).to_have_text("Test")
     page.locator("#networkTest").click()
     expect(page.locator("#networkResults .connectivity-row")).to_have_count(5)
     for label in ["Disabled API", "API without an enabled key", "Grok account", "Google account", "Kimi account"]:
         expect(page.locator("#networkResults")).to_contain_text(label)
+    expect(page.locator("#networkResults .route-mark.good")).to_have_count(7)
+    page.evaluate("window.networkProxyUrl = ''")
+    page.locator("#networkTest").click()
+    expect(page.locator("#networkResults .route-mark.untested")).to_have_count(5)
+    expect(page.locator("#networkResults")).to_contain_text("Proxy testing requires a detected system proxy.")
+    expect(page.locator("#networkMode")).to_have_value("direct")
     for language in ["en", "zh-CN"]:
         page.evaluate("language => CamelliaI18n.setLanguage(language)", language)
         for width in [1180, 700, 390, 320]:
@@ -413,6 +558,11 @@ with sync_playwright() as playwright:
         "els => els.map(el => el.dataset.settingsGroup)")
     assert groups == ["appearance", "interface", "conversation-handoff", "quota-refresh", "workspace-tools",
                       "shared-resources", "background-routing", "version"], groups
+    expect(page.locator('#pageSubtitle')).to_have_text(
+        'Language, appearance, conversations, tools, and shared resources.')
+    assert page.locator('#generalPage > .settings-group .settings-group-heading h2').all_text_contents() == [
+        'Look and feel', 'Conversation and interface', 'Conversation handoff', 'Balance refresh',
+        'Workspace tools', 'Shared resources', 'Background behavior', 'About']
     assert page.evaluate("""() => {
         const version = document.getElementById('version').getBoundingClientRect();
         const skills = document.getElementById('portableSkills').getBoundingClientRect();
@@ -429,7 +579,11 @@ with sync_playwright() as playwright:
     expect(page.locator('#status')).to_contain_text('Preferences saved')
     page.locator('[data-view=data]').click()
     assert page.locator('#dataPage > .settings-group').evaluate_all(
-        "els => els.map(el => el.dataset.settingsGroup)") == ['local-data', 'diagnostics', 'data-transfer', 'storage']
+        "els => els.map(el => el.dataset.settingsGroup)") == ['local-data', 'storage', 'data-transfer', 'diagnostics']
+    expect(page.locator('#pageSubtitle')).to_have_text(
+        'Inspect local storage, move or back up data, and manage diagnostics.')
+    assert page.locator('#dataPage > .settings-group .settings-group-heading h2').all_text_contents() == [
+        'Local data', 'Storage cleanup', 'Transfer to another installation', 'Diagnostics']
     expect(page.locator('#verboseLogging')).not_to_be_checked()
     page.locator('#verboseLogging').check()
     page.wait_for_function('savedPreferences.verboseLogging === true')
@@ -458,6 +612,57 @@ with sync_playwright() as playwright:
     page.set_viewport_size({'width': 1180, 'height': 820})
     page.locator('#verboseLogging').uncheck()
     page.wait_for_function('savedPreferences.verboseLogging === false')
+    # Archived conversations expose search, local date filters, selection and
+    # protected bulk actions instead of a bare list with one global delete.
+    page.locator('[data-view=archived]').click()
+    expect(page.locator('#pageTitle')).to_have_text('Archived')
+    expect(page.locator('#pageSubtitle')).to_have_text(
+        'Review, restore, or permanently delete archived conversations.')
+    expect(page.locator('#archivedCount')).to_have_text('3')
+    expect(page.locator('#archivedFilterAll')).to_have_text('3')
+    expect(page.locator('#archivedFilterWeek')).to_have_text('2')
+    expect(page.locator('#archivedFilterEarlier')).to_have_text('1')
+    expect(page.locator('.archived-row')).to_have_count(3)
+    page.locator('#archivedSearch').fill('beta')
+    expect(page.locator('.archived-row')).to_have_count(1)
+    expect(page.locator('.archived-row')).to_contain_text('Archived beta')
+    page.locator('#archivedSearch').fill('no such conversation')
+    expect(page.locator('.archived-empty')).to_contain_text('No matching archived conversations')
+    page.locator('[data-archived-clear-filters]').click()
+    expect(page.locator('.archived-row')).to_have_count(3)
+    page.locator('[data-archived-filter=week]').click()
+    expect(page.locator('.archived-row')).to_have_count(2)
+    page.locator('[data-archived-filter=all]').click()
+    page.locator('[data-archived-select="shared:archive-alpha"]').check()
+    expect(page.locator('#archivedBulk')).to_be_visible()
+    expect(page.locator('#archivedSelectionLabel')).to_contain_text('1 selected')
+    page.locator('#archivedBulkRestore').click()
+    page.wait_for_function('archivedFixtures.length === 2')
+    expect(page.locator('#archivedCount')).to_have_text('2')
+    assert page.evaluate("archivedEvents.some(event => event.action === 'restore' && event.id === 'archive-alpha')")
+    page.locator('[data-archived-select="claude:archive-beta"]').check()
+    page.locator('#archivedBulkDelete').click()
+    expect(page.locator('#deleteArchivedSelectionDialog')).to_be_visible()
+    expect(page.locator('#deleteArchivedSelectionCount')).to_contain_text('1 selected conversations')
+    page.locator('#confirmDeleteArchivedSelection').click()
+    page.wait_for_function('archivedFixtures.length === 1')
+    assert page.evaluate("archivedEvents.some(event => event.action === 'delete' && event.id === 'archive-beta')")
+    for width in [1180, 850, 390, 320]:
+        page.set_viewport_size({'width': width, 'height': 820})
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (width, 'archived')
+    page.set_viewport_size({'width': 1180, 'height': 820})
+    page.locator('[data-view=engines]').click()
+    expect(page.locator('#pageTitle')).to_have_text('Engine Settings')
+    expect(page.locator('#pageSubtitle')).to_have_text(
+        'Install runtimes and configure how each engine behaves.')
+    expect(page.locator('.engine-tabs [data-engine]')).to_have_count(6)
+    assert page.locator('#enginesPage > .settings-group .settings-group-heading h2').all_text_contents() == [
+        'Installation', 'Engine behavior']
+    expect(page.locator('#engineTabsHint')).to_be_hidden()
+    page.set_viewport_size({'width': 393, 'height': 820})
+    expect(page.locator('#engineTabsHint')).to_be_visible()
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    page.set_viewport_size({'width': 1180, 'height': 820})
     page.locator('[data-view=general]').click()
     for language in ["en", "zh-CN"]:
         page.evaluate("language => CamelliaI18n.setLanguage(language)", language)

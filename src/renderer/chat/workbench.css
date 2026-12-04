@@ -759,34 +759,6 @@
     color: var(--dsw-alias-label-primary);
     font: var(--f-s-strong-14);
   }
-  .message-context-menu {
-    position: fixed;
-    z-index: 80;
-    display: grid;
-    min-width: 188px;
-    padding: 6px;
-    border: 1px solid var(--dsw-alias-border-l2);
-    border-radius: 11px;
-    background: var(--dsw-alias-bg-layer-1);
-    box-shadow: var(--dsw-shadow-lv3);
-  }
-  .message-context-menu button {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    min-height: 44px;
-    padding: 0 12px;
-    border: 0;
-    border-radius: 7px;
-    background: transparent;
-    color: var(--dsw-alias-label-primary);
-    font: var(--f-s-14);
-    text-align: left;
-    cursor: pointer;
-  }
-  .message-context-menu button:hover { background: var(--dsw-alias-interactive-bg-hover); }
-  .message-context-menu button.danger { color: var(--dsw-alias-state-danger-primary, #cf3535); }
-  .message-context-menu svg { width: 19px; height: 19px; flex: none; }
   .input-zone.message-selection-mode .input-card { position: relative; }
   .input-zone.message-selection-mode .input-card > :not(.composer-selection-toolbar) { opacity: 0; visibility: hidden; }
   .input-zone.message-selection-mode .composer-selection-toolbar { display: flex; }
@@ -2129,6 +2101,7 @@
 .task-timing { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 10px; }
 .task-result { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin-top: 10px !important; color: var(--dsw-alias-label-secondary); }
 .task-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.task-actions .task-delete { color: var(--dsw-alias-state-danger-primary, #cf3535); }
 .tasks-dialog .btn-secondary, .tasks-dialog .btn-primary { min-height: 32px; padding: 5px 12px; font: var(--f-xs-13); }
 .tasks-dialog .tasks-create { display: inline-flex; align-items: center; gap: 5px; min-height: 36px; border-radius: 8px; font: var(--f-xs-strong-13); }
 .tasks-dialog .tasks-tabs button { flex: 1; min-width: 64px; border: 1px solid transparent; border-radius: 7px; color: var(--dsw-alias-label-secondary); }

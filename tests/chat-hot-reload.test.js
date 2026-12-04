@@ -7,7 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '../src/main/main.js'), 'utf8');
-const start = source.indexOf("    if (!app.isPackaged && process.argv.includes('--hot-reload')) {");
+const start = source.indexOf("    if (!PACKAGED && process.argv.includes('--hot-reload')) {");
 assert.notEqual(start, -1);
 const end = source.indexOf('\n  });', start);
 assert.notEqual(end, -1);
@@ -17,7 +17,7 @@ function harness({ argv = ['electron', '.'], isPackaged = false, mode = 'codex' 
   const state = { watches: [], reloads: 0, timers: new Map() };
   let timerId = 0;
   const context = {
-    app: { isPackaged }, process: { argv }, path, RENDERER_ROOT: '/renderer', currentMode: mode,
+    PACKAGED: isPackaged, app: {}, process: { argv }, path, RENDERER_ROOT: '/renderer', currentMode: mode,
     fs: { watch(directory, callback) { state.watches.push({ directory, callback }); } },
     mainWindow: { isDestroyed: () => false, webContents: { reloadIgnoringCache() { state.reloads++; } } },
     setTimeout(callback) { state.timers.set(++timerId, callback); return timerId; },

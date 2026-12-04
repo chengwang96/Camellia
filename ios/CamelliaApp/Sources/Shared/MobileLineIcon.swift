@@ -26,6 +26,7 @@ private struct MobileIconPath: Shape {
         "sun.max", "appearance", "moon", "globe", "language", "slider.horizontal.3", "gearshape", "settings",
         "chevron.left", "back", "chevron.right", "right", "chevron.down", "down", "xmark", "close",
         "magnifyingglass", "search", "folder", "checkmark", "check", "desktopcomputer", "computer",
+        "copy", "share",
         "iphone", "ipad", "phone", "doc", "file", "ellipsis", "more", "plus", "new",
         "checkmark.shield", "shield", "plus.bubble"]
 
@@ -94,6 +95,21 @@ private struct MobileIconPath: Shape {
         case "chevron.down", "down": line([(6,9),(12,15),(18,9)])
         case "xmark", "close": line([(6,6),(18,18)]); line([(18,6),(6,18)])
         case "magnifyingglass", "search": ellipse(4,4,13,13); line([(16,16),(21,21)])
+        case "copy":
+            rounded(8, 8, 13, 13, 2.5)
+            p.move(to: CGPoint(x: 5, y: 16)); p.addLine(to: CGPoint(x: 4, y: 16))
+            p.addQuadCurve(to: CGPoint(x: 2, y: 14), control: CGPoint(x: 2, y: 16))
+            p.addLine(to: CGPoint(x: 2, y: 4))
+            p.addQuadCurve(to: CGPoint(x: 4, y: 2), control: CGPoint(x: 2, y: 2))
+            p.addLine(to: CGPoint(x: 14, y: 2))
+            p.addQuadCurve(to: CGPoint(x: 16, y: 4), control: CGPoint(x: 16, y: 2))
+            p.addLine(to: CGPoint(x: 16, y: 5))
+        case "share":
+            ellipse(15.8, 2.8, 4.4, 4.4)
+            ellipse(3.8, 9.8, 4.4, 4.4)
+            ellipse(15.8, 16.8, 4.4, 4.4)
+            line([(8, 11), (16, 6)])
+            line([(8, 13), (16, 18)])
         case "folder":
             line([(3,18),(3,7)]); p.addQuadCurve(to: CGPoint(x:5,y:5.2), control: CGPoint(x:3,y:5.2))
             p.addLine(to: CGPoint(x:10,y:5.2)); p.addLine(to: CGPoint(x:13,y:7.8)); p.addLine(to: CGPoint(x:19,y:7.8))

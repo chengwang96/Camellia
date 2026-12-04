@@ -1,0 +1,119 @@
+"""A later card update refreshes the mounted card instead of adding a duplicate."""
+import ast
+import json
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+
+repo = Path(__file__).resolve().parents[1]
+fixture_source = ast.parse((repo / "tests/shared-chat-ui.py").read_text(encoding="utf-8"))
+scope = {"__file__": str(repo / "tests/shared-chat-ui.py")}
+for statement in fixture_source.body:
+    if isinstance(statement, ast.With):
+        break
+    exec(compile(ast.Module(body=[statement], type_ignores=[]), "<fixture>", "exec"), scope)
+
+card_id = "22222222-2222-4222-8222-222222222222"
+
+
+def card_output(action, revision, summary):
+    return json.dumps({
+        "content": [{"type": "text", "text": json.dumps({
+            "ok": True,
+            "action": action,
+            "visualize": {
+                "cardId": card_id,
+                "title": "Mutable card",
+                "mode": "card",
+                "style": "whale",
+                "summary": summary,
+                "revision": revision,
+            },
+        })}],
+        "structuredContent": None,
+        "_meta": None,
+    })
+
+
+messages = [
+    {"role": "user", "seq": 1, "text": "Create the card"},
+    {
+        "role": "assistant",
+        "engine": "codex",
+        "seq": 2,
+        "userSeq": 1,
+        "text": "Card created.",
+        "process": [{
+            "type": "tool",
+            "title": "camellia_visualize",
+            "input": {"action": "create"},
+            "text": card_output("create", 1, "First revision"),
+            "status": "completed",
+        }],
+        "outputBlocks": [{"phase": "final_answer", "text": "Card created."}],
+    },
+    {"role": "user", "seq": 3, "text": "Update the card"},
+    {
+        "role": "assistant",
+        "engine": "codex",
+        "seq": 4,
+        "userSeq": 3,
+        "text": "Card updated.",
+        "process": [{
+            "type": "tool",
+            "title": "camellia_visualize",
+            "input": {"action": "update"},
+            "text": card_output("update", 3, "Latest revision"),
+            "status": "completed",
+        }],
+        "outputBlocks": [{"phase": "final_answer", "text": "Card updated."}],
+    },
+]
+
+fixture = dict(scope["fixture"])
+fixture["messages"] = messages
+bridge = scope["bridge"].replace(json.dumps(scope["fixture"]), json.dumps(fixture))
+bridge = bridge.replace(
+    "  window.dshDesktop = {",
+    "  window.visualizeRequests = [];\n  window.dshDesktop = {",
+)
+bridge = bridge.replace(
+    "previewFile:async()=>({ok:false,error:'fixture'}),",
+    "previewFile:async()=>({ok:false,error:'fixture'}),"
+    "visualizeGet:async(request)=>{window.visualizeRequests.push(request);"
+    'const revision=request.revision||3;'
+    'return {ok:true,card:{cardId:"' + card_id + '",title:"Mutable card",mode:"card",'
+    'style:"whale",summary:revision===1?"First revision":"Latest revision",revision,'
+    'html:`<div class=\\\\"revision\\\\">Revision ${revision}</div>`,state:{}}};},'
+    "visualizeState:async()=>({ok:true}),",
+)
+
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(headless=True)
+    try:
+        page = browser.new_page(viewport={"width": 1100, "height": 900})
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.add_init_script(bridge)
+        page.goto(
+            (repo / "src/renderer/chat/workbench.html").as_uri() + "?harness=codex",
+            wait_until="networkidle",
+        )
+        page.wait_for_function("uiReady")
+        page.locator('[data-sid="shared-fixture"]').click()
+
+        expect(page.locator(".visualize-block")).to_have_count(1)
+        frame = page.frame_locator(".visualize-frame")
+        expect(frame.locator("body")).to_contain_text("Revision 3")
+        expect(page.locator(".visualize-summary")).to_have_text("Latest revision")
+        requests = page.evaluate("window.visualizeRequests")
+        assert requests and requests[0].get("revision") == 1, requests
+        assert requests[-1].get("revision") is None, requests
+        assert page.evaluate(
+            "document.querySelector('.visualize-block').dataset.visualizeRevision"
+        ) == "3"
+        assert not errors, errors
+        print("PASS: a later card update refreshes the existing card in place")
+    finally:
+        browser.close()

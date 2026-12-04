@@ -84,29 +84,60 @@ input:not([type=checkbox]), textarea { border-radius: 10px; }
 .vscode-controls:has(.vscode-custom-path:not([hidden])) { flex-basis: var(--settings-select-max); }
 .vscode-custom-path { display: flex; gap: 8px; width: 100%; }
 .vscode-custom-path input { flex: 1; min-width: 0; }
-/* Shortcut rows follow the control material: a quiet key field, with Clear
-   appearing only while a combination is bound. */
-.shortcuts-intro { max-width: 76ch; }
-/* One continuous list: shortcut rows carry a hint, so they need less vertical
-   padding than the general preference rows to stay scannable. */
-#shortcutsPage.settings-groups > .settings-group { padding-block: 16px; }
-#shortcutsPage .setting-row { padding-block: 10px; }
-.shortcut-field { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; }
-.shortcut-record {
-  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-  min-width: 148px; min-height: 36px; padding: 6px 12px;
-  border: 1px solid transparent; border-radius: 10px;
-  background: var(--settings-control-fill); font: var(--f-code); color: var(--dsw-alias-label-primary);
+#shortcutsPage { max-width: 880px; }
+.shortcuts-intro {
+  display: flex; align-items: center; gap: 12px; margin-bottom: 16px; padding: 12px 14px;
+  border-radius: 10px; background: var(--settings-control-fill); color: var(--dsw-alias-label-secondary);
 }
+.shortcuts-intro p { margin: 0; font-size: 12px; line-height: 1.5; }
+.shortcut-intro-icon {
+  flex: 0 0 19px; width: 19px; height: 19px; fill: none;
+  stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
+}
+#shortcutsPage.settings-groups > .settings-group {
+  margin-bottom: 14px; padding: 0;
+  border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-1);
+}
+#shortcutsPage .shortcut-group-title {
+  margin: 0; padding: 9px 14px; border-radius: 11px 11px 0 0;
+  background: var(--settings-control-fill); font-size: 12px; color: var(--dsw-alias-label-secondary);
+}
+#shortcutsPage .shortcut-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 254px);
+  gap: 10px; min-height: 54px; padding: 8px 14px;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+}
+#shortcutsPage .shortcut-row .hint { font-size: 11.5px; color: var(--dsw-alias-label-secondary); }
+.shortcut-field { display: grid; grid-template-columns: minmax(0, 1fr) 58px; align-items: center; gap: 8px; }
+.shortcut-record {
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 3px;
+  min-width: 0; min-height: 36px; padding: 4px 5px;
+  border: 1px solid transparent; border-radius: 8px;
+  background: transparent; color: var(--dsw-alias-label-primary); white-space: normal;
+}
+.shortcut-record.is-unset { border-style: dashed; border-color: var(--settings-card-stroke); }
 .shortcut-record:hover { background: var(--dsw-alias-interactive-bg-hover); }
-.shortcut-record.is-recording { border-color: var(--settings-selected-stroke); color: var(--dsw-alias-label-secondary); }
-.shortcut-record kbd { font: inherit; }
+.shortcut-record.is-recording {
+  border-color: var(--dsw-alias-state-business-primary);
+  background: var(--dsw-alias-state-business-tertiary); color: var(--dsw-alias-state-business-primary);
+}
+.shortcut-record kbd {
+  min-width: 22px; padding: 2px 5px;
+  border: 1px solid var(--settings-card-stroke); border-bottom-width: 2px; border-radius: 5px;
+  background: var(--settings-control-fill); font: var(--f-code);
+}
 .shortcut-plus { color: var(--dsw-alias-label-tertiary); }
-.shortcut-unset { color: var(--dsw-alias-label-tertiary); }
-.shortcut-clear { min-height: 32px; padding: 4px 12px; }
+.shortcut-unset { color: var(--dsw-alias-label-secondary); }
+.shortcut-clear { justify-self: end; min-height: 32px; padding: 4px 8px; }
 @media (max-width: 700px) {
-  .shortcut-row { flex-wrap: wrap; }
-  .shortcut-field { width: 100%; justify-content: flex-start; }
+  #shortcutsPage .shortcut-row { grid-template-columns: minmax(0, 1fr) minmax(0, 53%); padding-inline: 10px; }
+  .shortcut-field { grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+  .shortcut-field:has(.shortcut-clear[hidden]) .shortcut-record { grid-column: 1 / -1; }
+  .shortcut-record, .shortcut-clear { min-height: 44px; }
+  .shortcut-clear { min-width: 44px; }
+  .shortcut-record kbd { min-width: 18px; padding-inline: 3px; font-size: 11px; }
+  .shortcut-plus { display: none; }
 }
 /* Selection controls keep native form semantics without platform-specific paint. */
 input[type=checkbox] {
@@ -126,19 +157,19 @@ input[type=checkbox]:indeterminate::before { height: 0; margin: 0; border-left: 
 input[type=checkbox]:disabled { cursor: default; opacity: .45; }
 /* Boolean preferences use the same switch in every category and account row. */
 :is(.setting-row, .engine-field) > input[type=checkbox],
-.subscription-rotation input[type=checkbox], .key-row input[type=checkbox], #enabled, #pEnabled {
+.subscription-rotation input[type=checkbox], .key-row input[type=checkbox], input.settings-switch[type=checkbox], #enabled, #pEnabled {
   appearance: none; position: relative; width: 36px; height: 21px; margin: 0;
   padding: 0; border: 0; border-radius: 20px; background: light-dark(#d9dce0, #54575d); color: inherit;
 }
 :is(.setting-row, .engine-field) > input[type=checkbox]::before,
-.subscription-rotation input[type=checkbox]::before, .key-row input[type=checkbox]::before, #enabled::before, #pEnabled::before {
+.subscription-rotation input[type=checkbox]::before, .key-row input[type=checkbox]::before, input.settings-switch[type=checkbox]::before, #enabled::before, #pEnabled::before {
   content: ''; position: absolute; width: 17px; height: 17px; top: 2px; left: 2px; margin: 0;
   border: 0; border-radius: 50%; background: #fff; opacity: 1; transform: none; transition: transform .12s ease;
 }
 :is(.setting-row, .engine-field) > input[type=checkbox]:checked,
-.subscription-rotation input[type=checkbox]:checked, .key-row input[type=checkbox]:checked, #enabled:checked, #pEnabled:checked { background: var(--dsw-alias-label-primary); }
+.subscription-rotation input[type=checkbox]:checked, .key-row input[type=checkbox]:checked, input.settings-switch[type=checkbox]:checked, #enabled:checked, #pEnabled:checked { background: var(--dsw-alias-label-primary); }
 :is(.setting-row, .engine-field) > input[type=checkbox]:checked::before,
-.subscription-rotation input[type=checkbox]:checked::before, .key-row input[type=checkbox]:checked::before, #enabled:checked::before, #pEnabled:checked::before { transform: translateX(15px); background: var(--dsw-alias-bg-base); }
+.subscription-rotation input[type=checkbox]:checked::before, .key-row input[type=checkbox]:checked::before, input.settings-switch[type=checkbox]:checked::before, #enabled:checked::before, #pEnabled:checked::before { transform: translateX(15px); background: var(--dsw-alias-bg-base); }
 /* Download, transfer and legacy quota meters share the settings material.
    The archive activity and subscription cards supply their own semantic colors. */
 progress {
@@ -164,8 +195,6 @@ dialog::backdrop { background: var(--dsw-alias-bg-mask-1); }
 .dialog-head { gap: 16px; }
 .dialog-head h2 { min-width: 0; overflow-wrap: anywhere; }
 .dialog-head button { display: grid; place-items: center; flex: none; width: 30px; height: 30px; min-height: 30px; padding: 0; border-radius: 8px; color: var(--dsw-alias-label-secondary); }
-.provider-grid { gap: 12px; }
-.provider-grid > .provider { padding: 16px; border-radius: 16px; border-color: var(--settings-card-stroke); }
 .balance-card, .chart-panel, .subscription-model-group { border-radius: 16px; }
 .device-settings .device-card, .device-settings .device-row { border-radius: 16px; box-shadow: none; }
 /* Subscription accounts keep their quota colors, with the same quiet material

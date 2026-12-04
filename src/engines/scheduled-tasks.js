@@ -265,6 +265,20 @@ class ScheduledTasks {
       this.publish(task);
     }
   }
+  remove(id, sessionId) {
+    const task = this.get(id, sessionId);
+    if (!['complete', 'cancelled'].includes(task.status) || this.inflight.has(id) || task.stopping)
+      throw new Error('Only completed or cancelled tasks can be deleted');
+    this.tasks.delete(id);
+    try { this.persist(); }
+    catch (error) {
+      this.tasks.set(id, task);
+      this.arm();
+      throw error;
+    }
+    this.arm();
+    return structuredClone(task);
+  }
   pauseSession(sessionId) {
     for (const task of this.list(sessionId)) if (['scheduled', 'running'].includes(task.status)) this.action(task.id, sessionId, 'pause');
   }

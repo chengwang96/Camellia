@@ -2,11 +2,13 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { spawn, execFile } = require('node:child_process');
 const { readJson, writeJson } = require('../../shared/json-store');
 const { setTimeout: delay } = require('node:timers/promises');
 const { clearGoogleCredentials } = require('./credentials');
 const { headlessEnvironment, cliNetworkError, cliAuthenticationError, describeCliFailure } = require('./cli-auth.cjs');
+const { FORCE_FILE_TOKEN_ENV, cliProfileArgs, cliProfileEnv, supportsIsolatedProfiles } = require('./profiles');
 const { locateRuntime } = require('../../main/runtime-manager');
 
 // A blank proxy setting means "use the Windows system proxy", so Google
@@ -41,7 +43,9 @@ function subscriptionEnvironment(env, proxyUrl = '') {
     : proxyUrl || '';
   if (managedNetwork || proxy) {
     for (const key of Object.keys(next)) if (/^(https?_proxy|all_proxy|no_proxy)$/i.test(key)) delete next[key];
-    Object.assign(next, { HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: '', NO_PROXY: proxy ? 'localhost,127.0.0.1,::1' : '*' });
+    const directHosts = String(env.CAMELLIA_NETWORK_DIRECT_HOSTS || '').split(',').map(value => value.trim()).filter(Boolean);
+    Object.assign(next, { HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: '',
+      NO_PROXY: proxy ? [...new Set(['localhost', '127.0.0.1', '::1', ...directHosts])].join(',') : '*' });
   }
   return next;
 }
@@ -193,7 +197,7 @@ function runCli(file, args, { env, cwd, timeout = 45000, signal }) {
 const CLI_ATTEMPTS = 3;
 const CLI_RETRY_DELAY_MS = 1500;
 function retryableCliFailure(error) {
-  if (!error || error.timedOut || isProfilePictureFailure(error)) return false;
+  if (!error || error.timedOut || isProfilePictureFailure(error) || isGoogleEligibilityFailure(error)) return false;
   return Boolean(cliNetworkError(error.message)) || !/sign-in has expired|no valid auth|not authenticated|authentication (?:failed|required|failed or timed out)|unauthorized|invalid_grant/i.test(String(error.message || ''));
 }
 async function runCliWithRetry(run, file, args, options, { attempts = CLI_ATTEMPTS, delay: retryDelay = CLI_RETRY_DELAY_MS,
@@ -215,6 +219,14 @@ async function runCliWithRetry(run, file, args, options, { attempts = CLI_ATTEMP
 
 function isProfilePictureFailure(error) {
   return /profile picture/i.test(String(error || ''));
+}
+
+function isGoogleEligibilityFailure(error) {
+  return /\baccount ineligible\b|\bnot eligible for Antigravity\b/i.test(String(error || ''));
+}
+
+function isGoogleLoginRejection(error) {
+  return isGoogleEligibilityFailure(error) || /Google sign-in has expired or is invalid/i.test(String(error || ''));
 }
 
 // The official CLI owns the Google credential, so quota is read through its
@@ -248,9 +260,17 @@ function parseGoogleQuota(output) {
   if (isProfilePictureFailure(output)) throw new Error('Google account profile picture unavailable.');
   let parsed;
   try { parsed = JSON.parse(String(output).trim()); } catch { throw new Error('The official CLI returned an unreadable quota response.'); }
+  if (parsed?.status === 'ERROR' && typeof parsed.error === 'string' && parsed.error) throw new Error(parsed.error);
   const groups = parsed?.command?.data?.groups;
   if (!Array.isArray(groups)) throw new Error('The Google account returned no quota information.');
   return normalizeGoogleQuota(groups);
+}
+function readCliEmail(file) {
+  try {
+    const text = fs.readFileSync(file, 'utf8');
+    return text.match(/OAuth: authenticated successfully as ([^\s]+)/)?.[1]
+      || text.match(/Headless auth: authenticated as "([^"]+)"/)?.[1] || '';
+  } catch { return ''; }
 }
 
 function requireGoogleProvider(settingsFile) {
@@ -260,43 +280,59 @@ function requireGoogleProvider(settingsFile) {
   }
 }
 
-function loginScript(file, { platform, exe, proxyUrl = '', networkMode }) {
+function loginScript(file, { platform, exe, proxyUrl = '', networkMode, directHosts = [], args = [], env = {}, unsetEnv = [] }) {
   const quote = value => platform === 'win32' ? "'" + value.replace(/'/g, "''") + "'" : "'" + value.replace(/'/g, "'\\''") + "'";
   const effective = networkMode ? proxyUrl : proxyUrl || '';
-  const proxy = effective ? { HTTP_PROXY: effective, HTTPS_PROXY: effective, ALL_PROXY: '', NO_PROXY: 'localhost,127.0.0.1,::1' }
+  const bypass = [...new Set(['localhost', '127.0.0.1', '::1', ...directHosts])].join(',');
+  const proxy = effective ? { HTTP_PROXY: effective, HTTPS_PROXY: effective, ALL_PROXY: '', NO_PROXY: bypass }
     : networkMode ? { HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', NO_PROXY: '*' } : {};
+  const command = quote(exe) + (args.length ? ' ' + args.map(quote).join(' ') : '');
   const lines = platform === 'win32'
     ? ["$Host.UI.RawUI.WindowTitle = 'Camellia — Google sign-in'", ...API_ENV.map(key => `Remove-Item Env:${key} -ErrorAction SilentlyContinue`),
-      "$env:AGY_CLI_DISABLE_AUTO_UPDATE = 'true'", ...Object.entries(proxy).map(([key, value]) => `$env:${key} = ${quote(value)}`),
-      `& ${quote(exe)}`, "Read-Host 'Return to Camellia and refresh the Google account. Press Enter to close'" ]
+      "$env:AGY_CLI_DISABLE_AUTO_UPDATE = 'true'", ...unsetEnv.map(key => `Remove-Item Env:${key} -ErrorAction SilentlyContinue`),
+      ...Object.entries(env).map(([key, value]) => `$env:${key} = ${quote(value)}`),
+      ...Object.entries(proxy).map(([key, value]) => `$env:${key} = ${quote(value)}`),
+      `& ${command}`, "Read-Host 'Return to Camellia and refresh the Google account. Press Enter to close'" ]
     : ['#!/bin/sh', 'unset ' + API_ENV.join(' '), 'export AGY_CLI_DISABLE_AUTO_UPDATE=true',
-      ...Object.entries(proxy).map(([key, value]) => `export ${key}=${quote(value)}`), `exec ${quote(exe)}`];
+      ...(unsetEnv.length ? ['unset ' + unsetEnv.join(' ')] : []),
+      ...Object.entries(env).map(([key, value]) => `export ${key}=${quote(value)}`),
+      ...Object.entries(proxy).map(([key, value]) => `export ${key}=${quote(value)}`), `exec ${command}`];
   // Windows PowerShell 5.1 needs a BOM for non-ASCII installation paths.
   fs.writeFileSync(file, (platform === 'win32' ? '\uFEFF' : '') + lines.join('\n') + '\n', { mode: 0o700 });
 }
 
-function createGoogleAccount({ home, cliSettingsFile, runtime, environment, settings, openLogin, run = runCli, now = Date.now, onChange = () => {},
+function createGoogleAccount({ home, cliSettingsFile, profile = null, runtime, environment, settings, openLogin, run = runCli, now = Date.now, onChange = () => {},
   sleep = (ms, signal) => delay(ms, undefined, { signal }), clearCredentials = clearGoogleCredentials }) {
   const cacheFile = path.join(home, 'google-account.json');
   const usageFile = path.join(home, 'google-quota.json');
+  const managed = Boolean(profile?.managed);
+  const settingsFile = profile?.settingsFile || cliSettingsFile;
+  const profileArgs = profile ? cliProfileArgs(profile) : [];
   let quotaPending = null;
   let signOutPending = null;
+  let signInPoll = null;
   let accountVersion = 0;
   const checks = new Set();
+  const cliEnvironment = () => profile ? cliProfileEnv(profile, environment()) : environment();
+  const hasProfileCredential = () => fs.existsSync(profile.tokenFile);
   function invalidateChecks() {
     accountVersion++;
     for (const controller of checks) controller.abort(new DOMException('Google account operation canceled', 'AbortError'));
     checks.clear();
     quotaPending = null;
+    signInPoll = null;
   }
-  function clearLocalAccount(awaitingVerification = false) {
+  function clearLocalAccount(awaitingVerification = false, error = '') {
     writeJson(usageFile, { latest: null, history: [], checkedAt: null, status: null, error: null });
-    writeJson(cacheFile, { models: [], verifiedAt: null, error: '', awaitingVerification, signedOut: !awaitingVerification });
+    writeJson(cacheFile, { models: [], verifiedAt: null, error, awaitingVerification, signedOut: !awaitingVerification });
   }
   const readUsage = () => readJson(usageFile, { latest: null, history: [], checkedAt: null, status: null, error: null });
   const writeUsage = patch => { const next = { ...readUsage(), ...patch }; writeJson(usageFile, next); return next; };
   const state = () => {
     const cached = { models: [], verifiedAt: null, error: '', ...readJson(cacheFile, {}) };
+    // A saved pending flag can survive an app restart. Only a running poll
+    // should keep the isolated profile's sign-in controls locked.
+    if (managed && !signInPoll) cached.awaitingVerification = false;
     if (isProfilePictureFailure(cached.error)) cached.error = '';
     let installed = false;
     try { installed = Boolean(runtime().locate('antigravity', 'subscription')); }
@@ -317,6 +353,7 @@ function createGoogleAccount({ home, cliSettingsFile, runtime, environment, sett
       if (!usage.latest) usage.status = null;
     }
     return { ...cached, models: groupModels(cached.models), verification, signingOut: Boolean(signOutPending), usage: { ...usage, refreshing: Boolean(quotaPending) },
+      ...(managed ? { credentialPresent: hasProfileCredential(), loginPending: Boolean(cached.awaitingVerification) } : {}),
       installed };
   };
   async function refreshUsage({ force = true } = {}) {
@@ -330,13 +367,17 @@ function createGoogleAccount({ home, cliSettingsFile, runtime, environment, sett
     const request = Promise.resolve().then(async () => {
       const checkedAt = new Date(now()).toISOString();
       try {
+        if (managed && !hasProfileCredential()) throw new Error('Google sign-in has expired or is invalid. Sign in again and retry.');
         const found = await locateRuntime(runtime(), 'antigravity', 'subscription');
         if (!found) throw new Error('Download the Antigravity Google subscription runtime first.');
-        requireGoogleProvider(cliSettingsFile);
+        if (managed && !supportsIsolatedProfiles(found.version))
+          throw new Error('Update Antigravity CLI to 1.5.20 or newer to use isolated Google profiles.');
+        requireGoogleProvider(settingsFile);
         fs.mkdirSync(home, { recursive: true });
         // The structured command response never starts an agent turn.
         controller.signal.throwIfAborted();
-        const output = await runCliWithRetry(run, found.file, ['-p', '/quota', '--output-format', 'json'], { env: headlessEnvironment(subscriptionEnvironment(environment(), settings().proxyUrl || await systemProxy())), cwd: home, signal: controller.signal }, { sleep });
+        const output = await runCliWithRetry(run, found.file, [...profileArgs, '-p', '/quota', '--output-format', 'json'],
+          { env: headlessEnvironment(subscriptionEnvironment(cliEnvironment(), settings().proxyUrl || await systemProxy())), cwd: home, signal: controller.signal }, { sleep });
         const result = parseGoogleQuota(output);
         if (version !== accountVersion) return;
         const latest = { ...result, at: checkedAt }, previous = readUsage();
@@ -365,75 +406,134 @@ function createGoogleAccount({ home, cliSettingsFile, runtime, environment, sett
     }
     return state();
   }
-  async function refresh() {
+  async function refresh({ duringSignIn = false } = {}) {
     if (signOutPending) return state();
+    if (signInPoll && !duringSignIn) return signInPoll;
     const version = accountVersion, controller = new AbortController();
     checks.add(controller);
     fs.mkdirSync(home, { recursive: true });
+    let logFile = '';
     try {
+      if (managed && !hasProfileCredential()) throw new Error('Google sign-in has expired or is invalid. Sign in again and retry.');
       const found = await locateRuntime(runtime(), 'antigravity', 'subscription');
       if (!found) throw new Error('Download the Antigravity Google subscription runtime first.');
-      requireGoogleProvider(cliSettingsFile);
-      const output = await runCliWithRetry(run, found.file, ['models'], { env: headlessEnvironment(subscriptionEnvironment(environment(), settings().proxyUrl || await systemProxy())), cwd: home, signal: controller.signal }, { sleep });
+      if (managed && !supportsIsolatedProfiles(found.version))
+        throw new Error('Update Antigravity CLI to 1.5.20 or newer to use isolated Google profiles.');
+      requireGoogleProvider(settingsFile);
+      logFile = managed ? path.join(home, `google-refresh-${randomUUID()}.log`) : '';
+      const output = await runCliWithRetry(run, found.file, [...profileArgs, ...(logFile ? ['--log-file', logFile] : []), 'models'],
+        { env: headlessEnvironment(subscriptionEnvironment(cliEnvironment(), settings().proxyUrl || await systemProxy())), cwd: home, signal: controller.signal }, { sleep });
       if (version !== accountVersion) return state();
       const models = groupModels(parseModels(output));
       if (!models.length) {
         if (isProfilePictureFailure(output)) throw new Error('Google account profile picture unavailable.');
         throw new Error('The Google account returned no available models.');
       }
-      writeJson(cacheFile, { models, verifiedAt: now(), error: '', awaitingVerification: false, signedOut: false });
+      const email = logFile ? readCliEmail(logFile) : '';
+      if (managed) {
+        // `models` can return a catalog even when the provider rejects the
+        // account. Check eligibility before publishing a verified profile.
+        const { usage } = await refreshUsage();
+        if (version !== accountVersion) return state();
+        if (isGoogleLoginRejection(usage.error)) throw new Error(usage.error);
+      }
+      writeJson(cacheFile, { ...readJson(cacheFile, {}), models, verifiedAt: now(), error: '', awaitingVerification: false, signedOut: false,
+        ...(email ? { email } : {}) });
     } catch (error) {
       if (version !== accountVersion) return state();
+      if (duringSignIn) throw error;
       // Keep the models and verification time the account already proved. Only a
       // successful refresh replaces the catalog; a transient network or CLI
       // failure must not wipe it, or every retry would look identical to a
       // signed-out account and the saved model would become unselectable.
       const previous = readJson(cacheFile, {});
       if (isProfilePictureFailure(error)) {
-        writeJson(cacheFile, { models: previous.models || [], verifiedAt: previous.verifiedAt ?? null,
+        writeJson(cacheFile, { ...previous, models: previous.models || [], verifiedAt: previous.verifiedAt ?? null,
           error: '', awaitingVerification: false, signedOut: previous.signedOut === true });
         onChange();
         return state();
       }
-      writeJson(cacheFile, { models: previous.models || [], verifiedAt: previous.verifiedAt ?? null,
+      const rejected = managed && isGoogleLoginRejection(error);
+      writeJson(cacheFile, { ...previous, models: rejected ? [] : previous.models || [], verifiedAt: rejected ? null : previous.verifiedAt ?? null,
         error: error.message, awaitingVerification: false, signedOut: previous.signedOut === true });
       onChange();
       throw error;
     } finally {
       checks.delete(controller);
+      if (logFile) fs.rmSync(logFile, { force: true });
     }
     // Models and quota come from the same sign-in; a successful check also
     // refreshes the two limit groups shown on the account.
-    await refreshUsage();
+    if (managed) onChange();
+    else await refreshUsage();
     return state();
   }
+  function startSignInPoll() {
+    const version = accountVersion, deadline = now() + 5 * 60 * 1000;
+    const controller = new AbortController();
+    checks.add(controller);
+    const poll = (async () => {
+      let lastError = '';
+      while (version === accountVersion && now() < deadline) {
+        try {
+          await abortable(sleep(2000, controller.signal), controller.signal);
+          if (version !== accountVersion) return state();
+          if (hasProfileCredential()) return await refresh({ duringSignIn: true });
+        } catch (error) {
+          if (version !== accountVersion) return state();
+          lastError = error.message;
+          if (isGoogleLoginRejection(error)) break;
+        }
+      }
+      if (version === accountVersion) {
+        clearLocalAccount(false, lastError || 'Google sign-in timed out. Open the official CLI sign-in again.');
+        onChange();
+      }
+      return state();
+    })().finally(() => {
+      checks.delete(controller);
+      if (signInPoll === poll) signInPoll = null;
+    });
+    signInPoll = poll;
+    return poll;
+  }
+  const waitForSignIn = () => signInPoll || Promise.resolve(state());
   async function signIn() {
     if (signOutPending) return { canceled: true };
+    if (signInPoll) return { opened: true };
     invalidateChecks();
     const version = accountVersion, controller = new AbortController();
     checks.add(controller);
     try {
       const found = await abortable(runtime().ensure('antigravity', 'subscription'), controller.signal);
+      if (managed && !supportsIsolatedProfiles(found.version))
+        throw new Error('Update Antigravity CLI to 1.5.20 or newer to use isolated Google profiles.');
       controller.signal.throwIfAborted();
-      const config = readJson(cliSettingsFile, {});
+      const config = readJson(settingsFile, {});
       // Returning the CLI to its default provider enables its official Google
       // sign-in. Preserve all other preferences, including the user's credit choice.
       if (config.modelProvider) {
-        if (!fs.existsSync(cliSettingsFile + '.workbench.bak')) fs.copyFileSync(cliSettingsFile, cliSettingsFile + '.workbench.bak');
+        if (!fs.existsSync(settingsFile + '.workbench.bak')) fs.copyFileSync(settingsFile, settingsFile + '.workbench.bak');
         delete config.modelProvider;
-        writeJson(cliSettingsFile, config);
+        writeJson(settingsFile, config);
       }
       fs.mkdirSync(home, { recursive: true });
+      if (managed) fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
       const file = path.join(home, process.platform === 'win32' ? 'google-sign-in.ps1' : 'google-sign-in.command');
-      const env = environment();
-      loginScript(file, { platform: process.platform, exe: found.file,
-        proxyUrl: env.CAMELLIA_NETWORK_MODE ? env.CAMELLIA_SUBSCRIPTION_PROXY ?? env.CAMELLIA_NETWORK_PROXY : settings().proxyUrl || await systemProxy(),
-        networkMode: env.CAMELLIA_NETWORK_MODE });
-      await abortable(openLogin(file, subscriptionEnvironment(environment(), settings().proxyUrl || await systemProxy())), controller.signal);
+      const env = cliEnvironment();
+      const proxyUrl = env.CAMELLIA_NETWORK_MODE !== undefined
+        ? env.CAMELLIA_SUBSCRIPTION_PROXY ?? env.CAMELLIA_NETWORK_PROXY ?? '' : settings().proxyUrl || await systemProxy();
+      controller.signal.throwIfAborted();
+      const directHosts = String(env.CAMELLIA_NETWORK_DIRECT_HOSTS || '').split(',').map(value => value.trim()).filter(Boolean);
+      loginScript(file, { platform: process.platform, exe: found.file, proxyUrl,
+        networkMode: env.CAMELLIA_NETWORK_MODE, directHosts, args: profileArgs,
+        env: managed ? { [FORCE_FILE_TOKEN_ENV]: '1' } : {}, unsetEnv: managed ? [] : [FORCE_FILE_TOKEN_ENV] });
+      await abortable(openLogin(file, subscriptionEnvironment(env, proxyUrl)), controller.signal);
       // A new CLI sign-in can select a different account. Neither saved quota
       // nor an in-flight response from the old sign-in belongs to that account.
       if (version !== accountVersion) return { canceled: true };
       clearLocalAccount(true);
+      if (managed) void startSignInPoll().catch(() => onChange());
       onChange();
       return { opened: true };
     } catch (error) {
@@ -446,7 +546,13 @@ function createGoogleAccount({ home, cliSettingsFile, runtime, environment, sett
     invalidateChecks();
     clearLocalAccount();
     // Never launch the CLI or wait for network/authentication to log out.
-    const request = Promise.resolve().then(() => clearCredentials({ cliSettingsFile, env: environment() }));
+    const request = Promise.resolve().then(() => {
+      if (managed) {
+        if (profile?.tokenFile) fs.rmSync(profile.tokenFile, { force: true });
+        return;
+      }
+      return clearCredentials({ cliSettingsFile: settingsFile, env: cliEnvironment() });
+    });
     signOutPending = request;
     onChange();
     try { await request; }
@@ -456,7 +562,16 @@ function createGoogleAccount({ home, cliSettingsFile, runtime, environment, sett
     } finally { signOutPending = null; onChange(); }
     return state();
   }
-  return { state, refresh, refreshUsage, signIn, signOut };
+  async function shutdown() {
+    invalidateChecks();
+  }
+  async function cancelLogin() {
+    invalidateChecks();
+    clearLocalAccount();
+    onChange();
+    return state();
+  }
+  return { state, refresh, refreshUsage, signIn, waitForSignIn, signOut, cancelLogin, shutdown, profile, home };
 }
 
 module.exports = { createGoogleAccount, subscriptionEnvironment, systemProxy, parseModels, parseGoogleQuota, normalizeGoogleQuota, groupModels, normalizeSelection, effectiveSelection, lowestReasoningEffort, runCli, runCliWithRetry, stopCli, requireGoogleProvider, loginScript, headlessEnvironment, cliAuthenticationError, describeCliFailure, isProfilePictureFailure };

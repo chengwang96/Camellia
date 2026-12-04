@@ -17,7 +17,8 @@ window.CamelliaMessageSelection = (() => {
     return text;
   };
 
-  function create({ chat, chatScroll, inputZone, header, getSessionId, getBusy, getBlockedReason, setStatus, reload }) {
+  function create({ chat, chatScroll, inputZone, header, getSessionId, getBusy, getBlockedReason, setStatus, reload,
+    openActionMenu, closeActionMenu = () => {} }) {
     if (!chat || !chatScroll || !inputZone) return null;
     let selecting = false;
     const selected = new Set();
@@ -158,48 +159,35 @@ window.CamelliaMessageSelection = (() => {
       return Boolean(getBusy?.());
     }
     function closeMenu() {
-      menu?.remove();
+      if (!menu?.isConnected) {
+        menu = null;
+        return;
+      }
       menu = null;
+      closeActionMenu();
     }
     function showMenu(row, x, y) {
       closeMenu();
-      menu = document.createElement('div');
-      menu.className = 'message-context-menu';
-      menu.setAttribute('role', 'menu');
-      const add = (action, label, icon, danger = false) => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.dataset.selectionAction = action;
-        button.className = danger ? 'danger' : '';
-        button.setAttribute('role', 'menuitem');
-        button.innerHTML = icon + '<span>' + label + '</span>';
-        button.addEventListener('click', () => {
-          closeMenu();
-          const seq = SEQUENCE(row);
-          if (!chat.contains(row) || !canSelect(row)) return;
-          if (action === 'copy') {
-            void copy(new Set([seq]));
-          } else if (action === 'delete') {
-            void removeSelection([seq]);
-          } else if (action === 'select') {
-            selected.clear();
-            selected.add(seq);
-            selecting = true;
-            render();
-          }
-        });
-        menu.append(button);
+      const run = (action) => {
+        const seq = SEQUENCE(row);
+        if (!chat.contains(row) || !canSelect(row)) return;
+        if (action === 'copy') {
+          void copy(new Set([seq]));
+        } else if (action === 'delete') {
+          void removeSelection([seq]);
+        } else if (action === 'select') {
+          selected.clear();
+          selected.add(seq);
+          selecting = true;
+          render();
+        }
       };
-      add('copy', t('Copy'), '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>');
-      add('select', t('Select'), '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h16M4 12h16M4 17h16"/><path d="m16.5 9.5 2 2-2 2"/></svg>');
-      add('delete', t('Delete'), '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h16M9 7V5h6v2M7 7l1 13h8l1-13"/></svg>', true);
-      document.body.append(menu);
-      const box = menu.getBoundingClientRect();
-      const left = Math.max(8, Math.min(innerWidth - box.width - 8, x - box.width / 2));
-      const top = Math.max(8, Math.min(innerHeight - box.height - 8, y - box.height - 12));
-      menu.style.left = left + 'px';
-      menu.style.top = top + 'px';
-      menu.querySelector('button')?.focus({ preventScroll: true });
+      menu = openActionMenu(row, [
+        { label: t('Copy'), dataset: { selectionAction: 'copy' }, run: () => run('copy') },
+        { label: t('Select'), dataset: { selectionAction: 'select' }, run: () => run('select') },
+        { label: t('Delete'), dataset: { selectionAction: 'delete' }, danger: true, run: () => run('delete') },
+      ], { x, y }, { dismissOnMousedown: false });
+      menu?.classList.add('message-context-menu');
     }
     function textAtPoint({ target, clientX, clientY }) {
       const node = document.caretPositionFromPoint?.(clientX, clientY)?.offsetNode
@@ -357,7 +345,7 @@ window.CamelliaMessageSelection = (() => {
       finally { pendingLoad = false; render(); }
     }
     function keydown(event) {
-      if (event.key !== 'Escape' || (!selecting && marquee.hidden && !menu)) return;
+      if (event.key !== 'Escape' || (!selecting && marquee.hidden && !menu?.isConnected)) return;
       event.preventDefault();
       exit();
     }
@@ -398,7 +386,7 @@ window.CamelliaMessageSelection = (() => {
     // click elsewhere dismisses it without changing the transcript.
     document.addEventListener('pointerdown', event => {
       if (event.button === 0 && event.isPrimary) suppressClick = false;
-      if (menu && !menu.contains(event.target)) closeMenu();
+      if (menu?.isConnected && !menu.contains(event.target)) closeMenu();
     }, { capture: true, signal });
     chatScroll.addEventListener('click', event => {
       if (suppressClick && event.detail !== 0) {

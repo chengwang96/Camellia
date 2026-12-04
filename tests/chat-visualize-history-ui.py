@@ -1,6 +1,7 @@
 """Large historical turns keep their PPT cards visible without opening process details."""
 import ast
 import json
+import re
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
@@ -87,6 +88,23 @@ with sync_playwright() as playwright:
         expect(turn.locator('.visualize-block .visualize-title')).to_have_text('PPT card')
         expect(turn.locator('.visualize-block iframe')).to_have_count(1)
         expect(turn.locator('.visualize-block iframe')).to_be_visible()
+        turn.locator('.visualize-more summary').click()
+        card_menu = turn.locator('.visualize-menu')
+        expect(card_menu).to_be_visible()
+        expect(card_menu).to_have_class(re.compile(r'\bdsh-pop\b'))
+        expect(card_menu).to_have_class(re.compile(r'\baction-menu\b'))
+        assert card_menu.evaluate("node => getComputedStyle(node).borderRadius") == '18px'
+        assert card_menu.evaluate("node => getComputedStyle(node).padding") == '7px'
+        assert card_menu.locator('[data-card-action="copy"]').evaluate(
+            "node => getComputedStyle(node).fontSize") == '14px'
+        page.keyboard.press('Escape')
+        expect(turn.locator('.visualize-more')).not_to_have_attribute('open', '')
+        present_menu = turn.locator('.visualize-present-menu')
+        expect(present_menu).to_have_class(re.compile(r'\bdsh-pop\b'))
+        expect(present_menu).to_have_class(re.compile(r'\baction-menu\b'))
+        assert present_menu.evaluate("node => getComputedStyle(node).borderRadius") == '18px'
+        assert present_menu.locator('[data-present-command="exit"]').evaluate(
+            "node => getComputedStyle(node).fontSize") == '14px'
         requests = page.evaluate('window.visualizeRequests')
         assert requests and requests[-1].get('revision') == 2, requests
         expect(page.frame_locator('.visualize-frame').locator('.slide')).to_have_text('Slide rev 2')

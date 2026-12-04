@@ -24,7 +24,8 @@ const { withSessionAffinity } = require('../api/session-affinity');
 const MAX_TIMER_MS = 0x7fffffff;
 
 function createCodex({ dataDir, loadConfig, saveConfig, getRoute, getModels = () => [], getContextWindow = () => undefined, runtimes, environment = () => process.env,
-  openExternal, onEvent, onGoal, onAccount = () => {}, createUsageMeter = () => null, isBusy = () => false, log = () => {}, createAccountClient = options => new CodexClient(options) }) {
+  openExternal, onEvent, onGoal = () => {}, onAccount = () => {}, createUsageMeter = () => null, isBusy = () => false, isAccountBusy = () => false,
+  log = () => {}, createAccountClient = options => new CodexClient(options) }) {
   const home = path.join(dataDir, 'codex');
   const history = new ClaudeHistory(path.join(dataDir, 'codex-history'));
   const discussionHistory = new ClaudeHistory(path.join(dataDir, 'discussions', 'transcripts', 'codex'));
@@ -50,6 +51,17 @@ function createCodex({ dataDir, loadConfig, saveConfig, getRoute, getModels = ()
     return accountList().find(account => accountEntry(account.id).state.account)?.id || selected;
   };
   const accountHome = id => accountOptions.accountHome({ userData: dataDir, engine: 'codex', id, root: path.join(home, 'subscription') });
+  const hasAccountActivity = id => isAccountBusy(id);
+  const goalUsesAccount = id => {
+    if (!goal.armed || goal.goal?.engine && goal.goal.engine !== 'codex') return false;
+    const selected = goal.getSession()?.settings;
+    if (selected) return selected.connection === 'subscription' && (selected.subscriptionId || accountOptions.DEFAULT_ACCOUNT_ID) === id;
+    // The goal's conversation records the settings its next round will use.
+    const sessionId = goal.goal?.sessionId;
+    if (settings(sessionId).connection !== 'subscription') return false;
+    const bound = sessionId && accountBindings()[sessionId];
+    return (bound || activeId()) === id;
+  };
   function accountEntry(id = activeId()) {
     let value = accountEntries.get(id);
     if (!value) {
@@ -82,6 +94,15 @@ function createCodex({ dataDir, loadConfig, saveConfig, getRoute, getModels = ()
     saveConfig({ subscriptionAccounts: { ...config.subscriptionAccounts, codex: accounts || accountList() },
       subscriptionActive: { ...config.subscriptionActive, codex: next || activeId() } });
     if (next) accountSelectionRevision++;
+  }
+  // A model is served by the account whose catalog lists it. Another account's
+  // model (or an API-only alias) is rejected by the native backend for the whole
+  // turn, so the saved choice is resolved against the account that serves it.
+  const accountModels = id => accountEntry(id || activeId()).state.models || [];
+  function supportedSubscriptionModel(accountId, model) {
+    const models = accountModels(accountId);
+    if (!model || !models.length || models.some(item => item.id === model)) return model;
+    return (models.find(item => item.isDefault) || models[0]).id;
   }
   const connectionFor = id => connections()[id] || settings().connection;
   function settings(sessionId) {
@@ -291,13 +312,45 @@ function createCodex({ dataDir, loadConfig, saveConfig, getRoute, getModels = ()
       cursor = page.nextCursor;
     } while (cursor);
     // Quota errors do not invalidate a successful sign-in or hide usable models.
-    let quota = { rateLimits: null, rateLimitResetCredits: null }, quotaError = null;
-    try { quota = quotaPatch(await client.request('account/rateLimits/read', {})); }
-    catch (error) { quotaError = error.message; }
-    publishAccount(id, { account: value.account, models, ...quota, quotaError, error: null, verifiedAt: new Date().toISOString() });
+    // A failed read also keeps the last good reading: an empty card cannot tell
+    // "no allowance" from "could not ask", and dropping it loses the only quota
+    // history the user has. `verifiedAt` stays at that last success so the card
+    // can label the stale numbers honestly.
+    let quota = {}, quotaError = null;
+    try {
+      const reading = quotaPatch(await client.request('account/rateLimits/read', {}));
+      // A payload without any bucket is not a reading either; keep the old one.
+      quota = reading.rateLimits ? reading : {};
+    } catch (error) { quotaError = error.message; }
+    const checkedAt = new Date().toISOString();
+    publishAccount(id, { account: value.account, models, ...quota, quotaError, error: null, quotaCheckedAt: checkedAt,
+      ...(quotaError ? {} : { verifiedAt: checkedAt }) });
     // Store the account default even when API is selected for new sessions.
     if (!settings().subscriptionModel && models.length) saveConfig({ codex: { ...loadConfig().codex, subscriptionModel: (models.find(m => m.isDefault) || models[0]).id } });
     return accountState(id);
+  }
+  // Resolve a saved subscription model against the account that will serve the
+  // next turn. A catalog cached before an entitlement change is refreshed once
+  // instead of downgrading a model the account still offers, and an account
+  // that cannot be read at all leaves the saved choice untouched so the native
+  // error keeps its original meaning.
+  async function resolveSubscriptionModel(accountId, model) {
+    const id = accountId || activeId(), entry = accountEntry(id), cached = entry.state.models || [];
+    if (!model || cached.some(item => item.id === model)) return null;
+    // Only a signed-in account has a catalog worth resolving against; a signed
+    // out one fails the turn with its own sign-in error.
+    if (!entry.state.account) return null;
+    // A catalog verified a moment ago is authoritative. Refreshing on every
+    // turn would put a network round trip in front of each new conversation
+    // that still carries another account's model.
+    const verified = Date.parse(entry.state.verifiedAt || '');
+    if (!(verified > Date.now() - 5 * 60 * 1000)) {
+      try { await refreshAccount(id); } catch (error) { log('Codex model check: ' + error.message); }
+    }
+    const models = accountModels(id);
+    if (!models.length || models.some(item => item.id === model)) return null;
+    const fallback = models.find(item => item.isDefault) || models[0];
+    return fallback ? { model: fallback.id, name: fallback.name || fallback.id, previous: model } : null;
   }
   function resetService(payload) {
     const id = String(payload?.id || '');
@@ -335,6 +388,14 @@ function createCodex({ dataDir, loadConfig, saveConfig, getRoute, getModels = ()
         || opts.sessionId && accountBindings()[opts.sessionId] !== accountId)) throw new Error('Discussion subscription account is not verified');
       if (accountId) selected.subscriptionId = accountId;
       else delete selected.subscriptionId;
+      // Last gate before the app-server starts: never ask the native backend
+      // for a model this account does not list, including discussions, forks
+      // and background runs that bypass the conversation send path.
+      const served = supportedSubscriptionModel(selected.subscriptionId, selected.model);
+      if (served !== selected.model) {
+        log('Codex model ' + selected.model + ' is not offered by account ' + (selected.subscriptionId || activeId()) + '; using ' + served);
+        selected.model = served;
+      }
     }
     // Resolve against the account actually serving this turn, including quota
     // failover. A saved preference cannot enable Fast mode on an API route or
@@ -465,10 +526,21 @@ function createCodex({ dataDir, loadConfig, saveConfig, getRoute, getModels = ()
       if (wakingAccounts.has(id)) throw new Error('Wait for the account wake request to finish');
       const accounts = accountList();
       if (!accounts.some(account => account.id === id)) throw new Error('Unknown Codex account');
-      if (sessions.running || goal.armed || isBusy()) throw new Error('Stop the Codex response or goal before removing an account');
       const value = accountEntry(id);
+      // Only work bound to this account owns its home and credentials. A reply
+      // on another account or on an API route keeps running while an unused
+      // account is removed.
+      if (goalUsesAccount(id) || hasAccountActivity(id)
+        || [...sessions.sessions.values()].some(session => session.running && session.settings?.connection === 'subscription'
+          && (session.settings.subscriptionId || accountOptions.DEFAULT_ACCOUNT_ID) === id))
+        throw new Error('Stop the Codex response or goal using this account before removing it');
       value.removing = true; clearWeeklyCheck(id);
-      await sessions.shutdown();
+      for (const [key, session] of [...sessions.sessions]) {
+        if (session.settings?.connection !== 'subscription'
+          || (session.settings.subscriptionId || accountOptions.DEFAULT_ACCOUNT_ID) !== id) continue;
+        sessions.sessions.delete(key);
+        try { await session.shutdown(); } catch (error) { log('Codex account session shutdown failed: ' + error.message); }
+      }
       if (value.loginId) { try { await value.client?.request('account/login/cancel', { loginId: value.loginId }); } catch { /* already gone */ } }
       value.loginId = null;
       if (value.client) { try { await value.client.request('account/logout', {}); } catch { /* no live session */ } await value.client.shutdown(); value.client = null; }
@@ -545,6 +617,7 @@ function createCodex({ dataDir, loadConfig, saveConfig, getRoute, getModels = ()
   return { get session() { return sessions.legacy; },
     get active() { return Boolean(sessions.active || [...accountEntries.values()].some(entry => entry.client && !entry.client.dead)); },
     home, goal, settings, saveSettings, handlers, ensureSession, forkNative, history, sessions, workspaces, accountState, syncAccountSelection,
+    resolveSubscriptionModel,
     syncWeeklyChecks: () => {
       for (const account of accountList()) {
         try { scheduleWeeklyCheck(account.id); } catch (error) { log('Codex weekly check: ' + error.message); }

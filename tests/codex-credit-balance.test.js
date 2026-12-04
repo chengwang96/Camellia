@@ -67,6 +67,56 @@ test('Codex account selection keeps the selected account while credits can cover
   assert.equal(usableAccountId(options), 'account-1');
 });
 
+test('Codex keeps the last good quota when a refresh cannot read it', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-quota-stale-test-'));
+  let engine, fail = false;
+  t.after(async () => {
+    await engine?.shutdown();
+    assert.equal(path.dirname(root), os.tmpdir());
+    assert.ok(path.basename(root).startsWith('camellia-quota-stale-test-'));
+    removeTree(root);
+  });
+  const reading = { limitId: 'codex', primary: { usedPercent: 40 }, credits: credits('30') };
+  engine = createCodex({ dataDir: root, loadConfig: () => ({ subscriptionAccounts: { codex: [profile] } }), saveConfig: () => {},
+    runtimes: () => ({ locate: () => ({ file: path.join(root, 'fixture.exe') }) }),
+    createAccountClient: () => ({ ready: Promise.resolve(), shutdown: async () => {}, request: async method => {
+      if (method === 'account/read') return { account: { type: 'chatgpt', email: 'test@example.com', planType: 'plus' } };
+      if (method === 'model/list') return { data: [{ model: 'model', serviceTiers: [] }], nextCursor: null };
+      if (method === 'account/rateLimits/read') {
+        if (fail) throw new Error('request timed out after 30000ms');
+        return { rateLimitsByLimitId: { codex: reading } };
+      }
+      throw new Error('Unexpected request: ' + method);
+    } }) });
+  await engine.handlers['account-refresh']({ id: 'default' });
+  const before = engine.accountState();
+  assert.equal(before.accounts[0].quotaWindows[0].usedPercent, 40);
+  assert.equal(before.accounts[0].credits.balance, 30);
+  assert.equal(before.accounts[0].quotaError, '');
+  const verifiedAt = before.accounts[0].verifiedAt;
+  assert.ok(verifiedAt);
+
+  // A failed quota read is not an empty account: the card keeps the previous
+  // numbers, reports why they are stale, and dates them by the last success.
+  fail = true;
+  await engine.handlers['account-refresh']({ id: 'default' });
+  const after = engine.accountState();
+  assert.equal(after.accounts[0].quotaWindows[0].usedPercent, 40);
+  assert.equal(after.accounts[0].credits.balance, 30);
+  assert.equal(after.accounts[0].quotaError, 'request timed out after 30000ms');
+  assert.equal(after.accounts[0].verifiedAt, verifiedAt);
+  assert.ok(after.accounts[0].quotaCheckedAt);
+  assert.equal(after.accounts[0].signedIn, true);
+  assert.equal(readJson(path.join(root, 'codex', 'account-state.json')).rateLimits.codex.primary.usedPercent, 40);
+
+  // A successful read clears the warning and keeps the reading usable.
+  fail = false;
+  await engine.handlers['account-refresh']({ id: 'default' });
+  const recovered = engine.accountState().accounts[0];
+  assert.equal(recovered.quotaError, '');
+  assert.equal(recovered.quotaWindows[0].usedPercent, 40);
+});
+
 test('Codex refresh, sparse notifications and cached reloads keep credit balances scoped to each account', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-credit-test-'));
   let engine, reloaded;

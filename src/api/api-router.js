@@ -47,6 +47,31 @@ function failureKind(status, body = '') {
   if (status >= 500) return 'upstream';
   return null;
 }
+const transientFailure = kind => kind === 'network' || kind === 'upstream';
+const EMPTY_RESPONSE_MESSAGE = 'The provider returned only reasoning and no visible reply. Retry with a lower thinking level or a larger output limit.';
+function hasVisibleOutput(obj, source) {
+  if (source === 'openai') {
+    for (const choice of Array.isArray(obj?.choices) ? obj.choices : []) {
+      const delta = choice?.delta;
+      if (!delta) continue;
+      if (typeof delta.content === 'string' && delta.content.trim()) return true;
+      if (Array.isArray(delta.content) && delta.content.some(part => typeof part?.text === 'string' && part.text.trim())) return true;
+      if (Array.isArray(delta.tool_calls) && delta.tool_calls.length) return true;
+      if (typeof delta.refusal === 'string' && delta.refusal.trim()) return true;
+    }
+    return false;
+  }
+  if (source === 'anthropic') {
+    const block = obj?.content_block;
+    if (obj?.type === 'content_block_start' && (block?.type === 'tool_use'
+      || (block?.type === 'text' && typeof block.text === 'string' && block.text.trim()))) return true;
+    if (obj?.type === 'content_block_delta') {
+      if (obj.delta?.type === 'text_delta' && typeof obj.delta.text === 'string' && obj.delta.text.trim()) return true;
+      if (obj.delta?.type === 'input_json_delta') return true;
+    }
+  }
+  return false;
+}
 // Routing keeps a stable machine-readable kind; presentation supplies the
 // wording. `reason` remains the English fallback for logs, exports and older
 // readers that do not know about `kind`.
@@ -75,7 +100,7 @@ function summarizeAttempts(attempts) {
   return [...counts].map(([attempt, count]) => count > 1 ? `${attempt} (${count} routes)` : attempt).join('; ');
 }
 
-function startApiRouter({ configPath, log = () => {}, onState = () => {}, onContextEvidence = () => {}, timeoutMs = 120000, quotaCheck = {}, modelDiscovery = {} } = {}) {
+function startApiRouter({ configPath, log = () => {}, onState = () => {}, onContextEvidence = () => {}, observeRequest = () => {}, timeoutMs = 120000, quotaCheck = {}, modelDiscovery = {} } = {}) {
   let cfg = loadConfig(configPath);
   const geminiTools = new GeminiToolState(configPath + '.gemini-tools.jsonl');
   let running = false, error = null, stopped = false, saveTimer = null, lastRoute = null;
@@ -83,6 +108,10 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
   const sockets = new Set(), upstreams = new Set();
   const keyRequests = new Map();
   const recoveryProbes = new Set();
+  const providerCircuits = new Map();
+  const PROVIDER_CIRCUIT_FAILURES = 2;
+  const PROVIDER_CIRCUIT_WINDOW_MS = 5 * 60 * 1000;
+  const PROVIDER_CIRCUIT_MAX_MS = 5 * 60 * 1000;
   // Affinity is memory-only: a restart may rebalance cleanly, and a retry
   // after a failed route gets a fresh choice instead of reviving a dead key.
   const sessionRoutes = new Map();
@@ -266,10 +295,63 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
     const ordered = start > 0 ? [...all.slice(start), ...all.slice(0, start)] : all;
     return ordered.sort((first, second) => second.provider.priority - first.provider.priority);
   }
+  function providerCircuitKey(route, model) {
+    return [route.provider.id, route.provider.baseUrl || '', route.provider.anthropicBaseUrl || '', model].join('\0');
+  }
+  function providerCircuit(route, model, now = Date.now()) {
+    const key = providerCircuitKey(route, model);
+    const state = providerCircuits.get(key);
+    if (!state) return null;
+    if (state.openUntil <= now && now - state.lastFailureAt > PROVIDER_CIRCUIT_WINDOW_MS) {
+      providerCircuits.delete(key);
+      return null;
+    }
+    return state;
+  }
+  function providerCircuitBlocked(route, model) {
+    return Boolean(providerCircuit(route, model)?.openUntil > Date.now());
+  }
+  function noteProviderTransientFailure(route, model, kind) {
+    if (!transientFailure(kind)) return null;
+    const key = providerCircuitKey(route, model);
+    const providerRoutes = modelRoutes(cfg, model).filter(candidate => providerCircuitKey(candidate, model) === key);
+    // A single key already has per-key exponential backoff and a one-at-a-time
+    // recovery probe. A provider circuit is only useful when failover could
+    // otherwise spend the timeout budget on multiple sibling keys.
+    if (new Set(providerRoutes.map(candidate => candidate.key.id)).size < 2) return null;
+    const now = Date.now();
+    let state = providerCircuit(route, model, now);
+    if (!state) state = { providerId: route.provider.id, providerName: route.provider.name,
+      model, failures: 0, openings: 0, openUntil: 0, lastFailureAt: now };
+    state.failures = Math.min(6, state.failures + 1);
+    state.lastFailureAt = now;
+    if (state.failures >= PROVIDER_CIRCUIT_FAILURES && state.openUntil <= now) {
+      state.openings = Math.min(4, state.openings + 1);
+      const delay = Math.min(PROVIDER_CIRCUIT_MAX_MS, 60000 * 2 ** (state.openings - 1));
+      state.openUntil = now + delay;
+      log(`${model}: ${state.providerName} paused after repeated route failures. Retrying after ${Math.ceil(delay / 1000)}s.`);
+    }
+    providerCircuits.set(key, state);
+    return state;
+  }
+  function noteProviderSuccess(route, model) {
+    providerCircuits.delete(providerCircuitKey(route, model));
+  }
+  function recordFailureWithoutCooldown(route, model, status, kind, tokens, trackUsage) {
+    const usage = usageFor(route);
+    if (!usage) return;
+    if (trackUsage) recordUsage(usage, model, tokens, 'failures');
+    const now = Date.now();
+    usage.lastError = { status, ...failure(kind), at: new Date(now).toISOString() };
+    lastRoute = { model, providerId: route.provider.id, providerName: route.provider.name, keyId: route.key.id,
+      ...failure(kind), at: new Date(now).toISOString(), status: 'failed' };
+    log(`${model}: ${route.provider.name} / ${route.key.id} ${failure(kind).reason}`);
+    changed();
+  }
   function available(r, model) {
     const usage = cfg.usage[r.key.id];
     return !usage?.blocked && !(usage?.models[model]?.until > Date.now())
-      && !probeInFlight(r, model) && !quotaExhausted(r.key.id);
+      && !probeInFlight(r, model) && !quotaExhausted(r.key.id) && !providerCircuitBlocked(r, model);
   }
   const probeId = (route, model) => quotaIdentity(route.provider, route.key) + ':' + model;
   const probeInFlight = (route, model) => recoveryProbes.has(probeId(route, model));
@@ -366,6 +448,7 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
       until: now + (kind === 'quota' ? Math.max(15 * 60000, delay) : delay), ...failure(kind),
       ...(transientFailures ? { transientFailures } : {}),
     };
+    if (transient) noteProviderTransientFailure(route, model, kind);
     log(`${model}: ${route.provider.name} / ${route.key.id} ${failure(kind).reason}`);
     lastRoute = { model, providerId: route.provider.id, providerName: route.provider.name, keyId: route.key.id,
       ...failure(kind), at: new Date(now).toISOString(), status: 'failed' };
@@ -379,6 +462,7 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
     if (currentCooldown !== previousCooldown && (currentCooldown?.transientFailures || previousCooldown?.transientFailures)) {
       changed(); return;
     }
+    noteProviderSuccess(route, model);
     usage.lastError = null;
     delete usage.models[model];
     cfg.active[model] = route.key.id;
@@ -387,7 +471,7 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
     changed();
   }
 
-  function forward(route, clientProtocol, body, pathname, downstream, clientHeaders, bufferTools, thinkingEffort, sessionKey) {
+  function forward(route, clientProtocol, body, pathname, downstream, clientHeaders, bufferTools, thinkingEffort, sessionKey, onStreamStart) {
     const source = route.protocol;
     let payload, responseTools;
     const isGemini = source === 'openai' && (route.provider.type === 'gemini' || new URL(route.provider.baseUrl).hostname === 'generativelanguage.googleapis.com');
@@ -514,12 +598,13 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
           });
           return;
         }
-        let terminal = false, messageStarted = false, waitingForDrain = false;
+        let terminal = false, messageStarted = false, visibleOutput = false, waitingForDrain = false;
         const writeStream = data => {
           if (settled || downstream.destroyed) return;
           if (!committed) {
             committed = true;
             downstream.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', 'x-accel-buffering': 'no' });
+            onStreamStart();
           }
           if (!downstream.write(data) && !waitingForDrain) {
             waitingForDrain = true;
@@ -552,8 +637,14 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
             return;
           }
           if (source === 'openai' ? Array.isArray(obj?.choices) && obj.choices.some(c => c.delta && typeof c.delta === 'object') : obj?.type === 'message_start' && obj.message) messageStarted = true;
+          if (!visibleOutput && hasVisibleOutput(obj, source)) visibleOutput = true;
           if (source === 'openai' ? obj === '[DONE]' : obj?.type === 'message_stop') {
             if (!messageStarted) throw new Error("The upstream stream contained no valid message");
+            if (!visibleOutput) {
+              streamError('empty_response', EMPTY_RESPONSE_MESSAGE, 502);
+              response.destroy();
+              return;
+            }
             terminal = true;
           }
           if (obj !== '[DONE]') { countUsage(obj); rememberTools(obj); }
@@ -571,6 +662,8 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
             parser.end();
             if (settled) return;
             if (!terminal) return streamError('upstream', "The stream did not end normally");
+            if (!visibleOutput) return streamError('empty_response',
+              EMPTY_RESPONSE_MESSAGE, 502);
             converter.end();
             downstream.end();
             finish({ ok: true });
@@ -634,8 +727,20 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
     // real work: a title failing must not make the model look unhealthy.
     const auxiliary = String(req.headers['x-camellia-aux'] || '') !== '';
     const secrets = cfg.providers.flatMap(p => p.keys.map(k => k.key));
+    let observer, lastFailure, progressAttempt = 0;
+    const progressStartedAt = Date.now();
+    if (affinity.sessionKey && !auxiliary && !scope && !pathname.endsWith('/count_tokens')) {
+      try { observer = observeRequest(affinity.sessionKey); } catch {}
+    }
+    function progress(state, provider) {
+      try {
+        observer?.({ state, provider, failure: lastFailure, attempt: progressAttempt || undefined,
+          elapsedMs: Date.now() - progressStartedAt });
+      } catch {}
+    }
     if (!pathname.endsWith('/count_tokens')) scope?.observeTools(body, protocol);
     const attempts = [];
+    const transientAttempts = new Map();
     let auxiliaryFailure = null;
     const remaining = [...routes];
     while (remaining.length) {
@@ -658,7 +763,11 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
       if (probe) recoveryProbes.add(probe);
       let pending, result;
       try {
-        pending = forward(route, protocol, body, pathname, res, req.headers, bufferTools, thinking.effort, upstreamSessionKey);
+        const provider = safeDetail(route.provider.name, secrets);
+        progressAttempt++;
+        progress('waiting', provider);
+        pending = forward(route, protocol, body, pathname, res, req.headers, bufferTools, thinking.effort, upstreamSessionKey,
+          () => progress('clear'));
         scope?.pending.add(pending);
         result = await pending;
       } finally {
@@ -676,11 +785,13 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
         finishReason: result.finishReason, maxOutputTokens: result.maxOutputTokens, hasTools: result.hasTools, failureKind: result.kind || null,
         error: result.ok || result.cancelled ? null : safeDetail(result.detail || reasonText[result.kind] || 'Provider request failed', secrets) });
       if (result.cancelled || stopped) {
+        progress('clear');
         const usage = usageFor(route);
         if (usage && !pathname.endsWith('/count_tokens')) { recordUsage(usage, model, result.tokens, 'cancelled'); changed(); }
         return;
       }
       if (result.ok) {
+        if (!body.stream) progress('clear');
         if (!pathname.endsWith('/count_tokens')) {
           if (!auxiliary) bindSession(route, model, sessionKey);
           succeeded(route, model, result.tokens, attempts.length > 0, previousCooldown);
@@ -688,36 +799,67 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
         return;
       }
       if (!result.kind) {
+        progress('clear');
         const usage = usageFor(route);
         if (usage && !pathname.endsWith('/count_tokens')) { recordUsage(usage, model, result.tokens, 'failures'); changed(); }
         if (result.committed) return;
         return apiError(res, result.status, safeDetail(result.detail, secrets) || "The provider rejected the request", protocol, 'upstream_request_error');
       }
       attempts.push(`${route.provider.name}: ${reasonText[result.kind]}`);
+      lastFailure = { provider: safeDetail(route.provider.name, secrets), reason: reasonText[result.kind] };
+      const routeFailure = result.kind !== 'protocol' && result.kind !== 'empty_response';
       // A failed route must not keep attracting this conversation's retries or
       // its next turn. The session then distributes to another key normally.
-      if (!auxiliary && result.kind !== 'protocol') releaseSession(model, sessionKey, route.provider.id + '\0' + route.key.id);
+      if (!auxiliary && routeFailure) releaseSession(model, sessionKey, route.provider.id + '\0' + route.key.id);
       // Unsupported features are request-specific, not an exhausted credential.
-      if (result.kind !== 'protocol' && !auxiliary) failed(route, model, result.status, result.kind, result.headers, result.tokens,
+      if (!auxiliary && routeFailure) failed(route, model, result.status, result.kind, result.headers, result.tokens,
         !pathname.endsWith('/count_tokens'), previousCooldown);
+      else if (!auxiliary && result.kind === 'empty_response') recordFailureWithoutCooldown(route, model, result.status,
+        result.kind, result.tokens, !pathname.endsWith('/count_tokens'));
       // Auxiliary callers are told what actually went wrong, so they can skip a
       // rejected credential or model instead of retrying the same way.
       if (auxiliary) auxiliaryFailure = { status: result.status, kind: result.kind };
-      if (result.committed) return; // Never replay a partially delivered answer/tool call.
+      if (result.committed) {
+        progress('interrupted');
+        return; // Never replay a partially delivered answer/tool call.
+      }
+      if (transientFailure(result.kind)) {
+        const circuitKey = providerCircuitKey(route, model);
+        const count = (transientAttempts.get(circuitKey) || 0) + 1;
+        transientAttempts.set(circuitKey, count);
+        if (count >= PROVIDER_CIRCUIT_FAILURES) {
+          // A second independent route already confirms a provider-wide
+          // outage. Do not spend another timeout on the remaining keys.
+          for (let index = remaining.length - 1; index >= 0; index--) {
+            if (providerCircuitKey(remaining[index], model) === circuitKey) remaining.splice(index, 1);
+          }
+        }
+      }
       if (!cfg.routing.multiKeyFailover) break;
     }
     if (auxiliary && auxiliaryFailure) {
       const status = Number.isInteger(auxiliaryFailure.status) && auxiliaryFailure.status >= 400 && auxiliaryFailure.status < 600 ? auxiliaryFailure.status : 503;
       return apiError(res, status, `Model "${model}" failed this auxiliary request. ${summarizeAttempts(attempts) || reasonText[auxiliaryFailure.kind]}`, protocol, 'model_routes_exhausted', {}, auxiliaryFailure.kind);
     }
-    const waits = routes.map(r => cfg.usage[r.key.id]?.models[model]?.until - Date.now()).filter(ms => ms > 0);
+    const now = Date.now();
+    const waits = routes.map(r => cfg.usage[r.key.id]?.models[model]?.until - now).filter(ms => ms > 0);
+    const circuitWaits = [];
+    const pausedProviders = new Set();
+    for (const state of providerCircuits.values()) {
+      if (state.model !== model || state.openUntil <= now) continue;
+      circuitWaits.push(state.openUntil - now);
+      pausedProviders.add(`${state.providerName}: paused after repeated connection failures`);
+    }
+    for (const label of pausedProviders) attempts.push(label);
     const outOfQuota = routes.filter(r => quotaExhausted(r.key.id));
     for (const r of outOfQuota) attempts.push(`${r.provider.name} / ${r.key.id}: ${quotaReason(r.key.id)}`);
     const probing = routes.some(route => probeInFlight(route, model));
     if (probing) attempts.push("A recovery request is still in progress.");
-    const headers = waits.length ? { 'retry-after': String(Math.ceil(Math.min(...waits) / 1000)) }
+    const waitMs = Math.max(waits.length ? Math.min(...waits) : 0, circuitWaits.length ? Math.max(...circuitWaits) : 0);
+    const headers = waitMs ? { 'retry-after': String(Math.ceil(waitMs / 1000)) }
       : outOfQuota.length ? { 'retry-after': String(Math.ceil(quotaIntervalMs / 1000)) }
         : probing ? { 'retry-after': '1' } : {};
+    progress('exhausted');
     apiError(res, attempts.length && attempts.every(a => a.endsWith(reasonText.protocol)) ? 400 : 503,
       `Model "${model}" has no available routes. The model was not changed. ${summarizeAttempts(attempts) || "Wait for quota to recover, or check the key and reset its cooldown in settings."}${cfg.routing.multiKeyFailover ? '' : ' Automatic key failover is disabled. Switch the route or reset the key in settings.'}`, protocol, 'model_routes_exhausted', headers);
   }
@@ -766,6 +908,7 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
     // An explicit reset also overrides the quota verdict until the next probe.
     quotaRevision++;
     if (key) quota.delete(key); else quota.clear();
+    for (const [circuitKey, state] of providerCircuits) if (!id || state.model === id) providerCircuits.delete(circuitKey);
     if (id) delete cfg.active[id];
     else if (key) { for (const [model, activeKey] of Object.entries(cfg.active)) if (activeKey === key) delete cfg.active[model]; }
     else cfg.active = {};
@@ -784,6 +927,7 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
   }
   async function stop() {
     stopped = true; running = false;
+    providerCircuits.clear();
     clearInterval(discoveryTimer); discovery.close();
     clearInterval(quotaTimer); quotaTimer = null;
     scopes.closeAll();

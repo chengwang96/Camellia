@@ -6,6 +6,69 @@
   const main = document.querySelector('.settings-main');
   if (!main) return;
   const get = id => document.getElementById(id);
+  const groupCopy = {
+    generalPage: {
+      appearance: ['Look and feel', 'Language, theme, and interface motion.'],
+      interface: ['Conversation and interface', 'How conversations are sized, navigated, and displayed.'],
+      'conversation-handoff': ['Conversation handoff', 'Defaults for continuing a conversation across engines.'],
+      'quota-refresh': ['Balance refresh', 'Control subscription and quota updates.'],
+      'workspace-tools': ['Workspace tools', 'Editor and Python paths used by workspace features.'],
+      'shared-resources': ['Shared resources', 'Memory folders and skills available to every engine.'],
+      'background-routing': ['Background behavior', 'Keep routing and tray behavior running when the window closes.'],
+      'local-data': ['Local data', 'Data folder controls from older installations.'],
+      'data-transfer': ['Data transfer', 'Export or import settings and conversations.'],
+      version: ['About', 'Application version.'],
+    },
+    dataPage: {
+      'local-data': ['Local data', 'Open or relocate the folder that stores Camellia data.'],
+      storage: ['Storage cleanup', 'Review unused files and cache maintenance before removing anything.'],
+      'data-transfer': ['Transfer to another installation', 'Export a package or import one into this installation.'],
+      diagnostics: ['Diagnostics', 'Optional logs for troubleshooting without conversation content.'],
+    },
+    enginesPage: {
+      'engine-installation': ['Installation', 'Runtime version, update status, and executable path.'],
+      'engine-configuration': ['Engine behavior', 'Accounts, defaults, and advanced configuration.'],
+    },
+    engineCommon: {
+      permissions: ['Permissions', 'Approval and sandbox behavior.'],
+      'model-behavior': ['Model behavior', 'Reasoning, context, and model-specific options.'],
+      responses: ['Responses', 'Language, output style, and instructions.'],
+      'tasks-and-tools': ['Tasks and tools', 'Concurrency, retries, and available tools.'],
+      'session-history': ['Session history', 'Retention and cleanup for session data.'],
+      'usage-statistics': ['Usage statistics', 'Optional telemetry and usage reporting.'],
+      'workbench-sessions': ['Session directory', 'Default folder for standalone sessions.'],
+      'engine-preferences': ['Other preferences', 'Additional options for this engine.'],
+    },
+  };
+  function translateGroupHeadings(root = document) {
+    root.querySelectorAll('.settings-group-heading').forEach(heading => {
+      const title = heading.querySelector('[data-settings-group-title]');
+      const description = heading.querySelector('[data-settings-group-description]');
+      if (title) {
+        const next = window.CamelliaI18n?.t ? window.CamelliaI18n.t(title.dataset.settingsGroupTitle) : title.dataset.settingsGroupTitle;
+        if (title.textContent !== next) title.textContent = next;
+      }
+      if (description) {
+        const next = window.CamelliaI18n?.t ? window.CamelliaI18n.t(description.dataset.settingsGroupDescription) : description.dataset.settingsGroupDescription;
+        if (description.textContent !== next) description.textContent = next;
+        if (description.hidden === Boolean(next)) description.hidden = !next;
+      }
+    });
+  }
+  function decorateGroup(parent, section, topic) {
+    const copy = groupCopy[parent.id]?.[topic];
+    if (!copy) return;
+    let heading = section.querySelector(':scope > .settings-group-heading');
+    if (!heading) {
+      heading = document.createElement('header');
+      heading.className = 'settings-group-heading';
+      heading.innerHTML = '<h2 data-settings-group-title></h2><p class="hint" data-settings-group-description></p>';
+      heading.querySelector('[data-settings-group-title]').dataset.settingsGroupTitle = copy[0];
+      heading.querySelector('[data-settings-group-description]').dataset.settingsGroupDescription = copy[1];
+      section.prepend(heading);
+    }
+    translateGroupHeadings(section);
+  }
   const resolve = (parent, selector) => {
     const node = typeof selector === 'function' ? selector() : parent.querySelector(selector);
     if (!node || !parent.contains(node)) return null;
@@ -29,6 +92,7 @@
       parent.insertBefore(section, nodes[0]);
     }
     for (const node of nodes) if (node.parentElement !== section) section.append(node);
+    decorateGroup(parent, section, topic);
   }
   function arrange(id, topics) {
     const parent = get(id);
@@ -113,13 +177,23 @@
       if (versionGroup && general.lastElementChild !== versionGroup) general.append(versionGroup);
     }
     arrange('shortcutsPage', [
-      ['shortcuts', ['#shortcutSettingsRow', '#shortcutHomeRow', '#shortcutGoalRow', '#shortcutReviewRow']],
-      ['zoom-shortcuts', ['#shortcutZoomInRow', '#shortcutZoomOutRow', '#shortcutZoomResetRow']],
+      ['shortcuts', ['#shortcutCommandsTitle', '#shortcutSettingsRow', '#shortcutHomeRow', '#shortcutGoalRow', '#shortcutReviewRow']],
+      ['zoom-shortcuts', ['#shortcutZoomTitle', '#shortcutZoomInRow', '#shortcutZoomOutRow', '#shortcutZoomResetRow']],
     ]);
     arrange('dataPage', [
-      ['local-data', ['#dataDirectorySection']], ['diagnostics', ['#verboseLoggingSection']],
-      ['data-transfer', ['#dataMigrationSection']], ['storage', ['#storageSection']],
+      ['local-data', ['#dataDirectorySection']], ['storage', ['#storageSection']],
+      ['data-transfer', ['#dataMigrationSection']], ['diagnostics', ['#verboseLoggingSection']],
     ]);
+    const data = get('dataPage');
+    if (data) {
+      const desired = ['local-data', 'storage', 'data-transfer', 'diagnostics']
+        .map(topic => [...data.children].find(node => node.dataset.settingsGroup === topic))
+        .filter(Boolean);
+      const current = [...data.children].filter(node => node.dataset.settingsGroup);
+      if (current.some((node, index) => node !== desired[index])) {
+        for (const section of desired) data.append(section);
+      }
+    }
     const storage = get('storageSection');
     if (storage) {
       arrange('storageSection', [['plugin-caches', ['#maintainPluginCaches']]]);
@@ -134,28 +208,21 @@
       ['review-defaults', ['#reviewDefaultsHeading', '#reviewDefaultEngine', '#reviewDefaultMode',
         '#reviewDefaultAgentConsent']],
     ]);
-    arrange('providersPage', [
-      ['provider-overview', ['#providersHeading', '#providers']], ['provider-editor', ['#editor']],
-      ['router-options', ['.router-options']], ['account-balances', ['#balancesSection']],
-    ]);
     providerEditor();
-    const usage = get('usagePage');
-    if (usage) {
-      group(usage, 'usage-overview', range(usage, 'usage-overview', usage.querySelector('.usage-api-title'), get('subscriptionCostCard'), true));
-      group(usage, 'usage-trends', range(usage, 'usage-trends', get('usageMetric')?.closest('.section-head'), get('usageChartNotes'), true));
-      arrange('usagePage', [['usage-details', [() => get('exportUsage')?.closest('.section-head'), '.table-scroll']]]);
-    }
+    // Usage owns its overview, trend, and detail layout so the summary can keep
+    // its two-column ledger and full-width source breakdown.
     // Device pages own their shared card/list layout in device-settings.css.
     arrange('subscriptionAccounts', [
       ['chatgpt-accounts', ['#codexAccountPanel']], ['kimi-accounts', ['#kimiAccountPanel']], ['grok-accounts', ['#grokAccountPanel']], ['google-accounts', ['#googleAccountPanel']],
     ]);
     arrange('enginesPage', [
-      ['engine-installation', ['.engine-runtime']], ['engine-configuration', ['.global-notice', '#engineLoading', '#engineContent']],
+      ['engine-installation', ['.engine-runtime']], ['engine-configuration', ['#engineLoading', '#engineContent']],
     ]);
     arrange('engineContent', [
       ['dsh-native-panel', ['#dshNative']], ['engine-preferences', ['#engineCommon']], ['native-documents', ['#nativeDocuments']],
     ]);
     engineFields();
+    translateGroupHeadings(main);
     state.pending = false;
   }
   const state = window.CamelliaSettingsGroups = { pending: false, refresh: organize };
@@ -165,5 +232,6 @@
     state.pending = true;
     frame = requestAnimationFrame(() => { frame = null; organize(); });
   }).observe(main, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
+  window.addEventListener('camellia:language', () => translateGroupHeadings(main));
   organize();
 })();

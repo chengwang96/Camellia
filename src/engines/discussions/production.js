@@ -281,9 +281,11 @@ class DiscussionProduction {
         // Subscription logins use the resolved subscription proxy rather than
         // the general bridge, whose direct-first attempt can stall Google auth.
         for (const [key, value] of Object.entries(inherited)) if (/^(https?_proxy|all_proxy|no_proxy|CAMELLIA_NETWORK_MODE|CAMELLIA_NETWORK_PROXY|CAMELLIA_SUBSCRIPTION_PROXY|CAMELLIA_KIMI_DIRECT)$/i.test(key)) env[key] = value;
-        const models = profile.engine === 'antigravity' && profile.connection === 'subscription' ? (await this.antigravity.handlers['account-state']()).models : [];
+        const accountProfile = profile.engine === 'antigravity' ? this.antigravity.accountProfileFor?.(profile.accountRef) : null;
+        const models = profile.engine === 'antigravity' && profile.connection === 'subscription'
+          ? (this.antigravity.accountStateFor?.(profile.accountRef) || await this.antigravity.handlers['account-state']()).models : [];
         spec = nativeToolSpec({ runtime, home, cwd, env, node: this.node(), profile, route: record.route, permissionMode,
-          native: this.getNativeConfig(profile.engine, profile.connection), models });
+          native: this.getNativeConfig(profile.engine, profile.connection), models, accountProfile });
       } else if (profile.engine === 'codex') spec = codexTextSpec({ runtime, home, cwd, ...settings, route: record.route, inherited: this.environment() });
       else {
         const inherited = this.environment(), env = isolatedEnvironment(path.join(home, 'profile'), this.node(), inherited);
@@ -291,12 +293,14 @@ class DiscussionProduction {
         for (const [key, value] of Object.entries(inherited)) if (/^(https?_proxy|all_proxy|no_proxy|CAMELLIA_NETWORK_MODE|CAMELLIA_NETWORK_PROXY|CAMELLIA_SUBSCRIPTION_PROXY|CAMELLIA_KIMI_DIRECT)$/i.test(key)) env[key] = value;
         if (profile.engine === 'antigravity') {
           if (profile.connection === 'subscription') {
-            const account = await this.antigravity.handlers['account-state']();
-            spec = googleDiscussionSpec({ runtime, home, cwd, env, node: this.node(), profile, models: account.models });
+            const account = this.antigravity.accountStateFor?.(profile.accountRef) || await this.antigravity.handlers['account-state']();
+            spec = googleDiscussionSpec({ runtime, home, cwd, env, node: this.node(), profile, models: account.models,
+              accountProfile: this.antigravity.accountProfileFor?.(profile.accountRef) });
             settings.permissionMode = 'default';
           } else spec = { ...antigravitySpawnSpec({ runtime, home, route: record.route, env, executionPolicy: 'tool-free-v1', thinkingBudget: profile.thinking || '' }), exe: runtime.file, cwd };
         } else spec = extraTextSpec({ runtime, home, cwd, env, node: this.node(), profile, route: record.route });
       }
+      record.accountProfile = profile.engine === 'antigravity' ? this.antigravity.accountProfileFor?.(profile.accountRef) : null;
       spec.env.CAMELLIA_DISCUSSION_HOME = home;
       record.settings = settings;
       return { settings, launch: { spawn: record.job.spawn, buildSpec: ({ runtime: actual }) => {
@@ -313,7 +317,8 @@ class DiscussionProduction {
     if (!record || !isDeepStrictEqual(record.profile, profile) || session.settings.model !== profile.model
       || session.settings.connection !== profile.connection || session.settings.permissionMode !== record.settings.permissionMode) return false;
     if (profile.engine === 'antigravity') record.storageSnapshot = readAntigravityNativeInventory({
-      homes: [{ home, cliDataDir: path.join(home, 'profile/.gemini/antigravity-cli') }], cliDataDirs: [], sdkSaveDirs: [] });
+      homes: [{ home, cliDataDir: record.accountProfile?.appDataDir || path.join(home, 'profile/.gemini/antigravity-cli') }],
+      cliDataDirs: [], sdkSaveDirs: [] });
     if (profile.connection === 'subscription' && profile.engine === 'codex') {
       const auth = JSON.parse(fs.readFileSync(path.join(record.home, 'auth.json'), 'utf8'));
       if (auth.tokens?.account_id !== record.accountId) return false;

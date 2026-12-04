@@ -15,19 +15,24 @@ function detectedProxy(result) {
     return { url: url.href, unsupported: false };
   } catch { return { url: '', unsupported: true }; }
 }
-function networkEnvironment(source, { mode = 'direct', url = '', subscriptionProxy, kimiDirect = false } = {}) {
+function networkEnvironment(source, { mode = 'direct', url = '', subscriptionProxy, directHosts = [], kimiDirect = false } = {}) {
   const env = { ...source };
   for (const key of Object.keys(env)) if (PROXY_KEYS.test(key)) delete env[key];
   const proxy = mode !== 'direct' ? url : '';
+  const bypassHosts = (Array.isArray(directHosts) ? directHosts : []).map(String)
+    .map(value => value.trim()).filter(Boolean);
+  const bypass = proxy ? [...new Set(['localhost', '127.0.0.1', '::1',
+    ...bypassHosts])].join(',') : '*';
   // "Prefer direct" hands every other process a loopback bridge that dials
   // direct first. A subscription CLI cannot wait for that: its login and
   // streaming endpoints are exactly the hosts a direct attempt cannot reach,
   // so it gets the real detected proxy instead.
   const subscription = mode !== 'direct' ? subscriptionProxy ?? url : '';
   Object.assign(env, { HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: '',
-    NO_PROXY: proxy ? 'localhost,127.0.0.1,::1' : '*', NODE_USE_ENV_PROXY: '1',
-    npm_config_proxy: proxy, npm_config_https_proxy: proxy, npm_config_noproxy: proxy ? 'localhost,127.0.0.1,::1' : '*',
+    NO_PROXY: bypass, NODE_USE_ENV_PROXY: '1',
+    npm_config_proxy: proxy, npm_config_https_proxy: proxy, npm_config_noproxy: bypass,
     CAMELLIA_NETWORK_MODE: mode, CAMELLIA_NETWORK_PROXY: proxy, CAMELLIA_SUBSCRIPTION_PROXY: subscription,
+    CAMELLIA_NETWORK_DIRECT_HOSTS: proxy ? bypassHosts.join(',') : '',
     // Kimi Code's official hosts work directly on networks where the other
     // subscription providers do not. Keep the shared proxy for its tools, but
     // let Kimi's own API and OAuth traffic bypass it when the probe passed.
@@ -43,9 +48,10 @@ function subscriptionEnvironment(source) {
   if (source.CAMELLIA_SUBSCRIPTION_PROXY === undefined) return { ...source };
   const env = { ...source };
   const proxy = String(env.CAMELLIA_SUBSCRIPTION_PROXY ?? '');
+  const directHosts = String(env.CAMELLIA_NETWORK_DIRECT_HOSTS || '').split(',').map(value => value.trim()).filter(Boolean);
   for (const key of Object.keys(env)) if (PROXY_KEYS.test(key)) delete env[key];
   Object.assign(env, { HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: '',
-    NO_PROXY: proxy ? 'localhost,127.0.0.1,::1' : '*', NODE_USE_ENV_PROXY: '1' });
+    NO_PROXY: proxy ? [...new Set(['localhost', '127.0.0.1', '::1', ...directHosts])].join(',') : '*', NODE_USE_ENV_PROXY: '1' });
   return env;
 }
 // A proxy that accepts connections but cannot reach the internet leaves every
@@ -72,13 +78,18 @@ function matchingProxyUrl(left, right) {
   }
 }
 const VERIFY_ENV_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'CAMELLIA_NETWORK_PROXY',
-  'CAMELLIA_SUBSCRIPTION_PROXY', 'CAMELLIA_NETWORK_MODE', 'CAMELLIA_KIMI_DIRECT',
+  'CAMELLIA_SUBSCRIPTION_PROXY', 'CAMELLIA_NETWORK_MODE', 'CAMELLIA_NETWORK_DIRECT_HOSTS', 'CAMELLIA_KIMI_DIRECT',
   'npm_config_proxy', 'npm_config_https_proxy', 'npm_config_noproxy'];
 function proxyFingerprint(env = {}) {
   return Object.fromEntries(VERIFY_ENV_KEYS.map(key => [key, String(env[key] || '')]));
 }
 function sameProxyFingerprint(left, right) {
   return Boolean(left && right) && VERIFY_ENV_KEYS.every(key => left[key] === right[key]);
+}
+function proxyBypassHost(result) {
+  const port = Number(result.port) || (result.secure === false ? 80 : 443);
+  const standard = result.secure === false ? 80 : 443;
+  return port === standard ? result.host : `${result.host}:${port}`;
 }
 function createNetworkSettings({ loadConfig, saveConfig, sessions, applyEnvironment, onHealthChange = () => {}, probeUrl = 'https://chatgpt.com',
   healthCheckImpl = healthCheck, createFallback = require('./network-fallback').createFallbackProxy,
@@ -87,6 +98,7 @@ function createNetworkSettings({ loadConfig, saveConfig, sessions, applyEnvironm
   let detected = { url: '', unsupported: false }, error = '', queue = Promise.resolve(), degraded = false, monitor = null, closed = false;
   let kimiDirect = false;
   let appliedEnvironment = null;
+  let autoRoutes = [], autoDirectHosts = [];
   const bridges = [];
   // Whether the live transport is the direct-first bridge, or the real system
   // proxy. "Auto" is allowed to fall back to the proxy when direct is blocked,
@@ -107,6 +119,8 @@ function createNetworkSettings({ loadConfig, saveConfig, sessions, applyEnvironm
   // have fixed in the meantime.
   const state = () => ({ mode: degraded ? 'prefer-direct' : mode(), configured: mode() === 'prefer-direct' ? 'auto' : mode(),
     degraded, directFirst, autoFallback: mode() === 'auto' && !directFirst && !degraded,
+    autoDirectHosts: [...autoDirectHosts],
+    autoRoutes: autoRoutes.map(route => ({ ...route })),
     detectedUrl: detected.url, unsupported: detected.unsupported, error });
   // The explicit test covers every configured provider host and added
   // subscription, including disabled and signed-out entries. Automatic mode
@@ -151,6 +165,10 @@ function createNetworkSettings({ loadConfig, saveConfig, sessions, applyEnvironm
     // Keep the user's choice ("auto") for persistence even when the resolved
     // transport for this run is the proxy.
     const requested = nextMode;
+    if (requested !== 'auto') {
+      autoRoutes = [];
+      autoDirectHosts = [];
+    }
     // Check auto at startup as well as on an explicit save. The bridge only
     // retries TCP establishment; a route that accepts TCP but stalls TLS
     // needs the working system proxy before model requests are sent.
@@ -165,8 +183,17 @@ function createNetworkSettings({ loadConfig, saveConfig, sessions, applyEnvironm
       const summary = targets.length ? summarize(results) : { direct: 0, total: 0, subscriptionDirect: true, hasSubscriptions: false };
       const kimi = results.find(result => result.kind === 'subscription' && result.engine === 'kimi');
       kimiDirect = Boolean(kimi?.direct);
+      autoRoutes = results.map(({ direct, proxy, ...result }) => ({
+        id: result.id, kind: result.kind, host: result.host, port: result.port, secure: result.secure,
+        label: result.label, ...(result.engine ? { engine: result.engine } : {}), direct, proxy,
+        preferred: direct ? 'direct' : proxy ? 'proxy' : 'none',
+      }));
+      autoDirectHosts = [...new Set(results.filter(result => result.direct).map(proxyBypassHost))];
       const eligible = summary.total === 0 || (summary.direct === summary.total && summary.subscriptionDirect);
-      nextMode = eligible ? 'auto' : 'system';
+      // Auto can use a mixed route: direct for hosts that passed their probe
+      // and the system proxy for the rest. It only becomes a pure direct-first
+      // bridge when every target passed.
+      nextMode = eligible ? 'auto' : detected.url ? 'system' : 'direct';
     }
     if (nextMode !== 'direct') {
       // Probe without clearing the downgrade flag: checkHealth() re-applies
@@ -205,6 +232,9 @@ function createNetworkSettings({ loadConfig, saveConfig, sessions, applyEnvironm
     } else {
       directFirst = false;
     }
+    // A mixed Auto route keeps the system proxy as the default and bypasses it
+    // only for hosts that passed their direct probe.
+    const bypassHosts = requested === 'auto' && nextMode === 'system' ? autoDirectHosts : [];
     // A degraded proxy is dead, so the subscription CLIs share the bridge that
     // still falls back rather than the address that would hang. Otherwise they
     // take the real detected proxy, never the loopback bridge that tries direct
@@ -217,15 +247,17 @@ function createNetworkSettings({ loadConfig, saveConfig, sessions, applyEnvironm
     // One resolved HTTP proxy is shared by Electron, Node and engine processes.
     // Chromium proxy rules accept scheme://host:port, not a URL path. URL.href
     // adds a trailing slash, which Chromium rejects with ERR_NO_SUPPORTED_PROXIES.
-    await sessions().defaultSession.setProxy(url ? { mode: 'fixed_servers', proxyRules: new URL(url).origin, proxyBypassRules: '<local>;localhost;127.0.0.1;[::1]' } : { mode: 'direct' });
-    const nextEnvironment = networkEnvironment(environment(), { mode: nextMode === 'prefer-direct' ? 'auto' : nextMode,
-      url, subscriptionProxy, kimiDirect: kimiProxy });
+    const bypassRules = ['<local>', 'localhost', '127.0.0.1', '[::1]', ...bypassHosts].join(';');
+    await sessions().defaultSession.setProxy(url ? { mode: 'fixed_servers', proxyRules: new URL(url).origin, proxyBypassRules: bypassRules } : { mode: 'direct' });
+    const environmentMode = nextMode === 'prefer-direct' || (requested === 'auto' && nextMode === 'system') ? 'auto' : nextMode;
+    const nextEnvironment = networkEnvironment(environment(), { mode: environmentMode,
+      url, subscriptionProxy, directHosts: bypassHosts, kimiDirect: kimiProxy });
     applyEnvironment(nextEnvironment);
     appliedEnvironment = proxyFingerprint(nextEnvironment);
     // The environment is the cross-runtime contract. Record exactly what was
     // installed so an external edit can be distinguished from a fresh start.
     saveConfig({ ...(persist ? { network: { mode: requested } } : {}), downloadProxy: { mode: url ? 'proxy' : 'direct', url } });
-    schedule(nextMode === 'system' ? 4000 : 60000);
+    schedule(nextMode === 'system' && requested !== 'auto' ? 4000 : 60000);
     return state();
   }
   // A selected system proxy that cannot reach the internet is downgraded to

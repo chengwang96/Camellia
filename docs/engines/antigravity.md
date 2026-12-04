@@ -20,9 +20,12 @@ The download prompt uses the device's saved connection preferences.
   **Update** verifies the checksum, version and transport before replacing the
   executable, retaining the previous version for recovery. Unattended native
   self-updates remain disabled so a running conversation cannot change runtimes.
-  1.5.21 is held back because it intermittently fails ACP cancellation in the
-  Windows compatibility smoke; 1.5.20 remains the verified release until that
-  regression is resolved.
+  Large archives use concurrent byte ranges, retry each segment, and verify the
+  complete SHA-512; slow connections no longer hit the former fixed 10-minute
+  download deadline.
+  1.5.21 and 1.5.23 are held back because they intermittently fail ACP
+  cancellation in the Windows compatibility smoke; 1.5.20 remains the verified
+  release until that regression is resolved.
 - Interpreter and installer: pinned in `runtime.json`. The uv wheel is fetched
   from PyPI and checked against its SHA-256 before extraction.
 - Platforms in the pinned manifest: Windows x64, macOS ARM64, Linux x64, and Linux ARM64.
@@ -32,10 +35,23 @@ The download prompt uses the device's saved connection preferences.
   the official CLI's global settings and credential store. Camellia edits its
   settings from the unified settings page, retaining a backup on first overwrite.
 
-Google sign-in is completed in the official CLI terminal. Run **Refresh account**
-after login to fetch account models. CLI credentials are never exposed to other
-harnesses or converted to API keys. See the [CLI repository](https://github.com/google-antigravity/antigravity-cli)
+Google sign-in is completed in the official CLI window. Camellia polls the
+selected profile after login and loads its account models; **Refresh account**
+rechecks them. CLI credentials are never exposed to other harnesses or converted to API keys. See the [CLI repository](https://github.com/google-antigravity/antigravity-cli)
 and [headless interface](https://antigravity.google/docs/cli/headless/).
+
+On CLI 1.5.20 or newer, each added Google account uses an isolated profile:
+Camellia passes `--gemini_dir` to the official CLI and sets
+`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, so the OAuth token, settings, models,
+quota cache and native conversations stay under
+`<app-data>/subscription-accounts/antigravity/<account>/gemini/antigravity-cli`.
+Profiles can run concurrently. Camellia never reads the token file. The existing
+system-keyring account can be migrated once from the Google account card; the
+migration opens a new browser sign-in, preserves Camellia's saved history, bumps
+the native profile epoch so old conversation IDs are rebuilt from history, and
+clears the system Google credential after the new profile verifies. The
+Antigravity app and IDE are signed out by that cleanup. Profile native histories
+are not copied during migration.
 
 With CLI 1.5.17 or newer, Camellia mounts its tools on the native ACP chat
 session at creation and resume. Each session receives its own MCP registration.

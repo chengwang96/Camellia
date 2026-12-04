@@ -120,7 +120,7 @@ async function main() {
   await wait(() => run("document.querySelector('#deleteArchivedDialog').open"), 'delete dialog opens');
   assert.equal(await run("document.querySelector('#deleteArchivedTitle').textContent"), 'Shared archived chat');
   await run("document.querySelector('#confirmDeleteArchived').click()");
-  await wait(() => run("!!document.querySelector('#archivedList .empty')"), 'empty state after delete');
+  await wait(() => run("!!document.querySelector('#archivedList .archived-empty')"), 'empty state after delete');
   assert.equal(fs.existsSync(sharedJson), false);
   assert.equal(fs.existsSync(sharedLog), false);
   assert.ok(!JSON.parse(fs.readFileSync(path.join(userData, 'desktop-config.json'), 'utf8')).sharedMeta?.archived?.[sharedId]);
@@ -153,7 +153,7 @@ async function main() {
     };
   })()`);
   assert.deepEqual(deletingState, { visible: true, disabled: true, busy: 'true', progress: 'Deleting archived conversations: 0 of 23' });
-  await wait(() => run("!!document.querySelector('#archivedList .empty')"), 'empty state after delete-all');
+  await wait(() => run("!!document.querySelector('#archivedList .archived-empty')"), 'empty state after delete-all');
   clearInterval(heartbeat);
   assert.ok(beats > 0, 'the main process must handle input during deletion');
   assert.ok(maxBeatGap < 100, 'bulk deletion stalled the main process for ' + maxBeatGap.toFixed(1) + ' ms');

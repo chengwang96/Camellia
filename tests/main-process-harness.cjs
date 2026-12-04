@@ -34,7 +34,7 @@ function createHarness(existingRoot, { respondToInterrupts = false, clearGoogleC
     },
     app: { getPath: name => name === 'appData' ? root : userData, getAppPath: () => path.resolve(__dirname, '..'), isPackaged: false,
       getLoginItemSettings: () => ({ openAtLogin: false, wasOpenedAtLogin: false }), setLoginItemSettings() {},
-      getName: () => 'camellia-desktop', setName() {}, commandLine: { appendSwitch() {} }, getVersion: () => '0.3.0', requestSingleInstanceLock: () => true, on() {}, exit(code) { this.exitCode = code; }, whenReady: () => ({ then() {} }) },
+      getName: () => 'camellia-desktop', setName() {}, setAppUserModelId() {}, commandLine: { appendSwitch() {} }, getVersion: () => '0.3.0', requestSingleInstanceLock: () => true, on() {}, exit(code) { this.exitCode = code; }, whenReady: () => ({ then() {} }) },
     nativeTheme: { themeSource: 'system' },
     Menu: { buildFromTemplate: template => template, setApplicationMenu(menu) { this.current = menu; } },
     ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
@@ -42,6 +42,7 @@ function createHarness(existingRoot, { respondToInterrupts = false, clearGoogleC
       showMessageBox: async (...args) => dialogBehavior.message(...args) },
   };
   const mockProcess = Object.create(process);
+  mockProcess.defaultApp = true;
   const processEvents = new EventEmitter();
   mockProcess.on = processEvents.on.bind(processEvents);
   mockProcess.env = { ...process.env, DSH_HOME: path.join(home, '.dsh'), APPDATA: home, LOCALAPPDATA: home, CLAUDE_CONFIG_DIR: '' };

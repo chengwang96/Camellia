@@ -43,13 +43,13 @@ try:
             expect(page.locator('#kimiConnection')).to_have_count(0)
             card = page.locator('#kimiAccountList .subscription-card.active').first
             expect(card).to_be_visible()
-            expect(card.locator('[data-card-action=switch]')).to_be_disabled()
-            note_button = card.locator('[data-card-action=edit]')
+            expect(card.locator('[data-card-action=switch]')).to_have_count(0)
+            note_button = card.locator('.subscription-menu summary')
             for interaction in ['default', 'hover', 'focus']:
                 if interaction == 'hover': note_button.hover()
                 elif interaction == 'focus': note_button.focus()
                 bounds = note_button.bounding_box()
-                assert bounds['width'] == bounds['height'] == 36, (theme, interaction, bounds)
+                assert bounds['width'] == bounds['height'] == 34, (theme, interaction, bounds)
             # The account card owns refresh; there is no duplicate panel button.
             expect(page.locator('#kimiUsage')).to_have_count(0)
             card.locator('[data-card-action=refresh]').click()
@@ -57,6 +57,7 @@ try:
             assert page.evaluate('refreshCalls') == 1
             # The Kimi card offers the same explicit wake action as Codex, so a
             # user can send one greeting through the subscription on demand.
+            note_button.click()
             wake = card.locator('[data-card-action=wake]')
             expect(wake).to_be_enabled()
             wake.click()
@@ -80,7 +81,7 @@ try:
             page.locator('[data-view=subscriptions]').click()
             page.evaluate("CamelliaI18n.setLanguage('zh-CN')")
             expect(card.locator('.subscription-meter strong')).to_have_text(['72%', '90%'])
-            expect(card.locator('.subscription-meter-head')).to_have_text(['每周', '5 小时'])
+            expect(card.locator('.subscription-meter-head > span')).to_have_text(['每周 剩余', '5 小时 剩余'])
             page.screenshot(path=str(preview/f'kimi-quota-zh-{theme}.png'), animations='disabled')
             page.evaluate("CamelliaI18n.setLanguage('en')")
             info = rpc('providerInsights')

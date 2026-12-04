@@ -223,3 +223,4 @@
 "等待审批或回答问题" = "Waiting for approval or answers";
 "（重试同一请求，不会重复执行）" = " (retries the same request without duplicate execution)";
 "收起执行过程" = "Collapse execution process";
+"双击切换" = "Double-tap to toggle";

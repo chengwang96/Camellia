@@ -50,10 +50,21 @@ window.dshDesktop=new Proxy({}, {get:(_,method)=>method.startsWith('on')?fn=>{ac
    return mockGoogle;
  }
  if(method==='antigravitySignIn'){
-   mockGoogle.verification='pending'; mockGoogle.awaitingVerification=true; mockGoogle.error='';
+   Object.assign(mockGoogle,{verification:'pending',awaitingVerification:true,error:'',signedOut:false});
    Object.assign(mockGoogle.accounts[0],{signedIn:false,stale:false,loginPending:true,error:''});
    accountListeners.onAntigravityAccount(mockGoogle);
    return {ok:true,opened:true};
+ }
+ if(method==='antigravityAccountAdd'){
+   Object.assign(mockGoogle,{loginPending:true,addError:''});
+   mockGoogle.accounts.push({id:'google-added',pendingAdd:true,loginPending:true});
+   accountListeners.onAntigravityAccount(mockGoogle);
+   return mockGoogle;
+ }
+ if(method==='antigravityAccountRemove'){
+   mockGoogle.accounts=mockGoogle.accounts.filter(account=>account.id!==args[0]);
+   accountListeners.onAntigravityAccount(mockGoogle);
+   return mockGoogle;
  }
  if(method==='antigravityAccountRefresh'){
    const version=window.mockGoogleVersion||0;
@@ -95,12 +106,13 @@ window.dshDesktop=new Proxy({}, {get:(_,method)=>method.startsWith('on')?fn=>{ac
 def assert_card_layout(cards):
     problems = cards.locator('.subscription-card').evaluate_all("""cards => cards.flatMap(card => {
       const problems = [], bounds = card.getBoundingClientRect();
-      for (const element of card.querySelectorAll('header strong, .subscription-badges, .subscription-state, .subscription-meter, .subscription-credits, .subscription-credits strong, .subscription-note-text, .subscription-checked, .subscription-actions button, .subscription-note:not([hidden]) > *')) {
+      for (const element of card.querySelectorAll('header strong, .subscription-badges, .subscription-state, .subscription-meter, .subscription-credits, .subscription-credits strong, .subscription-note-text, .subscription-checked, .subscription-actions button, .subscription-secondary, .subscription-reset, .subscription-note:not([hidden]) > *')) {
+        if (!element.getClientRects().length) continue;
         const box = element.getBoundingClientRect();
-        if (box.left < bounds.left - 1 || box.right > bounds.right + 1 || box.top < bounds.top - 1 || box.bottom > bounds.bottom + 1)
+        if (!element.closest('.subscription-menu-panel') && (box.left < bounds.left - 1 || box.right > bounds.right + 1 || box.top < bounds.top - 1 || box.bottom > bounds.bottom + 1))
           problems.push(`${card.dataset.cardId}: ${element.className || element.dataset.cardAction} escapes card`);
         const style = getComputedStyle(element);
-        if (element.matches('.subscription-actions button') && (parseFloat(style.width) < 34 || parseFloat(style.height) < 34))
+        if (element.matches('.subscription-actions button, .subscription-secondary, .subscription-reset.is-compact') && (parseFloat(style.width) < 30 || parseFloat(style.height) < 30))
           problems.push(`${card.dataset.cardId}: ${element.dataset.cardAction} is compressed`);
       }
       const note = card.querySelector('.subscription-note-text');
@@ -109,10 +121,9 @@ def assert_card_layout(cards):
       if (card.scrollWidth > card.clientWidth)
         problems.push(`${card.dataset.cardId}: horizontal overflow inside card`);
       for (const progress of card.querySelectorAll('.subscription-meter progress')) {
+        if (!progress.getClientRects().length) continue;
         const bar = progress.getBoundingClientRect();
-        const value = progress.parentElement.querySelector('strong').getBoundingClientRect();
-        if (Math.abs(bar.top + bar.height / 2 - value.top - value.height / 2) > 1 || value.left < bar.right)
-          problems.push(`${card.dataset.cardId}: quota value is not beside its meter`);
+        if (bar.width < 20 || bar.height < 3) problems.push(`${card.dataset.cardId}: quota meter is compressed`);
       }
       return problems;
     })""")
@@ -132,6 +143,25 @@ def screenshot_with_shadow(page, locator, path):
     page.screenshot(path=str(path), animations='disabled', clip={
         'x': left, 'y': top, 'width': right - left, 'height': bottom - top})
 
+def open_card_menu(card):
+    menu = card.locator('.subscription-menu').first
+    if menu.count() and not menu.evaluate('el => el.open'):
+        menu.locator('summary').click()
+
+def click_card_action(card, action):
+    button = card.locator(f'[data-card-action={action}]')
+    if not button.is_visible():
+        open_card_menu(card)
+    button.click()
+
+def contrast_ratio(foreground, background):
+    def luminance(rgb):
+        channels = [value / 255 for value in rgb]
+        linear = [value / 12.92 if value <= .04045 else ((value + .055) / 1.055) ** 2.4 for value in channels]
+        return .2126 * linear[0] + .7152 * linear[1] + .0722 * linear[2]
+    first, second = sorted((luminance(foreground), luminance(background)), reverse=True)
+    return (first + .05) / (second + .05)
+
 try:
     rpc('configureTestApi')
     rpc('seedGoogleAccount')
@@ -144,6 +174,49 @@ try:
         page.goto((repo/'src/renderer/settings/api-settings.html').as_uri()+'?page=subscriptions',wait_until='networkidle')
         cards=page.locator('#codexAccountList')
         expect(cards.locator('.subscription-card')).to_have_count(3)
+        expect(page.locator('#accountTabCodex')).to_have_attribute('aria-selected','true')
+        expect(page.locator('#accountTabGoogle')).to_have_attribute('aria-selected','false')
+        expect(page.locator('#googleAccountPanel')).to_be_hidden()
+        expect(cards.locator('[data-subscription-role=current]')).to_have_count(1)
+        expect(cards.locator('.subscription-handoff')).to_contain_text('Automatic switching on')
+        expect(cards.locator('.subscription-handoff')).to_contain_text('research@example.com')
+        expect(cards.locator('[data-card-action=switch][data-target-id=account-1]')).to_have_text('Switch to backup account')
+        for theme in ['light','dark']:
+            page.evaluate('theme=>document.documentElement.dataset.theme=theme',theme)
+            switch=cards.locator('[data-card-action=switch][data-target-id=account-1]')
+            switch.hover()
+            colors=switch.evaluate("""element => {
+              const style = getComputedStyle(element);
+              const canvas = document.createElement('canvas');
+              canvas.width = canvas.height = 1;
+              const context = canvas.getContext('2d', {willReadFrequently: true});
+              const rgba = value => {
+                context.clearRect(0, 0, 1, 1);
+                context.fillStyle = value;
+                context.fillRect(0, 0, 1, 1);
+                return [...context.getImageData(0, 0, 1, 1).data];
+              };
+              const color = rgba(style.color).slice(0, 3);
+              let background = rgba(style.backgroundColor);
+              if (background[3] < 255) {
+                const layers = [];
+                for (let node = element; node; node = node.parentElement) {
+                  const value = rgba(getComputedStyle(node).backgroundColor);
+                  const alpha = value[3] / 255;
+                  if (alpha > 0) layers.push({ value, alpha });
+                }
+                background = [255, 255, 255];
+                for (let index = layers.length - 1; index >= 0; index--) {
+                  const layer = layers[index];
+                  for (let channel = 0; channel < 3; channel++)
+                    background[channel] = layer.value[channel] * layer.alpha + background[channel] * (1 - layer.alpha);
+                }
+              }
+              return {color, background};
+            }""")
+            assert contrast_ratio(colors['color'], colors['background']) >= 4.5, (theme, colors)
+        page.evaluate("document.documentElement.dataset.theme='light'")
+        page.mouse.move(0, 0)
         expect(cards.locator('.subscription-credits span')).to_have_text(['Credit balance'] * 3)
         expect(cards.locator('.subscription-credits strong')).to_have_text(['54,651.26','0.00','Unlimited'])
         page.evaluate("mockAccounts[0].credits=null; accountListeners.onCodexAccount(accountSnapshot())")
@@ -196,7 +269,7 @@ try:
         expect(notice).to_be_hidden()
         expect(details).to_be_hidden()
         expect(raw).to_have_text('')
-        google.locator('[data-card-action=edit]').click()
+        click_card_action(google, 'edit')
         google.locator('input').fill(' Google  account note ')
         google.locator('form button[type=submit]').click()
         expect(page.locator('#status')).to_have_text('Account note saved.')
@@ -212,12 +285,12 @@ try:
         page.locator('.account-shortcuts [data-account-engine=antigravity]').click()
         expect(google.locator('[data-card-action=verify]')).to_be_focused()
         page.evaluate('window.holdGoogleVerify=true')
-        google.locator('[data-card-action=verify]').click()
+        click_card_action(google, 'verify')
         expect(google.locator('[data-card-action]:enabled')).to_have_count(1)
         expect(google.locator('[data-card-action=logout]')).to_be_enabled()
         page.evaluate('window.finishGoogleVerify(); window.holdGoogleVerify=false')
         expect(google.locator('.subscription-state')).to_have_text('Signed in')
-        google.locator('[data-card-action=login]').click()
+        click_card_action(google, 'login')
         expect(google.locator('.subscription-card')).to_have_count(0)
         expect(page.locator('#googleAccountActions')).to_be_visible()
         expect(page.locator('#googleVerify')).to_be_enabled()
@@ -295,7 +368,7 @@ try:
         google.locator('[data-card-action=refresh]').click()
         expect(notice).to_be_hidden()
         # Expiry and a background refresh never lock the priority sign-out.
-        google.locator('[data-card-action=edit]').click()
+        click_card_action(google, 'edit')
         google.locator('input').fill('Unsaved note before sign-out')
         page.evaluate("""() => {
           window.googleSignOutPreview=structuredClone(mockGoogle);
@@ -304,14 +377,14 @@ try:
           Object.assign(mockGoogle.accounts[0],{signedIn:false,stale:true,error:mockGoogle.error});
           accountListeners.onAntigravityAccount(mockGoogle);
         }""")
-        google.locator('[data-card-action=logout]').click()
+        click_card_action(google, 'logout')
         google_confirmation=page.locator('#subscriptionAccountDialog')
         expect(google_confirmation.locator('#subscriptionAccountDescription')).to_have_text('Sign out of the Google account shared with the official CLI?')
         google_confirmation.locator('[autofocus]').click()
         assert not page.evaluate("calls.filter(c=>c.method==='antigravitySignOut').length")
         expect(google.locator('[data-card-action=logout]')).to_be_enabled()
         page.evaluate('window.holdGoogleSignOut=true')
-        google.locator('[data-card-action=logout]').click()
+        click_card_action(google, 'logout')
         signout_out=repo/'dist/subscription-signout-qa';signout_out.mkdir(parents=True,exist_ok=True)
         page.screenshot(path=str(signout_out/'antigravity-expired-signout.png'),animations='disabled')
         google_confirmation.locator('#confirmSubscriptionAccount').click()
@@ -323,7 +396,8 @@ try:
         expect(page.locator('#googleAccountActions')).to_be_visible()
         expect(google.locator('.subscription-meter')).to_have_count(0)
         expect(page.locator('#googleSignIn')).to_be_enabled()
-        expect(page.locator('#googleSignOut')).to_be_enabled()
+        expect(page.locator('#googleVerify')).to_be_hidden()
+        expect(page.locator('#googleSignOut')).to_be_hidden()
         # Both foreground checks can be preempted. Late replies cannot replace
         # the sign-out status or enable another authentication operation.
         for action,hold,finish in [('verify','holdGoogleVerify','finishGoogleVerify'),('refresh','holdGoogleQuota','finishGoogleQuota')]:
@@ -331,29 +405,67 @@ try:
               mockGoogle=structuredClone(googleSignOutPreview);
               accountListeners.onAntigravityAccount(mockGoogle);window[hold]=true;
             }""",hold)
-            google.locator(f'[data-card-action={action}]').click()
+            click_card_action(google, action)
             expect(google.locator('[data-card-action=logout]')).to_be_enabled()
-            google.locator('[data-card-action=logout]').click()
+            click_card_action(google, 'logout')
             google_confirmation.locator('#confirmSubscriptionAccount').click()
             expect(page.locator('#status')).to_have_text('Signed out of Google.')
             page.evaluate('options=>{window[options.finish]();window[options.hold]=false}',{'finish':finish,'hold':hold})
             expect(google.locator('.subscription-card')).to_have_count(0)
             expect(page.locator('#status')).to_have_text('Signed out of Google.')
-            expect(page.locator('#googleVerify')).to_be_enabled()
-            expect(page.locator('#googleSignOut')).to_be_enabled()
+            expect(page.locator('#googleVerify')).to_be_hidden()
+            expect(page.locator('#googleSignOut')).to_be_hidden()
         assert page.evaluate("calls.filter(c=>c.method==='antigravitySignOut').length")==3
+        page.evaluate("""() => {
+          Object.assign(mockGoogle,{profileMode:'profiles',profileSupported:true});
+          accountListeners.onAntigravityAccount(mockGoogle);
+        }""")
+        expect(page.locator('#googleAccountActions button:visible')).to_have_count(1)
+        expect(page.locator('#googleAddAccount')).to_be_hidden()
+        page.locator('#googleSignIn').click()
+        expect(page.locator('#googleAccountActions')).to_be_hidden()
+        expect(page.locator('#googleAccountStatus')).to_contain_text('This page updates automatically')
+        page.evaluate("""() => {
+          mockGoogle={...structuredClone(googleSignOutPreview),profileMode:'profiles',profileSupported:true};
+          accountListeners.onAntigravityAccount(mockGoogle);
+        }""")
+        page.locator('#googleAddAccount').click()
+        pending_google = google.locator('[data-card-id=google-added]')
+        expect(pending_google.locator('.subscription-state')).to_have_text('Waiting for sign-in')
+        expect(pending_google.locator('[data-card-action]')).to_have_count(0)
+        expect(page.locator('#googleAddAccount')).to_be_disabled()
+        page.evaluate("""() => {
+          mockGoogle.accounts.pop(); mockGoogle.loginPending=false; mockGoogle.addError='Google sign-in was rejected.';
+          accountListeners.onAntigravityAccount(mockGoogle);
+        }""")
+        expect(page.locator('#googleAccountStatus')).to_have_text('Google sign-in was rejected.')
+        expect(page.locator('#googleAddAccount')).to_be_enabled()
+        page.locator('#googleAddAccount').click()
+        page.evaluate("""() => {
+          Object.assign(mockGoogle.accounts.at(-1),{pendingAdd:false,loginPending:false,signedIn:true,email:'second@example.test'});
+          mockGoogle.loginPending=false;
+          accountListeners.onAntigravityAccount(mockGoogle);
+        }""")
+        click_card_action(pending_google, 'remove')
+        expect(google_confirmation.locator('#subscriptionAccountDescription')).to_have_text('Remove this isolated Google account and its CLI profile?')
+        google_confirmation.locator('#confirmSubscriptionAccount').click()
+        expect(google_confirmation).to_be_hidden()
+        expect(pending_google).to_have_count(0)
+        assert page.evaluate("calls.filter(c=>c.method==='antigravityAccountRemove'&&c.args[0]==='google-added').length")==1
         page.evaluate('mockGoogle=structuredClone(googleSignOutPreview);accountListeners.onAntigravityAccount(mockGoogle)')
+        page.locator('.account-shortcuts [data-account-engine=codex]').click()
+        expect(page.locator('#codexAccountPanel')).to_be_visible()
         backup=cards.locator('[data-card-id="account-1"]')
         primary=cards.locator('[data-card-id=default]')
         other=cards.locator('[data-card-id="account-2"]')
         page.evaluate('window.holdCodexRefresh=true')
-        backup.locator('[data-card-action=refresh]').click()
+        click_card_action(backup, 'refresh')
         expect(backup.locator('[data-card-action]:enabled')).to_have_count(0)
         expect(primary.locator('[data-card-action=refresh]')).to_be_enabled()
         expect(other.locator('[data-card-action=refresh]')).to_be_enabled()
         expect(page.locator('#codexAddAccount')).to_be_enabled()
         expect(page.locator('#codexAccountStatus')).not_to_have_text('Connecting to Codex…')
-        other.locator('[data-card-action=refresh]').click()
+        click_card_action(other, 'refresh')
         expect(other.locator('[data-card-action=refresh]')).to_be_enabled()
         assert page.evaluate("calls.filter(c=>c.method==='codexAccountRefresh'&&c.args[0]==='account-2').length") == 1
         expect(backup.locator('[data-card-action=refresh]')).to_be_disabled()
@@ -362,7 +474,7 @@ try:
         expect(primary.locator('[data-card-action=refresh]')).to_be_enabled()
         expect(other.locator('[data-card-action=refresh]')).to_be_enabled()
         expect(primary).to_have_class('subscription-card active')
-        backup.locator('[data-card-action=wake]').click()
+        click_card_action(backup, 'wake')
         expect(primary).to_have_class('subscription-card active')
         selection_calls=lambda:page.evaluate("calls.filter(c=>c.method==='codexAccountSelect').length")
         before=selection_calls()
@@ -372,13 +484,13 @@ try:
         expect(primary).to_have_class('subscription-card')
         expect(cards.locator('.subscription-current')).to_have_count(1)
         expect(backup.locator('.subscription-current')).to_have_text('Current')
-        expect(backup.locator('[data-card-action=switch]')).to_be_disabled()
+        expect(backup.locator('[data-card-action=switch]')).to_be_enabled()
         expect(primary.locator('[data-card-action=switch]')).to_be_enabled()
         assert selection_calls()==before
         primary.locator('[data-card-action=switch]').click()
         expect(primary).to_have_class('subscription-card active')
         # Editing a note must not delay the badge or discard the user's draft.
-        backup.locator('[data-card-action=edit]').click()
+        click_card_action(backup, 'edit')
         backup.locator('input').fill('Draft during automatic switch')
         before=selection_calls()
         page.evaluate("mockAccounts.forEach(account=>account.active=account.id==='account-1'); accountListeners.onCodexAccount(accountSnapshot())")
@@ -388,17 +500,17 @@ try:
         expect(cards.locator('.subscription-current')).to_have_count(1)
         expect(backup.locator('input')).to_have_value('Draft during automatic switch')
         expect(backup.locator('input')).to_be_focused()
-        expect(backup.locator('[data-card-action=switch]')).to_be_disabled()
+        expect(backup.locator('[data-card-action=switch]')).to_be_enabled()
         expect(primary.locator('[data-card-action=switch]')).to_be_enabled()
         assert selection_calls()==before
         backup.locator('input').press('Escape')
         primary.locator('[data-card-action=switch]').click()
         expect(primary).to_have_class('subscription-card active')
-        backup.locator('[data-card-action=edit]').click()
+        click_card_action(backup, 'edit')
         backup.locator('input').fill('Edited note')
         backup.locator('form button[type=submit]').click()
         expect(backup.locator('.subscription-note-text')).to_have_text('Edited note')
-        backup.locator('[data-card-action=edit]').click()
+        click_card_action(backup, 'edit')
         backup.locator('input').fill('Unsaved note')
         backup.locator('input').press('Escape')
         expect(backup.locator('form')).to_be_hidden()
@@ -409,9 +521,10 @@ try:
         assert page.evaluate("calls.filter(c=>c.method==='codexAccountWake').length") == 1
         assert page.evaluate("calls.find(c=>c.method==='codexAccountWake').args[0]") == 'account-1'
         confirmation=page.locator('#subscriptionAccountDialog')
-        sign_out=cards.locator('[data-card-id=default] [data-card-action=logout]')
+        default_card=cards.locator('[data-card-id=default]')
+        sign_out=default_card.locator('[data-card-action=logout]')
         removal_calls=lambda:page.evaluate("calls.filter(c=>c.method==='codexAccountRemove')")
-        sign_out.click()
+        click_card_action(default_card, 'logout')
         expect(confirmation).to_be_visible()
         expect(confirmation.locator('h2')).to_have_text('Sign out')
         expect(confirmation.locator('#subscriptionAccountIdentity')).to_have_text('work@example.com')
@@ -421,14 +534,14 @@ try:
         page.keyboard.press('Enter')
         expect(confirmation).to_be_hidden()
         expect(sign_out).to_be_focused()
-        sign_out.click()
+        click_card_action(default_card, 'logout')
         page.keyboard.press('Escape')
         expect(confirmation).to_be_hidden()
-        sign_out.click()
+        click_card_action(default_card, 'logout')
         confirmation.locator('.dialog-head button').click()
         expect(confirmation).to_be_hidden()
         assert not removal_calls()
-        sign_out.click()
+        click_card_action(default_card, 'logout')
         confirmation.locator('#confirmSubscriptionAccount').click()
         expect(confirmation).to_be_hidden()
         expect(cards.locator('[data-card-id=default]')).to_have_count(0)
@@ -436,12 +549,12 @@ try:
         assert [call['args'][0] for call in removal_calls()]==['default']
         page.evaluate("mockAccounts.find(a=>a.id==='default').signedIn=true; accountListeners.onCodexAccount(accountSnapshot())")
         # A previous confirmation must not turn Escape into approval on reuse.
-        cards.locator('[data-card-id="account-2"] [data-card-action=remove]').click()
+        click_card_action(cards.locator('[data-card-id="account-2"]'), 'remove')
         expect(confirmation.locator('h2')).to_have_text('Remove account')
         page.keyboard.press('Escape')
         expect(confirmation).to_be_hidden()
         assert len(removal_calls())==1
-        cards.locator('[data-card-id="account-2"] [data-card-action=remove]').click()
+        click_card_action(cards.locator('[data-card-id="account-2"]'), 'remove')
         expect(confirmation.locator('#subscriptionAccountDescription')).to_have_text('Remove this account and its local login data?')
         confirmation.locator('#confirmSubscriptionAccount').click()
         expect(cards.locator('.subscription-card')).to_have_count(2)
@@ -453,7 +566,7 @@ try:
             page.set_viewport_size({'width':width,'height':960})
             if width==320:
                 page.evaluate("mockAccounts.find(a=>a.id==='default').email='account-owner-with-a-long-email-address@example.test';accountListeners.onCodexAccount(accountSnapshot())")
-            sign_out.click()
+            click_card_action(default_card, 'logout')
             expect(confirmation.locator('h2')).to_have_text('Sign out' if language=='en' else '退出登录')
             assert confirmation.evaluate('el=>el.scrollWidth<=el.clientWidth')
             bounds=confirmation.bounding_box()
@@ -468,14 +581,21 @@ try:
         page.reload(wait_until='networkidle')
         page.evaluate("CamelliaI18n.setLanguage('zh-CN')")
         expect(cards.locator('.subscription-card')).to_have_count(3)
+        expect(cards.locator('[data-card-action=switch][data-target-id=account-1]')).to_have_text('切换到备用账号')
         expect(cards.locator('.subscription-credits span')).to_have_text(['Credits 余额'] * 3)
         expect(cards.locator('.subscription-credits strong')).to_have_text(['54,651.26','0.00','不限额'])
         out=repo/'artifacts';out.mkdir(exist_ok=True)
         screenshot_with_shadow(page, cards, out/'subscription-cards.png')
         page.screenshot(path=str(out/'subscription-page-depth.png'), animations='disabled')
+        page.locator('.account-shortcuts [data-account-engine=antigravity]').click()
+        expect(page.locator('#googleAccountPanel')).to_be_visible()
+        expect(page.locator('#accountTabGoogle')).to_have_attribute('aria-selected','true')
+        expect(page.locator('#accountTabCodex')).to_have_attribute('aria-selected','false')
         expect(page.locator('#googleAccountList [data-card-action=edit]')).to_have_count(1)
-        expect(google.locator('.subscription-meter-head')).to_have_text(['Gemini · 每周','Gemini · 5 小时','Claude / GPT · 每周','Claude / GPT · 5 小时'])
+        expect(google.locator('.subscription-meter-head > span')).to_have_text(['Gemini · 每周 剩余','Gemini · 5 小时 剩余','Claude / GPT · 每周 剩余','Claude / GPT · 5 小时 剩余'])
         screenshot_with_shadow(page, google.locator('.subscription-card'), out/'google-subscription-card.png')
+        page.locator('.account-shortcuts [data-account-engine=codex]').click()
+        expect(page.locator('#codexAccountPanel')).to_be_visible()
         auto_out=out/'codex-account-switch-20261014';auto_out.mkdir(exist_ok=True)
         for language in ['en','zh-CN']:
             page.evaluate('language=>CamelliaI18n.setLanguage(language)',language)
@@ -498,7 +618,9 @@ try:
         page.evaluate("document.documentElement.dataset.theme='dark'")
         page.set_viewport_size({'width':1420,'height':960})
         screenshot_with_shadow(page, cards, out/'subscription-cards-dark.png')
+        page.locator('.account-shortcuts [data-account-engine=antigravity]').click()
         screenshot_with_shadow(page, google.locator('.subscription-card'), out/'google-subscription-card-dark.png')
+        page.locator('.account-shortcuts [data-account-engine=codex]').click()
         page.set_viewport_size({'width':1180,'height':960})
         page.evaluate("""() => {
           window.depthPreviewAccounts=mockAccounts;
@@ -551,7 +673,7 @@ try:
         for width in [1180,700,390,320]:
             page.set_viewport_size({'width':width,'height':950})
             assert_card_layout(cards)
-        backup.locator('[data-card-action=edit]').click()
+        click_card_action(backup, 'edit')
         assert_card_layout(cards)
         backup.locator('[data-note-cancel]').click()
         expect(backup.locator('form')).to_be_hidden()

@@ -3,6 +3,7 @@
 const diagnosticOutput = require('./diagnostic-output').installDiagnosticOutput();
 const { app, BrowserWindow, WebContentsView, session, ipcMain, dialog, shell, Menu, Tray, nativeImage, nativeTheme, screen, clipboard, powerSaveBlocker, utilityProcess, Notification } = require('electron');
 const { CalendarReminders } = require('./calendar-reminders');
+const { WINDOWS_APP_ID, WINDOWS_DEV_APP_ID, registerWindowsNotificationIdentity } = require('./notification-identity');
 const { spawn, execFile } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
@@ -131,10 +132,19 @@ function publishChatEvent(engine, event) {
 
 const APP_ROOT = path.resolve(__dirname, '../..');
 const RENDERER_ROOT = path.join(APP_ROOT, 'src/renderer');
+// Electron reports a packaged app once its own binary is renamed, which the
+// development launcher does to keep a Camellia taskbar identity. Packaged-only
+// paths would then resolve inside the Electron install and hide the native
+// helpers under `build/runtime-assets`. `process.defaultApp` still describes how
+// this process was actually started, so it decides instead.
+const PACKAGED = !process.defaultApp;
 const EDITABLE_PREVIEW_PAGES = new Set(['chat/workbench.html', 'discussions/discussions.html']
   .map(page => pathToFileURL(path.join(RENDERER_ROOT, page)).href));
 const APP_NAME = 'Camellia';
 const APP_NAME_CLAUDE = 'Claude Code';
+const USE_DEV_WINDOWS_IDENTITY = process.platform === 'win32' && !PACKAGED
+  && process.env.CAMELLIA_DEV_IDENTITY === '1';
+const WINDOWS_IDENTITY_APP_ID = USE_DEV_WINDOWS_IDENTITY ? WINDOWS_DEV_APP_ID : WINDOWS_APP_ID;
 let backgroundLaunch = process.argv.includes('--background');
 const windowChrome = require('./window-chrome').createWindowChrome({ ipcMain, Menu, nativeTheme, loadConfig, translate });
 const STARTUP_TIMEOUT_MS = 120_000;
@@ -144,6 +154,9 @@ const DSH_HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
 configureDataDirectory(app);
 const appDataDirectory = app.getPath('appData');
 app.setName(APP_NAME);
+if (process.platform === 'win32') {
+  app.setAppUserModelId(WINDOWS_IDENTITY_APP_ID);
+}
 let gotSingleInstanceLock = app.requestSingleInstanceLock();
 const managedBrowserDirectory = app.getPath('sessionData') === app.getPath('userData');
 if (gotSingleInstanceLock) recoverDataImports({ dataDir: app.getPath('userData'), home: os.homedir() });
@@ -259,6 +272,7 @@ function defaultConfig() {
     claude: {},             // Claude Code GUI settings
     language: 'en',         // Workbench UI language, independent of the engines' prompts.
     chatContentWidth: 'standard', // Conversation column width: standard | wide | full
+    usageRange: '30',       // Last selected Usage date range.
     advancedAnimations: true, // Frosted-glass menus and richer menu motion.
     showConversationNavigator: true, // Short turn markers beside the conversation.
     showHoverHints: true,   // Supplementary details when hovering over controls and conversations.
@@ -419,9 +433,9 @@ function applyNetworkChange() {
 }
 function runtimes() {
   if (!runtimeManager) {
-    const root = app.isPackaged ? process.resourcesPath : APP_ROOT;
+    const root = PACKAGED ? process.resourcesPath : APP_ROOT;
     const node = detectNode();
-    const npm = firstExisting(runtimePaths.npmCandidates(node, { resourcesPath: app.isPackaged ? root : undefined, env: process.env }));
+    const npm = firstExisting(runtimePaths.npmCandidates(node, { resourcesPath: PACKAGED ? root : undefined, env: process.env }));
     runtimeManager = createRuntimeManager({ root, installRoot: app.getPath('userData'), node, npm,
       customPaths: () => loadConfig().runtimePaths || {},
       saveCustomPaths: runtimePaths => saveConfig({ runtimePaths }),
@@ -461,8 +475,8 @@ function assertRuntimeAvailable(engine) {
 function appUpdates() {
   if (!appUpdatesService) {
     appUpdatesService = createAppUpdates({ currentVersion: app.getVersion(),
-      appPath: app.isPackaged ? packagedApplicationPath(process.execPath, process.platform) : null,
-      platformSupported: app.isPackaged,
+      appPath: PACKAGED ? packagedApplicationPath(process.execPath, process.platform) : null,
+      platformSupported: PACKAGED,
       relaunch: () => { app.relaunch(); app.exit(0); },
       quit: () => app.quit(),
       reveal: file => shell.showItemInFolder(file),
@@ -475,9 +489,9 @@ function appUpdates() {
 }
 function runtimeUpdates() {
   if (!runtimeUpdatesService) {
-    const root = app.isPackaged ? process.resourcesPath : APP_ROOT;
+    const root = PACKAGED ? process.resourcesPath : APP_ROOT;
     const node = detectNode();
-    const npm = firstExisting(runtimePaths.npmCandidates(node, { resourcesPath: app.isPackaged ? root : undefined, env: process.env }));
+    const npm = firstExisting(runtimePaths.npmCandidates(node, { resourcesPath: PACKAGED ? root : undefined, env: process.env }));
     runtimeUpdatesService = createRuntimeUpdates({ manager: runtimes(), engines: ENGINES, node, npm, run: runtimeRun,
       downloadSettings: () => loadConfig().downloadProxy,
       beforeInstall: async engine => {
@@ -513,7 +527,7 @@ function runtimeUpdates() {
   return runtimeUpdatesService;
 }
 function runtimeEnvironment(node, engine) {
-  const root = app.isPackaged ? process.resourcesPath : APP_ROOT;
+  const root = PACKAGED ? process.resourcesPath : APP_ROOT;
   const runtime = runtimes().locate(engine);
   const paths = [node && path.dirname(node), path.join(root, 'runtime/npm/bin'), runtime && path.join(runtime.dir, 'node_modules/.bin')].filter(Boolean);
   // One user-selected Python serves every harness, so its directory leads PATH
@@ -662,6 +676,10 @@ const CHAT_CONTENT_WIDTHS = ['standard', 'wide', 'full'];
 function normalizeChatContentWidth(value) {
   return CHAT_CONTENT_WIDTHS.includes(value) ? value : 'standard';
 }
+const USAGE_RANGES = ['7', '30', '90', 'month', 'all'];
+function normalizeUsageRange(value) {
+  return USAGE_RANGES.includes(value) ? value : '30';
+}
 function quotaCheckOptions() {
   return { enabled: accountRefreshEnabled(), intervalMs: accountRefreshMinutes() * 60000,
     fetchImpl: providerAccountConnection().fetch };
@@ -717,10 +735,13 @@ function accountInsights(state = insights().state()) {
     subscriptions.push({ id: 'codex:' + profile.id, engine: 'codex', name: 'ChatGPT / Codex', label: profile.label || profile.email,
       info: { latest: history.at(-1), history }, capability: { supported: true, label: 'ChatGPT quota', source: 'client' } });
   }
-  const google = antigravity.handlers['account-state']();
-  if (google.models?.length && google.verifiedAt && !google.awaitingVerification) {
-    subscriptions.push({ id: 'antigravity:default', engine: 'antigravity', name: 'Google / Antigravity', label: 'Google account',
-      info: google.usage, capability: { supported: true, label: 'Google subscription quota', source: 'client' } });
+  for (const profile of antigravity.accountState().accounts || []) {
+    const google = antigravity.accountStateFor(profile.id);
+    if (google.models?.length && google.verifiedAt && !google.awaitingVerification) {
+      subscriptions.push({ id: 'antigravity:' + profile.id, engine: 'antigravity', name: 'Google / Antigravity',
+        label: profile.email || profile.label || 'Google account', info: google.usage,
+        capability: { supported: true, label: 'Google subscription quota', source: 'client' } });
+    }
   }
   return { ...state, subscriptions };
 }
@@ -736,19 +757,20 @@ async function refreshInsights(payload = {}) {
     ? grokAccount.list().map(profile => profile.id).filter(id => !runtimeUpdatesService?.isUpdating('grok') && (!wanted || wanted === 'grok:' + id)) : [];
   const codexIds = !payload.apiOnly && !payload.providerId && !payload.keyId
     ? codex.accountState().accounts.filter(account => account.signedIn && !runtimeUpdatesService?.isUpdating('codex') && (!wanted || wanted === 'codex:' + account.id)).map(account => account.id) : [];
-  const google = antigravity.handlers['account-state']();
+  const google = antigravity.accountState();
   // The timer's background pass sends force:false; a manual refresh and an
   // explicit engine check send force:true. Only the background pass honors the
   // per-engine opt-out, so turning it off never strands the quota.
   const background = payload.force === false;
-  const refreshGoogle = (!background || subscriptionAutoRefreshEnabled('antigravity')) && !payload.apiOnly && !payload.providerId && !payload.keyId
-    && !runtimeUpdatesService?.isUpdating('antigravity') && (!wanted || wanted === 'antigravity:default') && google.models?.length && google.verifiedAt && !google.awaitingVerification;
+  const googleIds = (!background || subscriptionAutoRefreshEnabled('antigravity')) && !payload.apiOnly && !payload.providerId && !payload.keyId
+    && !runtimeUpdatesService?.isUpdating('antigravity')
+    ? (google.accounts || []).filter(account => account.signedIn && (!wanted || wanted === 'antigravity:' + account.id)).map(account => account.id) : [];
   await Promise.all([
     payload.subscriptionId ? null : insights().refresh(payload),
     ...kimiIds.map(id => kimiAccount.refreshUsage({ force: payload.force !== false }, id)),
     ...grokIds.map(id => grokAccount.refreshUsage({ force: payload.force !== false }, id)),
     ...codexIds.map(id => codex.handlers['account-refresh']({ id })),
-    refreshGoogle ? antigravity.handlers['account-refresh-usage']({ force: payload.force !== false }) : null,
+    ...googleIds.map(id => antigravity.handlers['account-refresh-usage']({ force: payload.force !== false, id })),
   ]);
   return accountInsights();
 }
@@ -817,6 +839,7 @@ async function startOllamaProxyHandle() {
     if (!routerConfig.hasRoutes(cfg)) { syncOllamaBaseUrl(false); return; }
     ollamaProxyHandle = startApiRouter({ configPath: ollamaProxyConfigPath(), log: msg => log(`[api-router] ${msg}`), onState: broadcastApiRouter,
       modelDiscovery: { fetchImpl: providerAccountConnection().fetch },
+      observeRequest: sessionId => sharedConversations?.observeApiRequest(sessionId),
       onContextEvidence: evidence => capacity().observe(evidence), quotaCheck: quotaCheckOptions() });
     await ollamaProxyHandle.ready;
     syncOllamaBaseUrl(true);
@@ -1323,6 +1346,7 @@ const codex = createCodex({ dataDir: app.getPath('userData'), loadConfig, saveCo
   getContextWindow: codexContextWindow,
   runtimes, log, environment: () => runtimeEnvironment(detectNode(), 'codex'), openExternal: url => shell.openExternal(url),
   isBusy: () => sharedConversations?.isBusy('codex'),
+  isAccountBusy: id => sharedConversations?.isBusyWithAccount('codex', id),
   onEvent: event => publishChatEvent('codex', event),
   onGoal: goal => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('dsh:codex-goal', goal); },
   onAccount: account => {
@@ -1475,9 +1499,11 @@ sharedConversations = new SharedConversations({ dir: path.join(app.getPath('user
         return fork;
       } },
     codex: { sessions: codex.sessions, history: codex.history, settings: codex.settings, saveSettings: codex.saveSettings, subscriptionAccounts: () => codex.accountState(), syncSubscriptionAccount: codex.syncAccountSelection,
+      resolveSubscriptionModel: codex.resolveSubscriptionModel,
       resetCredits: { preview: payload => codex.handlers['account-reset-preview'](payload), consume: payload => codex.handlers['account-reset-consume'](payload) },
       ensure: codex.ensureSession, generateTitle: codex.generateTitle, titleDuringTurn: true, forkNative: codex.forkNative, nativeCompaction: true, nativeEditing: true },
     antigravity: { sessions: antigravity.sessions, history: antigravity.history, settings: antigravity.settings, saveSettings: antigravity.saveSettings,
+      subscriptionAccounts: () => antigravity.accountState(),
       subscriptionSessionTools: antigravity.subscriptionSessionTools,
       ensure: antigravity.ensureSession, generateTitle: antigravity.generateTitle, titleDuringTurn: true, forkNative: antigravity.forkNative,
       nativeAutoCompaction: true, summaryThinkingBudget: antigravity.summaryThinkingBudget,
@@ -1518,24 +1544,24 @@ sharedConversations = new SharedConversations({ dir: path.join(app.getPath('user
   },
 });
 
-const remoteRuntime = app.isPackaged ? path.join(process.resourcesPath, 'runtime') : path.join(APP_ROOT, 'build', 'runtime-assets');
+const remoteRuntime = PACKAGED ? path.join(process.resourcesPath, 'runtime') : path.join(APP_ROOT, 'build', 'runtime-assets');
 const remoteGuard = new (require('./remote/guard').RemoteGuard)({
   directory: path.join(app.getPath('userData'), 'remote', 'guard'),
   executable: path.join(remoteRuntime, process.platform === 'win32' ? 'camellia-remote-guard.exe' : 'camellia-remote-guard'),
   appCommand: {
     executable: process.execPath,
-    args: app.isPackaged ? ['--background'] : [app.getAppPath(), '--background'],
-    cwd: app.isPackaged ? path.dirname(process.execPath) : app.getAppPath(),
+    args: PACKAGED ? ['--background'] : [app.getAppPath(), '--background'],
+    cwd: PACKAGED ? path.dirname(process.execPath) : app.getAppPath(),
   },
   powerSaveBlocker,
   setAutoStart: enabled => {
-    if (!app.isPackaged || process.env.PORTABLE_EXECUTABLE_FILE) return;
+    if (!PACKAGED || process.env.PORTABLE_EXECUTABLE_FILE) return;
     app.setLoginItemSettings({
       ...(process.platform === 'win32' ? { path: process.execPath, args: ['--background'] } : {}),
       openAtLogin: enabled === true,
     });
   },
-  getAutoStart: () => app.isPackaged && !process.env.PORTABLE_EXECUTABLE_FILE
+  getAutoStart: () => PACKAGED && !process.env.PORTABLE_EXECUTABLE_FILE
     && app.getLoginItemSettings(process.platform === 'win32' ? { path: process.execPath, args: ['--background'] } : {}).openAtLogin === true,
   log,
 });
@@ -1560,7 +1586,7 @@ remoteDesktop = require('./remote/desktop').createRemoteDesktop({ app, BrowserWi
 // ---------------------------------------------------------------------------
 function nodeCandidates() {
   return runtimePaths.nodeCandidates({ explicit: loadConfig().nodeExe,
-    resourcesPath: app.isPackaged ? process.resourcesPath : undefined, env: process.env });
+    resourcesPath: PACKAGED ? process.resourcesPath : undefined, env: process.env });
 }
 
 function firstExisting(paths) {
@@ -1691,7 +1717,6 @@ let calendarLoadError = null;
 const calendarNotifications = new Set();
 
 function startCalendarReminders() {
-  if (process.platform === 'win32') app.setAppUserModelId('com.dsh.desktop');
   try {
     calendarReminders = new CalendarReminders({
       file: path.join(app.getPath('userData'), 'calendar-reminders.json'),
@@ -1895,6 +1920,18 @@ function openSettingsWindow(target = {}) {
     settingsWindow.setMenu(null);
     const closingWindow = settingsWindow;
     let settingsClosing = false, ownerStateBeforeClose = null;
+    // Settings is a transparent panel over a dimmed workbench. A failed load or
+    // a crashed renderer would leave an empty window on top of that backdrop, so
+    // drop the window and let the backdrop clear with it.
+    settingsContents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
+      if (!isMainFrame) return;
+      log(`Settings load failed: ${description} (${code}) ${url}`);
+      if (!closingWindow.isDestroyed()) closingWindow.destroy();
+    });
+    settingsContents.on('render-process-gone', (_event, details) => {
+      log(`Settings renderer gone: ${details?.reason || 'unknown'}`);
+      if (!closingWindow.isDestroyed()) closingWindow.destroy();
+    });
     const dismissSettings = () => {
       // Includes activation through the owner's native caption. Losing focus
       // to another application or a settings-owned dialog does not dismiss it.
@@ -1931,14 +1968,36 @@ function openSettingsWindow(target = {}) {
       });
     });
     desktopZoom().attach(settingsContents);
-    settingsWindow.once('ready-to-show', () => {
-      if (settingsWindow !== closingWindow || closingWindow.isDestroyed()) return;
+    settingsWindow.once('ready-to-show', () => { revealSettings(); });
+    // A transparent frameless surface can be handed to the window manager before
+    // the renderer's first frame is committed. Windows then keeps an empty
+    // rectangle on screen and only repaints where a later DOM change lands, so
+    // the panel looks half missing. Ask for a full frame once the window is up
+    // instead of waiting for one.
+    settingsWindow.once('focus', () => repaintSettings());
+    // Settings owns the workbench backdrop. If the first paint is never
+    // reported, reveal the window anyway rather than leaving the workbench
+    // dimmed with nothing to interact with.
+    setTimeout(() => {
+      if (settingsShowReady || settingsClosing || closingWindow.isDestroyed()) return;
+      log('Settings: revealing without a first-paint report');
+      revealSettings();
+    }, 4000);
+    function revealSettings() {
+      if (settingsShowReady || settingsClosing || settingsWindow !== closingWindow || closingWindow.isDestroyed()) return;
       if (owner && !owner.isDestroyed()) {
         settingsWindow.setBounds(settingsWindowBounds(preferredSize, owner.getContentBounds()));
       } else settingsWindow.center();
       settingsShowReady = true;
       settingsWindow.show();
-    });
+      repaintSettings();
+      setTimeout(repaintSettings, 80);
+      setTimeout(repaintSettings, 320);
+    }
+    function repaintSettings() {
+      if (closingWindow.isDestroyed()) return;
+      try { closingWindow.webContents.invalidate?.(); } catch { /* the window is closing */ }
+    }
     settingsWindow.on('closed', () => {
       owner?.removeListener('focus', dismissSettings);
       owner?.removeListener('minimize', ownerMinimized);
@@ -2059,7 +2118,7 @@ if (!gotSingleInstanceLock) {
       config: loadConfig(),
       dshHome: loadConfig().dshHome || DSH_HOME,
       backendUrl,
-      isPackaged: app.isPackaged,
+      isPackaged: PACKAGED,
       version: app.getVersion(),
     };
   });
@@ -2138,7 +2197,7 @@ if (!gotSingleInstanceLock) {
       return { ok: true, preferences: { autoSwitchQuota: loadConfig().subscriptionAutoSwitch?.[engine] !== false,
         ...(engine === 'codex' ? { weeklyProbe: loadConfig().subscriptionWeeklyProbe?.codex === true } : {}), connection: settings.connection,
         ...(engine === 'kimi' ? { region: settings.region || 'mainland-cn' } : { proxyUrl: settings.proxyUrl || '' }),
-        ...(engine === 'antigravity' ? { useG1Credits: readJson(path.join(os.homedir(), '.gemini/antigravity-cli/settings.json'), {}).useG1Credits === true } : {}) } };
+        ...(engine === 'antigravity' ? { useG1Credits: readJson(antigravity.activeProfileSettingsFile(), {}).useG1Credits === true } : {}) } };
     },
     'subscription-preferences-save': async ({ engine, preferences = {} }) => {
       if (!['codex', 'kimi', 'antigravity', 'grok'].includes(engine)) throw new Error('Unknown subscription engine');
@@ -2192,7 +2251,7 @@ if (!gotSingleInstanceLock) {
         notifyEngineSettingsChanged('grok');
         return { ok: true, preferences: { proxyUrl, connection: grokChat.settings().connection } };
       } else {
-        const file = path.join(os.homedir(), '.gemini/antigravity-cli/settings.json');
+        const file = antigravity.activeProfileSettingsFile();
         const native = readJson(file, {});
         if (preferences.useG1Credits !== undefined) {
           if (typeof preferences.useG1Credits !== 'boolean') throw new Error('Invalid AI credits preference');
@@ -2427,6 +2486,7 @@ if (!gotSingleInstanceLock) {
       quickSwitchLevels: config.quickSwitchLevels || {},
       hiddenSubscriptionModels: config.hiddenSubscriptionModels || {},
       chatContentWidth: normalizeChatContentWidth(config.chatContentWidth),
+      usageRange: normalizeUsageRange(config.usageRange),
       advancedAnimations: config.advancedAnimations !== false,
       preloadWebProviders: config.preloadWebProviders === true,
       showConversationNavigator: config.showConversationNavigator !== false,
@@ -2464,6 +2524,10 @@ if (!gotSingleInstanceLock) {
       if (payload && Object.prototype.hasOwnProperty.call(payload, 'computerName')) patch.computerName = normalizeComputerName(payload.computerName);
       if (payload && Object.prototype.hasOwnProperty.call(payload, 'tailscaleFollow')) patch.tailscaleFollow = payload.tailscaleFollow === true;
       if (payload && Object.prototype.hasOwnProperty.call(payload, 'chatContentWidth')) patch.chatContentWidth = normalizeChatContentWidth(payload.chatContentWidth);
+      if (payload && Object.prototype.hasOwnProperty.call(payload, 'usageRange')) {
+        if (!USAGE_RANGES.includes(payload.usageRange)) throw new Error('Invalid usage range');
+        patch.usageRange = payload.usageRange;
+      }
       if (payload && Object.prototype.hasOwnProperty.call(payload, 'advancedAnimations')) {
         if (typeof payload.advancedAnimations !== 'boolean') throw new Error('Invalid advanced animations preference');
         patch.advancedAnimations = payload.advancedAnimations;
@@ -2851,7 +2915,7 @@ if (!gotSingleInstanceLock) {
     try {
       if (['send', 'goal-start', 'goal-resume', 'account-state', 'account-refresh', 'account-refresh-usage',
         'account-wake', 'account-add', 'account-remove', 'account-reset-preview', 'account-reset-consume', 'sign-in', 'sign-out'].includes(name)
-        && !(engine === 'antigravity' && name === 'sign-out')) assertRuntimeAvailable(engine);
+        && !(engine === 'antigravity' && ['sign-out', 'account-remove'].includes(name))) assertRuntimeAvailable(engine);
       const result = await handler(payload);
       if (name === 'account-refresh' && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('dsh:engine-settings-changed', { engine });
       return result;
@@ -3783,6 +3847,17 @@ if (!gotSingleInstanceLock) {
   app.on('activate', () => showMainWindow());
 
   app.whenReady().then(async () => {
+    if (USE_DEV_WINDOWS_IDENTITY) {
+      try {
+        registerWindowsNotificationIdentity({
+          appId: WINDOWS_DEV_APP_ID,
+          displayName: APP_NAME,
+          iconPath: path.join(APP_ROOT, 'assets/icon.ico'),
+        });
+      } catch (error) {
+        log('Windows notification identity: ' + error.message);
+      }
+    }
     startCalendarReminders();
     if (process.platform === 'darwin') {
       try { backgroundLaunch ||= app.getLoginItemSettings().wasOpenedAtLogin === true; }
@@ -3819,7 +3894,7 @@ if (!gotSingleInstanceLock) {
     try { subscriptionUsage().reprice(); } catch (error) { log('Subscription repricing:', error.message); }
     switchMode('home');
 
-    if (!app.isPackaged && process.argv.includes('--hot-reload')) {
+    if (!PACKAGED && process.argv.includes('--hot-reload')) {
       try {
         let reloadTimer = null;
         fs.watch(path.join(RENDERER_ROOT, 'chat'), (_event, filename) => {

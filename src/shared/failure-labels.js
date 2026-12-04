@@ -15,6 +15,7 @@
     model_unavailable: 'Model temporarily unavailable',
     upstream: 'Provider temporarily unavailable',
     network: 'Connection failed or timed out',
+    empty_response: 'Provider returned no visible reply',
     protocol: 'This route cannot handle the request format',
   };
 

@@ -20,15 +20,23 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     onState: result => { codexAccount = result; renderCodexAccount(); },
     onBusy: busy => { codexBusy = busy; renderCodexAccount(); } });
   const loginPreferences = new Map(), loginDrafts = new Map();
-  let accountsLoaded = false;
+  let accountsLoaded = false, accountView = 'codex';
+  const accountViewIds = ['codex', 'kimi', 'grok', 'antigravity'];
   for (const [id, prefix, title] of [['codex', 'codex', 'ChatGPT account · Codex'], ['kimi', 'kimi', 'Kimi account · Kimi Code'], ['grok', 'grok', 'Grok account · Grok Build'], ['antigravity', 'google', 'Google account · Antigravity']]) {
     const panel = $(prefix + 'AccountPanel');
-    const heading = document.createElement('h3'); heading.textContent = title; heading.dataset.i18n = '';
-    panel.prepend(heading); panel.classList.add('subscription-account'); panel.hidden = false;
+    const heading = document.createElement('h3'); heading.className = 'sr-only'; heading.textContent = title; heading.dataset.i18n = '';
+    panel.prepend(heading); panel.classList.add('subscription-account'); panel.hidden = true;
+    panel.setAttribute('role', 'tabpanel');
+    panel.setAttribute('aria-labelledby', 'accountTab' + (id === 'antigravity' ? 'Google' : id.charAt(0).toUpperCase() + id.slice(1)));
     $('subscriptionAccounts').append(panel);
+    const automation = document.createElement('section');
+    automation.className = 'subscription-automation';
+    automation.hidden = true;
+    automation.innerHTML = '<div class="subscription-section-head"><span class="subscription-section-title" data-i18n>Automation</span></div>';
+    panel.append(automation);
     const rotation = document.createElement('label'); rotation.className = 'subscription-rotation'; rotation.hidden = true;
-    rotation.innerHTML = '<input type="checkbox" id="' + id + 'AutoSwitchQuota"><span data-i18n>Automatically switch accounts when quota is exhausted</span>';
-    panel.append(rotation);
+    rotation.innerHTML = '<input type="checkbox" id="' + id + 'AutoSwitchQuota"><span class="subscription-toggle-copy"><span data-i18n>Switch automatically when quota runs out</span><small class="subscription-toggle-hint" data-i18n>Uses another account from this provider; reset credits stay manual.</small></span>';
+    automation.append(rotation);
     const toggle = rotation.querySelector('input');
     toggle.onchange = async () => {
       const checked = toggle.checked; toggle.disabled = true;
@@ -37,7 +45,7 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
         if (!result.ok) throw new Error(result.error);
         loginPreferences.set(id, { ...accountPreferences(id), autoSwitchQuota: checked });
       } catch (error) { toggle.checked = !checked; status(error.message, true); }
-      finally { toggle.disabled = false; }
+      finally { toggle.disabled = false; renderConnection(); }
     };
     if (id === 'codex') {
       // The weekly window has no next reset time until the account sends its
@@ -45,10 +53,8 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
       // the new reset time visible.
       const probe = document.createElement('label');
       probe.className = 'subscription-rotation';
-      probe.dataset.i18nAttrs = 'title';
-      probe.title = 'After the weekly window resets, send a short hello message once so the new cycle starts and the next reset time becomes known. Uses a small amount of quota.';
-      probe.innerHTML = '<input type="checkbox" id="codexWeeklyProbe"><span data-i18n>Automatically send a test message when the weekly quota refreshes</span>';
-      panel.append(probe);
+      probe.innerHTML = '<input type="checkbox" id="codexWeeklyProbe"><span class="subscription-toggle-copy"><span data-i18n>Verify after the weekly quota refreshes</span><small class="subscription-toggle-hint" data-i18n>Sends one test message and may use quota.</small></span>';
+      automation.append(probe);
       const weekly = probe.querySelector('input');
       weekly.onchange = async () => {
         const checked = weekly.checked; weekly.disabled = true;
@@ -83,7 +89,57 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     if (id !== 'antigravity') $(prefix + 'AccountList').setAttribute('aria-label', 'Preferred subscription account');
     $(id + 'ConnectionPanel').remove();
   }
+  const accountTabs = [...document.querySelectorAll('#accountShortcuts [data-account-engine]')];
+  accountTabs.forEach((tab, index) => {
+    if (!tab.querySelector('.account-tab-count')) tab.insertAdjacentHTML('beforeend', '<span class="account-tab-count" hidden></span>');
+    tab.addEventListener('click', () => showAccountPanel(tab.dataset.accountEngine));
+    tab.addEventListener('keydown', event => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? accountTabs.length - 1
+        : (index + (event.key === 'ArrowRight' ? 1 : accountTabs.length - 1)) % accountTabs.length;
+      accountTabs[next].focus();
+      accountTabs[next].click();
+    });
+  });
+  showAccountPanel(accountView);
   function accountPreferences(id) { return loginDrafts.get(id) || loginPreferences.get(id) || {}; }
+  function accountPanelPrefix(id) { return id === 'antigravity' ? 'google' : id; }
+  function accountTabFor(id) {
+    return document.getElementById('accountTab' + (id === 'antigravity' ? 'Google' : id.charAt(0).toUpperCase() + id.slice(1)));
+  }
+  function showAccountPanel(next) {
+    if (!accountViewIds.includes(next)) next = accountViewIds.includes(accountView) ? accountView : 'codex';
+    accountView = next;
+    for (const id of accountViewIds) {
+      const tab = accountTabFor(id), panel = $(accountPanelPrefix(id) + 'AccountPanel');
+      if (!tab || !panel) continue;
+      const active = id === next;
+      panel.hidden = !active;
+      tab.classList.toggle('active', active);
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
+    }
+    updateAccountTabCounts();
+  }
+  function updateAccountTabCounts() {
+    const states = { codex: codexAccount, kimi: kimiAccount, grok: grokAccount, antigravity: googleAccount };
+    for (const id of accountViewIds) {
+      const tab = accountTabFor(id), badge = tab?.querySelector('.account-tab-count');
+      if (!badge) continue;
+      const count = (states[id]?.accounts || []).filter(account => account.signedIn || account.stale).length;
+      badge.textContent = count ? String(count) : '';
+      badge.hidden = !count;
+      tab.classList.toggle('has-count', Boolean(count));
+    }
+  }
+  function syncAutomationVisibility(id) {
+    const panel = $(accountPanelPrefix(id) + 'AccountPanel');
+    const automation = panel?.querySelector('.subscription-automation');
+    if (!automation) return;
+    const rows = [...automation.querySelectorAll('.subscription-rotation')];
+    automation.hidden = rows.every(row => row.hidden);
+  }
   // Login preferences save on change, like the other settings pages. Saves are
   // chained per engine so two quick edits cannot interleave their API work.
   const loginSaveQueue = new Map();
@@ -120,6 +176,9 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     } catch (error) { status(error.message, true); }
   }
   async function accountsPage(focus) {
+    const requested = accountViewIds.includes(focus) ? focus
+      : accountViewIds.includes(engine) ? engine : accountView;
+    showAccountPanel(requested);
     if (!accountsLoaded) {
       try {
         const results = await Promise.all(['codex', 'kimi', 'antigravity', 'grok'].map(async id => {
@@ -132,43 +191,73 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
       } catch (error) { status(error.message, true); }
     }
     await Promise.all([loadCodexAccount(), loadKimiAccount(), loadGrokAccount(), loadAccount()].map(task => task.catch(error => status(error.message, true))));
+    updateAccountTabCounts();
     if (!$('subscriptionsPage').hidden && ['codex', 'kimi', 'antigravity', 'grok'].includes(focus)) {
-      const panel = $((focus === 'antigravity' ? 'google' : focus) + 'AccountPanel');
+      const panel = $(accountPanelPrefix(requested) + 'AccountPanel');
       panel.scrollIntoView({ block: 'start' });
-      const target = focus === 'antigravity' ? panel.querySelector(googleAccount?.verification === 'verified'
+      const target = requested === 'antigravity' ? panel.querySelector(googleAccount?.verification === 'verified'
         ? '[data-card-action="refresh"]:not(:disabled)' : '[data-card-action="verify"]:not(:disabled)')
-        || panel.querySelector('[data-card-action="login"]:not(:disabled), #googleAccountActions:not([hidden]) button:not(:disabled)') || $('googleUseCredits') : $(focus + 'SignIn');
-      if (!target.disabled) target.focus({ preventScroll: true });
+        || panel.querySelector('[data-card-action="login"]:not(:disabled), #googleAccountActions:not([hidden]) button:not([hidden]):not(:disabled)') || $('googleUseCredits') : $(requested + 'SignIn');
+      if (target && !target.disabled) {
+        const menu = target.closest('.subscription-menu');
+        if (menu) menu.open = true;
+        target.focus({ preventScroll: true });
+      }
     }
   }
   // One row per signed-in account. Selecting a row makes it the account used
   // for the next message; every engine keeps its own list.
   function renderAccountList(options) {
-    window.renderSubscriptionCards({ ...options, container: $(options.containerId),
-      engine: options.containerId.startsWith('codex') ? 'codex' : options.containerId.startsWith('grok') ? 'grok' : 'kimi' });
+    const accountEngine = options.containerId.startsWith('codex') ? 'codex' : options.containerId.startsWith('grok') ? 'grok' : 'kimi';
+    window.renderSubscriptionCards({ ...options, container: $(options.containerId), engine: accountEngine,
+      autoSwitch: accountPreferences(accountEngine).autoSwitchQuota !== false });
   }
   function renderGoogleAccountList() {
-    // The default profile is also the CLI sign-in slot. Only a signed-in or
-    // previously verified account belongs in the card list.
-    const accounts = (googleAccount?.accounts || []).filter(account => account.signedIn || account.stale);
+    const profiles = googleAccount?.profileMode === 'profiles';
+    const accounts = (googleAccount?.accounts || []).filter(account =>
+      account.signedIn || account.stale || account.pendingAdd || (profiles && (account.credentialPresent || account.id !== 'default')));
+    const installed = googleAccount?.installed;
+    const profileSupported = googleAccount?.profileSupported !== false;
+    const profileBlockedReason = googleAccount?.profileBlockedReason || '';
+    const profileUnavailable = Boolean(profileBlockedReason || installed && !profileSupported);
     const signingOut = googleSigningOut || googleAccount?.signingOut;
     const busy = accountBusy || googleAccount?.usage?.refreshing || signingOut;
-    $('googleAccountActions').hidden = accounts.length > 0;
-    $('googleSignIn').disabled = Boolean(busy);
-    $('googleVerify').disabled = Boolean(busy || !googleAccount?.installed);
+    const hasAccounts = accounts.some(account => !account.pendingAdd);
+    const waitingForSignIn = googleSignInPending();
+    $('googleAccountActions').hidden = hasAccounts || (profiles && waitingForSignIn);
+    $('googleProfileActions').hidden = profiles ? !hasAccounts : !installed;
+    $('googleAddAccount').hidden = !profiles;
+    $('googleMigrate').hidden = profiles;
+    $('googleVerify').hidden = !installed || profiles || (!hasAccounts && !waitingForSignIn);
+    $('googleSignOut').hidden = !hasAccounts || profiles;
+    $('googleMigrate').textContent = t(hasAccounts ? 'Migrate to isolated profiles' : 'Use isolated profiles');
+    $('googleAddAccount').disabled = Boolean(busy || waitingForSignIn || profileUnavailable);
+    $('googleMigrate').disabled = Boolean(busy || waitingForSignIn || profileUnavailable);
+    $('googleProfileHint').hidden = !profileUnavailable && (!installed || profiles && !hasAccounts);
+    $('googleProfileHint').textContent = profileBlockedReason
+      ? t(profileBlockedReason)
+      : profileUnavailable ? t('Update Antigravity CLI to 1.5.20 or newer to enable isolated Google profiles.')
+        : t(profiles ? 'Each added account uses an isolated Antigravity CLI profile. Switching applies to the next message.'
+        : 'Migrate the existing system Google account before adding another account. Migration signs in once more and clears the system Google credential, which also signs out the Antigravity app and IDE.');
+    $('googleLegacySignInHelp').hidden = true;
+    $('googleSignIn').disabled = Boolean(busy || profiles && (waitingForSignIn || profileUnavailable));
+    $('googleVerify').disabled = Boolean(busy || !installed);
     $('googleSignOut').disabled = Boolean(signingOut);
     // An open note editor must not retain a card after the account signs out.
     if (!accounts.length) $('googleAccountList').replaceChildren();
     window.renderSubscriptionCards({ container: $('googleAccountList'),
       state: googleAccount && { ...googleAccount, accounts },
-      engine: 'antigravity', manage: false,
+      engine: 'antigravity', manage: profiles, autoSwitch: accountPreferences('antigravity').autoSwitchQuota !== false,
       busy: accountBusy || googleAccount?.usage?.refreshing,
       signOutBusy: googleSigningOut || googleAccount?.signingOut,
-      onRefresh: () => void googleAccountAction(() => api.antigravityAccountRefreshUsage()),
-      onVerify: () => void googleAccountAction(() => api.antigravityAccountRefresh()),
-      onSignIn: () => void googleAccountAction(() => api.antigravitySignIn(), 'Waiting for external sign-in. Return here to verify.'),
-      onSignOut: () => void googleSignOut(),
-      onLabel: (_, label) => void googleAccountAction(() => api.antigravityAccountLabel(label), 'Account note saved.') });
+      onSelect: id => void googleAccountAction(() => api.antigravityAccountSelect(id), 'Account selected.'),
+      onRemove: id => void googleAccountAction(() => api.antigravityAccountRemove(id), 'Google account removed.'),
+      onRefresh: id => void googleAccountAction(() => api.antigravityAccountRefreshUsage(id)),
+      onVerify: id => void googleAccountAction(() => api.antigravityAccountRefresh(id)),
+      onSignIn: id => void googleAccountAction(() => api.antigravitySignIn(id), googleSignInMessage()),
+      onSignOut: id => void googleSignOut(id),
+      onLabel: (id, label) => void googleAccountAction(() => profiles
+        ? api.antigravityAccountLabel(id, label) : api.antigravityAccountLabel(label), 'Account note saved.') });
   }
   async function accountAction(engine, id, call, apply) {
     const state = { codex: codexAccount, kimi: kimiAccount, grok: grokAccount }[engine];
@@ -201,6 +290,7 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     $('kimiAccountStatus').textContent = kimiAccount?.signingOut ? 'Signing out of Kimi…' : busy ? 'Checking Kimi account…'
       : pending ? 'Complete Kimi sign-in in your browser. This page updates automatically.'
       : kimiAccount?.error || (kimiAccount?.account ? `Signed in · ${kimiAccount.models.length} account models available` : 'Sign in with Kimi to load your account models.');
+    $('kimiAccountStatus').hidden = Boolean(kimiAccount?.account) && !busy && !pending && !kimiAccount?.error;
     $('kimiDeviceLogin').hidden = !pending || !kimiAccount?.login?.userCode;
     $('kimiUserCode').textContent = kimiAccount?.login?.userCode || '';
     $('kimiLoginExpiry').textContent = kimiAccount?.login?.expiresAt ? 'Code expires at ' + new Date(kimiAccount.login.expiresAt).toLocaleTimeString() : '';
@@ -232,6 +322,7 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     $('grokAccountStatus').textContent = grokAccount?.signingOut ? 'Signing out of Grok…' : busy ? 'Checking Grok account…'
       : pending ? 'Complete Grok sign-in in your browser. This page updates automatically.'
       : grokAccount?.error || (grokAccount?.account ? `Signed in · ${grokAccount.models.length} account models available` : 'Sign in with Grok to load your account models and quota.');
+    $('grokAccountStatus').hidden = Boolean(grokAccount?.account) && !busy && !pending && !grokAccount?.error;
     $('grokDeviceLogin').hidden = !pending || !grokAccount?.login?.userCode;
     $('grokUserCode').textContent = grokAccount?.login?.userCode || '';
     $('grokOpenLogin').disabled = !grokAccount?.login?.verificationUrl;
@@ -251,6 +342,8 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     const toggle = $(id + 'AutoSwitchQuota');
     toggle.parentElement.hidden = (account?.accounts || []).filter(item => item.signedIn).length < 2;
     if (!toggle.disabled) toggle.checked = accountPreferences(id).autoSwitchQuota !== false;
+    syncAutomationVisibility(id);
+    updateAccountTabCounts();
   }
   function renderCodexAccount() {
     renderRotation('codex', codexAccount);
@@ -272,6 +365,7 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     const account = codexAccount?.account;
     $('codexAccountStatus').textContent = codexBusy ? 'Connecting to Codex…'
       : codexAccount?.loginPending ? 'Complete ChatGPT sign-in in your browser.' : codexAccount?.error || (account ? (account.email || 'Signed in') + ' · ' + (account.planType || 'ChatGPT') : 'Sign in with ChatGPT to load your models and quota.');
+    $('codexAccountStatus').hidden = Boolean(account) && !codexBusy && !codexAccount?.loginPending && !codexAccount?.error;
     $('codexQuotas').replaceChildren();
     const limits = codexAccount?.rateLimits;
     const buckets = limits?.primary || limits?.secondary ? { codex: limits } : limits || {};
@@ -285,6 +379,9 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
       row.append(label, progress); $('codexQuotas').append(row);
     }
     if (account && !Object.keys(buckets).length) { const hint = document.createElement('p'); hint.className = 'hint'; hint.dataset.i18n = ''; hint.textContent = codexAccount.quotaError || 'Quota information is currently unavailable.'; $('codexQuotas').append(hint); }
+    // Kept readings stay on screen after a failed refresh, so say why they may
+    // be behind instead of showing numbers that look current.
+    else if (account && codexAccount.quotaError) { const hint = document.createElement('p'); hint.className = 'hint'; hint.dataset.i18n = ''; hint.textContent = codexAccount.quotaError; $('codexQuotas').append(hint); }
     renderAccountList({ containerId: 'codexAccountList', state: codexAccount && { ...codexAccount, accounts: codexAccount.accounts?.filter(account => account.signedIn) },
       busy: id => Boolean(codexBusy || accountBusyFor('codex', id)),
       onRefresh: id => accountAction('codex', id, () => api.codexAccountRefresh(id), result => { codexAccount = result; }),
@@ -303,25 +400,36 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     // CLI diagnostics can contain URLs, JSON and terminal output. Keep them in
     // the disclosure and use stable, translatable messages for the main notice.
     const raw = String(error || '');
+    if (/not currently available in your location/i.test(raw)) return t('Google reports that Antigravity is unavailable for this account in its current location.');
     if (!/\binvalid_grant\b/i.test(raw) && /token (?:refresh|validation) failed due to network error|https:\/\/oauth2\.googleapis\.com\/token["\s\S]{0,200}(?:\bEOF\b|TLS handshake timeout|ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|timed?\s*out|context deadline exceeded|connection reset|fetch failed)/i.test(raw)) return t('Could not connect to Google. Check your network or proxy settings and retry.');
     if (/\b(invalid_grant|unauthenticated|unauthorized)\b|sign-in has expired|headless auth|no valid auth|(?:token|credentials?|session).*(?:expired|invalid)/i.test(raw)) return t('Google sign-in has expired or is invalid. Sign in again and retry.');
     if (/\b(EOF|ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT)\b|timed?\s*out|network|connection|fetch failed/i.test(raw)) return t('Could not connect to Google. Check your network or proxy settings and retry.');
     return t('Could not refresh Google quota. Try again later or expand the error details.');
   }
   const isGoogleAvatarFailure = error => /profile picture/i.test(String(error || ''));
+  function googleSignInPending() {
+    return Boolean(googleAccount?.loginPending || googleAccount?.awaitingVerification || googleAccount?.verification === 'pending'
+      || googleAccount?.accounts?.some(account => account.loginPending));
+  }
+  function googleSignInMessage() {
+    return googleAccount?.profileMode === 'profiles' ? 'Waiting for Google sign-in. This page updates automatically.'
+      : 'Waiting for external sign-in. Return here to verify.';
+  }
   function renderConnection() {
     renderCodexAccount();
     renderKimiAccount();
     renderGrokAccount();
     const preferences = accountPreferences('antigravity');
     $('googleUseCredits').checked = preferences.useG1Credits === true;
-    $('googleAccountStatus').textContent = googleSigningOut || googleAccount?.signingOut ? 'Signing out of Google…' : accountBusy ? 'Connecting to Google…' : googleAccount?.verification === 'pending' ? 'Waiting for external sign-in. Return here to verify.'
+    const profiles = googleAccount?.profileMode === 'profiles', waitingForSignIn = googleSignInPending();
+    $('googleAccountStatus').textContent = googleSigningOut || googleAccount?.signingOut ? 'Signing out of Google…' : accountBusy ? 'Connecting to Google…' : waitingForSignIn ? t(googleSignInMessage())
+      : googleAccount?.addError ? t(googleAccount.addError)
       : googleAccount?.verification === 'stale-error' ? t('The last model refresh failed. Showing the previous model list; refresh the account to update it.')
-      : googleAccount?.error ? googleAccount.error
+      : googleAccount?.error ? t(googleAccount.error)
       : googleAccount?.verification === 'unverified' || googleAccount?.verification === 'error' || !googleAccount?.installed
-        ? t('Sign in or refresh an existing CLI sign-in. The required runtime is downloaded on demand.') : '';
+        ? t(profiles ? 'Sign in with Google to load your models and quota.' : 'Sign in or refresh an existing CLI sign-in. The required runtime is downloaded on demand.') : '';
     const rawQuotaError = googleAccount?.usage?.error || '';
-    const quotaError = isGoogleAvatarFailure(rawQuotaError) ? '' : rawQuotaError;
+    const quotaError = isGoogleAvatarFailure(rawQuotaError) || profiles && waitingForSignIn ? '' : rawQuotaError;
     $('googleQuotaStatus').textContent = quotaError ? googleQuotaMessage(quotaError)
       + (googleAccount.usage.latest ? ' ' + t('Quota refresh failed. Showing the last successful reading.') : '') : '';
     $('googleQuotaStatus').hidden = !quotaError;
@@ -329,9 +437,8 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     if ($('googleQuotaErrorRaw').textContent !== quotaError || !quotaError) details.open = false;
     details.hidden = !quotaError;
     $('googleQuotaErrorRaw').textContent = quotaError;
-    // The official CLI owns one global Google credential, so the list shows the
-    // single account and its two limit groups without account-selection actions.
     renderGoogleAccountList();
+    updateAccountTabCounts();
   }
   async function loadAccount(version = googleActionVersion) {
     const result = await api.antigravityAccountState();
@@ -355,7 +462,7 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     $('engineScopeTitle').textContent = appScope ? ({ codex: 'Codex in Camellia', antigravity: 'Antigravity in Camellia', grok: 'Grok Build in Camellia' })[engine] : 'These settings also apply to the CLI';
     $('engineScopeDescription').textContent = engine === 'grok'
       ? 'Settings and instructions are saved in Camellia.' : appScope
-      ? (engine === 'codex' ? 'Saved in Camellia; your personal ~/.codex directory is unchanged.' : 'Saved in Camellia. Choose models in the conversation and manage keys in API Keys.')
+      ? (engine === 'codex' ? 'Saved in Camellia; your personal ~/.codex directory is unchanged.' : 'Saved in Camellia. Choose models in the conversation and manage keys in API access.')
       : "Saving overwrites the CLI's global settings and affects other CLI sessions.";
     $('engineBackupHint').hidden = appScope;
     $('engineRouteHint').textContent = engine === 'grok' ? 'Choose a Grok subscription or shared API model in the conversation.' : engine === 'antigravity'
@@ -412,12 +519,18 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     return api.showNativeSettings({ visible, bounds: { x: surface.left, y, width: surface.width, height }, reload });
   }
   function setVisible(visible) { activePage = visible; void placeNative(); }
+  function syncEngineTabOverflow() {
+    const tabs = document.querySelector('.engine-tabs');
+    const hint = $('engineTabsHint');
+    if (tabs && hint) hint.hidden = tabs.scrollWidth <= tabs.clientWidth + 1;
+  }
   async function select(next, reload = false) {
     if (!['claude', 'codex', 'dsh', 'kimi', 'antigravity', 'grok'].includes(next)) next = 'claude';
     engine = next;
     showSelectedRuntime();
     void placeNative();
     document.querySelectorAll('.engine-tabs [data-engine]').forEach(button => button.setAttribute('aria-selected', String(button.dataset.engine === engine)));
+    requestAnimationFrame(syncEngineTabOverflow);
     $('engineContent').hidden = true; $('engineLoading').hidden = false; $('engineLoading').textContent = "Loading settings…";
     try {
       // A saved draft is re-read so the page reflects a connection the composer
@@ -643,10 +756,19 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
   };
   api.onGrokAccount(account => { grokAccount = account; renderGrokAccount(); });
   api.onAntigravityAccount?.(account => { googleAccount = account; renderConnection(); });
-  $('googleSignIn').onclick = () => void googleAccountAction(() => api.antigravitySignIn(), 'Waiting for external sign-in. Return here to verify.');
-  $('googleVerify').onclick = () => void googleAccountAction(() => api.antigravityAccountRefresh());
+  const googleActiveId = () => googleAccount?.activeId || 'default';
+  $('googleSignIn').onclick = () => void googleAccountAction(() => api.antigravitySignIn(googleActiveId()), googleSignInMessage());
+  $('googleVerify').onclick = () => void googleAccountAction(() => api.antigravityAccountRefresh(googleActiveId()));
+  $('googleAddAccount').onclick = () => void googleAccountAction(() => api.antigravityAccountAdd(), 'Waiting for Google sign-in. This page updates automatically.');
+  $('googleMigrate').onclick = async () => {
+    const hasLegacy = (googleAccount?.accounts || []).some(account => account.signedIn || account.stale);
+    if (hasLegacy && !window.confirm(t('Migrate the existing Google account? You will sign in once more, and the system Google credential will be cleared afterward. This also signs out the Antigravity app and IDE.'))) return;
+    const result = await googleAccountAction(() => api.antigravityProfileMigrate(), 'Google account migrated to isolated profiles.');
+    if (result?.migration?.cleanupError) status('Migration completed, but the system Google credential was not cleared: ' + result.migration.cleanupError, true);
+  };
   $('googleSignOut').onclick = async () => {
-    if (await confirmSubscriptionAccountRemoval('default', googleAccount?.accounts?.[0], 'antigravity')) await googleSignOut();
+    if (await confirmSubscriptionAccountRemoval(googleActiveId(), googleAccount?.accounts?.find(account => account.id === googleActiveId()), 'antigravity'))
+      await googleSignOut(googleActiveId());
   };
   async function googleAccountAction(call, message = 'Account status updated.') {
     if (accountBusy || googleSigningOut || googleAccount?.signingOut || googleAccount?.usage?.refreshing) return;
@@ -664,6 +786,7 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
         if (message === 'Account status updated.' && googleAccount.usage?.error && !isGoogleAvatarFailure(googleAccount.usage.error)) status(googleQuotaMessage(googleAccount.usage.error), true);
         else status(message);
       }
+      return result;
     } catch (error) {
       if (version !== googleActionVersion) return;
       status(error.message, true);
@@ -671,12 +794,12 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     }
     finally { if (version === googleActionVersion) { accountBusy = false; renderConnection(); } }
   }
-  async function googleSignOut() {
+  async function googleSignOut(id = googleActiveId()) {
     if (googleSigningOut || googleAccount?.signingOut) return;
     ++googleActionVersion;
     googleSigningOut = true; accountBusy = true; renderConnection();
     try {
-      const result = await api.antigravitySignOut();
+      const result = await api.antigravitySignOut(id);
       if (!result.ok) throw new Error(result.error);
       googleAccount = result;
       status('Signed out of Google.');
@@ -820,6 +943,9 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
   window.addEventListener('resize', layout);
   document.querySelector('.scroll-content').addEventListener('scroll', layout);
   new ResizeObserver(layout).observe($('engineContent'));
+  new ResizeObserver(syncEngineTabOverflow).observe(document.querySelector('.engine-tabs'));
+  window.addEventListener('resize', syncEngineTabOverflow);
+  requestAnimationFrame(syncEngineTabOverflow);
   // Installation status and path controls now sit above the native surface.
   // Their height can change without resizing the surface itself.
   new ResizeObserver(layout).observe($('runtimeCards'), { box: 'border-box' });

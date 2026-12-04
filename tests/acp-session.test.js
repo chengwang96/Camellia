@@ -75,6 +75,28 @@ test('Antigravity full access uses a supported ACP mode instead of Auto', async 
   assert.equal(mode.params.modeId, 'accept-edits');
 });
 
+test('Antigravity treats an unreadable native session as missing history', async t => {
+  const { proc, session } = fixture(t, AntigravityNativeAcp);
+  const nativeId = '0e89cd22-b6dc-447d-98aa-0236492f585f';
+  const id = 'agy-' + nativeId;
+  session.spec.home = session.history.root;
+  session.opts.sessionId = id;
+  const sessions = path.join(session.spec.home, 'cli-sessions');
+  fs.mkdirSync(sessions, { recursive: true });
+  fs.writeFileSync(path.join(sessions, id + '.json'), JSON.stringify({ id, cwd: session.cwd, conversationId: nativeId }));
+  proc.stdin.on('data', chunk => {
+    const request = JSON.parse(String(chunk));
+    if (request.method === 'initialize') {
+      proc.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { agentCapabilities: {} } }) + '\n');
+      return;
+    }
+    assert.equal(request.method, 'session/resume');
+    proc.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id,
+      error: { code: -32000, message: `Failed to read session ${nativeId}; retry, or load it with session/load` } }) + '\n');
+  });
+  await assert.rejects(session.open(), error => error.data?.nativeHistoryUnavailable === true);
+});
+
 test('Kimi idle task follow-up streams and saves a result without a new user message', async t => {
   const { session } = fixture(t), events = [];
   session.sessionId = 'kimi-background'; session.spec.modeEngine = 'kimi';

@@ -178,11 +178,14 @@ class InteractiveCli {
     if (this.closed) throw new Error('Antigravity session closed');
     const folder = path.join(this.config.home, 'cli-runtime'); fs.mkdirSync(folder, { recursive: true });
     this.logFile = path.join(folder, randomUUID() + '.log');
-    const args = ['--csrf_token', this.csrf, '--log-file', this.logFile, '--model', this.model];
+    const args = [...(this.config.geminiRoot ? ['--gemini_dir', this.config.geminiRoot] : []),
+      '--csrf_token', this.csrf, '--log-file', this.logFile, '--model', this.model];
     if (this.config.effort) args.push('--effort', this.config.effort);
     if (this.config.skipPermissions || this.mode === 'bypassPermissions') args.push('--dangerously-skip-permissions');
     else if (this.mode !== 'default') args.push('--mode', this.mode === 'acceptEdits' ? 'accept-edits' : this.mode);
     const env = { ...process.env, AGY_CLI_INTERACTIVE_HEADLESS: '1', AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
+    if (this.config.forceFileToken) env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
+    else delete env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
     delete env.CAMELLIA_ANTIGRAVITY_CLI; delete env.AGY_CLI_NONINTERACTIVE_HEADLESS;
     const launch = interactiveLaunch(this.config.exe, args);
     const child = this.child = spawn(launch.exe, launch.args, { cwd: this.session.cwd, env, windowsHide: true,

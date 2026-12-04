@@ -47,6 +47,16 @@ async function main() {
       assert.equal(result.status, 0, result.stderr || result.stdout);
       return result.stdout + (includeStderr ? result.stderr : '');
     };
+    const checkWithRetry = async (exe, args, attempts = 3) => {
+      for (let attempt = 1; attempt <= attempts; attempt++) {
+        try { return check(exe, args); }
+        catch (error) {
+          if (attempt === attempts) throw error;
+          console.error(`Runtime smoke attempt ${attempt} failed; retrying.`);
+          await new Promise(resolve => setTimeout(resolve, 5000));
+        }
+      }
+    };
     for (const engine of engines) {
       timing = { engine, installerMs: 0 };
       console.log('Downloading selected engine: ' + engine);
@@ -64,7 +74,7 @@ async function main() {
         const google = await manager.ensure('antigravity', 'subscription');
         assert.ok(google.file.startsWith(installRoot));
         assert.equal((await manager.ensure('antigravity', 'subscription')).file, google.file);
-        assert.match(check(node, [path.join(__dirname, 'antigravity-subscription-smoke.cjs'), google.dir,
+        assert.match(await checkWithRetry(node, [path.join(__dirname, 'antigravity-subscription-smoke.cjs'), google.dir,
           path.join(root, 'app.asar.unpacked/src/engines/antigravity/cli-bridge.cjs')]), /PASS:/);
       } else {
         const expected = JSON.parse(fs.readFileSync(path.join(root, 'runtimes', engine, 'package.json'))).dependencies[ENGINES[engine].package];

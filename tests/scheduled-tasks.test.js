@@ -274,6 +274,21 @@ test('cancelling one running conversation leaves another running task independen
   harness.runs[2].resolve({ subtype: 'stopped' }); await harness.flush();
 });
 
+test('only ended tasks can be removed, and failed deletion preserves the record', context => {
+  const h = fixture(context), task = h.create();
+  assert.throws(() => h.scheduler.remove(task.id, task.sessionId), /Only completed or cancelled/);
+  h.scheduler.action(task.id, task.sessionId, 'cancel');
+  const write = denyTaskWrites(context, h);
+  assert.throws(() => h.scheduler.remove(task.id, task.sessionId), /disk full/);
+  assert.equal(h.scheduler.get(task.id, task.sessionId).status, 'cancelled');
+  write.mock.restore();
+  const removed = h.scheduler.remove(task.id, task.sessionId);
+  assert.equal(removed.id, task.id);
+  assert.equal(h.scheduler.list().length, 0);
+  const restored = new ScheduledTasks(h.options); context.after(() => restored.close());
+  assert.deepEqual(restored.list(), []);
+});
+
 test('shutdown and deletion disarm timers and leave external experiments alone', async context => {
   const harness = fixture(context), task = harness.create();
   harness.scheduler.removeSession(task.sessionId);

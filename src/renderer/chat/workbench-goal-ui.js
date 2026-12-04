@@ -156,6 +156,20 @@ function createClaudeGoalUI({ $, context, setSessionId, watchConversation, canCh
     render();
   }
 
+  // The chip belongs to the conversation it was loaded for, and this composer is
+  // shared across conversations. Clear it the moment the composer is pointed at
+  // another conversation, so the previous conversation's blocked/paused state is
+  // never shown while the new conversation's goal is still loading.
+  function reset() {
+    goalState = null;
+    draft = false;
+    criterion = '';
+    pending = false;
+    clearInterval(ticker); ticker = null;
+    if (savedPlaceholder) { input.placeholder = savedPlaceholder; savedPlaceholder = null; }
+    render();
+  }
+
   async function refreshGoal() {
     const sessionId = context.sessionId;
     try {
@@ -212,6 +226,6 @@ function createClaudeGoalUI({ $, context, setSessionId, watchConversation, canCh
     else setDraft(!draft);
   });
   window.addEventListener('beforeunload', () => clearInterval(ticker));
-  return { refresh: refreshGoal, isActive: active, waitingId: () => active() && goalState?.waiting ? goalState.id : null, isDraft: () => draft, startFromComposer,
+  return { refresh: refreshGoal, reset, isActive: active, waitingId: () => active() && goalState?.waiting ? goalState.id : null, isDraft: () => draft, startFromComposer,
     reveal: () => { if (goalState) openGoalMenu($('goalToggle')); else setDraft(true); } };
 }

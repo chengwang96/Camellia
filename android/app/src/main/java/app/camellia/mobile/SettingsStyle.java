@@ -15,7 +15,7 @@ import android.widget.TextView;
 
 final class SettingsStyle {
     private static final String ACTION_TITLE = "settingsActionTitle";
-    private static final String ACTION_DESCRIPTION = "settingsActionDescription";
+    static final String ACTION_DESCRIPTION = "settingsActionDescription";
     final int background, card, ink, secondary, divider, error, field, fieldBorder, accent;
     private final Context context;
     private final Palette palette;
@@ -697,6 +697,64 @@ final class SettingsStyle {
         for (int index = 0; index < row.getChildCount(); index++) row.getChildAt(index).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         ImageView arrow = new ImageView(context); arrow.setImageDrawable(new LineIcon("right", secondary)); arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(18), dp(18)); params.setMarginStart(dp(8)); row.addView(arrow, params);
+        return row;
+    }
+
+    /**
+     * A two-line settings action with a leading icon.
+     *
+     * <p>The destination is still a settings row rather than a mini card, but
+     * the icon gives transfer and maintenance actions a scannable identity.
+     */
+    LinearLayout actionWithIcon(LinearLayout group, String iconName, String title, String description,
+            String tag, boolean destructive, Runnable action) {
+        int color = destructive ? error : ink;
+        separator(group);
+        LinearLayout row = new LinearLayout(context);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(64));
+        row.setPadding(dp(14), dp(10), dp(12), dp(10));
+        row.setTag(tag);
+        row.setFocusable(true);
+        row.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_CARD), null,
+            new android.graphics.drawable.ColorDrawable(Color.WHITE)));
+        row.setContentDescription(description.isEmpty() ? title : title + ", " + description);
+        row.setOnClickListener(view -> action.run());
+
+        ImageView icon = new ImageView(context);
+        icon.setImageDrawable(new LineIcon(iconName, destructive ? error : secondary));
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.addView(icon, new LinearLayout.LayoutParams(dp(21), dp(21)));
+
+        LinearLayout copy = new LinearLayout(context);
+        copy.setOrientation(LinearLayout.VERTICAL);
+        copy.setPadding(dp(12), 0, dp(8), 0);
+        TextView heading = new TextView(context);
+        heading.setText(title);
+        heading.setTextSize(Palette.TEXT_ROW_STRONG);
+        heading.setTextColor(color);
+        copy.addView(heading);
+        if (!description.isEmpty()) {
+            TextView note = new TextView(context);
+            note.setText(description);
+            note.setTextSize(Palette.TEXT_BODY);
+            note.setTextColor(secondary);
+            note.setPadding(0, dp(2), 0, 0);
+            note.setLineSpacing(dp(3), 1);
+            note.setTag(ACTION_DESCRIPTION);
+            copy.addView(note);
+        }
+        for (int index = 0; index < copy.getChildCount(); index++)
+            copy.getChildAt(index).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+
+        ImageView arrow = new ImageView(context);
+        arrow.setImageDrawable(new LineIcon("right", secondary));
+        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(18), dp(18));
+        params.setMarginStart(dp(8));
+        row.addView(arrow, params);
+        group.addView(row, new LinearLayout.LayoutParams(-1, -2));
         return row;
     }
 

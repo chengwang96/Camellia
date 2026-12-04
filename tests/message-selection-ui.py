@@ -140,6 +140,22 @@ with sync_playwright() as p:
     empty_frame = composer_frame(page)
     check_content_drag(page)
 
+    # Right-click uses the shared action menu and opens from the pointer.
+    row = page.locator('.msg-user[data-seq="1"]')
+    box = row.bounding_box()
+    point = {'x': box['x'] + 24, 'y': box['y'] + box['height'] / 2}
+    page.mouse.click(point['x'], point['y'], button='right')
+    menu = page.locator('.message-context-menu')
+    expect(menu).to_be_visible()
+    expect(menu).to_have_class(re.compile(r'\bdsh-pop\b'))
+    expect(menu).to_have_class(re.compile(r'\baction-menu\b'))
+    menu_box = menu.bounding_box()
+    assert abs(menu_box['x'] - point['x']) <= 1, (point, menu_box)
+    assert abs(menu_box['y'] - point['y']) <= 1, (point, menu_box)
+    expect(menu.locator('[data-selection-action="copy"]')).to_have_class(re.compile(r'\bpop-row\b'))
+    page.keyboard.press('Escape')
+    expect(menu).to_have_count(0)
+
     # A mobile-style long press opens a menu without entering selection.
     row = page.locator('.msg-user[data-seq="1"]')
     box = row.bounding_box()

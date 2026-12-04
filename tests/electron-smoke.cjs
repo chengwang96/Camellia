@@ -499,7 +499,7 @@ async function main() {
     assert.deepEqual(signedOutGoogle.models, []);
     assert.equal(signedOutGoogle.usage.latest, null);
     assert.equal(await engineSettings.webContents.executeJavaScript("document.querySelectorAll('#googleAccountList .subscription-card').length"), 0);
-    assert.equal(await engineSettings.webContents.executeJavaScript("document.querySelector('#googleSignOut').disabled"), false);
+    assert.equal(await engineSettings.webContents.executeJavaScript("document.querySelector('#googleSignOut').hidden"), true);
     diag('PASS Antigravity sign-out: real sandboxed preload and IPC, no runtime/auth prerequisite, canceled confirmation and isolated credential cleanup');
     await home.webContents.executeJavaScript("window.dshDesktop.openSettingsWindow({page:'engines',engine:'antigravity'})");
     await waitWindow("document.querySelector('[data-field=instructions]')");
