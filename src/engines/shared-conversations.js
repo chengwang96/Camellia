@@ -1314,11 +1314,40 @@ class SharedConversations {
     const run = this.active.get(id) || this.recovering.get(id);
     return Number.isSafeInteger(run?.userSeq) ? run.userSeq : Infinity;
   }
-  fork(engine, { sessionId, title } = {}) {
+  fork(engine, { sessionId, title, userSeq, assistantSeq } = {}) {
     this.validateEngine(engine);
     const source = this.get(sessionId);
     if (this.deleting.has(source.id)) throw new Error('This conversation is being deleted');
-    const boundary = this.forkBoundary(source.id);
+    const liveBoundary = this.forkBoundary(source.id);
+    let boundary = liveBoundary;
+    let forkPoint;
+    if (userSeq !== undefined || assistantSeq !== undefined) {
+      if (!Number.isSafeInteger(userSeq) || userSeq <= 0)
+        throw new Error('Choose a completed reply to fork from');
+      if (!Number.isSafeInteger(assistantSeq) || assistantSeq <= 0)
+        throw new Error('Choose a completed reply to fork from');
+      if (userSeq >= liveBoundary)
+        throw new Error('Wait for this reply to finish before forking from it');
+      const rows = [...this.historyRows(source, { mask: HISTORY_FLAGS.public })];
+      const target = rows.find(row => row.seq === assistantSeq);
+      const request = rows.find(row => row.seq === userSeq);
+      if (!target || target.role !== 'assistant' || target.userSeq !== userSeq)
+        throw new Error('This reply is no longer available to fork from');
+      if (!request || request.role !== 'user' || request.internal || request.steered)
+        throw new Error('This request is no longer available to fork from');
+      const nextRequest = rows.find(row => row.seq > userSeq && row.role === 'user' && !row.internal && !row.steered);
+      boundary = Math.min(liveBoundary, nextRequest?.seq ?? Infinity);
+      if (boundary <= assistantSeq) throw new Error('This reply is no longer available to fork from');
+      forkPoint = {
+        sourceId: source.id,
+        sourceSeq: source.seq,
+        userSeq,
+        assistantSeq,
+        boundary: Number.isFinite(boundary) ? boundary : null,
+        nativeSafe: boundary === liveBoundary,
+        createdAt: Date.now(),
+      };
+    }
     const meta = this.workspaces.sessionMeta();
     if (meta.archived[source.id]) throw new Error('Restore this conversation before forking it');
     const baseTitle = String(title || '').trim() || translate('Fork of {0}', this.loadConfig().language)
@@ -1338,6 +1367,7 @@ class SharedConversations {
     for (let i = 0; i < rows.length; i++) sequences.set(rows[i].seq, entries[i].seq);
     conversation.subagents = require('../shared/subagents').forkTasks(source.subagents, boundary)
       .filter(task => sequences.has(task.userSeq)).map(task => ({ ...task, userSeq: sequences.get(task.userSeq) }));
+    if (forkPoint) conversation.forkPoint = { ...forkPoint, copiedSeq: conversation.seq };
     this.save(conversation);
     return conversation;
   }
@@ -1371,6 +1401,12 @@ class SharedConversations {
   }
   async prepareNativeFork(source, child) {
     const engine = child.currentEngine, driver = this.drivers[engine], segment = source.segments[engine];
+    // A historical fork carries only a prefix of the logical transcript.
+    // Reusing the source's complete native session would also import later
+    // turns, so the child starts from an independent history replay instead.
+    // A reply-level fork at the live boundary has the same cut as the native
+    // session and may reuse the existing native fork preparation.
+    if (child.forkPoint && child.forkPoint.nativeSafe !== true) return;
     if (typeof driver.forkNative !== 'function' || source.currentEngine !== engine || !segment?.nativeId
         || !segment.isolated || this.switching.has(source.id) || this.recovering.has(source.id) || this.stopping.has(source.id)) return;
     const settings = this.settings(engine, child.id), bound = segment.contextSettings || this.settings(engine, source.id);
@@ -1409,6 +1445,14 @@ class SharedConversations {
         ...(segment.nativeContextWindow ? { nativeContextWindow: segment.nativeContextWindow } : {}),
       };
       else return;
+      if (child.forkPoint) {
+        // Preserve the exact parent/child provenance across reloads. The
+        // copied prefix has independent sequence numbers, but the original
+        // user turn remains the stable link back to the source transcript.
+        child.forkPoint.nativeId = fork?.pendingNativeFork ? fork.pendingNativeFork.sessionId
+          : fork?.nativeId || null;
+        child.forkPoint.nativeAt = Date.now();
+      }
       this.save(child);
     } catch (error) {
       if (operation.cancelled || storageFailure(error)) throw error;

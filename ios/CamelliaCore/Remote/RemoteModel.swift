@@ -508,6 +508,10 @@ public struct RemoteMessage: Sendable, Identifiable, Hashable {
     public let text: String
     public let textTruncated: Bool
     public let at: Int64
+    /// The user row that opened this assistant turn. Reply-level forks use it
+    /// together with `seq` so the desktop can cut at one completed turn
+    /// instead of copying to the conversation's newest message.
+    public let userSeq: Int64?
     public let process: [RemoteProcessEntry]
     public let turnDetails: TurnDetails?
     public let attachedFiles: [RemoteAttachmentFile]
@@ -519,19 +523,22 @@ public struct RemoteMessage: Sendable, Identifiable, Hashable {
         text = json.text("text")
         textTruncated = json.bool("textTruncated")
         at = json.long("at")
+        let request = json.long("userSeq")
+        userSeq = request > 0 ? request : nil
         process = json.objects("process").map(RemoteProcessEntry.init)
         turnDetails = json.object("turnDetails").map(TurnDetails.init)
         attachedFiles = json.objects("attachedFiles").map(RemoteAttachmentFile.init)
         visualizations = RemoteVisualization.latest(json.objects("visualizations").compactMap(RemoteVisualization.init))
     }
 
-    public init(seq: Int64, role: MessageRole, text: String, at: Int64, process: [RemoteProcessEntry] = [],
+    public init(seq: Int64, role: MessageRole, text: String, at: Int64, userSeq: Int64? = nil, process: [RemoteProcessEntry] = [],
                 truncated: Bool = false, turnDetails: TurnDetails? = nil, attachedFiles: [RemoteAttachmentFile] = [],
                 visualizations: [RemoteVisualization] = []) {
         self.seq = seq
         self.role = role
         self.text = text
         self.at = at
+        self.userSeq = userSeq
         self.process = process
         self.turnDetails = turnDetails
         self.attachedFiles = attachedFiles

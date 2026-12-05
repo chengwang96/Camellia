@@ -23,10 +23,10 @@ function createHarness(sourcePath, language = 'zh-CN') {
   contents.isDestroyed = () => state.destroyed;
   contents.copyImageAt = (...coordinates) => copies.push(coordinates);
   attachImageContextMenu(contents, {
-    Menu: { buildFromTemplate: template => {
+    showMenu(params, template) {
       templates.push(template);
-      return { popup: options => popups.push(options) };
-    } },
+      popups.push(params);
+    },
     dialog: {
       showSaveDialog: async (...args) => { dialogs.push(args); return state.result; },
       showErrorBox: (...args) => errors.push(args),

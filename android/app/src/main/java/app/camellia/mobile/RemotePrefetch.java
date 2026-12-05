@@ -12,7 +12,7 @@ import java.util.function.LongSupplier;
 /** One visible computer, a bounded viewport selection, and memory-only conversation previews. */
 final class RemotePrefetch {
     static final int VISIBLE_LIMIT = 4, NEARBY_LIMIT = 2, ENTRY_COUNT = 8;
-    static final int RESPONSE_LIMIT = 1024 * 1024, ENTRY_LIMIT = 1024 * 1024;
+    static final int RESPONSE_LIMIT = 4 * 1024 * 1024, ENTRY_LIMIT = 4 * 1024 * 1024;
     private final long budget;
     private final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1);
     private final LinkedHashMap<String, Entry> entries = new LinkedHashMap<>(8, .75f, true);
@@ -50,7 +50,8 @@ final class RemotePrefetch {
     }
     RemotePrefetch(Function<String, RemoteApi> clients, long idleDelay, LongSupplier clock, long heap) {
         this.clients = clients; this.idleDelay = idleDelay; this.clock = clock;
-        budget = Math.max(2L * 1024 * 1024, Math.min(8L * 1024 * 1024, heap / 32));
+        budget = Math.max(2L * ENTRY_LIMIT, Math.min(32L * 1024 * 1024,
+            Math.max(heap / 16, 8L * 1024 * 1024)));
         lastInteraction = clock.getAsLong(); worker.setRemoveOnCancelPolicy(true);
     }
 
@@ -78,12 +79,17 @@ final class RemotePrefetch {
         long text = 0;
         for (int index = 0; index < messages.length(); index++) {
             JSONObject message = messages.optJSONObject(index);
-            if (message != null) text += 2L * message.optString("text").length();
+            if (message != null) text += message.optString("text").getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
             if (text > ENTRY_LIMIT) return null;
         }
         try {
-            String json = new JSONObject().put("conversation", row).put("messages", messages).toString();
-            if (json == null || 2L * json.length() > ENTRY_LIMIT) return null;
+            JSONObject value = new JSONObject().put("conversation", row).put("messages", messages)
+                .put("historyVersion", snapshot.optString("historyVersion"));
+            if (snapshot.has("instanceId")) value.put("instanceId", snapshot.opt("instanceId"));
+            if (snapshot.has("cursor")) value.put("cursor", snapshot.opt("cursor"));
+            if (snapshot.has("nextBefore")) value.put("nextBefore", snapshot.opt("nextBefore"));
+            String json = value.toString();
+            if (json == null || json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > ENTRY_LIMIT) return null;
             Entry entry = new Entry(key, json, version(row), clock.getAsLong());
             return entry.bytes <= ENTRY_LIMIT ? entry : null;
         } catch (org.json.JSONException error) { return null; }

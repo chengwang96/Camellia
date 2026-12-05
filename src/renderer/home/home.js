@@ -58,8 +58,20 @@ function renderRuntimeUpdates() {
     // a result for a different installation or Antigravity connection mode.
     const available = info?.updateAvailable && info.checkable && !info.error && info.installed && info.latest
       && row?.status === 'ready' && !row.updating && !row.external && row.version === info.installed
+      && !row.updateFailure
       && (row.id !== 'antigravity' || info.mode === row.mode);
-    button.hidden = !available;
+    const blocked = row?.status === 'ready' && row.updateFailure?.kind === 'incompatible'
+      && row.version === (info?.installed || row.version) && (row.id !== 'antigravity' || info?.mode === row.mode);
+    button.hidden = !available && !blocked;
+    button.classList.toggle('blocked', blocked);
+    if (blocked) {
+      const latest = info?.latest || row.updateFailure.attempted || '';
+      const label = t('{0} runtime: update to v{1} is blocked. View details')
+        .replace('{0}', () => row.name).replace('{1}', () => latest);
+      button.title = label;
+      button.setAttribute('aria-label', label);
+      continue;
+    }
     if (!available) continue;
     const label = t('{0} runtime: v{1} → v{2}. View update')
       .replace('{0}', () => row.name).replace('{1}', () => info.installed).replace('{2}', () => info.latest);

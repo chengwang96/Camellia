@@ -306,22 +306,22 @@ test('subscription CLI checks and upgrades use the native release manifest rathe
 });
 
 test('an Antigravity CLI newer than the verified cancellation-compatible release is not offered or installed', async t => {
-  const release = { version: '1.5.23',
-    url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.23-4790387785728000/windows-x64/cli_windows_x64.exe',
+  const release = { version: '1.5.25',
+    url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.25-4790387785728000/windows-x64/cli_windows_x64.exe',
     sha512: 'a'.repeat(128) };
   const registries = await registryFixture(t, { 'antigravity-cli': release });
   const manager = {
-    state: () => [{ id: 'antigravity', mode: 'subscription', version: '1.5.20', status: 'ready' }],
-    locate: () => ({ file: 'x', dir: 'x', version: '1.5.20', mode: 'subscription' }),
+    state: () => [{ id: 'antigravity', mode: 'subscription', version: '1.5.24', status: 'ready' }],
+    locate: () => ({ file: 'x', dir: 'x', version: '1.5.24', mode: 'subscription' }),
   };
   const updates = createRuntimeUpdates({ manager, engines: ENGINES, downloadSettings: direct, registries,
     beforeInstall: async () => assert.fail('An unverified CLI must not stop sessions'),
     cliUpgrade: async () => assert.fail('An unverified CLI must not be installed') });
   const [row] = await updates.check();
-  assert.equal(row.latest, '1.5.23');
+  assert.equal(row.latest, '1.5.25');
   assert.equal(row.updateAvailable, false);
-  assert.match(row.error, /newer than the verified 1\.5\.20/);
-  await assert.rejects(() => updates.update('antigravity'), /newer than the verified 1\.5\.20/);
+  assert.match(row.error, /newer than the verified 1\.5\.24/);
+  await assert.rejects(() => updates.update('antigravity'), /newer than the verified 1\.5\.24/);
 });
 
 test('an unavailable native CLI manifest reports a check failure without stopping the installed engine', async t => {
@@ -400,6 +400,38 @@ test('Kimi updates probe the archive route and retain the current install if ver
   assert.equal(npmEnv.HTTPS_PROXY, '');
   assert.equal(manager.locate('kimi').version, '0.43.0');
   assert.deepEqual(fs.readdirSync(path.dirname(dir)), ['kimi']);
+  const row = updates.state().find(item => item.id === 'kimi');
+  assert.equal(row.updateFailure.from, '0.43.0');
+  assert.equal(row.updateFailure.attempted, '0.43.1');
+  assert.equal(row.updateFailure.kind, 'incompatible');
+  assert.match(row.updateFailure.error, /Kept v0\.43\.0/);
+});
+
+test('a failed update stays visible until a successful retry or a different installation', async t => {
+  const root = fixtureRoot(t);
+  npmRuntime(root, 'kimi', '0.43.0');
+  const registries = await registryFixture(t, { '@moonshot-ai/kimi-code': '0.43.1' });
+  const manager = createRuntimeManager({ root, installRoot: path.join(root, 'elsewhere'), discoverLocal: false });
+  let fail = true;
+  const updates = createRuntimeUpdates({ manager, engines: ENGINES, node: '/node', npm: '/npm-cli.js',
+    downloadSettings: direct, registries,
+    verifyKimi: async () => { if (fail) throw new Error('Incompatible ACP events'); },
+    beforeInstall: async () => () => {},
+    run: async (_exe, args, options) => {
+      const spec = args.find(arg => arg.startsWith('@moonshot-ai/kimi-code@'));
+      const candidate = path.join(options.cwd, 'node_modules', '@moonshot-ai', 'kimi-code');
+      fs.mkdirSync(path.join(candidate, 'dist'), { recursive: true });
+      fs.writeFileSync(path.join(candidate, 'dist/main.mjs'), '');
+      fs.writeFileSync(path.join(candidate, 'package.json'),
+        JSON.stringify({ name: '@moonshot-ai/kimi-code', version: spec.split('@').at(-1) }));
+    } });
+  await assert.rejects(updates.update('kimi'), /compatibility check/);
+  assert.equal(updates.state().find(row => row.id === 'kimi').updateFailure.attempted, '0.43.1');
+  fail = false;
+  await updates.update('kimi');
+  const row = updates.state().find(item => item.id === 'kimi');
+  assert.equal(row.updateFailure, null, 'A successful update clears the stale failure');
+  assert.equal(row.version, '0.43.1');
 });
 
 test('update with no newer version leaves the running harness alone', async t => {

@@ -42,12 +42,12 @@ The entry point is `src/main/main.js`; `src/main/preload.js` exposes the rendere
 
 | Component | Pinned package | Interface |
 | --- | --- | --- |
-| Claude Code | `@anthropic-ai/claude-code@2.1.335` | stream-json |
-| Codex CLI | `@openai/codex@0.173.0` | app-server over stdin/stdout |
+| Claude Code | `@anthropic-ai/claude-code@2.1.337` | stream-json |
+| Codex CLI | `@openai/codex@0.174.0` | app-server over stdin/stdout |
 | DSH | `@deepseek-ai/dsh@0.2.2-rc.5` | Local web backend and embedded UI; ACP with native Host fork bridge |
 | Kimi Code | `@moonshot-ai/kimi-code@2.9.0` | ACP over stdin/stdout with native undo and mid-turn steering bridges |
-| Antigravity | CLI 1.5.20 on desktop; `google-antigravity==0.1.24`, Python 3.13.14, uv 0.12.15 | CLI connection for Google subscriptions; Python SDK for API routing |
-| Grok Build | `@xai-official/grok@1.0.100` | ACP over stdin/stdout; OAuth subscription or shared API routes |
+| Antigravity | CLI 1.5.24 on desktop; `google-antigravity==0.1.24`, Python 3.13.14, uv 0.12.15 | CLI connection for Google subscriptions; Python SDK for API routing |
+| Grok Build | `@xai-official/grok@1.0.104` | ACP over stdin/stdout; OAuth subscription or shared API routes |
 | DSH plugin package manager | `pnpm@11.7.0` | Runtime tooling |
 
 The per-engine manifests and lockfiles are authoritative. The patched DSH settings, client-modules and locale packages are pinned to `0.2.2-rc.5`; review patch compatibility before changing upstream pins. [Native conversation history](design/native-conversation-history.md) records editing/fork support and local runtime verification.

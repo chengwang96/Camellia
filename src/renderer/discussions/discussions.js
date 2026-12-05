@@ -1,20 +1,5 @@
 'use strict';
 
-document.addEventListener('pointermove', event => {
-  if (document.documentElement.dataset.advancedAnimations === 'off') return;
-  const pop = event.target.closest?.('.dsh-pop');
-  if (!pop) return;
-  const bounds = pop.getBoundingClientRect();
-  pop.style.setProperty('--glass-pointer-x', (event.clientX - bounds.left) + 'px');
-  pop.style.setProperty('--glass-pointer-y', (event.clientY - bounds.top) + 'px');
-}, { passive: true });
-document.addEventListener('pointerout', event => {
-  const pop = event.target.closest?.('.dsh-pop');
-  if (!pop || pop.contains(event.relatedTarget)) return;
-  pop.style.removeProperty('--glass-pointer-x');
-  pop.style.removeProperty('--glass-pointer-y');
-}, { passive: true });
-
 const discussionReferenceSources = new Set();
 window.CamelliaDiscussions = {
 references() {

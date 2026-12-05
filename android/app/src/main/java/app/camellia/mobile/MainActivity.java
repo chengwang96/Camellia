@@ -51,6 +51,10 @@ public final class MainActivity extends Activity {
     private static final long COMMAND_POLL_INTERVAL_MS = 1_500;
     private static final long FOREGROUND_STREAM_GRACE_MS = 5_000;
     private static final long BACKGROUND_RECONNECT_MS = 10_000;
+    // Importing a phone photo includes reading the content provider, decoding,
+    // resizing and sealing it. A cloud-backed picker must not leave every chat
+    // in this Activity waiting forever.
+    private static final long ATTACHMENT_TIMEOUT_MS = 90_000;
     static long reconnectBaseDelayMs = 1_000;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Handler commandHandler = new Handler(Looper.getMainLooper());
@@ -244,6 +248,25 @@ public final class MainActivity extends Activity {
     private android.app.Dialog workDialog;
     private LinearLayout workApprovalSection;
     private String workApprovalSignature = "";
+    private LinearLayout workQuestionView;
+    private ScrollView workQuestionScroll;
+    private LinearLayout workQuestionBody;
+    private LinearLayout workQuestionFooter;
+    private LinearLayout workQuestionSegments;
+    private TextView workQuestionContext;
+    private TextView workQuestionStepLabel;
+    private TextView workQuestionHintLabel;
+    private View workSheetContent;
+    private ScrollView workOverviewScroll;
+    private JSONObject workQuestionRequest;
+    private JSONArray workQuestionRows;
+    private final TreeMap<String, String> workQuestionAnswers = new TreeMap<>();
+    private final TreeMap<String, String> workQuestionCustomAnswers = new TreeMap<>();
+    private int workQuestionStep;
+    private String workQuestionTarget = "", workQuestionServer = "";
+    private long workQuestionRunId;
+    private boolean workQuestionSubmitting;
+    private EditText workQuestionInput;
     private LinearLayout workAutomationSection;
     private String workAutomationSignature = "";
     private LinearLayout queueBar;
@@ -273,6 +296,7 @@ public final class MainActivity extends Activity {
     private java.util.List<String> availableEngines = RemoteEngines.available(null);
     private boolean canCreate, canCreateWorkspace, canImage, canMultiImage, allowIndependent, canArchive;
     private boolean canFork;
+    private String forkReplyTarget;
     private boolean canCodexReset;
     private android.app.AlertDialog codexResetDialog;
     private boolean canAttachments, canFileAttachments, canConversationAttachments;
@@ -291,6 +315,7 @@ public final class MainActivity extends Activity {
     private final ArrayList<JSONObject> selectedDocuments = new ArrayList<>();
     private final ArrayList<JSONObject> selectedConversationAttachments = new ArrayList<>();
     private boolean loadingImages;
+    private final AttachmentReadStatus attachmentReads = new AttachmentReadStatus();
     private boolean listEventsUnavailable;
     private long listLastFrameAt;
     private boolean listRetryPending;
@@ -1119,6 +1144,15 @@ public final class MainActivity extends Activity {
         Button button = new Button(this); button.setText(label); ActionStyle.page(button, primary);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.setMargins(0, dp(8), 0, dp(8)); button.setLayoutParams(params);
         button.setOnClickListener(view -> action.run()); return button;
+    }
+
+    /** A work-sheet action: 52dp high, with the primary action visually dominant. */
+    private Button workAction(String label, boolean primary) {
+        Button button = new Button(this);
+        button.setText(label);
+        ActionStyle.apply(button, primary, Palette.TEXT_BODY, 52, Palette.RADIUS_DIALOG_ACTION);
+        button.setTag("workAction:" + label);
+        return button;
     }
 
     private void shell(String title, String subtitle) {
@@ -2615,6 +2649,77 @@ public final class MainActivity extends Activity {
 
     private void showComputerDialog(android.app.Dialog dialog) {
         dialog.show();
+    }
+
+    private LinearLayout buildWorkQuestionPanel(SettingsStyle style) {
+        LinearLayout panel = column();
+        panel.setTag("workQuestionView");
+        panel.setBackgroundColor(style.background);
+        panel.setPadding(dp(18), dp(14), dp(18), dp(18));
+
+        View handle = new View(this);
+        handle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        GradientDrawable grip = new GradientDrawable();
+        grip.setColor(Palette.of(this).divider);
+        grip.setCornerRadius(dp(Palette.RADIUS_GRIP));
+        handle.setBackground(grip);
+        LinearLayout.LayoutParams gripParams = new LinearLayout.LayoutParams(dp(36), dp(4));
+        gripParams.gravity = Gravity.CENTER_HORIZONTAL;
+        gripParams.bottomMargin = dp(12);
+        panel.addView(handle, gripParams);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView avatar = new ImageView(this);
+        avatar.setImageDrawable(new LineIcon("spark", accent));
+        avatar.setPadding(dp(9), dp(9), dp(9), dp(9));
+        avatar.setBackground(accentActionBackground());
+        avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(dp(38), dp(38));
+        avatarParams.setMarginEnd(dp(10));
+        header.addView(avatar, avatarParams);
+        LinearLayout copy = column();
+        TextView title = text(tr("Codex 需要你确认", "Codex needs your input"), Palette.TEXT_ROW, ink);
+        title.setTag("workQuestionTitle");
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        copy.addView(title);
+        workQuestionContext = text("", Palette.TEXT_SMALL, muted);
+        workQuestionContext.setTag("workQuestionContext");
+        workQuestionContext.setSingleLine(true);
+        workQuestionContext.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        copy.addView(workQuestionContext);
+        header.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+        View later = workLaterAction("workQuestionLater", this::closeWorkQuestions);
+        header.addView(later, new LinearLayout.LayoutParams(-2, -2));
+        panel.addView(header);
+
+        LinearLayout progress = new LinearLayout(this);
+        progress.setGravity(Gravity.CENTER_VERTICAL);
+        progress.setPadding(0, dp(8), 0, dp(4));
+        workQuestionStepLabel = text("", Palette.TEXT_SMALL, muted);
+        workQuestionStepLabel.setTag("workQuestionStep");
+        progress.addView(workQuestionStepLabel, new LinearLayout.LayoutParams(0, -2, 1));
+        workQuestionHintLabel = text("", Palette.TEXT_SMALL, muted);
+        progress.addView(workQuestionHintLabel, new LinearLayout.LayoutParams(-2, -2));
+        panel.addView(progress);
+        workQuestionSegments = new LinearLayout(this);
+        workQuestionSegments.setTag("workQuestionSegments");
+        panel.addView(workQuestionSegments);
+
+        ScrollView bodyScroll = ScrollViews.plain(this);
+        bodyScroll.setTag("workQuestionBodyScroll");
+        workQuestionBody = column();
+        workQuestionBody.setTag("workQuestionBody");
+        bodyScroll.addView(workQuestionBody);
+        panel.addView(bodyScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        workQuestionScroll = bodyScroll;
+
+        workQuestionFooter = new LinearLayout(this);
+        workQuestionFooter.setTag("workQuestionFooter");
+        workQuestionFooter.setGravity(Gravity.CENTER_VERTICAL);
+        workQuestionFooter.setPadding(0, dp(10), 0, 0);
+        panel.addView(workQuestionFooter, new LinearLayout.LayoutParams(-1, -2));
+        return panel;
     }
 
     private void renameComputer(JSONObject computer) {
@@ -5120,10 +5225,10 @@ public final class MainActivity extends Activity {
     }
 
     private void pickImage() {
-        if (loadingImages) return;
+        if (attachmentReadActive()) return;
         boolean pending = (pendingCommand() != null);
         boolean available = connected && controlAllowed && !commandBusy;
-        boolean sendable = available && !pending && !loadingImages;
+        boolean sendable = available && !pending && !attachmentReadActive();
         // The tiles only work when the desktop advertises the image capability
         // and this chat still has room; the sheet still opens so the capability
         // rows stay reachable.
@@ -5272,6 +5377,14 @@ public final class MainActivity extends Activity {
         load[0].run();
     }
 
+    private String attachmentReadKey(String conversation, String computer) {
+        return conversation == null || computer == null ? "" : computer + "\n" + conversation;
+    }
+
+    private boolean attachmentReadActive() {
+        return attachmentReads.active(attachmentReadKey(conversationId, credentials.optString("address")));
+    }
+
     private void openDocuments() {
         android.content.Intent picker = new android.content.Intent(android.content.Intent.ACTION_GET_CONTENT);
         picker.setType("*/*"); picker.addCategory(android.content.Intent.CATEGORY_OPENABLE);
@@ -5341,36 +5454,69 @@ public final class MainActivity extends Activity {
             } else if (data != null && data.getData() != null) uris.add(data.getData());
         }
         if (uris.isEmpty()) { if (request == TAKE_PHOTO_REQUEST) clearCameraImage(); return; }
-        if (loadingImages || selectedImages.size() + selectedDocuments.size() + selectedConversationAttachments.size() + uris.size()
+        String pendingKey = attachmentReadKey(imageConversation, imageComputer);
+        if (pendingKey.isEmpty()) { status.setText(tr("无法确定附件所属会话。", "Could not identify the attachment's conversation.")); clearCameraImage(); return; }
+        if (attachmentReads.active(pendingKey) || selectedImages.size() + selectedDocuments.size() + selectedConversationAttachments.size() + uris.size()
                 > ChatAttachments.remoteCount(canAttachments, canFileAttachments, canMultiImage)) {
-            setStatusNotice(canAttachments ? tr("最多添加 20 个附件。", "Add up to 20 attachments.") : tr("更多附件需要更新并重启电脑端。", "More attachments require an updated and restarted desktop."));
+            setStatusNotice(attachmentReads.active(pendingKey) ? tr("这个会话正在读取另一批附件，请稍候。", "This chat is reading another attachment batch; wait a moment.")
+                : canAttachments ? tr("最多添加 20 个附件。", "Add up to 20 attachments.") : tr("更多附件需要更新并重启电脑端。", "More attachments require an updated and restarted desktop."));
             if (request == TAKE_PHOTO_REQUEST) clearCameraImage(); return;
         }
         String target = imageConversation, computer = imageComputer;
+        JSONObject owner;
+        try { owner = new JSONObject(credentials.toString()); }
+        catch (Exception error) { setStatusError(tr("无法读取当前电脑信息。", "Could not read the current computer.")); clearCameraImage(); return; }
+        // Captured before switching: the original conversation's import state
+        // must still be tracked after the Activity shows another chat.
+        final String key = attachmentReadKey(target, computer);
+        if (key.isEmpty()) { status.setText(tr("无法确定附件所属会话。", "Could not identify the attachment's conversation.")); clearCameraImage(); return; }
         boolean expanded = canAttachments, files = canFileAttachments, multiImage = canMultiImage;
         ArrayList<String> existingImages = new ArrayList<>(selectedImages);
         ArrayList<JSONObject> existingDocuments = new ArrayList<>(selectedDocuments);
-        loadingImages = true; updateControls();
+        attachmentReads.begin(key, uris.size());
+        if (java.util.Objects.equals(target, conversationId) && java.util.Objects.equals(computer, credentials.optString("address")))
+            loadingImages = true;
+        final boolean[] backgroundSave = {false};
+        updateControls();
         worker.submit(() -> {
             ArrayList<String> encodedImages = new ArrayList<>();
             ArrayList<JSONObject> documents = new ArrayList<>();
             AttachmentMaintenance.Lease imported = AttachmentMaintenance.protect(this);
             String problem = null;
             try (AttachmentMaintenance.Import scope = imported.captureImports()) {
-                for (android.net.Uri uri : uris) {
-                    if (request == PICK_DOCUMENT_REQUEST && !String.valueOf(getContentResolver().getType(uri)).startsWith("image/")) documents.add(ChatDocument.read(this, uri, false));
-                    else encodedImages.add(ChatImage.encode(this, uri, ChatImage.DESKTOP_MAX_SIDE, ChatImage.DESKTOP_MAX_BYTES));
+                List<Object> importedEntries = AttachmentImporter.read(imported, uris.size(), ATTACHMENT_TIMEOUT_MS, index -> {
+                    android.net.Uri uri = uris.get(index);
+                    if (request == PICK_DOCUMENT_REQUEST && !String.valueOf(getContentResolver().getType(uri)).startsWith("image/"))
+                        return ChatDocument.read(this, uri, false);
+                    return ChatImage.encode(this, uri, ChatImage.DESKTOP_MAX_SIDE, ChatImage.DESKTOP_MAX_BYTES);
+                }, (completed, total) -> handler.post(() -> {
+                    attachmentReads.progress(key, completed, total);
+                    if (java.util.Objects.equals(target, conversationId)) updateControls();
+                }));
+                for (Object entry : importedEntries) {
+                    if (entry instanceof JSONObject) documents.add((JSONObject) entry);
+                    else encodedImages.add((String) entry);
                 }
                 existingImages.addAll(encodedImages); existingDocuments.addAll(documents);
                 ChatAttachments.validateRemote(this, existingImages, existingDocuments, expanded, files, multiImage);
-                runOnUiThread(() -> { try {
-                    if (isDestroyed() || !screen.equals("detail") || !java.util.Objects.equals(target, conversationId) || !computer.equals(credentials.optString("address"))) { ChatAttachments.discard(this, encodedImages, documents); return; }
-                    selectedImages.addAll(encodedImages); selectedDocuments.addAll(documents); renderImage(); persistDraft(); updateControls();
-                } finally { imported.close(); } });
+                runOnUiThread(() -> {
+                    if (isDestroyed()) { ChatAttachments.discard(this, encodedImages, documents); imported.close(); return; }
+                    if (!java.util.Objects.equals(target, conversationId) || !computer.equals(credentials.optString("address"))) {
+                        backgroundSave[0] = true;
+                        storeEncodedAttachments(owner, target, key, encodedImages, documents, imported);
+                        return;
+                    }
+                    try { mergeEncodedAttachments(encodedImages, documents); }
+                    finally { imported.close(); }
+                });
             } catch (Exception error) { ChatAttachments.discard(this, encodedImages, documents); imported.close(); problem = ErrorDetails.withSummary(tr("无法添加附件。", "Cannot add attachment."), error); }
             finally { String failure = problem; runOnUiThread(() -> {
-                loadingImages = false; if (request == TAKE_PHOTO_REQUEST) clearCameraImage();
+                if (failure != null) attachmentReads.fail(key);
+                else if (!backgroundSave[0]) attachmentReads.finish(key);
+                loadingImages = attachmentReadActive();
+                if (request == TAKE_PHOTO_REQUEST) clearCameraImage();
                 if (!isDestroyed() && screen.equals("detail")) {
+                    if (java.util.Objects.equals(target, conversationId) && failure == null) persistDraft();
                     updateControls(); if (failure != null && java.util.Objects.equals(target, conversationId) && java.util.Objects.equals(computer, credentials.optString("address"))) setStatusError(failure);
                 }
             }); }
@@ -5382,10 +5528,73 @@ public final class MainActivity extends Activity {
         cameraImageFile = null; cameraImageUri = null;
     }
 
+    private void storeEncodedAttachments(JSONObject owner, String conversation, String readKey,
+                                         List<String> images, List<JSONObject> documents,
+                                         AttachmentMaintenance.Lease imported) {
+        new Thread(() -> {
+            try {
+                JSONObject saved = commandProfile(owner);
+                if (saved == null || conversation == null) {
+                    ChatAttachments.discard(this, images, documents);
+                    attachmentReads.fail(readKey);
+                    return;
+                }
+                JSONObject drafts = saved.optJSONObject("draftAttachments");
+                if (drafts == null) drafts = new JSONObject();
+                ChatAttachments.saveDraft(this, drafts, conversation, images, documents);
+                saved.put("draftAttachments", drafts);
+                if (!store.saveProfile(saved) || !sameComputer(owner)) {
+                    ChatAttachments.discard(this, images, documents);
+                    attachmentReads.fail(readKey);
+                    return;
+                }
+                handler.post(() -> {
+                    try {
+                        if (!sameComputer(owner)) return;
+                        credentials = saved;
+                        if (java.util.Objects.equals(conversation, conversationId) && screen.equals("detail")) {
+                            try { mergeEncodedAttachments(images, documents); }
+                            catch (Exception error) { reportError("无法恢复附件。", "Could not restore attachments.", error); }
+                        }
+                    } finally { attachmentReads.finish(readKey); }
+                });
+            } catch (Exception error) {
+                ChatAttachments.discard(this, images, documents);
+                attachmentReads.fail(readKey);
+                handler.post(() -> { if (foreground) reportError("无法保存附件草稿。", "Could not save the attachment draft.", error); });
+            } finally {
+                imported.close();
+            }
+        }, "camellia-attachment-draft").start();
+    }
+
+    private void mergeEncodedAttachments(List<String> images, List<JSONObject> documents) {
+        if (isDestroyed() || !screen.equals("detail")) { ChatAttachments.discard(this, images, documents); return; }
+        List<String> newImages = new ArrayList<>();
+        for (String image : images) if (!selectedImages.contains(image)) newImages.add(image);
+        List<JSONObject> newDocuments = new ArrayList<>();
+        for (JSONObject document : documents) {
+            boolean present = false;
+            for (JSONObject selected : selectedDocuments)
+                if (selected.optString("data").equals(document.optString("data"))) { present = true; break; }
+            if (!present) newDocuments.add(document);
+        }
+        int limit = ChatAttachments.remoteCount(canAttachments, canFileAttachments, canMultiImage);
+        if (selectedImages.size() + selectedDocuments.size() + selectedConversationAttachments.size() + newImages.size() + newDocuments.size() > limit) {
+            // A background import is already part of this conversation's saved
+            // draft. Never delete files that the draft still references.
+            setStatusError(tr("附件未能全部加入：当前会话已达上限。", "Not all attachments were added: this chat is at its limit."));
+            return;
+        }
+        selectedImages.addAll(newImages); selectedDocuments.addAll(newDocuments);
+        renderImage(); persistDraft(); updateControls();
+    }
+
     private void renderImage() {
         if (!java.util.Objects.equals(imageConversation, conversationId) || !java.util.Objects.equals(imageComputer, credentials.optString("address"))) {
             selectedImages.clear(); selectedDocuments.clear(); selectedConversationAttachments.clear();
         }
+        loadingImages = attachmentReadActive();
         composerAttachments.replace(selectedImages, selectedDocuments);
         if (imageTray == null) return;
         imageStrip.setVisibility(selectedImages.isEmpty() && selectedDocuments.isEmpty() && selectedConversationAttachments.isEmpty() ? View.GONE : View.VISIBLE);
@@ -5458,7 +5667,7 @@ public final class MainActivity extends Activity {
             setStatusError(tr("发送文档需要更新并重启电脑端。", "Update and restart the desktop to send documents."));
             return;
         }
-        if (loadingImages) {
+        if (attachmentReadActive()) {
             setStatusError(tr("正在添加附件，请稍后再粘贴。", "Attachments are still being added; paste again shortly."));
             return;
         }
@@ -5890,9 +6099,12 @@ public final class MainActivity extends Activity {
             JSONObject row = rows.optJSONObject(index);
             if (row != null) retainHistory(row.optLong("seq"), row);
         }
+        instance = cached.optString("instanceId"); historyInstance = instance;
+        cursor = cached.optLong("cursor", -1); historyVersion = cached.optString("historyVersion");
+        nextBefore = cached.isNull("nextBefore") ? null : cached.optLong("nextBefore");
         connected = false; controlAllowed = false; lastLive = null; remoteSettings = null;
         trimHistory(false); renderMessages(null);
-        updateWorkStatus();
+        updateOlderControl(); updateWorkStatus();
         return true;
     }
 
@@ -6249,6 +6461,7 @@ public final class MainActivity extends Activity {
         if (historyDetached) live = null;
         int position = scroll.getScrollY();
         java.util.HashSet<String> retained = new java.util.HashSet<>();
+        long replacingResend = replacingResendSeq();
         JSONArray pendingProcess = new JSONArray();
         JSONArray pendingVisualizations = new JSONArray();
         long turn = 0;
@@ -6262,6 +6475,10 @@ public final class MainActivity extends Activity {
         boolean showCompaction = !historyDetached && remoteCompaction != null && !history.containsKey(remoteCompaction.optLong("seq", -1));
         long compactionBoundary = remoteCompaction == null ? Long.MAX_VALUE : remoteCompaction.optLong("afterSeq", conversationSeq);
         for (JSONObject row : history.values()) {
+            // The computer creates the revision before the confirmation returns.
+            // Until that snapshot arrives, render the pending replacement in place
+            // of the turn it supersedes instead of showing the old message twice.
+            if (replacingResend > 0 && row.optLong("seq") >= replacingResend) continue;
             if (showCompaction && row.optLong("seq") > compactionBoundary) {
                 retained.add("compaction:live"); addCompaction("compaction:live", remoteCompaction); showCompaction = false;
             }
@@ -6546,6 +6763,31 @@ public final class MainActivity extends Activity {
         return userSeq > 0 && live.optLong("userSeq", -1) == userSeq;
     }
 
+    static boolean replyForkAvailable(boolean canFork, boolean control, long userSeq, long assistantSeq) {
+        return canFork && control && userSeq > 0 && assistantSeq > 0;
+    }
+
+    static JSONObject replyForkPayload(JSONObject command, long expectedSeq, long userSeq, long assistantSeq) throws Exception {
+        return command.put("expectedSeq", expectedSeq).put("userSeq", userSeq).put("assistantSeq", assistantSeq);
+    }
+
+    private boolean replyForkAvailable(long userSeq, long assistantSeq) {
+        return replyForkAvailable(canFork, controlAllowed, userSeq, assistantSeq)
+            && conversationId != null && !commandBusy && pendingCommand() == null;
+    }
+
+    private void forkReply(long userSeq, long assistantSeq) {
+        if (!replyForkAvailable(userSeq, assistantSeq)) return;
+        forkReplyTarget = conversationId;
+        try {
+            submitCommand(replyForkPayload(command("fork"), conversationSeq, userSeq, assistantSeq));
+            setStatusNotice(tr("正在从这条回复分叉…", "Forking from this reply…"));
+        } catch (Exception error) {
+            reportError("无法提交分叉操作", "Could not submit fork action", error);
+            forkReplyTarget = null;
+        }
+    }
+
     private void outgoingState(String state) {
         if (outgoingMessage == null) return;
         try { outgoingMessage.put("delivery", state); } catch (Exception ignored) { }
@@ -6574,6 +6816,28 @@ public final class MainActivity extends Activity {
         return outgoingMessage != null && outgoingMessage.optString("delivery").equals("accepted");
     }
 
+    private long replacingResendSeq() {
+        if (outgoingMessage == null) return -1;
+        JSONObject payload = outgoingMessage.optJSONObject("payload");
+        if (payload == null || !payload.optString("action").equals("resend")) return -1;
+        if (outgoingMessage.optString("delivery").equals("failed")) return -1;
+        long seq = payload.optLong("editSeq", -1);
+        if (seq <= 0) return -1;
+        long replacementSeq = outgoingMessage.optLong("userSeq", -1);
+        if (replacementSeq > seq && history.containsKey(replacementSeq)) return -1;
+        if (replacementSeq > seq) return seq;
+        String draft = outgoingMessage.optString("draft", payload.optString("prompt"));
+        String prompt = payload.optString("prompt");
+        if (!draft.trim().isEmpty() || !prompt.trim().isEmpty()) {
+            for (JSONObject row : history.values()) {
+                if (row.optLong("seq") <= seq || !row.optString("role").equals("user")) continue;
+                String text = row.optString("text");
+                if (text.equals(draft) || text.equals(prompt)) return -1;
+            }
+        }
+        return seq;
+    }
+
     private final ExecutionProcessView.State processState = new ExecutionProcessView.State();
 
     private void addCompaction(String key, JSONObject compaction) {
@@ -6596,7 +6860,8 @@ public final class MainActivity extends Activity {
         addMessage(key, label, value, user, truncated, process, live, turn, at, seq, details, attachments, null);
     }
     private void addMessage(String key, String label, String value, boolean user, boolean truncated, JSONArray process, boolean live, String turn, long at, long seq, JSONObject details, JSONArray attachments, JSONArray visualizations) {
-        if (!user) { addReply(key, value, truncated, process, live, turn, at, seq, label.equals("Camellia"), details, visualizations); return; }
+        if (!user) { addReply(key, value, truncated, process, live, turn, at, seq, label.equals("Camellia"), details, visualizations,
+            key.startsWith("message:") && history.containsKey(seq) ? history.get(seq).optLong("userSeq", -1) : -1); return; }
         long latestUserSeq = -1;
         for (JSONObject row : history.values()) if (row.optString("role").equals("user")) latestUserSeq = row.optLong("seq");
         boolean editable = !live && !truncated && seq > 0 && seq == latestUserSeq;
@@ -6628,9 +6893,9 @@ public final class MainActivity extends Activity {
         StreamingMarkdownView body;
         ExecutionProcessView process;
         TextView waiting, truncated;
-        String turn, artifactText = "";
+        String turn, artifactText = "", forkSignature = "";
         String visualizationSignature = "";
-        long at, run, imageSeq = -1;
+        long at, run, imageSeq = -1, userSeq = -1, assistantSeq = -1;
     }
     private MarkdownView replyMarkdown(boolean live, boolean assistant, long seq) {
         MarkdownView.ImageLoader loader = !live && assistant && seq > 0
@@ -6638,6 +6903,9 @@ public final class MainActivity extends Activity {
         return new MarkdownView(this, ink, muted, surface, accent, loader);
     }
     private void addReply(String key, String value, boolean truncated, JSONArray process, boolean live, String turn, long at, long seq, boolean assistant, JSONObject details, JSONArray visualizations) {
+        addReply(key, value, truncated, process, live, turn, at, seq, assistant, details, visualizations, -1);
+    }
+    private void addReply(String key, String value, boolean truncated, JSONArray process, boolean live, String turn, long at, long seq, boolean assistant, JSONObject details, JSONArray visualizations, long userSeq) {
         long run = live && lastLive != null ? lastLive.optLong("runId") : 0;
         ReplyMessage binding = replyMessages.get(key);
         if (binding != null && live && binding.run != run) { binding.body.dispose(); replyMessages.remove(key); binding = null; }
@@ -6659,7 +6927,10 @@ public final class MainActivity extends Activity {
             binding.block.addView(binding.body); binding.artifacts = column(); binding.block.addView(binding.artifacts);
             binding.visualizations = column(); binding.block.addView(binding.visualizations);
             ReplyMessage owner = binding;
-            binding.wrapper = chatStyle.messageWithFooter(binding.block, false, owner.body::source, at, chinese);
+            binding.wrapper = chatStyle.messageWithFooter(binding.block, false, owner.body::source, at, chinese,
+                replyForkAvailable(userSeq, seq) ? () -> forkReply(userSeq, seq) : null);
+            binding.userSeq = userSeq; binding.assistantSeq = seq;
+            binding.forkSignature = userSeq + ":" + seq;
             binding.at = at;
             if (live) binding.body.update(value, false); else binding.body.history(value);
         }
@@ -6667,6 +6938,14 @@ public final class MainActivity extends Activity {
         if (imageSeq > 0 && binding.imageSeq != imageSeq && InlineRemoteImages.hasSupportedMedia(value)) {
             binding.body.imageLoader(inlineImageFactory.apply(imageSeq));
             binding.imageSeq = imageSeq;
+        }
+        String forkSignature = userSeq + ":" + seq;
+        if (forkSignature.equals(binding.forkSignature) && binding.wrapper.findViewWithTag("forkMessage") == null
+            && replyForkAvailable(userSeq, seq)) {
+            chatStyle.addMessageFork(binding.wrapper, chinese, () -> forkReply(userSeq, seq));
+        }
+        if (binding.wrapper.findViewWithTag("forkMessage") != null) {
+            binding.wrapper.findViewWithTag("forkMessage").setEnabled(replyForkAvailable(userSeq, seq));
         }
         int processFiles = ArtifactReferences.paths(value).size();
         binding.run = run; binding.process.update(process, live, new TurnDetails(details), processFiles);
@@ -7124,14 +7403,16 @@ public final class MainActivity extends Activity {
         String value = "";
         JSONObject pending = RemotePendingCommands.get(credentials, conversationId, true);
         if (pending == null) pending = pendingCommand();
-        if (!connected) value = tr("等待同步会话…", "Waiting for conversation sync…");
+        if (!connected) value = hostReachable() && !history.isEmpty()
+            ? tr("显示上次内容，正在同步最新消息…", "Showing the last available content; syncing the latest…")
+            : tr("等待同步会话…", "Waiting for conversation sync…");
         else if (pending != null) {
             JSONObject payload = pending.optJSONObject("payload");
             value = payload != null && payload.optString("action").startsWith("stop") ? tr("正在停止…", "Stopping…")
                 : tr("操作待确认…", "Awaiting action confirmation…");
         } else if (commandBusy) value = tr("正在提交操作…", "Submitting action…");
         else value = RemoteWorkStatus.conversation(displayedConversation, lastLive, remoteCompaction, chinese);
-        if (value.isEmpty()) value = loadingImages ? tr("正在读取附件…", "Loading attachments…")
+        if (value.isEmpty()) value = loadingImages ? attachmentReads.label(attachmentReadKey(conversationId, credentials.optString("address")), chinese)
             : archivedConversation != null ? tr("已在电脑归档 · 只读", "Archived on your computer · Read-only")
             : editingSeq > 0 ? tr("正在编辑上一条消息", "Editing previous message")
             : !controlAllowed ? tr("只读会话", "Read-only conversation")
@@ -7200,13 +7481,14 @@ public final class MainActivity extends Activity {
         boolean busy = remoteBusy();
         boolean queueing = canQueue && editingSeq <= 0 && (busy || remoteQueue.length() > 0);
         boolean findWhileBusy = busy && composed.matches("(?is)^/find(?:\\s.*)?$");
-        sendButton.setEnabled(available && (!busy || queueing) && !pending && !loadingImages && !awaitingSentMessage()
+        boolean reading = attachmentReadActive();
+        sendButton.setEnabled(available && (!busy || queueing) && !pending && !reading && !awaitingSentMessage()
             && hasMessage && !findWhileBusy && !(editingSeq > 0 && remoteQueue.length() > 0));
         String sendLabel = queueing ? tr("加入队列", "Queue message") : tr("发送", "Send");
         sendButton.setContentDescription(sendLabel); sendButton.setTooltipText(sendLabel);
         if (attachButton != null) {
-            attachButton.setEnabled(available && !pending && !loadingImages);
-            attachButton.setAlpha(available && !pending && !loadingImages ? 1f : .45f);
+            attachButton.setEnabled(available && !pending && !reading);
+            attachButton.setAlpha(available && !pending && !reading ? 1f : .45f);
         }
         boolean stopping = RemotePendingCommands.get(credentials, conversationId, true) != null;
         boolean stoppable = archivedConversation == null && (lastLive != null || canStopStart && remotePreparation != null);
@@ -7222,9 +7504,33 @@ public final class MainActivity extends Activity {
             View child = approvals.getChildAt(index);
             if (child instanceof Button) child.setEnabled(available && !pending);
         }
+        syncAutomationControls();
         renderQueue();
         updateWorkStatus();
         renderWorkAutomation();
+    }
+
+    /** Refreshes only the enabled state of goal/task controls as connectivity changes. */
+    private void syncAutomationControls() {
+        boolean enabled = automationEnabled();
+        for (ViewGroup root : new ViewGroup[] { automationBar, workAutomationSection }) {
+            if (root == null) continue;
+            ArrayList<View> pending = new ArrayList<>();
+            pending.add(root);
+            while (!pending.isEmpty()) {
+                View view = pending.remove(pending.size() - 1);
+                Object tag = view.getTag();
+                if ("remoteGoalToggle".equals(tag) || "remoteTaskToggle".equals(tag)
+                        || "remoteTaskCancel".equals(tag)) {
+                    view.setEnabled(enabled);
+                    view.setAlpha(enabled ? 1f : .45f);
+                    continue;
+                }
+                if (view instanceof ViewGroup group) {
+                    for (int index = 0; index < group.getChildCount(); index++) pending.add(group.getChildAt(index));
+                }
+            }
+        }
     }
 
     private boolean remoteBusy() {
@@ -7290,18 +7596,16 @@ public final class MainActivity extends Activity {
         heading.setTag("workSheetHeading");
         heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         workHeader.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView done = workTaskAction(tr("完成", "Done"), "workSheetDone", accent, Color.TRANSPARENT, dialog::dismiss);
+        View done = workLaterAction("workSheetDone", dialog::dismiss);
         workHeader.addView(done, new LinearLayout.LayoutParams(-2, -2));
         panel.addView(workHeader);
-        String sheetSubtitle = conversationTitle == null || conversationTitle.trim().isEmpty()
-            ? tr("定时任务", "Scheduled tasks") : conversationTitle.trim() + " · " + tr("定时任务", "Scheduled tasks");
-        TextView subtitle = text(sheetSubtitle, Palette.TEXT_SMALL, muted);
+        JSONArray approvalRows = lastLive == null ? null : lastLive.optJSONArray("approvals");
+        TextView subtitle = text(workSheetSubtitle(), Palette.TEXT_SMALL, muted);
         subtitle.setTag("workSheetSubtitle");
         subtitle.setSingleLine(true);
         subtitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         subtitle.setPadding(0, 0, 0, dp(4));
         panel.addView(subtitle);
-        JSONArray approvalRows = lastLive == null ? null : lastLive.optJSONArray("approvals");
         boolean added = false;
         workApprovalSection = column();
         workApprovalSignature = "";
@@ -7335,7 +7639,7 @@ public final class MainActivity extends Activity {
                 TextView detail = text(descriptions, Palette.TEXT_SMALL, muted);
                 detail.setTag("workBackgroundDescriptions");
                 detail.setPadding(0, dp(6), 0, dp(8));
-                detail.setTextIsSelectable(true);
+                makeReadableCopyable(detail, tr("后台任务说明", "Background task details"));
                 panel.addView(detail);
             }
             Button stop = button(tr("停止后台任务", "Stop background tasks"), () -> {
@@ -7368,15 +7672,26 @@ public final class MainActivity extends Activity {
         ScrollView sheetScroll = ScrollViews.plain(this);
         sheetScroll.setVerticalScrollBarEnabled(false);
         sheetScroll.addView(panel);
-        dialog.setContentView(sheetScroll);
+        workOverviewScroll = sheetScroll;
+        android.widget.FrameLayout content = new android.widget.FrameLayout(this);
+        content.setBackground(style.sheetBackground());
+        content.setClipToOutline(true);
+        content.setTag("workSheetContent");
+        content.addView(sheetScroll, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        workQuestionView = buildWorkQuestionPanel(style);
+        workQuestionView.setVisibility(View.GONE);
+        content.addView(workQuestionView, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        workSheetContent = content;
+        dialog.setContentView(content);
         dialog.setOnDismissListener(dismissed -> {
             if (workDialog == dialog) {
                 workDialog = null; workApprovalSection = null; workAutomationSection = null;
+                clearWorkQuestionState();
                 selectedWorkTask = ""; workTaskFilter = "all"; workTaskHistoryOpen = false; workTaskHistoryTouched = false;
                 expandedTaskDetails.clear();
             }
         });
-        style.sheetWindow(dialog.getWindow(), sheetScroll);
+        style.adaptiveContentSheetWindow(dialog.getWindow(), content);
         dialog.show();
     }
 
@@ -7385,13 +7700,13 @@ public final class MainActivity extends Activity {
         if (!description.isEmpty()) {
             TextView details = text(description, Palette.TEXT_NOTE, muted);
             if (compact) { details.setMaxLines(4); details.setEllipsize(android.text.TextUtils.TruncateAt.END); }
-            details.setTypeface(Typeface.MONOSPACE); details.setTextIsSelectable(true); parent.addView(details);
+            details.setTypeface(Typeface.MONOSPACE); makeReadableCopyable(details, tr("审批说明", "Approval details")); parent.addView(details);
         }
         JSONArray questions = request.optJSONArray("questions");
         for (int index = 0; questions != null && index < questions.length(); index++) {
             JSONObject question = questions.optJSONObject(index); if (question == null) continue;
             TextView preview = text(question.optString("question", question.optString("header")), Palette.TEXT_NOTE, ink);
-            preview.setPadding(0, dp(8), 0, dp(6)); preview.setTextIsSelectable(true); parent.addView(preview);
+            preview.setPadding(0, dp(8), 0, dp(6)); makeReadableCopyable(preview, tr("问题", "Question")); parent.addView(preview);
         }
     }
 
@@ -7409,16 +7724,20 @@ public final class MainActivity extends Activity {
         android.app.Dialog sheet = workDialog;
         for (int index = 0; index < requests.length(); index++) {
             JSONObject request = requests.optJSONObject(index); if (request == null) continue;
-            TextView title = text(request.optString("toolName"), Palette.TEXT_ROW_STRONG, ink);
+            TextView title = text(RemoteApprovalDialog.hasQuestions(request)
+                    ? tr("Codex 需要你确认", "Codex needs your input")
+                    : request.optString("toolName"),
+                Palette.TEXT_ROW_STRONG, ink);
             title.setPadding(0, dp(8), 0, dp(2)); workApprovalSection.addView(title);
             addApprovalSummary(workApprovalSection, request, true);
             if (!RemoteApprovalDialog.supported(request)) {
                 workApprovalSection.addView(text(tr("此请求暂不支持手机回答，请在电脑处理。", "This request cannot be answered on this phone. Respond on the computer."), Palette.TEXT_NOTE, muted));
             } else if (RemoteApprovalDialog.hasQuestions(request)) {
-                Button answer = button(tr("回答问题", "Answer questions"), () -> {
+                Button answer = workAction(tr("回答问题", "Answer questions"), true);
+                answer.setOnClickListener(view -> {
                     if (!currentRemoteApproval(request, target, server, runId)) return;
-                    sheet.dismiss(); showRemoteQuestions(request, target, server, runId);
-                }, true);
+                    showWorkQuestions(request, target, server, runId);
+                });
                 answer.setTag("workApprovalAnswer:" + request.optString("requestId")); answer.setEnabled(enabled);
                 workApprovalSection.addView(answer);
             } else {
@@ -7511,7 +7830,7 @@ public final class MainActivity extends Activity {
 
     private void renderWorkAutomation() {
         if (workAutomationSection == null) return;
-        boolean enabled = connected && controlAllowed && archivedConversation == null && !commandBusy && pendingCommand() == null;
+        boolean enabled = automationEnabled();
         JSONObject selected = null;
         for (int i = 0; i < remoteTasks.length(); i++) {
             JSONObject row = remoteTasks.optJSONObject(i);
@@ -7524,7 +7843,10 @@ public final class MainActivity extends Activity {
         View headingView = sectionParent == null ? null : sectionParent.findViewWithTag("workSheetHeading");
         if (headingView != null) headingView.setVisibility(selected == null ? View.VISIBLE : View.GONE);
         View subtitleView = sectionParent == null ? null : sectionParent.findViewWithTag("workSheetSubtitle");
-        if (subtitleView != null) subtitleView.setVisibility(selected == null ? View.VISIBLE : View.GONE);
+        if (subtitleView != null) {
+            subtitleView.setVisibility(selected == null ? View.VISIBLE : View.GONE);
+            if (subtitleView instanceof TextView subtitle) subtitle.setText(workSheetSubtitle());
+        }
         String signature = String.valueOf(remoteGoal) + ":" + remoteTasks + ":" + enabled + ":" + chinese
             + ":" + selectedWorkTask + ":" + workTaskFilter + ":" + workTaskHistoryOpen + ":" + workTaskHistoryTouched;
         if (signature.equals(workAutomationSignature)) return;
@@ -7539,8 +7861,7 @@ public final class MainActivity extends Activity {
         }
         if (remoteGoal != null) {
             workAutomationSection.addView(sheetSection(tr("目标", "Goal")));
-            View card = automationCard(remoteGoal);
-            expandAutomationText(card, "remoteGoalObjective");
+            View card = automationCard(remoteGoal, true);
             enableAutomationControl(card, "remoteGoalToggle", enabled);
             workAutomationSection.addView(card);
         }
@@ -7722,6 +8043,33 @@ public final class MainActivity extends Activity {
         view.setPadding(dp(4), dp(4), dp(4), dp(4)); view.setGravity(Gravity.CENTER);
         view.setStateListAnimator(null);
         view.setBackground(interactive(fill)); view.setOnClickListener(ignored -> action.run());
+        return view;
+    }
+
+    /** A quiet deferred action with enough surface to read as a button, not plain text. */
+    private View workLaterAction(String tag, Runnable action) {
+        LinearLayout view = new LinearLayout(this);
+        view.setOrientation(LinearLayout.HORIZONTAL);
+        view.setGravity(Gravity.CENTER);
+        view.setTag(tag);
+        view.setMinimumHeight(dp(44));
+        view.setPadding(dp(12), 0, dp(12), 0);
+        view.setFocusable(true);
+        view.setContentDescription(tr("稍后处理", "Later"));
+        GradientDrawable face = rounded(Palette.of(this).controlFill);
+        face.setStroke(dp(1), Palette.of(this).cardBorder);
+        view.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_CARD), face, rounded(Color.WHITE)));
+        TextView label = text(tr("稍后", "Later"), Palette.TEXT_SMALL, accent);
+        label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        label.setPadding(0, 0, 0, 0);
+        ImageView icon = new ImageView(this);
+        icon.setImageDrawable(new LineIcon("clock", accent));
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(dp(15), dp(15));
+        iconParams.setMarginEnd(dp(6));
+        view.addView(icon, iconParams);
+        view.addView(label);
+        view.setOnClickListener(ignored -> action.run());
         return view;
     }
 
@@ -8061,20 +8409,9 @@ public final class MainActivity extends Activity {
     }
 
     private void addTaskDetail(LinearLayout card, String value, String tag) {
-        TextView detail = text(value, Palette.TEXT_SMALL, muted); detail.setTag(tag); detail.setTextIsSelectable(true);
+        TextView detail = text(value, Palette.TEXT_SMALL, muted); detail.setTag(tag);
+        makeReadableCopyable(detail, tr("任务详情", "Task details"));
         detail.setPadding(dp(12), 0, dp(12), dp(10)); card.addView(detail, new LinearLayout.LayoutParams(-1, -2));
-    }
-
-    private void expandAutomationText(View card, String tag) {
-        TextView detail = card.findViewWithTag(tag);
-        LinearLayout row = (LinearLayout) detail.getParent();
-        int index = row.indexOfChild(detail);
-        row.removeView(detail);
-        row.addView(new View(this), index, new LinearLayout.LayoutParams(0, 1, 1));
-        detail.setSingleLine(false); detail.setEllipsize(null);
-        detail.setTextIsSelectable(true);
-        detail.setPadding(dp(12), 0, dp(12), dp(12));
-        ((LinearLayout) card).addView(detail, 1, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private void enableAutomationControl(View card, String tag, boolean enabled) {
@@ -8087,6 +8424,30 @@ public final class MainActivity extends Activity {
         section.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         section.setPadding(0, dp(16), 0, dp(3));
         return section;
+    }
+
+    /**
+     * Text that stays a normal wrapping view but can still be copied whole.
+     *
+     * <p>Android's selectable TextViews swap in their own movement method and
+     * focus behaviour. Inside this adaptive sheet that can re-measure a wrapping
+     * paragraph down to one glyph per line after the user drags a selection, so
+     * the card keeps a stable layout and offers a long-press copy action instead.
+     */
+    private void makeReadableCopyable(TextView view, String label) {
+        ReadableText.wrap(view);
+        view.setLongClickable(true);
+        view.setOnLongClickListener(ignored -> {
+            String value = view.getText().toString();
+            if (value.isEmpty()) return false;
+            android.content.ClipboardManager clipboard =
+                (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (clipboard == null) return false;
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText(label, value));
+            Toast.makeText(this, tr("已复制", "Copied"), Toast.LENGTH_SHORT).show();
+            MobileHaptics.success(view);
+            return true;
+        });
     }
 
     private boolean currentRemoteApproval(JSONObject request, String target, String server, long runId) {
@@ -8116,6 +8477,281 @@ public final class MainActivity extends Activity {
         remoteApprovalKey = target + ":" + server + ":" + runId + ":" + request.optString("fingerprint");
         remoteApprovalDialog = RemoteApprovalDialog.show(this, request, conversationTitle,
             (allow, input, optionId) -> sendRemoteApproval(request, target, server, runId, allow, input, optionId));
+    }
+
+    private void clearWorkQuestionState() {
+        workQuestionView = null;
+        workQuestionScroll = null;
+        workQuestionBody = null;
+        workQuestionFooter = null;
+        workQuestionSegments = null;
+        workQuestionContext = null;
+        workQuestionStepLabel = null;
+        workQuestionHintLabel = null;
+        workSheetContent = null;
+        workOverviewScroll = null;
+        workQuestionRequest = null;
+        workQuestionRows = null;
+        workQuestionAnswers.clear();
+        workQuestionCustomAnswers.clear();
+        workQuestionInput = null;
+        workQuestionStep = 0;
+        workQuestionSubmitting = false;
+        workQuestionTarget = "";
+        workQuestionServer = "";
+        workQuestionRunId = 0;
+    }
+
+    private void showWorkQuestions(JSONObject request, String target, String server, long runId) {
+        if (!currentRemoteApproval(request, target, server, runId) || workQuestionView == null) return;
+        JSONArray questions = request.optJSONArray("questions");
+        if (questions == null || questions.length() == 0) return;
+        workApprovalSignature = "";
+        workQuestionRequest = request;
+        workQuestionRows = questions;
+        workQuestionTarget = target;
+        workQuestionServer = server;
+        workQuestionRunId = runId;
+        workQuestionStep = 0;
+        workQuestionSubmitting = false;
+        workQuestionAnswers.clear();
+        workQuestionCustomAnswers.clear();
+        workOverviewScroll.setVisibility(View.GONE);
+        workQuestionView.setVisibility(View.VISIBLE);
+        new SettingsStyle(this).refitContentSheetWindow(workDialog == null ? null : workDialog.getWindow(),
+            workSheetContent, .78f);
+        workDialog.getWindow().getDecorView().post(() ->
+            new SettingsStyle(this).refitContentSheetWindow(workDialog == null ? null : workDialog.getWindow(),
+                workSheetContent, .78f));
+        renderWorkQuestion();
+    }
+
+    private void closeWorkQuestions() {
+        if (workQuestionView == null) return;
+        workQuestionView.setVisibility(View.GONE);
+        if (workOverviewScroll != null) workOverviewScroll.setVisibility(View.VISIBLE);
+        workQuestionRequest = null;
+        workQuestionRows = null;
+        workQuestionSubmitting = false;
+        workQuestionAnswers.clear();
+        workQuestionCustomAnswers.clear();
+        workQuestionInput = null;
+        workQuestionStep = 0;
+        if (workDialog != null) {
+            workDialog.setCanceledOnTouchOutside(true);
+            new SettingsStyle(this).fitContentHeight(workDialog.getWindow(), workSheetContent, 0f);
+            workDialog.getWindow().getDecorView().post(() ->
+                new SettingsStyle(this).fitContentHeight(workDialog == null ? null : workDialog.getWindow(),
+                    workSheetContent, 0f));
+        }
+    }
+
+    private void renderWorkQuestion() {
+        if (workQuestionView == null || workQuestionRows == null || workQuestionBody == null) return;
+        boolean enabled = connected && controlAllowed && !commandBusy
+            && pendingCommand() == null && !workQuestionSubmitting;
+        boolean last = workQuestionStep >= workQuestionRows.length() - 1;
+        JSONObject question = workQuestionRows.optJSONObject(workQuestionStep);
+        if (question == null) return;
+        String questionId = question.optString("id");
+        String conversation = conversationTitle == null || conversationTitle.trim().isEmpty()
+            ? tr("远程会话", "Remote conversation") : conversationTitle.trim();
+        workQuestionContext.setText(conversation + " \u00b7 " + workQuestionRows.length()
+            + tr(" 个问题待回答", " questions pending"));
+        workQuestionStepLabel.setText(tr("问题 " + (workQuestionStep + 1) + " / " + workQuestionRows.length(),
+            "Question " + (workQuestionStep + 1) + " / " + workQuestionRows.length()));
+        workQuestionHintLabel.setText(last ? tr("确认修改范围", "Confirm the change scope")
+            : tr("确认处理方式", "Confirm how to proceed"));
+
+        workQuestionSegments.removeAllViews();
+        for (int index = 0; index < workQuestionRows.length(); index++) {
+            View segment = new View(this);
+            segment.setBackground(rounded(index <= workQuestionStep ? accent : Palette.of(this).progressTrack));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(3), 1);
+            if (index > 0) params.setMarginStart(dp(5));
+            workQuestionSegments.addView(segment, params);
+        }
+
+        workQuestionBody.removeAllViews();
+        TextView label = text(question.optString("header", tr("问题", "Question")), Palette.TEXT_SMALL, muted);
+        label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        label.setPadding(0, dp(14), 0, dp(3));
+        workQuestionBody.addView(label);
+        TextView prompt = text(question.optString("question", question.optString("header", "")),
+            Palette.TEXT_ROW_STRONG, ink);
+        prompt.setTag("workQuestionPrompt");
+        prompt.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        prompt.setPadding(0, 0, 0, dp(8));
+        makeReadableCopyable(prompt, tr("问题", "Question"));
+        workQuestionBody.addView(prompt);
+
+        boolean multi = question.optBoolean("multiSelect");
+        String selected = workQuestionAnswers.get(questionId);
+        workQuestionInput = null;
+        JSONArray options = question.optJSONArray("options");
+        String separator = String.valueOf((char) 0);
+        LinearLayout choices = column();
+        java.util.ArrayList<ChoiceRow> rows = new java.util.ArrayList<>();
+        if (options != null && options.length() > 0) {
+            for (int index = 0; index < options.length(); index++) {
+                JSONObject option = options.optJSONObject(index);
+                if (option == null) continue;
+                String value = option.optString("label");
+                boolean checked = multi
+                    ? selected != null && java.util.Arrays.asList(selected.split(separator, -1)).contains(value)
+                    : value.equals(selected);
+                String description = option.optString("description");
+                if (option.optBoolean("recommended")) {
+                    description = (description.isEmpty() ? "" : description + " \u00b7 ") + tr("建议", "Recommended");
+                }
+                ChoiceRow row = new ChoiceRow(this, value, description, multi, checked);
+                row.setId(View.generateViewId());
+                row.setTag("workQuestionOption:" + questionId + ":" + value);
+                row.setEnabled(enabled);
+                if (!multi) row.setOnCheckedChangeListener((choice, isChecked) -> {
+                    if (!isChecked) return;
+                    for (ChoiceRow other : rows) if (other != choice) other.setChecked(false);
+                    workQuestionAnswers.put(questionId, value);
+                    workQuestionCustomAnswers.remove(questionId);
+                    refreshWorkQuestionNext(questionId);
+                });
+                else row.setOnCheckedChangeListener((choice, isChecked) -> {
+                    java.util.LinkedHashSet<String> values = new java.util.LinkedHashSet<>();
+                    String prior = workQuestionAnswers.get(questionId);
+                    if (prior != null) values.addAll(java.util.Arrays.asList(prior.split(separator, -1)));
+                    if (isChecked) values.add(value); else values.remove(value);
+                    workQuestionAnswers.put(questionId, String.join(separator, values));
+                    workQuestionCustomAnswers.remove(questionId);
+                    refreshWorkQuestionNext(questionId);
+                });
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+                params.bottomMargin = dp(7);
+                choices.addView(row, params);
+                rows.add(row);
+            }
+        }
+        workQuestionBody.addView(choices);
+        boolean freeform = question.optBoolean("isSecret") || options == null || options.length() == 0;
+        if (freeform) {
+            EditText answer = new EditText(this);
+            answer.setHint(question.optBoolean("isSecret")
+                ? tr("输入回答", "Type an answer") : tr("补充其他回答（可选）", "Add another answer (optional)"));
+            answer.setTextColor(ink); answer.setHintTextColor(muted);
+            answer.setInputType(InputType.TYPE_CLASS_TEXT | (question.optBoolean("isSecret")
+                ? InputType.TYPE_TEXT_VARIATION_PASSWORD : InputType.TYPE_TEXT_FLAG_MULTI_LINE));
+            answer.setTag("approvalAnswer:" + questionId);
+            answer.setMinHeight(dp(52));
+            answer.setText(workQuestionCustomAnswers.containsKey(questionId) ? workQuestionCustomAnswers.get(questionId) : "");
+            answer.addTextChangedListener(new android.text.TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence value, int start, int before, int count) {}
+                @Override public void afterTextChanged(android.text.Editable value) {
+                    String text = value == null ? "" : value.toString().trim();
+                    if (text.isEmpty()) workQuestionCustomAnswers.remove(questionId);
+                    else workQuestionCustomAnswers.put(questionId, text);
+                    refreshWorkQuestionNext(questionId);
+                }
+            });
+            workQuestionInput = answer;
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+            params.topMargin = dp(8);
+            params.bottomMargin = dp(4);
+            workQuestionBody.addView(answer, params);
+        }
+        TextView note = text(tr("选择只保存在这台手机上。点「稍后」不会提交，也不会把问题标记为完成。",
+            "Your choice stays on this phone. Later does not submit or mark the question complete."),
+            Palette.TEXT_SMALL, muted);
+        note.setTag("workQuestionNote");
+        note.setPadding(0, 0, 0, dp(10));
+        workQuestionBody.addView(note);
+
+        workQuestionFooter.removeAllViews();
+        if (workQuestionStep > 0) {
+            Button back = workAction(tr("上一题", "Back"), false);
+            back.setEnabled(enabled);
+            back.setOnClickListener(view -> {
+                if (workQuestionSubmitting) return;
+                workQuestionStep--;
+                renderWorkQuestion();
+            });
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
+            params.width = dp(82);
+            params.setMarginEnd(dp(8));
+            workQuestionFooter.addView(back, params);
+        }
+        Button next = workAction(workQuestionSubmitting ? tr("正在提交", "Submitting")
+            : last ? tr("提交回答", "Submit answer") : tr("下一步", "Next"), true);
+        next.setTag("workQuestionNext");
+        next.setOnClickListener(view -> {
+            String answer = workQuestionAnswers.get(questionId);
+            if (answer == null || answer.trim().isEmpty()) answer = workQuestionCustomAnswers.get(questionId);
+            if (answer == null || answer.trim().isEmpty()) return;
+            if (workQuestionInput != null) workQuestionInput.clearFocus();
+            if (!last) {
+                workQuestionStep++;
+                renderWorkQuestion();
+            } else {
+                submitWorkQuestionAnswers();
+            }
+        });
+        workQuestionFooter.addView(next, new LinearLayout.LayoutParams(0, -2, 1));
+        refreshWorkQuestionNext(questionId);
+        workDialog.setCanceledOnTouchOutside(false);
+    }
+
+    private void refreshWorkQuestionNext(String questionId) {
+        if (workQuestionView == null) return;
+        View next = workQuestionView.findViewWithTag("workQuestionNext");
+        if (next == null) return;
+        String answer = workQuestionAnswers.get(questionId);
+        if (answer == null || answer.trim().isEmpty()) answer = workQuestionCustomAnswers.get(questionId);
+        boolean enabled = connected && controlAllowed && !commandBusy
+            && pendingCommand() == null && !workQuestionSubmitting;
+        next.setEnabled(enabled && answer != null && !answer.trim().isEmpty());
+    }
+
+    private void submitWorkQuestionAnswers() {
+        JSONObject request = workQuestionRequest;
+        if (request == null || workQuestionRows == null) return;
+        if (!currentRemoteApproval(request, workQuestionTarget, workQuestionServer, workQuestionRunId)) {
+            closeWorkQuestions();
+            return;
+        }
+        JSONObject input = new JSONObject();
+        try {
+            for (int index = 0; index < workQuestionRows.length(); index++) {
+                JSONObject question = workQuestionRows.optJSONObject(index);
+                if (question == null) continue;
+                String answer = workQuestionAnswers.get(question.optString("id"));
+                String custom = workQuestionCustomAnswers.get(question.optString("id"));
+                if (question.optBoolean("multiSelect") && custom != null && !custom.trim().isEmpty()) {
+                    if (answer == null || answer.trim().isEmpty()) {
+                        input.put(question.optString("id"), custom);
+                    } else {
+                        JSONArray values = new JSONArray(java.util.Arrays.asList(answer.split("\u0000")));
+                        values.put(custom);
+                        input.put(question.optString("id"), values);
+                    }
+                    continue;
+                }
+                if (answer == null || answer.trim().isEmpty()) answer = custom;
+                if (answer == null || answer.trim().isEmpty()) return;
+                input.put(question.optString("id"), question.optBoolean("multiSelect")
+                    ? new JSONArray(java.util.Arrays.asList(answer.split("\u0000")))
+                    : answer);
+            }
+            workQuestionSubmitting = true;
+            renderWorkQuestion();
+            if (!sendRemoteApproval(request, workQuestionTarget, workQuestionServer, workQuestionRunId,
+                    true, input, null)) {
+                workQuestionSubmitting = false;
+                renderWorkQuestion();
+            }
+        } catch (Exception error) {
+            workQuestionSubmitting = false;
+            renderWorkQuestion();
+            reportError("无法提交回答，请重试。", "Could not submit the answer. Retry.", error);
+        }
     }
 
     private void submitSheetApproval(JSONObject request, boolean allow, String target, String server, long runId, android.app.Dialog sheet) {
@@ -8551,7 +9187,7 @@ public final class MainActivity extends Activity {
     private void sendMessage(String locationContext) {
         if (!connected || !controlAllowed || remoteBusy() && (!canQueue || editingSeq > 0) || commandBusy || (pendingCommand() != null) || awaitingSentMessage()) return;
         String prompt = composer.getText().toString();
-        if (loadingImages || (prompt.trim().isEmpty() && selectedImages.isEmpty() && selectedDocuments.isEmpty()
+        if (attachmentReadActive() || (prompt.trim().isEmpty() && selectedImages.isEmpty() && selectedDocuments.isEmpty()
                 && selectedConversationAttachments.isEmpty())) return;
         try {
             ChatAttachments.validateRemote(this, selectedImages, selectedDocuments, canAttachments, canFileAttachments, canMultiImage);
@@ -8637,7 +9273,11 @@ public final class MainActivity extends Activity {
         int taskCount = remoteTasks.length();
         automationBar.setVisibility(remoteGoal != null || taskCount > 0 ? View.VISIBLE : View.GONE);
         automationBar.setPadding(0, dp(4), 0, dp(4));
-        if (remoteGoal != null) automationBar.addView(automationCard(remoteGoal));
+        if (remoteGoal != null) {
+            View goalCard = automationCard(remoteGoal);
+            enableAutomationControl(goalCard, "remoteGoalToggle", automationEnabled());
+            automationBar.addView(goalCard);
+        }
         if (taskCount > 0) {
             TextView heading = text(String.format(tr("定时任务 · %d", "Scheduled · %d"), taskCount), Palette.TEXT_SMALL, muted);
             heading.setPadding(dp(12), dp(2), dp(12), 0); automationBar.addView(heading);
@@ -8651,56 +9291,209 @@ public final class MainActivity extends Activity {
     }
 
     private View automationCard(JSONObject goal) {
+        return automationCard(goal, false);
+    }
+
+    private boolean automationEnabled() {
+        return connected && controlAllowed && archivedConversation == null && !commandBusy
+            && pendingCommand() == null;
+    }
+
+    private String workSheetSubtitle() {
+        boolean hasQuestion = false;
+        JSONArray approvals = lastLive == null ? null : lastLive.optJSONArray("approvals");
+        for (int index = 0; approvals != null && index < approvals.length(); index++) {
+            JSONObject row = approvals.optJSONObject(index);
+            if (row != null && RemoteApprovalDialog.hasQuestions(row)) { hasQuestion = true; break; }
+        }
+        String automation = RemoteWorkStatus.automation(remoteGoal, remoteTasks, chinese);
+        String base = hasQuestion ? tr("Codex 需要你确认", "Codex needs your input")
+            : !automation.isEmpty() ? automation : tr("定时任务", "Scheduled tasks");
+        String title = conversationTitle == null ? "" : conversationTitle.trim();
+        return title.isEmpty() ? base : title + " · " + base;
+    }
+
+    private View automationCard(JSONObject goal, boolean expanded) {
         String phase = goal.optString("phase", "");
         boolean armed = goal.optBoolean("armed");
         boolean running = phase.equals("active") && armed;
         JSONObject waiting = running ? goal.optJSONObject("waiting") : null;
         String label = RemoteWorkStatus.goal(goal, chinese);
+        int statusColor = goalStatusColor(goal, running, waiting != null);
         LinearLayout card = automationCard(); card.setTag("remoteGoal");
-        LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(12), dp(10), dp(12), dp(10));
-        TextView status = text(label, Palette.TEXT_NOTE, running ? accent : muted);
+        LinearLayout body = column();
+        body.setPadding(dp(14), dp(12), dp(14), dp(12));
+        card.addView(body);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView status = text(label, expanded ? Palette.TEXT_NOTE : Palette.TEXT_SMALL, statusColor);
         status.setTag("remoteGoalState"); status.setSingleLine(true);
-        row.addView(status, new LinearLayout.LayoutParams(-2, -2));
-        TextView objective = text(goal.optString("objective", ""), Palette.TEXT_BODY, ink);
-        objective.setPadding(dp(10), 0, dp(10), 0); objective.setSingleLine(true);
-        objective.setEllipsize(android.text.TextUtils.TruncateAt.END); objective.setTag("remoteGoalObjective");
-        row.addView(objective, new LinearLayout.LayoutParams(0, -2, 1));
+        status.setMaxWidth(Math.max(dp(150), getResources().getDisplayMetrics().widthPixels - dp(210)));
+        status.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        status.setGravity(Gravity.CENTER);
+        status.setPadding(dp(9), dp(4), dp(9), dp(4));
+        status.setBackground(tonalCapsule(statusColor, 0x1c));
+        LineIcon target = new LineIcon("target", statusColor);
+        target.setBounds(0, 0, dp(14), dp(14));
+        status.setCompoundDrawablePadding(dp(5));
+        status.setCompoundDrawablesRelative(target, null, null, null);
+        statusRow.addView(status, new LinearLayout.LayoutParams(-2, -2));
+        statusRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
         int rounds = goal.optInt("roundsStarted", 0);
         if (rounds > 0) {
-            TextView count = text(String.valueOf(rounds), Palette.TEXT_SMALL, muted); count.setPadding(dp(6), 0, dp(6), 0);
-            row.addView(count, new LinearLayout.LayoutParams(-2, -2));
+            TextView count = text(tr("第 " + rounds + " 轮", "Round " + rounds),
+                Palette.TEXT_SMALL, muted);
+            count.setTag("remoteGoalRounds");
+            count.setSingleLine(true);
+            count.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            count.setPadding(dp(8), dp(3), dp(8), dp(3));
+            count.setBackground(capsule(goalTint(statusColor, 0x14)));
+            count.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            statusRow.addView(count, new LinearLayout.LayoutParams(-2, -2));
         }
-        // Paused and blocked goals resume from the same saved goal. Older hosts
-        // can also report a disarmed goal with phase=active.
-        if (phase.equals("active") || phase.equals("paused") || phase.equals("blocked")) {
-            TextView toggle = text(running ? tr("暂停", "Pause") : tr("恢复", "Resume"), Palette.TEXT_NOTE, accent);
-            toggle.setTag("remoteGoalToggle"); toggle.setMinHeight(dp(48));
-            toggle.setGravity(Gravity.CENTER); toggle.setPadding(dp(10), dp(6), dp(10), dp(6));
-            toggle.setBackground(accentActionBackground()); toggle.setFocusable(true);
-            toggle.setContentDescription((running ? tr("暂停目标：", "Pause goal: ") : tr("恢复目标：", "Resume goal: ")) + goal.optString("objective", ""));
-            toggle.setOnClickListener(view -> submitAutomation("goal-control", running ? "pause" : "resume", null));
-            row.addView(toggle, new LinearLayout.LayoutParams(-2, -2));
+        header.addView(statusRow, new LinearLayout.LayoutParams(-1, -2));
+        if (!expanded && (phase.equals("active") || phase.equals("paused") || phase.equals("blocked"))) {
+            LinearLayout.LayoutParams toggleParams = goalToggleParams(false);
+            toggleParams.leftMargin = 0;
+            toggleParams.topMargin = dp(8);
+            header.addView(goalToggle(goal, running, false), toggleParams);
         }
-        card.addView(row);
+        body.addView(header);
+
+        int objectiveColor = ink;
+        TextView objective = text(goal.optString("objective", ""), Palette.TEXT_BODY, ink);
+        objective.setTag("remoteGoalObjective");
+        objective.setTextSize(expanded ? Palette.TEXT_INPUT : Palette.TEXT_NOTE);
+        // A phone font override must not turn the goal into a serif document.
+        // The card is an app surface, so keep its typeface explicit.
+        objective.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        objective.setTextColor(objectiveColor);
+        objective.setLineSpacing(dp(expanded ? 5 : 2), 1);
+        objective.setPadding(dp(1), dp(10), dp(1), waiting == null ? dp(1) : dp(8));
+        ReadableText.wrap(objective);
+        objective.setSingleLine(false);
+        objective.setMaxLines(expanded ? Integer.MAX_VALUE : 2);
+        objective.setEllipsize(expanded ? null : android.text.TextUtils.TruncateAt.END);
+        if (expanded) makeReadableCopyable(objective, tr("目标", "Goal"));
+        body.addView(objective, new LinearLayout.LayoutParams(-1, -2));
+
         if (waiting != null) {
             String reason = waiting.optString("reason", "");
+            LinearLayout notice = new LinearLayout(this);
+            notice.setOrientation(LinearLayout.HORIZONTAL);
+            notice.setGravity(Gravity.TOP);
+            notice.setPadding(dp(10), dp(8), dp(10), dp(8));
+            notice.setBackground(rounded(goalTint(statusColor, 0x10)));
+            ImageView clock = new ImageView(this);
+            clock.setImageDrawable(new LineIcon("clock", statusColor));
+            clock.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams clockParams = new LinearLayout.LayoutParams(dp(15), dp(15));
+            clockParams.topMargin = dp(1);
+            clockParams.rightMargin = dp(7);
+            notice.addView(clock, clockParams);
+            LinearLayout noticeText = column();
             if (!reason.isEmpty()) {
-                TextView detail = text(reason, Palette.TEXT_NOTE, muted); detail.setTag("remoteGoalWaitingReason");
-                detail.setPadding(dp(12), 0, dp(12), dp(4)); detail.setMaxLines(3);
+                TextView detail = text(reason, Palette.TEXT_SMALL, ink);
+                detail.setTag("remoteGoalWaitingReason");
+                detail.setMaxLines(expanded ? 4 : 2);
                 detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                card.addView(detail, new LinearLayout.LayoutParams(-1, -2));
+                detail.setPadding(0, 0, 0, 0);
+        detail.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+                noticeText.addView(detail);
             }
             long until = waiting.optLong("until");
             if (until > 0) {
                 java.text.DateFormat format = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,
                     java.text.DateFormat.SHORT, chinese ? java.util.Locale.SIMPLIFIED_CHINESE : java.util.Locale.ENGLISH);
-                TextView next = text(tr("下次检查：", "Next check: ") + format.format(new java.util.Date(until)), Palette.TEXT_SMALL, muted);
-                next.setTag("remoteGoalNextCheck"); next.setPadding(dp(12), 0, dp(12), dp(10));
-                card.addView(next, new LinearLayout.LayoutParams(-1, -2));
+                TextView next = text(tr("下次检查：", "Next check: ")
+                    + format.format(new java.util.Date(until)), Palette.TEXT_TINY, muted);
+                next.setTag("remoteGoalNextCheck");
+                next.setPadding(0, reason.isEmpty() ? 0 : dp(3), 0, 0);
+                noticeText.addView(next);
             }
+            notice.addView(noticeText, new LinearLayout.LayoutParams(0, -2, 1));
+            LinearLayout.LayoutParams noticeParams = new LinearLayout.LayoutParams(-1, -2);
+            noticeParams.topMargin = dp(2);
+            body.addView(notice, noticeParams);
         }
+
+        if (expanded && (phase.equals("active") || phase.equals("paused") || phase.equals("blocked"))) {
+            body.addView(goalToggle(goal, running, true), goalToggleParams(true));
+        }
+        body.setTag("remoteGoalBody");
         return card;
+    }
+
+    private int goalStatusColor(JSONObject goal, boolean running, boolean waiting) {
+        String phase = goal.optString("phase");
+        if (phase.equals("complete")) return Palette.of(this).success;
+        if (phase.equals("blocked")) return Palette.of(this).error;
+        if (phase.equals("paused")) return Palette.of(this).warning;
+        if (running && waiting) return Palette.of(this).warning;
+        if (running) return accent;
+        return muted;
+    }
+
+    private int goalTint(int color, int alpha) {
+        return (color & 0x00ffffff) | (alpha << 24);
+    }
+
+    private RippleDrawable tonalCapsule(int color, int alpha) {
+        GradientDrawable face = rounded(goalTint(color, alpha));
+        face.setCornerRadius(dp(999));
+        GradientDrawable mask = rounded(Color.WHITE);
+        mask.setCornerRadius(dp(999));
+        return new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_CARD), face, mask);
+    }
+
+    private View goalToggle(JSONObject goal, boolean running, boolean fullWidth) {
+        int height = fullWidth ? 48 : 36;
+        String actionLabel = running ? tr("暂停", "Pause") : tr("恢复", "Resume");
+        LinearLayout toggle = new LinearLayout(this);
+        toggle.setOrientation(LinearLayout.HORIZONTAL);
+        toggle.setGravity(Gravity.CENTER);
+        toggle.setTag("remoteGoalToggle");
+        toggle.setMinimumHeight(dp(height));
+        toggle.setPadding(dp(fullWidth ? 14 : 9), 0, dp(fullWidth ? 14 : 9), 0);
+        toggle.setBackground(fullWidth ? accentActionBackground() : tonalCapsule(accent, 0x16));
+        toggle.setFocusable(true);
+        toggle.setClickable(true);
+        ImageView icon = new ImageView(this);
+        icon.setImageDrawable(new LineIcon(running ? "pause" : "play", accent));
+        icon.setTag("remoteGoalToggleIcon");
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(
+            dp(fullWidth ? 15 : 13), dp(fullWidth ? 15 : 13));
+        iconParams.rightMargin = dp(6);
+        toggle.addView(icon, iconParams);
+        TextView label = text(actionLabel, fullWidth ? Palette.TEXT_NOTE : Palette.TEXT_SMALL, accent);
+        label.setTag("remoteGoalToggleLabel");
+        label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        label.setSingleLine(true);
+        label.setMaxLines(1);
+        label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        label.setPadding(0, 0, 0, 0);
+        label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        toggle.addView(label, new LinearLayout.LayoutParams(-2, -2));
+        toggle.setContentDescription((running ? tr("暂停目标：", "Pause goal: ")
+            : tr("恢复目标：", "Resume goal: ")) + goal.optString("objective", ""));
+        toggle.setOnClickListener(view -> submitAutomation("goal-control",
+            running ? "pause" : "resume", null));
+        return toggle;
+    }
+
+    private LinearLayout.LayoutParams goalToggleParams(boolean fullWidth) {
+        LinearLayout.LayoutParams params = fullWidth
+            ? new LinearLayout.LayoutParams(-1, dp(48))
+            : new LinearLayout.LayoutParams(-2, dp(36));
+        if (fullWidth) params.topMargin = dp(12);
+        else params.leftMargin = dp(8);
+        return params;
     }
 
     private String workTaskState(JSONObject task) {
@@ -8767,6 +9560,10 @@ public final class MainActivity extends Activity {
     private void renderApprovals() {
         viewHandler.post(this::notifyApprovalRequests);
         renderWorkApprovals();
+        if (workQuestionRequest != null && !workQuestionSubmitting
+                && !currentRemoteApproval(workQuestionRequest, workQuestionTarget, workQuestionServer, workQuestionRunId)) {
+            closeWorkQuestions();
+        }
         JSONArray requests = controlAllowed && archivedConversation == null && lastLive != null ? lastLive.optJSONArray("approvals") : null;
         String signature = instance + ":" + (lastLive == null ? "" : lastLive.optLong("runId")) + ":" + String.valueOf(requests);
         String scope = conversationId + ":" + instance + ":" + (lastLive == null ? "" : lastLive.optLong("runId")) + ":";
@@ -9233,6 +10030,16 @@ public final class MainActivity extends Activity {
             boolean currentState = payload.optString("instanceId").equals(instance) || current != null && current.optString("instanceId").equals(instance);
             if (current != null && currentState) applySnapshot(current);
             if (result.optBoolean("ok")) {
+                if (payload.optString("action").equals("fork") && target != null && target.equals(forkReplyTarget)) {
+                    JSONObject fork = result.optJSONObject("conversation");
+                    forkReplyTarget = null;
+                    if (fork != null && fork.optString("id").length() > 0) {
+                        conversationId = fork.optString("id"); conversationTitle = fork.optString("title");
+                        detailReturn = "list"; detailScreen(); connectEvents();
+                        setStatusNotice(tr("已从这条回复分叉。", "Forked from this reply."));
+                        return;
+                    }
+                }
                 if (current == null && currentState) {
                     JSONObject settings = result.optJSONObject("settings");
                     if (settings != null && remoteSettings != null && payload.optString("expectedSettings").equals(remoteSettings.optString("version"))) remoteSettings = settings;

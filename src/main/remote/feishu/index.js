@@ -283,11 +283,22 @@ class FeishuChannel {
     this.nativeStreaming = true;
     this.cardkitScope = null;
     try {
+      // SDK logs never reach the terminal. A failing long connection retries by
+      // itself and logs every attempt, and those retryable failures never reach
+      // onError, so the rotating log is the only place the attempt can be kept.
+      // The SDK hands its tag and message over as one argument list.
+      const sdkLog = (...parts) => this.log('Feishu SDK: ' + parts.flat(Infinity).map(String).join(' '));
+      const sdkLogger = { error: sdkLog, warn: sdkLog, info: () => {}, debug: () => {}, trace: () => {} };
+      // A rejected API call happens once and its response body is the only
+      // place the platform reason appears, so `error` is kept and only the sink
+      // moves to the file.
       const client = new lark.Client({ appId: credentials.appId, appSecret: credentials.appSecret,
-        loggerLevel: lark.LoggerLevel.error });
-      // Acknowledge to Feishu immediately. Model work can take minutes, while
-      // the platform retries an unacknowledged event after about three seconds.
-      const dispatcher = new lark.EventDispatcher({ loggerLevel: lark.LoggerLevel.error }).register({
+        loggerLevel: lark.LoggerLevel.error, logger: sdkLogger });
+      // The dispatcher stays silent: every handler error is caught below and
+      // logged with the operation that failed. Acknowledge to Feishu
+      // immediately — model work can take minutes, while the platform retries
+      // an unacknowledged event after about three seconds.
+      const dispatcher = new lark.EventDispatcher({ loggerLevel: lark.LoggerLevel.fatal }).register({
         'im.message.receive_v1': data => {
           void this.handleMessage(data).catch(error => this.log('Feishu message failed: ' + safeError(error)));
           return undefined;
@@ -307,7 +318,7 @@ class FeishuChannel {
         return undefined;
       } });
       const ws = new lark.WSClient({ appId: credentials.appId, appSecret: credentials.appSecret,
-        loggerLevel: lark.LoggerLevel.error,
+        loggerLevel: lark.LoggerLevel.error, logger: sdkLogger,
         autoReconnect: true, handshakeTimeoutMs: 20_000, wsConfig: { pingTimeout: 90 },
         onReady: () => {
           this.setState('connected', '');

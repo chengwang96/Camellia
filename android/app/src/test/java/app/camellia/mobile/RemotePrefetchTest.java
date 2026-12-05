@@ -112,6 +112,31 @@ public class RemotePrefetchTest {
         assertNull(cache.get(new JSONObject(owner("one").toString()).put("token", "other"), id(1)));
     }
 
+    @Test public void previewRetainsIncrementalResumeMetadataWithoutLiveState() throws Exception {
+        RemotePrefetch cache = cache(fake(), 0);
+        JSONObject input = snapshot(1, "old").put("instanceId", "server").put("cursor", 7)
+            .put("historyVersion", "v".repeat(64)).put("nextBefore", JSONObject.NULL);
+        cache.put(owner("one"), input);
+        JSONObject cached = cache.get(owner("one"), id(1));
+        assertEquals("server", cached.getString("instanceId"));
+        assertEquals(7, cached.getLong("cursor"));
+        assertEquals("v".repeat(64), cached.getString("historyVersion"));
+        assertTrue(cached.has("nextBefore") && cached.isNull("nextBefore"));
+        assertFalse(cached.has("live")); assertFalse(cached.has("permission"));
+    }
+
+    @Test public void previewKeepsAFullWindowOfMultibyteTextAndItsResumeMetadata() throws Exception {
+        RemotePrefetch cache = cache(fake(), 0);
+        JSONObject input = snapshot(1, "中".repeat(600_000)).put("instanceId", "server").put("cursor", 9)
+            .put("historyVersion", "h".repeat(64));
+        cache.put(owner("one"), input);
+        JSONObject cached = cache.get(owner("one"), id(1));
+        assertNotNull(cached);
+        assertEquals(600_000, cached.getJSONArray("messages").getJSONObject(0).getString("text").length());
+        assertEquals(9, cached.getLong("cursor"));
+        assertEquals("h".repeat(64), cached.getString("historyVersion"));
+    }
+
     @Test public void eightEntryLruRetainsRecentlyReadConversation() throws Exception {
         RemotePrefetch cache = cache(fake(), 0);
         for (int number = 1; number <= 8; number++) cache.put(owner("one"), snapshot(number, "text"));
@@ -119,17 +144,17 @@ public class RemotePrefetchTest {
         assertNull(cache.get(owner("one"), id(2))); assertNotNull(cache.get(owner("one"), id(1))); assertEquals(8, map(cache, "entries").size());
     }
 
-    @Test public void utf16AccountingBoundsStoredStringsAtTwoMiB() throws Exception {
-        RemotePrefetch cache = cache(fake(), 0); String text = "中".repeat(300_000);
+    @Test public void utf16AccountingBoundsStoredStringsAtTheMinimumBudget() throws Exception {
+        RemotePrefetch cache = cache(fake(), 0); String text = "中".repeat(600_000);
         for (int number = 1; number <= 5; number++) cache.put(owner("one"), snapshot(number, text));
-        assertEquals(3, map(cache, "entries").size()); assertNull(cache.get(owner("one"), id(1))); assertNotNull(cache.get(owner("one"), id(5)));
+        assertEquals(5, map(cache, "entries").size()); assertNotNull(cache.get(owner("one"), id(1))); assertNotNull(cache.get(owner("one"), id(5)));
         long size = (long) field(cache, "size"), budget = (long) field(cache, "budget");
-        assertEquals(2 * 1024 * 1024L, budget); assertTrue(size <= budget); assertTrue(size > 1_800_000);
+        assertEquals(8 * 1024 * 1024L, budget); assertTrue(size <= budget); assertTrue(size > 6_000_000);
     }
 
     @Test public void oversizedEntryInvalidatesItsOlderPreview() throws Exception {
         RemotePrefetch cache = cache(fake(), 0); cache.put(owner("one"), snapshot(1, "old"));
-        cache.put(owner("one"), snapshot(1, "x".repeat(600_000))); assertNull(cache.get(owner("one"), id(1)));
+        cache.put(owner("one"), snapshot(1, "x".repeat(RemotePrefetch.ENTRY_LIMIT))); assertNull(cache.get(owner("one"), id(1)));
         assertEquals(0L, field(cache, "size")); assertTrue(map(cache, "entries").isEmpty());
     }
 
@@ -157,7 +182,8 @@ public class RemotePrefetchTest {
     static JSONObject snapshot(int number, String text) throws Exception {
         return new JSONObject().put("conversation", new JSONObject().put("id", id(number)).put("seq", 2).put("updatedAt", number))
             .put("messages", new JSONArray().put(new JSONObject().put("seq", 2).put("role", "assistant").put("text", text)))
-            .put("live", new JSONObject()).put("permission", "control").put("settings", new JSONObject());
+            .put("live", new JSONObject()).put("permission", "control").put("settings", new JSONObject())
+            .put("instanceId", "server").put("cursor", 7);
     }
     static JSONArray rows(int first, int count) throws Exception {
         JSONArray rows = new JSONArray();

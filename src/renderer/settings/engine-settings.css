@@ -55,6 +55,18 @@
 .runtime-card .runtime-description, .runtime-card .runtime-cleanup-warning { margin-top: 6px; }
 .runtime-external-update { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .runtime-external-update button { flex-shrink: 0; }
+.runtime-failure {
+  display: grid; gap: 6px; flex: 1 1 320px; min-width: 0; padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 32%, var(--dsw-alias-border-l2));
+  border-radius: 12px; background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 6%, transparent);
+}
+.runtime-failure .runtime-update { gap: 6px; }
+.runtime-failure-error {
+  margin: 0 !important; color: var(--dsw-alias-label-secondary);
+  font-family: var(--ds-font-family-code); font-size: 12px;
+}
+.runtime-failure-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+.runtime-failure-actions button { flex-shrink: 0; }
 .runtime-reinstall-dialog { width: 520px; max-width: calc(100vw - 32px); }
 .runtime-reinstall-paths { margin: 20px 0; padding: 14px 16px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-soft); }
 .runtime-reinstall-paths > div + div { margin-top: 16px; }

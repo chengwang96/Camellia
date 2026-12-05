@@ -14,11 +14,11 @@ Fresh entries with matching sequence, update time and activity skip requests for
 
 ## Response and memory limits
 
-Prefetch JSON responses are limited to 1 MiB while reading, before JSON parsing, through the shared reader used by HTTP and embedded-tailnet transports. Normal user-initiated JSON requests retain their existing 8 MiB limit. An oversized prefetch does not prevent opening the conversation normally.
+Prefetch JSON responses are limited to 4 MiB while reading, before JSON parsing, through the shared reader used by HTTP and embedded-tailnet transports. That covers the host's bounded conversation window, including UTF-8 and JSON overhead for multibyte text. Normal user-initiated JSON requests retain their existing 8 MiB limit. An oversized prefetch does not prevent opening the conversation normally.
 
-The memory-only LRU retains at most eight conversation previews. Its string-storage estimate is limited to clamp(maxHeap / 32, 2 MiB, 8 MiB), with at most 1 MiB per entry. Accounting includes two bytes per UTF-16 code unit in payload, key and version plus a fixed entry allowance. This bounds retained cache strings; it is not a measurement or cap of the whole process's heap or temporary parsing objects. Oversized updates discard an older preview for that conversation.
+The memory-only LRU retains at most eight conversation previews. Its string-storage estimate is `min(32 MiB, max(8 MiB, maxHeap / 16))`, with at most 4 MiB per entry. Accounting includes two bytes per UTF-16 code unit in payload, key and version plus a fixed entry allowance. This bounds retained cache strings; it is not a measurement or cap of the whole process's heap or temporary parsing objects. Oversized updates discard an older preview for that conversation.
 
-Only conversation metadata and messages are cached. Permissions, live approvals and editable settings are obtained through normal current-server synchronization. Prefetch previews are not written to disk and do not contain model-native context.
+Only conversation metadata, messages and the resume fields (`historyVersion`, `instanceId`, `cursor`, `nextBefore`) are cached. The resume fields let a reopened conversation continue incrementally from the same history instead of asking the computer for a complete window again. The encrypted conversation cache uses the same 4 MiB single-entry bound and a 16 MiB total. Permissions, live approvals and editable settings are obtained through normal current-server synchronization. Prefetch previews are not written to disk and do not contain model-native context.
 
 ## Verification
 

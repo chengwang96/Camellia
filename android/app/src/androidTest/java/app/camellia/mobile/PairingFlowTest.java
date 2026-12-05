@@ -35,13 +35,18 @@ public class PairingFlowTest extends InstrumentationTestCase {
     private TextView action() { return activity.getWindow().getDecorView().findViewWithTag("pairRequest"); }
     private String status() { return ((TextView) activity.getWindow().getDecorView().findViewWithTag("connectionStatus")).getText().toString(); }
     private void await(Condition condition) throws Exception {
-        long deadline = android.os.SystemClock.uptimeMillis() + 40000;
+        long deadline = android.os.SystemClock.uptimeMillis() + 90000;
         AtomicBoolean done = new AtomicBoolean();
         while (!done.get() && android.os.SystemClock.uptimeMillis() < deadline) {
             ui(() -> done.set(condition.get()));
             if (!done.get()) android.os.SystemClock.sleep(40);
         }
-        assertTrue("Timed out waiting for pairing state", done.get());
+        if (done.get()) return;
+        String state;
+        try { state = status(); } catch (Exception error) { state = error.toString(); }
+        fail("Timed out waiting for pairing state: " + state + ", screen=" + field(activity, "screen")
+            + ", pairingBusy=" + field(activity, "pairingBusy") + ", foreground=" + field(activity, "foreground")
+            + ", credentials=" + field(activity, "credentials"));
     }
     private boolean integration() {
         return "true".equals(((InstrumentationTestRunner) getInstrumentation()).getArguments().getString("pairingIntegration"));

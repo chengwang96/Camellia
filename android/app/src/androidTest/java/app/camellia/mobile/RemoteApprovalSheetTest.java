@@ -145,29 +145,90 @@ public class RemoteApprovalSheetTest extends InstrumentationTestCase {
             assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output));
         } finally { bitmap.recycle(); }
     }
-    public void testWorkSheetOpensQuestionsDirectlyAndLaterKeepsThemPending() throws Exception {
+    public void testWorkSheetAnswersQuestionsInItsOwnStepView() throws Exception {
         capture("work-footer");
         ui(() -> {
             View root = openSheet();
             assertTrue("The work sheet must preview the actual question", hasText(root, "是否允许短暂断开连接，以重启服务？"));
             assertFalse("An empty native tool input is not question details", hasText(root, "{}"));
-            View answer = root.findViewWithTag("workApprovalAnswer:question-1"); assertNotNull(answer); assertTrue(answer.isEnabled());
+            View answer = root.findViewWithTag("workApprovalAnswer:question-1");
+            assertNotNull(answer);
+            assertTrue(answer.isEnabled());
         });
         capture("work-sheet");
         ui(() -> {
             View answer = sheet().getWindow().getDecorView().findViewWithTag("workApprovalAnswer:question-1");
-            answer.performClick(); assertNotNull(form()); assertTrue(form().isShowing());
-            assertTrue(sheet() == null || !sheet().isShowing());
-            assertNotNull(form().getWindow().getDecorView().findViewWithTag("允许重启"));
+            answer.performClick();
+            assertTrue(sheet().isShowing());
+            assertNull("Questions must stay inside the work sheet", form());
+            View root = sheet().getWindow().getDecorView();
+            assertNotNull(root.findViewWithTag("workQuestionView"));
+            assertNotNull(root.findViewWithTag("workQuestionTitle"));
+            assertNotNull(root.findViewWithTag("workQuestionPrompt"));
+            assertNotNull(root.findViewWithTag("workQuestionNext"));
+            assertEquals(View.VISIBLE, root.findViewWithTag("workQuestionView").getVisibility());
         });
-        capture("question-form");
+        capture("work-question");
         ui(() -> {
-            android.graphics.Rect bounds = new android.graphics.Rect();
-            assertTrue(form().getButton(AlertDialog.BUTTON_POSITIVE).getGlobalVisibleRect(bounds));
-            assertTrue(bounds.height() > 0);
-            form().getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+            View root = sheet().getWindow().getDecorView();
+            root.findViewWithTag("workQuestionLater").performClick();
+            assertTrue(sheet().isShowing());
+            assertNull(form());
             assertEquals(1, snapshot.getJSONObject("live").getJSONArray("approvals").length());
-            openSheet().findViewWithTag("workApprovalAnswer:question-1").performClick(); assertTrue(form().isShowing());
+        });
+    }
+
+    public void testWorkSheetQuestionButtonsKeepThePrimaryActionDominant() throws Exception {
+        ui(() -> {
+            View root = openSheet();
+            root.findViewWithTag("workApprovalAnswer:question-1").performClick();
+            View question = sheet().getWindow().getDecorView().findViewWithTag("workQuestionView");
+            assertNotNull(question);
+            ViewGroup footer = (ViewGroup) question.findViewWithTag("workQuestionFooter");
+            assertNotNull(footer);
+            View next = footer.findViewWithTag("workQuestionNext");
+            assertNotNull(next);
+            assertFalse("Nothing is preselected: the user must choose an answer first", next.isEnabled());
+            assertEquals(Math.round(52 * activity.getResources().getDisplayMetrics().density),
+                next.getMinimumHeight());
+            assertTrue(hasText(footer, "提交回答"));
+            View option = question.findViewWithTag("workQuestionOption:network:允许重启");
+            assertNotNull(option);
+            option.performClick();
+            assertTrue("Choosing an option enables the main action", next.isEnabled());
+        });
+    }
+
+    public void testWorkSheetQuestionPanelIsOpaqueAndKeepsItsFooterInside() throws Exception {
+        ui(() -> {
+            View root = openSheet();
+            root.findViewWithTag("workApprovalAnswer:question-1").performClick();
+            View content = sheet().getWindow().getDecorView().findViewWithTag("workSheetContent");
+            View question = sheet().getWindow().getDecorView().findViewWithTag("workQuestionView");
+            assertNotNull(content);
+            assertNotNull(question);
+            assertNotNull(content.getBackground());
+            assertEquals(View.VISIBLE, question.getVisibility());
+            View footer = question.findViewWithTag("workQuestionFooter");
+            View body = question.findViewWithTag("workQuestionBody");
+            assertNotNull(footer);
+            assertNotNull(body);
+            assertSame(question, footer.getParent());
+            assertNotSame(question, body.getParent());
+            assertEquals(View.VISIBLE, footer.getVisibility());
+        });
+    }
+
+    public void testWorkSheetLaterIsAVisibleCapsuleAction() throws Exception {
+        ui(() -> {
+            View root = openSheet();
+            View later = root.findViewWithTag("workSheetDone");
+            assertNotNull(later);
+            assertEquals(44 * activity.getResources().getDisplayMetrics().density,
+                later.getMinimumHeight(), 1f);
+            assertNotNull(later.getBackground());
+            assertTrue(later instanceof android.view.ViewGroup);
+            assertEquals(2, ((android.view.ViewGroup) later).getChildCount());
         });
     }
 
@@ -219,9 +280,12 @@ public class RemoteApprovalSheetTest extends InstrumentationTestCase {
             request.put("fingerprint", "changed"); apply();
             stale.performClick(); assertNull("A replaced request must not open an old form", form());
             View current = root.findViewWithTag("workApprovalAnswer:question-1"); assertNotNull(current); assertNotSame(stale, current);
-            current.performClick(); assertTrue(form().isShowing());
+            current.performClick();
+            View question = sheet().getWindow().getDecorView().findViewWithTag("workQuestionView");
+            assertNotNull(question); assertEquals(View.VISIBLE, question.getVisibility());
             snapshot.getJSONObject("live").put("approvals", new JSONArray()).put("pendingApprovals", 0); apply();
-            assertNull("Answering on the desktop must close the phone's obsolete form", form());
+            assertEquals("Answering on the desktop must close the phone's obsolete question",
+                View.GONE, question.getVisibility());
         });
     }
     public void testUnsupportedQuestionNeverBecomesAllowDenyInWorkSheet() throws Exception {
@@ -274,15 +338,19 @@ public class RemoteApprovalSheetTest extends InstrumentationTestCase {
             ((java.util.Map<String, RemoteApi>) field("commandClients")).put(MainActivity.commandTransportKey((JSONObject) field("credentials")), capture);
             field("foreground", true);
             openSheet().findViewWithTag("workApprovalAnswer:question-1").performClick();
-            View root = form().getWindow().getDecorView(); root.findViewWithTag("允许重启").performClick();
-            AlertDialog original = form(); original.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
-            assertFalse(original.isShowing());
+            View root = sheet().getWindow().getDecorView();
+            root.findViewWithTag("workQuestionOption:network:允许重启").performClick();
+            View next = root.findViewWithTag("workQuestionNext");
+            assertTrue(next.isEnabled());
+            next.performClick();
+            View submitting = root.findViewWithTag("workQuestionNext");
+            assertFalse("Submitting must disable repeat answers", submitting.isEnabled());
+            submitting.performClick();
             JSONObject pending = RemotePendingCommands.get((JSONObject) field("credentials"), "approval-sheet-test", false).getJSONObject("payload");
             assertEquals("approve", pending.getString("action")); assertEquals("host-1", pending.getString("instanceId"));
             assertEquals(42, pending.getLong("runId")); assertEquals("question-1", pending.getString("approvalId"));
             assertEquals("original", pending.getString("fingerprint")); assertTrue(pending.getBoolean("allow"));
             assertEquals("允许重启", pending.getJSONObject("input").getString("network"));
-            original.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
             assertEquals(pending.getString("requestId"), RemotePendingCommands.get((JSONObject) field("credentials"), "approval-sheet-test", false).getJSONObject("payload").getString("requestId"));
         });
         assertTrue("The answer must reach the remote command transport", dispatched.await(5, TimeUnit.SECONDS));

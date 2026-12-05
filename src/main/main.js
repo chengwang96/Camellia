@@ -64,6 +64,7 @@ const { IdleSessionReaper } = require('../engines/idle-session-reaper');
 const { attachInputContextMenu } = require('./input-context-menu');
 const { attachImageContextMenu } = require('./image-context-menu');
 const { attachLinkContextMenu } = require('./link-context-menu');
+const { createDesktopContextMenu } = require('./desktop-context-menu');
 const { attachExternalNavigation } = require('./external-navigation');
 const { describePreview, describePreviewAsync, savePreviewText } = require('./file-preview');
 const { isDocx } = require('./docx-edit');
@@ -2104,11 +2105,18 @@ if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', () => showMainWindow());
+  const contextMenuPages = new Set([
+    ...EDITABLE_PREVIEW_PAGES,
+    ...['home/home.html', 'settings/api-settings.html', 'remote/remote.html']
+      .map(page => pathToFileURL(path.join(RENDERER_ROOT, page)).href),
+  ]);
+  const contextMenuFor = createDesktopContextMenu({ ipcMain, Menu, pages: contextMenuPages });
   app.on('web-contents-created', (_event, contents) => {
-    attachInputContextMenu(contents, { Menu, uiText });
-    attachImageContextMenu(contents, { Menu, dialog, BrowserWindow, uiText });
+    const showMenu = contextMenuFor(contents);
+    attachInputContextMenu(contents, { showMenu, uiText });
+    attachImageContextMenu(contents, { showMenu, dialog, BrowserWindow, uiText });
     attachLinkContextMenu(contents, {
-      Menu, clipboard, openExternal: url => shell.openExternal(url), uiText,
+      showMenu, clipboard, openExternal: url => shell.openExternal(url), uiText,
       onError: error => log(`External link: ${error.message}`),
     });
   });

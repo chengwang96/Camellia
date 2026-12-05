@@ -2,6 +2,7 @@
 window.createEngineSettingsUI = ({ api, status, navigate }) => {
   const $ = id => document.getElementById(id);
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const t = text => window.CamelliaI18n.t(text);
   const drafts = new Map();
   let engine = 'claude', documentId = 'settings', nativePending = false, activePage = false, nativeStarted = false, nativeNeedsRuntime = false;
   let nativeReady = false, nativeReadyTimer;
@@ -15,7 +16,6 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
   const pendingAccountActions = new Set();
   const accountKey = (engine, id) => `${engine}:${id}`;
   const accountBusyFor = (engine, id) => pendingAccountActions.has(accountKey(engine, id));
-  const t = text => window.CamelliaI18n.t(text);
   const codexReset = window.createCodexResetUI({ api, status,
     onState: result => { codexAccount = result; renderCodexAccount(); },
     onBusy: busy => { codexBusy = busy; renderCodexAccount(); } });
@@ -548,7 +548,7 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     if (!['kimi', 'antigravity', 'codex', 'grok'].includes(next)) return;
     navigate({ page: 'subscriptions', focus: next });
   }
-  let runtimeRows = [], runtimeUpdateInfo = {}, runtimeUpdatesBusy = false;
+  let runtimeRows = [], runtimeUpdateInfo = {}, runtimeUpdateFailure = {}, runtimeUpdatesBusy = false;
   const runtimeUpdating = new Set();
   const runtimeReinstalling = new Set();
   const runtimeUninstalling = new Set();
@@ -619,6 +619,19 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
   }
   function runtimeStatusControls(row, marker = 'data-runtime-status') {
     if (isRuntimeUninstalling(row.id)) return `<button ${marker} data-uninstall="${row.id}" data-i18n disabled>Uninstalling…</button>`;
+    const failure = isRuntimeUpdating(row.id) ? null : runtimeUpdateFailure[row.id];
+    if (failure && row.status === 'ready') {
+      const attempted = failure.attempted && failure.attempted !== row.version ? esc(failure.attempted) : '';
+      const kept = failure.from ? esc(failure.from) : '';
+      return `<div class="runtime-failure" ${marker} role="alert"><p class="hint runtime-update"><span class="badge bad" data-i18n>Update failed</span>${attempted ? `<span data-i18n>to v{0}</span>`.replace('{0}', () => `<strong>${attempted}</strong>`) : ''}${kept ? `<span data-i18n>Kept v{0}.</span>`.replace('{0}', () => `<strong>${kept}</strong>`) : ''}</p>`
+        + `<p class="hint runtime-failure-error">${esc(failure.error)}</p>`
+        + (failure.kind === 'incompatible' ? `<p class="hint" data-i18n>This version is not compatible with Camellia. Your current version still works; wait for a compatible Camellia update.</p>` : '')
+        + `<div class="runtime-failure-actions">`
+        + `<button type="button" data-runtime-logs="${row.id}" data-i18n>View logs</button>`
+        + `<button type="button" data-check-updates data-i18n>Check again</button>`
+        + (failure.kind === 'incompatible' ? '' : `<button type="button" class="primary" data-update="${row.id}" data-retry="true" data-i18n ${isRuntimeUpdating(row.id) ? 'disabled' : ''}>Retry update</button>`)
+        + `</div></div>`;
+    }
     const controls = runtimeVersionControls(row, marker);
     return controls + (api.runtimeUninstall && row.status === 'ready' && !isRuntimeUpdating(row.id)
       ? ` <button data-uninstall="${row.id}" data-i18n ${runtimePathBusy || runtimeReinstallPromptPending ? 'disabled' : ''}>Uninstall</button>` : '');
@@ -660,6 +673,8 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
       if (!Object.hasOwn(row, 'updateInfo')) continue;
       if (row.updateInfo) runtimeUpdateInfo[row.id] = row.updateInfo;
       else delete runtimeUpdateInfo[row.id];
+      if (row.updateFailure) runtimeUpdateFailure[row.id] = row.updateFailure;
+      else delete runtimeUpdateFailure[row.id];
     }
     renderRuntimes(rows);
   }
@@ -688,6 +703,11 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
       const result = await api.runtimeCheckUpdates();
       if (!result.ok) throw new Error(result.error);
       runtimeUpdateInfo = Object.fromEntries(result.engines.map(row => [row.id, row]));
+      for (const id of Object.keys(runtimeUpdateFailure)) {
+        const info = runtimeUpdateInfo[id];
+        if (info?.latest && info.updateAvailable) continue;
+        delete runtimeUpdateFailure[id];
+      }
       status('');
     } catch (error) { status(error.message, true); }
     finally { runtimeUpdatesBusy = false; $('checkRuntimeUpdates').disabled = false; renderRuntimes(runtimeRows); }
@@ -829,6 +849,17 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     finally { $('engineContent').inert = false; }
   };
   const runtimeAction = async e => {
+    const retry = e.target.closest('[data-retry]');
+    let updateButton = e.target.closest('[data-update], [data-reinstall]');
+    if (retry) {
+      const id = retry.dataset.update;
+      if (retry.disabled || isRuntimeUpdating(id)) return;
+      delete runtimeUpdateFailure[id];
+      updateButton = retry;
+    }
+    const logsButton = e.target.closest('[data-runtime-logs]');
+    if (logsButton) { api.openLogs?.(); return; }
+    if (e.target.closest('[data-check-updates]')) { await checkRuntimeUpdates(); return; }
     const uninstallButton = e.target.closest('[data-uninstall]');
     if (uninstallButton) {
       const id = uninstallButton.dataset.uninstall;
@@ -886,7 +917,6 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
       finally { runtimePathBusy = false; if (isPython) renderPython(pythonState); else renderRuntimePaths(); }
       return;
     }
-    const updateButton = e.target.closest('[data-update], [data-reinstall]');
     if (updateButton) {
       const reinstall = Boolean(updateButton.dataset.reinstall);
       const updatingEngine = updateButton.dataset.reinstall || updateButton.dataset.update;
@@ -902,6 +932,7 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
         finally { runtimeReinstallPromptPending = false; updateButton.disabled = false; }
         if (!payload) { document.querySelector(`[data-reinstall="${updatingEngine}"]`)?.focus(); return; }
       }
+    if (updateButton.dataset.retry) delete runtimeUpdateFailure[updatingEngine];
       runtimeUpdating.add(updatingEngine);
       if (reinstall) runtimeReinstalling.add(updatingEngine);
       renderRuntimes(runtimeRows);
@@ -921,7 +952,7 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
         else if (result.changed) {
           const name = (runtimeRows.find(row => row.id === result.engine) || {}).name || result.engine;
           status(`Updated ${name} to v${result.to}`);
-        } else status('Up to date');
+        } else { delete runtimeUpdateFailure[updatingEngine]; status('Up to date'); }
       } catch (error) { status(error.message, true); }
       finally { runtimeUpdating.delete(updatingEngine); runtimeReinstalling.delete(updatingEngine); await runtimePage(); }
       return;

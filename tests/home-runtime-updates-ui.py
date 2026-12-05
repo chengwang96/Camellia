@@ -112,6 +112,9 @@ with sync_playwright() as playwright:
     page.evaluate("holdCheck = false; failCheck = true; rows[0].status = 'ready'; document.getElementById('homeStatus').textContent = 'Launch error'; runtimeChanged(structuredClone(rows))")
     page.wait_for_function('!checkingRuntimeUpdates')
     expect(page.locator('.runtime-update:visible')).to_have_count(0)
+    page.evaluate("rows[0].updateFailure = {kind: 'incompatible', from: rows[0].version, attempted: '2.0.0'}; runtimeChanged(structuredClone(rows))")
+    expect(badge).to_be_visible()
+    expect(badge).to_have_attribute('title', 'Claude Code runtime: update to v2.0.0 is blocked. View details')
     expect(page.locator('#homeStatus')).to_have_text('Launch error')
     assert not errors, errors
     browser.close()

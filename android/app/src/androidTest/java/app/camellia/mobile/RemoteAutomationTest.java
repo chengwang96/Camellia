@@ -11,6 +11,7 @@ import android.provider.CalendarContract.Reminders;
 import android.test.InstrumentationTestCase;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -83,6 +84,13 @@ public class RemoteAutomationTest extends InstrumentationTestCase {
 
     private ViewGroup bar() { return activity.getWindow().getDecorView().findViewWithTag("remoteAutomation"); }
 
+    /** The action is an icon + one-line label container; read the label itself. */
+    private TextView goalLabel(View toggle) {
+        View label = toggle == null ? null : toggle.findViewWithTag("remoteGoalToggleLabel");
+        assertNotNull("Goal action is missing its label", label);
+        return (TextView) label;
+    }
+
     private android.app.Dialog workSheet() throws Exception {
         var member = MainActivity.class.getDeclaredField("workDialog"); member.setAccessible(true);
         return (android.app.Dialog) member.get(activity);
@@ -111,18 +119,32 @@ public class RemoteAutomationTest extends InstrumentationTestCase {
             assertNotNull("The summary must open the goal from snapshot.automation, not live.automation", detail);
             assertEquals(objective, detail.getText().toString());
             assertEquals(Integer.MAX_VALUE, detail.getMaxLines());
+            assertFalse("The goal body must not enter Android's selectable-text layout path",
+                detail.isTextSelectable());
+            assertTrue("Long press still copies the whole goal",
+                detail.isLongClickable() && detail.hasOnLongClickListeners());
             assertEquals("目标进行中", ((TextView) sheet.findViewWithTag("remoteGoalState")).getText().toString());
+            assertEquals("第 3 轮", ((TextView) sheet.findViewWithTag("remoteGoalRounds")).getText().toString());
+            String goalSubtitle = ((TextView) sheet.findViewWithTag("workSheetSubtitle")).getText().toString();
+            assertTrue(goalSubtitle.contains("目标进行中"));
+            assertEquals("The goal action keeps a 48dp touch target",
+                Math.round(48 * activity.getResources().getDisplayMetrics().density),
+                sheet.findViewWithTag("remoteGoalToggle").getMinimumHeight());
             assertTrue(sheet.findViewWithTag("remoteGoalToggle").isEnabled());
             live.put("text", "原文核对仍在进行");
             render(automation, new JSONArray(), live, "control");
-            assertSame("Live text updates must preserve selectable goal content", detail, sheet.findViewWithTag("remoteGoalObjective"));
+            assertSame("Live text updates must preserve goal content", detail, sheet.findViewWithTag("remoteGoalObjective"));
+            assertEquals("Live updates must keep the full-width wrapping layout", ViewGroup.LayoutParams.MATCH_PARENT,
+                detail.getLayoutParams().width);
             goal.put("phase", "paused").put("armed", false);
             render(automation, new JSONArray(), null, "control");
             assertTrue(workSheet().isShowing());
             assertEquals("目标已暂停", ((TextView) sheet.findViewWithTag("remoteGoalState")).getText().toString());
-            assertEquals("恢复", ((TextView) sheet.findViewWithTag("remoteGoalToggle")).getText().toString());
+            assertEquals("恢复", (goalLabel(sheet.findViewWithTag("remoteGoalToggle")).getText().toString()));
             render(automation, new JSONArray(), null, "view");
             assertFalse("Read-only devices cannot control the goal", sheet.findViewWithTag("remoteGoalToggle").isEnabled());
+            render(automation, new JSONArray(), null, "control");
+            assertTrue("Reconnecting re-enables the control", sheet.findViewWithTag("remoteGoalToggle").isEnabled());
             render(null);
             assertNull("Removing automation must clear an open sheet", sheet.findViewWithTag("remoteGoal"));
             assertEquals("就绪", ((TextView) activity.getWindow().getDecorView().findViewWithTag("connectionStatus")).getText().toString());
@@ -158,7 +180,8 @@ public class RemoteAutomationTest extends InstrumentationTestCase {
             assertEquals("目标等待中", ((TextView) sheet.findViewWithTag("remoteGoalState")).getText().toString());
             assertNotNull(sheet.findViewWithTag("remoteGoalWaitingReason"));
             assertNotNull(sheet.findViewWithTag("remoteGoalNextCheck"));
-            assertEquals("暂停", ((TextView) sheet.findViewWithTag("remoteGoalToggle")).getText().toString());
+            assertTrue(((TextView) sheet.findViewWithTag("workSheetSubtitle")).getText().toString().contains("目标等待中"));
+            assertEquals("暂停", (goalLabel(sheet.findViewWithTag("remoteGoalToggle")).getText().toString()));
         });
         getInstrumentation().waitForIdleSync();
         android.os.SystemClock.sleep(300);
@@ -261,9 +284,9 @@ public class RemoteAutomationTest extends InstrumentationTestCase {
             JSONArray rows = new JSONArray().put(message(1, "user", 1000));
             render(automation, rows);
             rows.put(message(2, "user", 3000)); render(automation, rows);
-            assertEquals("暂停", ((TextView) bar().findViewWithTag("remoteGoalToggle")).getText().toString());
+            assertEquals("暂停", (goalLabel(bar().findViewWithTag("remoteGoalToggle")).getText().toString()));
             goal.put("phase", "blocked").put("armed", false); render(automation, rows);
-            assertEquals("恢复", ((TextView) bar().findViewWithTag("remoteGoalToggle")).getText().toString());
+            assertEquals("恢复", (goalLabel(bar().findViewWithTag("remoteGoalToggle")).getText().toString()));
         });
     }
 
@@ -276,10 +299,19 @@ public class RemoteAutomationTest extends InstrumentationTestCase {
             assertNotNull(card);
             assertEquals("目标进行中", ((TextView) card.findViewWithTag("remoteGoalState")).getText().toString());
             assertEquals("完成季度报告", ((TextView) card.findViewWithTag("remoteGoalObjective")).getText().toString());
+            assertEquals("第 2 轮", ((TextView) card.findViewWithTag("remoteGoalRounds")).getText().toString());
+            TextView summary = card.findViewWithTag("remoteGoalObjective");
+            assertEquals(2, summary.getMaxLines());
+            assertFalse("The transcript summary must wrap instead of staying single-line", summary.isSingleLine());
             // A running goal offers Pause; the label must match the state.
-            TextView toggle = card.findViewWithTag("remoteGoalToggle");
+            View toggle = card.findViewWithTag("remoteGoalToggle");
             assertNotNull(toggle);
-            assertEquals("暂停", toggle.getText().toString());
+            assertEquals("暂停", goalLabel(toggle).getText().toString());
+            assertEquals("The native action stays on one line", 1, goalLabel(toggle).getMaxLines());
+            assertNotNull("The pause icon sits beside the label, both inside the centred action",
+                toggle.findViewWithTag("remoteGoalToggleIcon"));
+            assertEquals("Icon and label share one horizontal row", LinearLayout.HORIZONTAL,
+                ((LinearLayout) toggle).getOrientation());
             assertTrue(toggle.hasOnClickListeners());
         });
     }
@@ -290,19 +322,19 @@ public class RemoteAutomationTest extends InstrumentationTestCase {
                 .put("objective", "完成季度报告").put("phase", "active").put("armed", false)));
             View card = bar().findViewWithTag("remoteGoal");
             assertEquals("目标已暂停", ((TextView) card.findViewWithTag("remoteGoalState")).getText().toString());
-            assertEquals("恢复", ((TextView) card.findViewWithTag("remoteGoalToggle")).getText().toString());
+            assertEquals("恢复", (goalLabel(card.findViewWithTag("remoteGoalToggle")).getText().toString()));
             // The real pause command and reopening a saved Goal use phase=paused.
             render(new JSONObject().put("goal", new JSONObject()
                 .put("objective", "完成季度报告").put("phase", "paused").put("armed", false)));
             card = bar().findViewWithTag("remoteGoal");
             assertEquals("目标已暂停", ((TextView) card.findViewWithTag("remoteGoalState")).getText().toString());
-            assertEquals("恢复", ((TextView) card.findViewWithTag("remoteGoalToggle")).getText().toString());
+            assertEquals("恢复", (goalLabel(card.findViewWithTag("remoteGoalToggle")).getText().toString()));
             assertTrue(card.findViewWithTag("remoteGoalToggle").hasOnClickListeners());
             render(new JSONObject().put("goal", new JSONObject()
                 .put("objective", "完成季度报告").put("phase", "blocked").put("armed", false)));
             card = bar().findViewWithTag("remoteGoal");
             assertEquals("目标受阻", ((TextView) card.findViewWithTag("remoteGoalState")).getText().toString());
-            assertEquals("恢复", ((TextView) card.findViewWithTag("remoteGoalToggle")).getText().toString());
+            assertEquals("恢复", (goalLabel(card.findViewWithTag("remoteGoalToggle")).getText().toString()));
             // A finished goal is reported, never toggled.
             render(new JSONObject().put("goal", new JSONObject()
                 .put("objective", "完成季度报告").put("phase", "complete").put("armed", false)));
@@ -326,7 +358,7 @@ public class RemoteAutomationTest extends InstrumentationTestCase {
             String date = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT,
                 java.util.Locale.SIMPLIFIED_CHINESE).format(new java.util.Date(until));
             assertEquals("下次检查：" + date, ((TextView) card.findViewWithTag("remoteGoalNextCheck")).getText().toString());
-            assertEquals("暂停", ((TextView) card.findViewWithTag("remoteGoalToggle")).getText().toString());
+            assertEquals("暂停", (goalLabel(card.findViewWithTag("remoteGoalToggle")).getText().toString()));
             field("chinese", false); render(automation);
             card = bar().findViewWithTag("remoteGoal");
             assertEquals("Goal waiting", ((TextView) card.findViewWithTag("remoteGoalState")).getText().toString());
@@ -334,9 +366,14 @@ public class RemoteAutomationTest extends InstrumentationTestCase {
             field("chinese", true);
             goal.put("phase", "paused").put("armed", false); render(automation);
             card = bar().findViewWithTag("remoteGoal");
-            assertEquals("恢复", ((TextView) card.findViewWithTag("remoteGoalToggle")).getText().toString());
+            assertEquals("恢复", (goalLabel(card.findViewWithTag("remoteGoalToggle")).getText().toString()));
             assertNull(card.findViewWithTag("remoteGoalWaitingReason")); assertNull(card.findViewWithTag("remoteGoalNextCheck"));
+            View sheet = openWorkSheet();
+            assertEquals("The sheet subtitle follows a live goal change",
+                "自动化 · 目标已暂停", ((TextView) sheet.findViewWithTag("workSheetSubtitle")).getText().toString());
             goal.remove("waiting"); goal.put("phase", "active").put("armed", true); render(automation);
+            assertEquals("The open sheet subtitle updates in place",
+                "自动化 · 目标进行中", ((TextView) sheet.findViewWithTag("workSheetSubtitle")).getText().toString());
             card = bar().findViewWithTag("remoteGoal");
             assertEquals("目标进行中", ((TextView) card.findViewWithTag("remoteGoalState")).getText().toString());
             assertNull(card.findViewWithTag("remoteGoalWaitingReason")); assertNull(card.findViewWithTag("remoteGoalNextCheck"));

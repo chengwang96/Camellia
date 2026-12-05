@@ -9,7 +9,7 @@ const { downloadLargeFile } = require('./large-download');
 
 // The endpoint used by Google's own cli/install.ps1 and cli/install.sh.
 const MANIFEST_BASE = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/';
-const MAX_VERIFIED_CLI_VERSION = '1.5.20';
+const MAX_VERIFIED_CLI_VERSION = '1.5.24';
 const PLATFORMS = Object.freeze({ 'win32-x64': 'windows_amd64', 'win32-arm64': 'windows_arm64',
   'darwin-x64': 'darwin_amd64', 'darwin-arm64': 'darwin_arm64', 'linux-x64': 'linux_amd64', 'linux-arm64': 'linux_arm64' });
 const STAGING_NAME = /^\.update-[A-Za-z0-9]{6}$/;

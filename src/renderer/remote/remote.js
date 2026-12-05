@@ -148,7 +148,7 @@ Object.assign(copy.en, { unavailable: 'Status unavailable', loading: 'Loading…
 Object.assign(copy.zh, { diagnose: '连接诊断' });
 Object.assign(copy.en, { diagnose: 'Connection diagnostics' });
 Object.assign(copy.zh, { pathTitle: '网络路径', pathHint: '关闭时由 Tailscale 自动选路。',
-  relayDevice: '中继设备', relayUse: '使用中继',
+  relayDevice: '中继设备', relayUse: '使用中继', rename: '重命名',
   relayRenameHint: '修改 Tailscale 设备名，MagicDNS 地址会随之更新。',
   relayRenameInvalid: '请输入 1–63 个字母、数字或连字符；首尾不能是连字符。',
   relayRenameSaving: '正在保存名称…', relayRenamed: '中继名称已保存。', relayRenamePending: '名称已保存，暂时无法刷新设备信息。',
@@ -176,7 +176,7 @@ Object.assign(copy.zh, { pathTitle: '网络路径', pathHint: '关闭时由 Tail
   tailscaleReady: '管理 API 已连接', tailscaleNeedsSetup: '管理 API 未配置',
   tailscaleUnlock: '系统安全存储不可用，请先解锁系统钥匙串。' });
 Object.assign(copy.en, { pathTitle: 'Network path', pathHint: 'Off selects paths automatically in Tailscale.',
-  relayDevice: 'Relay device', relayUse: 'Use relay',
+  relayDevice: 'Relay device', relayUse: 'Use relay', rename: 'Rename',
   relayRenameHint: 'Changes the Tailscale device name and its MagicDNS address.',
   relayRenameInvalid: 'Use 1–63 letters, digits or hyphens; start and end with a letter or digit.',
   relayRenameSaving: 'Saving name…', relayRenamed: 'Relay name saved.', relayRenamePending: 'Name saved; device details could not be refreshed.',

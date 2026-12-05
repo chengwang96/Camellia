@@ -119,6 +119,37 @@ final class ChatAttachments {
         AttachmentMaintenance.release(context, images, documents);
     }
 
+    /** Put a finished background import into the original conversation's own draft. */
+    static void saveDraft(Context context, JSONObject draftAttachments, String conversationId,
+                          List<String> images, List<JSONObject> documents) throws Exception {
+        if (draftAttachments == null || conversationId == null || conversationId.isEmpty()) {
+            discard(context, images, documents);
+            return;
+        }
+        JSONObject draft = draftAttachments.optJSONObject(conversationId);
+        if (draft == null) draft = new JSONObject();
+        JSONArray existing = draft.optJSONArray("attachments");
+        JSONArray files = new JSONArray();
+        if (existing != null) for (int index = 0; index < existing.length(); index++) files.put(existing.get(index));
+        int imageCount = count(files, true), documentCount = count(files, false);
+        if (imageCount + documentCount + images.size() + documents.size() > MAX_COUNT)
+            throw new IOException("Up to " + MAX_COUNT + " attachments per message");
+        for (int index = 0; index < images.size(); index++) files.put(new JSONObject()
+            .put("name", "mobile-image-" + (imageCount + index + 1) + ".jpg").put("data", images.get(index)).put("isImage", true));
+        for (int index = 0; index < documents.size(); index++) files.put(new JSONObject(documents.get(index).toString()));
+        draft.put("attachments", files);
+        draftAttachments.put(conversationId, draft);
+    }
+
+    private static int count(JSONArray files, boolean images) {
+        int total = 0;
+        for (int index = 0; index < files.length(); index++) {
+            JSONObject file = files.optJSONObject(index);
+            if (file != null && file.optBoolean("isImage") == images) total++;
+        }
+        return total;
+    }
+
     static void restore(JSONObject payload, List<String> images, List<JSONObject> documents) throws Exception {
         images.clear(); documents.clear();
         JSONArray files = payload.optJSONArray("attachments");

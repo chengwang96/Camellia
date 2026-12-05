@@ -29,7 +29,7 @@ async function main() {
     if (payload.name === 'Pairing retry fixture' && count === 1) throw Object.assign(new Error('Fixture temporary failure'), { status: 503 });
     const invitation = access.invite([], { allWorkspaces: true, includeUnassigned: true, computerName: 'Pairing test desktop' });
     const pending = request({ ...payload, code: invitation.code });
-    timers.push(setTimeout(() => access.approve(pending.id), 900));
+    timers.push(setTimeout(() => access.approve(pending.id), 1200));
     return pending;
   };
   const reader = { manager: { remoteEngines: [] }, workspaces: () => [],
@@ -50,7 +50,7 @@ async function main() {
       child.stdout.on('data', data => { output += data; process.stdout.write(data); }); child.stderr.on('data', data => { output += data; process.stderr.write(data); });
       // Both suites cold-launch activities and reopen the emulator camera.
       // Successful CI runs already approach 90 seconds; allow runner variance.
-      const timeout = setTimeout(() => { timedOut = true; child.kill(); }, 180000);
+      const timeout = setTimeout(() => { timedOut = true; child.kill(); }, 300000);
       child.on('error', error => { clearTimeout(timeout); reject(error); });
       child.on('close', code => { clearTimeout(timeout); resolve({ code, output, timedOut }); });
     });

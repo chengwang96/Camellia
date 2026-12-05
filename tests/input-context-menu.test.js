@@ -12,11 +12,9 @@ function createHarness() {
   const popups = [];
   let language = 'zh-CN';
   attachInputContextMenu(contents, {
-    Menu: {
-      buildFromTemplate(template) {
-        templates.push(template);
-        return { popup: options => popups.push(options) };
-      },
+    showMenu(params, template) {
+      templates.push(template);
+      popups.push(params);
     },
     uiText: text => translate(text, language),
   });

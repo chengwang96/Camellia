@@ -9,6 +9,7 @@ import java.util.UUID;
 /** UI snapshot: metadata plus the open conversation. Disk access belongs to the writer. */
 final class LocalChatStore {
     interface Callback<T> { void done(T value); void failed(Exception error); }
+    interface DraftChange { void apply(JSONObject draft) throws Exception; }
     private final LocalChatWriter writer;
     private JSONObject state, active;
     private JSONObject dirtyConfig;
@@ -179,6 +180,19 @@ final class LocalChatStore {
             if (!LocalChatRecord.same(previous, snapshot)) database.put("draft", id, 0, snapshot, "", 0);
             return null;
         }), snapshot, "", immediate ? 0 : 350, tracked(callback));
+    }
+
+    void updateDraft(String id, DraftChange change, Callback<Void> callback) {
+        writer.submit(database -> {
+            writer.retryFailed();
+            JSONObject conversation = database.conversation(id);
+            if (conversation == null) throw new java.io.IOException("Conversation not found");
+            change.apply(conversation);
+            JSONObject snapshot = LocalChatRecord.draft(conversation);
+            JSONObject previous = database.get("draft", id, 0);
+            if (!LocalChatRecord.same(previous, snapshot)) database.put("draft", id, 0, snapshot, "", 0);
+            return null;
+        }, callback);
     }
 
     void startTurn(String id, int from, int expectedCount, JSONObject user, LocalChatConfig.Route route, String thinking, String location, String emptyTitle, Callback<Turn> callback) throws Exception {

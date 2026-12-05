@@ -9,6 +9,7 @@ import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -88,6 +89,9 @@ public class RemoteFeedbackTest extends InstrumentationTestCase {
 
     private void invoke(String name, JSONObject value) throws Exception {
         var method = MainActivity.class.getDeclaredMethod(name, JSONObject.class); method.setAccessible(true); method.invoke(activity, value);
+    }
+    private void invoke(String name, String value) throws Exception {
+        var method = MainActivity.class.getDeclaredMethod(name, String.class); method.setAccessible(true); method.invoke(activity, value);
     }
 
     private interface Check { void run() throws Exception; }
@@ -251,7 +255,8 @@ public class RemoteFeedbackTest extends InstrumentationTestCase {
             JSONObject snapshot = snapshot().put("live", new JSONObject().put("runId", 7).put("userSeq", 11).put("text", "Partial answer").put("process", process));
             invoke("applySnapshot", snapshot);
             snapshot.getJSONArray("messages").put(new JSONObject().put("seq", 12).put("role", "assistant").put("text", "Partial answer").put("process", process)
-                .put("turnDetails", new JSONObject().put("state", "stopped").put("usage", new JSONObject().put("output_tokens", 3))));
+                .put("turnDetails", new JSONObject().put("state", "stopped").put("usage", new JSONObject().put("output_tokens", 3)))
+                .put("userSeq", 11));
             snapshot.put("cursor", 2).put("live", JSONObject.NULL);
             invoke("applySnapshot", snapshot);
             View messages = (View) field("messages");
@@ -264,8 +269,27 @@ public class RemoteFeedbackTest extends InstrumentationTestCase {
             assertEquals(View.VISIBLE, messages.findViewWithTag("processBody:" + ID + ":turn:11").getVisibility());
             assertEquals(View.VISIBLE, messages.findViewWithTag("markdown").getVisibility());
             assertEquals(1, ((java.util.Map<?, ?>) field("replyMessages")).size());
-            assertEquals(View.VISIBLE, messages.findViewWithTag("turnUsage").getVisibility());
+            View usage = messages.findViewWithTag("turnUsage");
+            assertEquals(View.VISIBLE, usage.getVisibility());
+            ViewGroup footer = (ViewGroup) usage.getParent();
+            assertEquals(Arrays.asList("copyMessage", "turnUsage"), footerOrder(footer));
+            assertNull("A stopped partial reply is not forkable", footer.findViewWithTag("forkMessage"));
+            assertEquals(dp(44), footer.findViewWithTag("copyMessage").getMinimumWidth());
+            assertEquals(dp(13), footer.findViewWithTag("copyMessage").getPaddingLeft());
         });
+    }
+
+    private static java.util.List<String> footerOrder(ViewGroup footer) {
+        java.util.List<String> order = new java.util.ArrayList<>();
+        for (int index = 0; index < footer.getChildCount(); index++) {
+            Object tag = footer.getChildAt(index).getTag();
+            if (tag != null) order.add(String.valueOf(tag));
+        }
+        return order;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * activity.getResources().getDisplayMetrics().density);
     }
 
     public void testEmptyFinishedAndLegacyRepliesNeverShowWaiting() {
@@ -586,6 +610,26 @@ public class RemoteFeedbackTest extends InstrumentationTestCase {
         });
     }
 
+    public void testResendReplacesTheEditedBubbleBeforeTheComputerSnapshotArrives() throws Exception {
+        client.result = new JSONObject().put("ok", true).put("state", "accepted");
+        ui(() -> {
+            invoke("applySnapshot", snapshot());
+            JSONObject edited = snapshot().put("cursor", 2);
+            edited.getJSONObject("conversation").put("seq", 12);
+            edited.getJSONArray("messages").put(new JSONObject().put("seq", 12).put("role", "assistant").put("text", "Old reply"));
+            invoke("applySnapshot", edited);
+            messageBody((View) field("messages"), "instant message").performClick();
+            ((EditText) field("composer")).setText("Replacement message");
+            var send = MainActivity.class.getDeclaredMethod("sendMessage", String.class);
+            send.setAccessible(true); send.invoke(activity, "visible");
+            View messages = (View) field("messages");
+            assertEquals(0, countText(messages, "instant message"));
+            assertEquals(0, countText(messages, "Old reply"));
+            assertEquals(1, countText(messages, "Replacement message"));
+        });
+        client.release.countDown();
+    }
+
     public void testMessageCannotBeEditedWhileReplyingOrReadOnly() throws Exception {
         ui(() -> {
             invoke("applySnapshot", snapshot());
@@ -616,6 +660,29 @@ public class RemoteFeedbackTest extends InstrumentationTestCase {
             ((ViewGroup) tray.getChildAt(0)).getChildAt(1).performClick();
             assertTrue(images.isEmpty()); assertEquals(View.GONE, strip.getVisibility());
             assertFalse(((View) field("sendButton")).isEnabled());
+        });
+    }
+
+    public void testAttachmentReadIsScopedToItsConversation() throws Exception {
+        ui(() -> {
+            AttachmentReadStatus reads = (AttachmentReadStatus) field("attachmentReads");
+            String original = ((JSONObject) field("credentials")).getString("address") + "\n" + ID;
+            reads.begin(original, 10);
+            reads.progress(original, 1, 10);
+
+            // The original chat still shows progress but another conversation
+            // must not inherit its disabled composer.
+            field("conversationId", "other-conversation");
+            field("imageConversation", "other-conversation");
+            field("imageComputer", "http://100.64.0.1:43128");
+            ((EditText) field("composer")).setText("Send elsewhere");
+            invoke("renderImage"); invoke("updateControls");
+            assertTrue(((View) field("sendButton")).isEnabled());
+            assertTrue(((EditText) field("composer")).isEnabled());
+
+            // The original conversation's progress is preserved separately.
+            assertEquals("正在读取附件 1/10…", reads.label(original, true));
+            reads.finish(original);
         });
     }
 
@@ -663,14 +730,19 @@ public class RemoteFeedbackTest extends InstrumentationTestCase {
 
     private void awaitImages(int count) throws Exception {
         long deadline = android.os.SystemClock.elapsedRealtime() + 5000;
-        boolean[] loading = {true};
-        while (loading[0] && android.os.SystemClock.elapsedRealtime() < deadline) {
+        boolean[] ready = {false};
+        while (!ready[0] && android.os.SystemClock.elapsedRealtime() < deadline) {
             getInstrumentation().waitForIdleSync();
-            ui(() -> loading[0] = (boolean) field("loadingImages"));
-            if (loading[0]) Thread.sleep(20);
+            ui(() -> {
+                int size = ((java.util.List<?>) field("selectedImages")).size();
+                boolean active = ((AttachmentReadStatus) field("attachmentReads"))
+                    .active((String) field("conversationId"));
+                ready[0] = size == count && !active;
+            });
+            if (!ready[0]) Thread.sleep(20);
         }
         ui(() -> {
-            assertFalse((boolean) field("loadingImages"));
+            assertFalse(((AttachmentReadStatus) field("attachmentReads")).active((String) field("conversationId")));
             assertEquals(count, ((java.util.List<?>) field("selectedImages")).size());
             assertEquals(count, ((ViewGroup) field("imageTray")).getChildCount());
         });

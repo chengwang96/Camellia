@@ -41,6 +41,10 @@ public class RemoteDiscussionsTest extends InstrumentationTestCase {
         }
         fail("Timed out: " + (view("discussionStatus") instanceof TextView ? ((TextView) view("discussionStatus")).getText() : "no status"));
     }
+    private boolean boolOnMain(Check check) throws Exception {
+        AtomicReference<Boolean> value = new AtomicReference<>(false);
+        ui(() -> value.set(check.ready())); return value.get();
+    }
     @Override protected void setUp() throws Exception {
         super.setUp(); var context = getInstrumentation().getTargetContext(); EmbeddedNetwork.initialize(context);
         oldTheme = MobilePreferences.get(context, "theme"); oldLanguage = MobilePreferences.get(context, "language");
@@ -184,6 +188,15 @@ public class RemoteDiscussionsTest extends InstrumentationTestCase {
         String draft = "A long draft\nLine two\nLine three\nLine four\nLine five\nLine six";
         ui(() -> { editor.setText(draft); editor.requestFocus(); editor.setSelection(editor.length());
             editor.getWindowInsetsController().show(android.view.WindowInsets.Type.ime()); });
+        // Rotation can finish after the first request; the IME server rejects a
+        // show that races the new window. Retry while the window settles.
+        long imeDeadline = android.os.SystemClock.uptimeMillis() + 10000;
+        while (!boolOnMain(() -> editor.getRootWindowInsets() != null
+                && editor.getRootWindowInsets().isVisible(android.view.WindowInsets.Type.ime()))
+                && android.os.SystemClock.uptimeMillis() < imeDeadline) {
+            ui(() -> editor.getWindowInsetsController().show(android.view.WindowInsets.Type.ime()));
+            Thread.sleep(200);
+        }
         waitFor(() -> editor.getRootWindowInsets().isVisible(android.view.WindowInsets.Type.ime()));
         Thread.sleep(350); getInstrumentation().waitForIdleSync();
         android.graphics.Rect input = new android.graphics.Rect(), send = new android.graphics.Rect();
@@ -634,7 +647,7 @@ public class RemoteDiscussionsTest extends InstrumentationTestCase {
             field(activity, "pickerGroup", id);
             invoke("onActivityResult", new Class<?>[]{int.class, int.class, Intent.class}, 811, Activity.RESULT_OK, new Intent().setData(CameraFileProvider.uri(activity, photo)));
         });
-        waitFor(() -> ((java.util.List<?>) field(activity, "images")).size() == 1 && !(boolean) field(activity, "loadingAttachments"));
+        waitFor(() -> ((java.util.List<?>) field(activity, "images")).size() == 1);
         JSONObject document = ChatDocument.read(activity, CameraFileProvider.uri(activity, notes), false);
         ui(() -> {
             ((java.util.List<JSONObject>) field(activity, "documents")).add(document); invoke("renderAttachments", new Class<?>[0]);

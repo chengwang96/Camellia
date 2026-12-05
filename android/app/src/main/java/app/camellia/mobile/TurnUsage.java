@@ -27,10 +27,12 @@ final class TurnUsage {
         UsageButton button = new UsageButton(wrapper.getContext(), signature);
         button.setTag("turnUsage"); button.setText(wrapper.getContext().getString(R.string.turn_usage_summary, compact(details.displayTotal())));
         button.setTextSize(Palette.TEXT_SMALL); button.setTextColor(style.faint); button.setGravity(Gravity.CENTER);
-        button.setPadding(style.dp(6), 0, style.dp(6), 0); button.setMinimumHeight(style.dp(48)); button.setFocusable(true);
+        button.setPadding(style.dp(6), 0, style.dp(6), 0); button.setMinimumHeight(style.dp(44)); button.setFocusable(true);
         button.setContentDescription((chinese ? "本轮用量 " : "Turn usage ") + TurnDetails.tokens(details.displayTotal()));
         button.setOnClickListener(view -> show(button, details, chinese));
-        footer.addView(button, Math.min(1, footer.getChildCount()), new LinearLayout.LayoutParams(-2, -1));
+        View timestamp = footer.findViewWithTag("messageTimestamp");
+        int index = timestamp == null ? footer.getChildCount() : footer.indexOfChild(timestamp);
+        footer.addView(button, index, new LinearLayout.LayoutParams(-2, -1));
     }
 
     private static final class UsageButton extends TextView {

@@ -14,10 +14,10 @@ function createHarness(language = 'zh-CN', openExternal = null) {
   const opened = [];
   const errors = [];
   attachLinkContextMenu(contents, {
-    Menu: { buildFromTemplate: template => {
+    showMenu(params, template) {
       templates.push(template);
-      return { popup: options => popups.push(options) };
-    } },
+      popups.push(params);
+    },
     clipboard: { writeText: value => copied.push(value) },
     openExternal: openExternal || (async value => opened.push(value)),
     uiText: text => translate(text, language),

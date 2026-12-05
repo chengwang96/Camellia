@@ -33,7 +33,18 @@ final class RemoteApprovalDialog {
         String description = description(request);
         if (!description.isEmpty()) {
             TextView details = new TextView(activity); details.setText(description);
-            details.setTextSize(13); details.setTextColor(style.muted); details.setTypeface(Typeface.MONOSPACE); details.setTextIsSelectable(true); body.addView(details);
+            details.setTextSize(13); details.setTextColor(style.muted); details.setTypeface(Typeface.MONOSPACE);
+            ReadableText.wrap(details);
+            details.setLongClickable(true);
+            details.setOnLongClickListener(ignored -> {
+                android.content.ClipboardManager clipboard =
+                    (android.content.ClipboardManager) activity.getSystemService(Activity.CLIPBOARD_SERVICE);
+                if (clipboard == null) return false;
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Camellia approval", description));
+                android.widget.Toast.makeText(activity, zh ? "已复制" : "Copied", android.widget.Toast.LENGTH_SHORT).show();
+                return true;
+            });
+            body.addView(details);
         }
         List<Field> fields = new ArrayList<>(); JSONArray questions = request.optJSONArray("questions");
         for (int index = 0; questions != null && index < questions.length(); index++) {

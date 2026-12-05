@@ -38,8 +38,8 @@ public class RemoteConnectionTest extends InstrumentationTestCase {
             JSONObject owner = new JSONObject().put("address", "http://100.64.0.1:43128").put("token", "a".repeat(43));
             var cacheField = MainActivity.class.getDeclaredField("prefetch"); cacheField.setAccessible(true);
             RemotePrefetch cache = (RemotePrefetch) cacheField.get(activity);
-            cache.put(owner, new JSONObject().put("permission", "control")
-                .put("conversation", new JSONObject().put("id", id).put("seq", 2))
+            cache.put(owner, new JSONObject().put("permission", "control").put("instanceId", "server").put("cursor", 7)
+                .put("historyVersion", "h".repeat(64)).put("conversation", new JSONObject().put("id", id).put("seq", 2))
                 .put("messages", new org.json.JSONArray().put(new JSONObject().put("seq", 2).put("role", "assistant").put("text", "preloaded text"))));
             field("credentials", owner); field("conversationId", id); invoke("detailScreen");
             for (String name : new String[]{"connected", "controlAllowed"}) {
@@ -49,12 +49,65 @@ public class RemoteConnectionTest extends InstrumentationTestCase {
             java.util.Map<?, ?> history = (java.util.Map<?, ?>) historyField.get(activity);
             assertEquals(1, history.size());
             assertEquals("preloaded text", ((JSONObject) history.values().iterator().next()).getString("text"));
+            var instance = MainActivity.class.getDeclaredField("instance"); instance.setAccessible(true); assertEquals("server", instance.get(activity));
+            var cursor = MainActivity.class.getDeclaredField("cursor"); cursor.setAccessible(true); assertEquals(7L, cursor.get(activity));
+            var version = MainActivity.class.getDeclaredField("historyVersion"); version.setAccessible(true); assertEquals("h".repeat(64), version.get(activity));
             var send = MainActivity.class.getDeclaredField("sendButton"); send.setAccessible(true);
             assertFalse(((android.view.View) send.get(activity)).isEnabled());
             var status = MainActivity.class.getDeclaredField("status"); status.setAccessible(true);
             String text = ((android.widget.TextView) status.get(activity)).getText().toString();
             assertTrue(text, text.contains("等待同步会话") || text.contains("Waiting for conversation sync"));
         });
+    }
+
+    public void testReturningToAListConversationResumesFromItsCachedHistoryVersion() throws Exception {
+        String id = "00000000-0000-0000-0000-000000000001", version = "h".repeat(64);
+        CountDownLatch opened = new CountDownLatch(2), release = new CountDownLatch(1), closed = new CountDownLatch(1);
+        var streams = java.util.Collections.synchronizedList(new java.util.ArrayList<RemoteApi>());
+        JSONObject owner = new JSONObject().put("address", "http://100.64.0.1:43128").put("token", "a".repeat(43));
+        JSONObject snapshot = new JSONObject().put("instanceId", "server").put("cursor", 7).put("historyVersion", version)
+            .put("permission", "control").put("conversation", new JSONObject().put("id", id).put("seq", 2).put("title", "Cached"))
+            .put("messages", new org.json.JSONArray().put(new JSONObject().put("seq", 2).put("role", "assistant").put("text", "Cached reply")));
+        try {
+            ui(() -> {
+                field("foreground", true);
+                field("credentials", owner);
+                invoke("listConnected");
+                var cache = (RemotePrefetch) field("prefetch");
+                cache.put(owner, snapshot);
+                field("remoteClientFactory", (java.util.function.Function<String, RemoteApi>) address -> new RemoteApi(address) {
+                    @Override void events(String conversation, String credential, SnapshotListener listener, SseReader.HeartbeatListener heartbeat) throws IOException {
+                        streams.add(this);
+                        try {
+                            JSONObject delta = new JSONObject(snapshot.toString()).put("cursor", 8); delta.remove("messages");
+                            listener.onSnapshot(delta); opened.countDown(); release.await(5, TimeUnit.SECONDS);
+                        } catch (InterruptedException error) { Thread.currentThread().interrupt(); throw new IOException(error); }
+                        catch (org.json.JSONException error) { throw new IOException(error); }
+                    }
+                    @Override public void cancel() { release.countDown(); closed.countDown(); }
+                });
+                var open = MainActivity.class.getDeclaredMethod("openListConversation", String.class, String.class);
+                open.setAccessible(true); open.invoke(activity, id, "Cached");
+                var status = (android.widget.TextView) field("status");
+                String text = status.getText().toString();
+                assertTrue(text, text.contains("显示上次内容") || text.contains("Showing the last available content"));
+            });
+            ui(() -> invoke("listScreen"));
+            assertTrue("The first stream must close before re-entering its conversation", closed.await(5, TimeUnit.SECONDS));
+            ui(() -> {
+                var open = MainActivity.class.getDeclaredMethod("openListConversation", String.class, String.class);
+                open.setAccessible(true); open.invoke(activity, id, "Cached");
+                var loadedVersion = MainActivity.class.getDeclaredField("historyVersion"); loadedVersion.setAccessible(true);
+                assertEquals("The second entry must restore the cached resume version", version, loadedVersion.get(activity));
+            });
+            assertTrue("The cached conversation must reconnect without a full window", opened.await(3, TimeUnit.SECONDS));
+            assertEquals(2, streams.size());
+            assertTrue(streams.get(1).incremental());
+            assertEquals(version, streams.get(1).historyVersion());
+        } finally {
+            release.countDown();
+            ui(() -> invoke("stopNetwork"));
+        }
     }
 
     public void testOpeningAConversationDoesNotReportAComputerReconnect() throws Exception {
@@ -158,6 +211,10 @@ public class RemoteConnectionTest extends InstrumentationTestCase {
 
     private void field(String name, Object value) throws Exception {
         var member = MainActivity.class.getDeclaredField(name); member.setAccessible(true); member.set(activity, value);
+    }
+
+    private Object field(String name) throws Exception {
+        var member = MainActivity.class.getDeclaredField(name); member.setAccessible(true); return member.get(activity);
     }
 
     public void testCombinedListMetadataAndLegacyFallback() throws Exception {

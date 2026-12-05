@@ -141,6 +141,7 @@ test('a failed send keeps one edit action beside its error', () => {
     editingMessage: null, sending: false, loadingSession: false, switchingEngine: false,
     conversationBusy: () => false,
     handoffForCurrentSession: () => false,
+    updateMessageForks: () => {},
   };
   vm.createContext(context);
   vm.runInContext(extract('  function updateMessageActions(', '  function cancelMessageEdit('), context);
@@ -175,6 +176,7 @@ test('a failed turn retries from its error instead of the message footer', () =>
     editingMessage: null, sending: false, loadingSession: false, switchingEngine: false,
     conversationBusy: () => false,
     handoffForCurrentSession: () => false,
+    updateMessageForks: () => {},
   };
   vm.createContext(context);
   vm.runInContext(extract('  function updateMessageActions(', '  function cancelMessageEdit('), context);
@@ -207,12 +209,12 @@ test('agent turns place the footer after their content and keep copy text raw', 
   // A folded execution process must not leak into the copied answer.
   assert.match(turn, /!el\.closest\('\.execution-process'\)/);
   assert.match(turn, /el\.artifactText \?\? el\.textContent/);
-  assert.match(source, /turnFooter\(div, Date\.now\(\), \(\) => turnCopyText\(div\)\);/);
-  assert.match(source, /turnFooter\(div, m\.at, \(\) => turnCopyText\(div\)\);/);
+  assert.match(source, /turnFooter\(div, Date\.now\(\), \(\) => turnCopyText\(div\), \(\) => div\);/);
+  assert.match(source, /turnFooter\(div, m\.at, \(\) => turnCopyText\(div\), \(\) => div\);/);
 });
 
 test('result chips and artifact cards stay above the footer', () => {
-  assert.match(source, /\(turnEl \|\| chat\)\.appendChild\(chip\);\n[\s\S]{0,300}moveTurnFooter\(turnEl\);/);
+  assert.match(source, /\(turnEl \|\| chat\)\.appendChild\(chip\);\n[\s\S]{0,600}moveTurnFooter\(turnEl\);/);
   assert.match(source, /if \(resultChip\) resultChip\.before\(list\); else turn\.appendChild\(list\);\n\s+moveTurnFooter\(turn\);/);
 });
 

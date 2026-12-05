@@ -76,13 +76,19 @@ function createRuntimeUpdates({ manager, engines, node, npm, run, downloadSettin
   const reinstalling = new Set();
   const uninstalling = new Set();
   let checked = new Map(), checking = null, checkRevision = 0;
+  // An update failure outlives the transient status toast. Persist which
+  // candidate was rejected and which version is still active so every window
+  // can explain the failure without asking the user to repeat the update.
+  const updateFailures = new Map();
   const installation = row => JSON.stringify([row.id, row.status, row.version, row.file, row.mode, Boolean(row.external)]);
   // Both windows read the same completed check. A result belongs to the exact
   // installation checked, so a path, version or connection change invalidates it.
   const state = (rows = manager.state()) => rows.map(row => {
     const cached = checked.get(row.id);
+    const failure = updateFailures.get(row.id);
     return { ...row, updating: pending.has(row.id), reinstalling: reinstalling.has(row.id), uninstalling: uninstalling.has(row.id),
-      updateInfo: cached?.installation === installation(row) ? cached.info : null };
+      updateInfo: cached?.installation === installation(row) ? cached.info : null,
+      updateFailure: failure && failure.installation === installation(row) ? failure : null };
   });
   const stateAsync = async () => state(manager.stateAsync ? await manager.stateAsync() : manager.state());
   const registryUrls = {
@@ -164,6 +170,18 @@ function createRuntimeUpdates({ manager, engines, node, npm, run, downloadSettin
     };
   }
 
+  // Windows can briefly keep a directory handle after a child process exits.
+  // Retry only the transient sharing/access errors; never hide a real failure.
+  async function renameWithRetry(from, to, attempts = 11) {
+    for (let attempt = 0; ; attempt++) {
+      try { return fs.renameSync(from, to); }
+      catch (error) {
+        if (!['EBUSY', 'EPERM', 'EACCES'].includes(error.code) || attempt + 1 >= attempts) throw error;
+        await delay(100 * Math.min(attempt + 1, 5));
+      }
+    }
+  }
+
   function check() {
     const rows = manager.state().map(row => ({ ...row }));
     const signature = JSON.stringify(rows.map(installation));
@@ -223,9 +241,40 @@ function createRuntimeUpdates({ manager, engines, node, npm, run, downloadSettin
     onChange(state());
     return task;
   }
-  const update = engine => schedule(engine, 'update', () => perform(engine));
+  const failureKind = error => {
+    const message = String(error?.message || '');
+    if (/compatibility check|adapter could not be applied|newer than the verified/i.test(message)) return 'incompatible';
+    if (retryableRegistryError(error)) return 'network';
+    return 'unknown';
+  };
+  const update = engine => {
+    const row = manager.state().find(item => item.id === engine);
+    let candidate = null, completed = false;
+    const task = schedule(engine, 'update', async () => {
+      try {
+        return await perform(engine, value => { candidate = value; }, () => {
+          updateFailures.delete(engine);
+          completed = true;
+        });
+      } catch (error) {
+        // Record the rejected candidate against the installation that is
+        // still active. A later path, mode or version change invalidates it.
+        if (row && !completed) updateFailures.set(engine, {
+          installation: installation(row),
+          engine,
+          from: row.version || null,
+          attempted: candidate?.to || null,
+          kind: failureKind(error),
+          error: error.message,
+        });
+        throw error;
+      }
+    });
+    return task;
+  };
   function uninstall(engine, plan) {
     return schedule(engine, 'uninstall', async () => {
+      updateFailures.delete(engine);
       const restore = await beforeInstall(engine, 'uninstall');
       try {
         await manager.uninstall(engine, plan);
@@ -244,6 +293,7 @@ function createRuntimeUpdates({ manager, engines, node, npm, run, downloadSettin
   }
   function reinstall(engine, expected) {
     return schedule(engine, 'reinstall', async () => {
+      updateFailures.delete(engine);
       const plan = expected || manager.reinstallPlan(engine);
       const restore = await beforeInstall(engine);
       let result, installError;
@@ -261,7 +311,7 @@ function createRuntimeUpdates({ manager, engines, node, npm, run, downloadSettin
     });
   }
 
-  async function perform(engine) {
+  async function perform(engine, onCandidate = () => {}, onSuccess = () => {}) {
     const found = await locateRuntime(manager, engine);
     if (!found) throw new Error('Download this engine before updating it');
     if (found.external) throw new Error('This CLI is installed outside Camellia. Update it using its original installer.');
@@ -279,8 +329,10 @@ function createRuntimeUpdates({ manager, engines, node, npm, run, downloadSettin
     const blocked = unverifiedAntigravityCli(engine, found.mode, latest);
     if (blocked) throw new Error(blocked);
     if (compareVersions(latest, found.version) <= 0) {
+      onSuccess();
       return { ok: true, engine, from: found.version, to: found.version, changed: false, restartRequired: false, restarting: false };
     }
+    onCandidate({ from: found.version, to: latest });
     let choice;
     try {
       choice = await chooseConnection(settings, { probeUrl: resolved.probeUrl, log });
@@ -313,16 +365,16 @@ function createRuntimeUpdates({ manager, engines, node, npm, run, downloadSettin
           const current = await locateRuntime(manager, engine);
           if (current?.dir !== found.dir || current.version !== found.version)
             throw new Error('The installed Kimi runtime changed during verification. Check for updates again.');
-          fs.renameSync(found.dir, backup);
+          await renameWithRetry(found.dir, backup);
           let activated = false;
           try {
-            fs.renameSync(candidate, found.dir);
+            await renameWithRetry(candidate, found.dir);
             activated = true;
             if ((await locateRuntime(manager, engine))?.version !== latest) throw new Error(`The update to v${latest} could not be activated.`);
           } catch (error) {
             try {
-              if (activated) fs.renameSync(found.dir, candidate);
-              fs.renameSync(backup, found.dir);
+              if (activated) await renameWithRetry(found.dir, candidate);
+              await renameWithRetry(backup, found.dir);
             } catch (rollbackError) {
               keepBackup = true;
               throw new AggregateError([error, rollbackError], `Kimi update rollback failed. The previous installation is at ${backup}.`);
@@ -346,6 +398,7 @@ function createRuntimeUpdates({ manager, engines, node, npm, run, downloadSettin
         throw new Error(`${engines[engine].name} updated to v${latest}, but could not restart: ${error.message}`, { cause: error });
       }
       if (updateError) throw updateError;
+      onSuccess();
       return result;
     } finally {
       try { await connection.close(); }

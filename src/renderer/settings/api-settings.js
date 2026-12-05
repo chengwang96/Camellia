@@ -1353,7 +1353,7 @@ $('verboseLogging').addEventListener('change', async () => {
     status('Preferences saved');
   } catch (error) {
     renderVerboseLogging(!enabled, true);
-    status(window.CamelliaI18n.t(error.message), true);
+    status(error.message, true);
   } finally {
     control.disabled = false;
   }

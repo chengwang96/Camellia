@@ -336,7 +336,11 @@ public final class MobileAttachmentsTest extends InstrumentationTestCase {
     private void awaitSelection(Activity activity) throws Exception {
         long deadline = android.os.SystemClock.uptimeMillis() + 10000;
         while (android.os.SystemClock.uptimeMillis() < deadline) {
-            boolean[] loading = {true}; getInstrumentation().runOnMainSync(() -> loading[0] = (Boolean) field(activity, "loadingImages"));
+            boolean[] loading = {true}; getInstrumentation().runOnMainSync(() -> {
+                String id = (String) field(activity, "conversationId");
+                AttachmentReadStatus reads = (AttachmentReadStatus) field(activity, "attachmentReads");
+                loading[0] = activity instanceof LocalChatActivity ? reads.active(id) : reads.active(id == null ? "" : id);
+            });
             if (!loading[0]) return; Thread.sleep(50);
         }
         fail("Attachment reading timed out");

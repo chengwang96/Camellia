@@ -5,7 +5,7 @@ const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { previewKind } = require('./file-preview');
 
-function attachImageContextMenu(contents, { Menu, dialog, BrowserWindow, uiText }) {
+function attachImageContextMenu(contents, { showMenu, dialog, BrowserWindow, uiText }) {
   contents.on('context-menu', (_event, params) => {
     if (params.isEditable || params.mediaType !== 'image') return;
     let sourcePath;
@@ -14,7 +14,7 @@ function attachImageContextMenu(contents, { Menu, dialog, BrowserWindow, uiText 
     if (previewKind(sourcePath) !== 'image') return;
 
     const reportError = error => dialog.showErrorBox(uiText('Image action failed'), error?.message || String(error));
-    const menu = Menu.buildFromTemplate([
+    showMenu(params, [
       {
         label: uiText('Copy image to clipboard'),
         enabled: params.hasImageContents,
@@ -47,7 +47,6 @@ function attachImageContextMenu(contents, { Menu, dialog, BrowserWindow, uiText 
         },
       },
     ]);
-    menu.popup({ frame: params.frame });
   });
 }
 

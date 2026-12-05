@@ -140,6 +140,13 @@ final class LineIcon extends Drawable {
             case "play":
                 path.moveTo(8, 5); path.lineTo(19, 12); path.lineTo(8, 19); path.close();
                 canvas.drawPath(path, paint); break;
+            case "pause":
+                canvas.drawLine(9, 6, 9, 18, paint); canvas.drawLine(15, 6, 15, 18, paint); break;
+            case "target":
+                canvas.drawCircle(12, 12, 8, paint);
+                canvas.drawCircle(12, 12, 4, paint);
+                paint.setStyle(Paint.Style.FILL); canvas.drawCircle(12, 12, 1.3f, paint);
+                paint.setStyle(Paint.Style.STROKE); break;
             case "back": path.moveTo(15, 4); path.lineTo(7, 12); path.lineTo(15, 20); canvas.drawPath(path, paint); break;
             case "calendar-add":
                 canvas.drawRoundRect(3, 5, 21, 21, 2, 2, paint);
@@ -151,6 +158,10 @@ final class LineIcon extends Drawable {
                 path.moveTo(3, 18); path.lineTo(3, 7); path.quadTo(3, 5.2f, 5, 5.2f); path.lineTo(10, 5.2f); path.lineTo(13, 7.8f); path.lineTo(19, 7.8f); path.quadTo(21, 7.8f, 21, 9.5f);
                 path.moveTo(3, 18); path.lineTo(6, 10.3f); path.lineTo(22, 10.3f); path.lineTo(19, 18.8f); path.lineTo(3, 18.8f); canvas.drawPath(path, paint); break;
             case "check": path.moveTo(4, 12); path.lineTo(9, 17); path.lineTo(20, 6); canvas.drawPath(path, paint); break;
+            case "clock":
+                canvas.drawCircle(12, 12, 8, paint);
+                path.moveTo(12, 7.5f); path.lineTo(12, 12); path.lineTo(15.5f, 14);
+                canvas.drawPath(path, paint); break;
             case "switch-computer":
                 canvas.drawRoundRect(3, 3, 18, 14, 2, 2, paint); canvas.drawLine(10.5f, 14, 10.5f, 18, paint);
                 path.moveTo(5, 18); path.lineTo(15, 18); path.moveTo(18, 17); path.lineTo(21, 20); path.lineTo(18, 23);

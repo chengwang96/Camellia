@@ -1,4 +1,4 @@
-"""Operation menus share one visual contract across chat, discussions and cards."""
+"""Context and operation menus share one visual contract across the desktop."""
 from pathlib import Path
 import re
 
@@ -27,15 +27,66 @@ with sync_playwright() as playwright:
 
     normal = context.new_page()
     normal.on("pageerror", lambda error: errors.append(str(error)))
-    normal.add_init_script(bridge)
+    normal.add_init_script(bridge + """
+      fixtureChat.messages.forEach((message, index) => message.seq = index + 1);
+      window.camelliaContextMenu = {
+        platform: 'win32',
+        onOpen: show => { window.showContextMenu = show; },
+        finish: async (id, index) => { window.contextAction = [id, index]; },
+      };
+    """)
     normal.goto((repo / "src/renderer/chat/workbench.html").as_uri() + "?harness=codex", wait_until="networkidle")
     normal.wait_for_function("uiReady")
     normal.locator('[data-sid="chat-fixture"]').click()
-    normal.locator('[data-sid="chat-fixture"] .session-more').click()
+    session = normal.locator('[data-sid="chat-fixture"]')
+    session.click(button="right")
     standard = normal.locator(".dsh-pop.action-menu")
     expect(standard).to_be_visible()
     standard_menu = styles(standard, ["borderRadius", "padding", "fontSize", "boxShadow"])
     standard_row = styles(standard.locator(".pop-row").first, ["fontSize", "padding", "borderRadius", "minHeight"])
+    normal.keyboard.press("Escape")
+
+    normal.locator('#chat [data-seq="1"] .bubble').click(button="right")
+    message = normal.locator(".message-context-menu")
+    expect(message).to_be_visible()
+    assert styles(message, list(standard_menu)) == standard_menu
+    assert styles(message.locator(".pop-row").first, list(standard_row)) == standard_row
+    expect(message.locator(".danger")).to_have_text("删除")
+    normal.keyboard.press("Escape")
+
+    composer = normal.locator("#input")
+    composer.fill("Select this text")
+    composer.evaluate("node => node.setSelectionRange(0, 6)")
+    edit = normal.locator(".desktop-context-menu")
+    for theme in ("light", "dark"):
+        normal.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
+        session.click(button="right")
+        primary_appearance = styles(standard, ["backgroundImage", "borderColor", "backdropFilter", "boxShadow"])
+        normal.keyboard.press("Escape")
+        composer.focus()
+        normal.evaluate("""() => showContextMenu({ id: 1, x: innerWidth - 2, y: innerHeight - 2, items: [
+          {label: '剪切', key: 'X', enabled: false}, {label: '复制', key: 'C', enabled: false},
+          {label: '粘贴', key: 'V', enabled: true}, {label: '全选', key: 'A', enabled: true},
+        ] })""")
+        expect(edit).to_be_visible()
+        assert styles(edit, list(primary_appearance)) == primary_appearance
+        assert styles(edit.locator(".pop-row").first, list(standard_row)) == standard_row
+        assert edit.locator("kbd").all_text_contents() == ["Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+A"]
+        expect(edit.get_by_role("menuitem", name="剪切", exact=True)).to_be_disabled()
+        expect(edit.get_by_role("menuitem", name="粘贴", exact=True)).to_be_focused()
+        assert styles(edit.get_by_role("menuitem", name="粘贴", exact=True), ["outlineStyle"]) == {"outlineStyle": "none"}
+        expect(edit.get_by_role("menuitem", name="全选", exact=True)).to_have_attribute("aria-keyshortcuts", "Control+A")
+        box = edit.bounding_box()
+        assert box["x"] >= 8 and box["x"] + box["width"] <= 1432
+        assert box["y"] >= 8 and box["y"] + box["height"] <= 952
+        normal.keyboard.press("ArrowUp")
+        expect(edit.get_by_role("menuitem", name="全选", exact=True)).to_be_focused()
+        assert styles(edit.get_by_role("menuitem", name="全选", exact=True), ["outlineStyle"]) == {"outlineStyle": "solid"}
+        normal.keyboard.press("Enter")
+        expect(edit).to_have_count(0)
+        expect(composer).to_be_focused()
+        assert normal.evaluate("contextAction") == [1, 3]
+        assert composer.evaluate("node => node.value.slice(node.selectionStart, node.selectionEnd)") == "Select"
 
     discussion = context.new_page()
     discussion.on("pageerror", lambda error: errors.append(str(error)))
@@ -94,4 +145,4 @@ with sync_playwright() as playwright:
     assert not errors, errors
     browser.close()
 
-print("PASS: chat, discussion and visualization operation menus share one action-menu contract")
+print("PASS: editor, message, session, discussion and visualization menus share one action-menu contract")

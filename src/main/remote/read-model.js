@@ -147,7 +147,9 @@ function message(row) {
     ? compactionView({ ...row.compaction, state: row.compaction.state || 'completed', engine: row.engine, seq: row.seq }) : null;
   const turnDetails = mobileTurnDetails(row);
   const visualizations = visualizationsFromProcess(process);
-  return { seq: row.seq, role: row.role, engine: row.engine, at: row.at, ...text(value), ...(compaction ? { compaction } : {}),
+  return { seq: row.seq, role: row.role, engine: row.engine, at: row.at, ...text(value),
+    ...(row.role === 'assistant' && Number.isSafeInteger(row.userSeq) ? { userSeq: row.userSeq } : {}),
+    ...(compaction ? { compaction } : {}),
     ...(turnDetails ? { turnDetails } : {}),
     ...(Array.isArray(row.sources) && row.sources.length ? { sources: row.sources } : {}),
     ...(process.length ? { process } : {}), ...(visualizations.length ? { visualizations } : {}),
