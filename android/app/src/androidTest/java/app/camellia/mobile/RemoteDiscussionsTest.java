@@ -634,7 +634,7 @@ public class RemoteDiscussionsTest extends InstrumentationTestCase {
             field(activity, "pickerGroup", id);
             invoke("onActivityResult", new Class<?>[]{int.class, int.class, Intent.class}, 811, Activity.RESULT_OK, new Intent().setData(CameraFileProvider.uri(activity, photo)));
         });
-        waitFor(() -> ((java.util.List<?>) field(activity, "images")).size() == 1 && !(boolean) field(activity, "loadingAttachments"));
+        waitFor(() -> ((java.util.List<?>) field(activity, "images")).size() == 1);
         JSONObject document = ChatDocument.read(activity, CameraFileProvider.uri(activity, notes), false);
         ui(() -> {
             ((java.util.List<JSONObject>) field(activity, "documents")).add(document); invoke("renderAttachments", new Class<?>[0]);

@@ -149,6 +149,19 @@ final class ChatStyle {
         return button;
     }
 
+    /** A quieter transcript action: 44dp touch target with an 18dp glyph. */
+    ImageButton messageFooterButton(String icon, String label, int color, Runnable action) {
+        ImageButton button = new ImageButton(context);
+        button.setImageDrawable(new LineIcon(icon, color));
+        button.setContentDescription(label); button.setTooltipText(label);
+        button.setPadding(dp(13), dp(13), dp(13), dp(13));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_PAGE),
+            null, capsule(Color.WHITE)));
+        button.setMinimumWidth(dp(44)); button.setMinimumHeight(dp(44));
+        button.setOnClickListener(view -> action.run());
+        return button;
+    }
+
     LinearLayout workspaceHeader(String title, String label, String tag, Runnable action) {
         LinearLayout header = new LinearLayout(context); header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(0, dp(12), 0, 0);
@@ -221,16 +234,21 @@ final class ChatStyle {
     }
 
     LinearLayout messageWithFooter(LinearLayout block, boolean user, Supplier<String> content, long at, boolean chinese) {
+        return messageWithFooter(block, user, content, at, chinese, null);
+    }
+
+    LinearLayout messageWithFooter(LinearLayout block, boolean user, Supplier<String> content, long at, boolean chinese,
+                                    Runnable fork) {
         LinearLayout wrapper = new LinearLayout(context); wrapper.setOrientation(LinearLayout.VERTICAL);
         wrapper.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams bubbleParams = (LinearLayout.LayoutParams) block.getLayoutParams();
         bubbleParams.bottomMargin = 0; wrapper.addView(block);
         LinearLayout footer = new LinearLayout(context); footer.setGravity(Gravity.CENTER_VERTICAL);
         footer.setTag("messageFooter");
-        LinearLayout.LayoutParams footerParams = new LinearLayout.LayoutParams(user ? -2 : -1, dp(48));
+        LinearLayout.LayoutParams footerParams = new LinearLayout.LayoutParams(user ? -2 : -1, dp(44));
         footerParams.gravity = user ? Gravity.END : Gravity.START; footerParams.bottomMargin = dp(18);
         String label = chinese ? "复制消息" : "Copy message";
-        ImageButton copy = composerToolButton("copy", label, faint, () -> {
+        ImageButton copy = messageFooterButton("copy", label, faint, () -> {
             String value = content.get();
             if (value == null || value.isEmpty()) return;
             ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
@@ -238,8 +256,25 @@ final class ChatStyle {
             if (android.os.Build.VERSION.SDK_INT < 33) Toast.makeText(context, chinese ? "已复制" : "Copied", Toast.LENGTH_SHORT).show();
         });
         copy.setTag("copyMessage");
-        footer.addView(copy, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        footer.addView(copy, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        if (fork != null) {
+            ImageButton branch = messageFooterButton("branch",
+                chinese ? "从这条回复分叉" : "Fork from this reply", faint, fork);
+            branch.setTag("forkMessage");
+            footer.addView(branch, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        }
         wrapper.addView(footer, footerParams); updateMessageTimestamp(wrapper, at, chinese); return wrapper;
+    }
+
+    void addMessageFork(LinearLayout wrapper, boolean chinese, Runnable fork) {
+        LinearLayout footer = wrapper.findViewWithTag("messageFooter");
+        if (footer == null || footer.findViewWithTag("forkMessage") != null) return;
+        ImageButton branch = messageFooterButton("branch",
+            chinese ? "从这条回复分叉" : "Fork from this reply", faint, fork);
+        branch.setTag("forkMessage");
+        android.view.View copy = footer.findViewWithTag("copyMessage");
+        footer.addView(branch, copy == null ? 0 : footer.indexOfChild(copy) + 1,
+            new LinearLayout.LayoutParams(dp(44), dp(44)));
     }
 
     void updateMessageTimestamp(LinearLayout wrapper, long at, boolean chinese) {
@@ -247,7 +282,8 @@ final class ChatStyle {
         TextView time = wrapper.findViewWithTag("messageTimestamp");
         if (at <= 0) { if (time != null) footer.removeView(time); return; }
         if (time == null) {
-            time = new TextView(context); time.setTextColor(faint); time.setTextSize(Palette.TEXT_SMALL); time.setTag("messageTimestamp"); footer.addView(time);
+            time = new TextView(context); time.setTextColor(faint); time.setTextSize(Palette.TEXT_SMALL); time.setTag("messageTimestamp");
+            footer.addView(time);
             time.setMaxLines(1); time.setEllipsize(android.text.TextUtils.TruncateAt.END);
         }
         time.setText(new SimpleDateFormat(chinese ? "M月d日 HH:mm" : "MMM d, HH:mm", chinese ? Locale.CHINA : Locale.ENGLISH).format(new Date(at)));

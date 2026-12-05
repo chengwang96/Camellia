@@ -1130,6 +1130,10 @@ struct ConversationDetailView: View {
                             MessageView(row: row,
                                         editable: canEdit(row),
                                         onEdit: { model.beginEdit(row.id) },
+                                        onFork: row.message.role == .assistant && row.message.userSeq != nil
+                                            && !model.transcript.busy && model.canDrive
+                                            && model.access.canCreate && model.access.capabilities.contains(.fork)
+                                            ? { model.forkReply(userSeq: row.message.userSeq ?? 0, assistantSeq: row.id) } : nil,
                                         onOpenArtifacts: { reference in
                                             artifactSelection = ArtifactSelection(seq: row.id, reference: reference)
                                             showArtifacts = true
@@ -1573,6 +1577,7 @@ private struct MessageView: View {
     let row: RenderedMessage
     let editable: Bool
     let onEdit: () -> Void
+    var onFork: (() -> Void)? = nil
     let onOpenArtifacts: (String) -> Void
     var images: InlineImageLoader? = nil
     var chinese = true
@@ -1630,7 +1635,8 @@ private struct MessageView: View {
             }
             if !row.message.text.isEmpty || row.message.turnDetails?.hasUsage == true {
                 RemoteMessageFooter(text: row.message.text, at: row.message.at,
-                                    user: row.message.role == .user, details: row.message.turnDetails)
+                                    user: row.message.role == .user, details: row.message.turnDetails,
+                                    onFork: onFork)
             }
         }
         .frame(maxWidth: .infinity, alignment: row.message.role == .user ? .trailing : .leading)
@@ -1786,6 +1792,7 @@ private struct RemoteMessageFooter: View {
     let at: Int64
     let user: Bool
     var details: TurnDetails? = nil
+    var onFork: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 0) {
@@ -1798,6 +1805,16 @@ private struct RemoteMessageFooter: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("复制消息")
+            if !user, let onFork {
+                Button(action: onFork) {
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(.system(size: Palette.textBody))
+                        .foregroundColor(Palette.muted)
+                        .frame(width: 48, height: 48)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("从这条回复分叉")
+            }
             if !user, let details, details.hasUsage { TurnUsageButton(details: details) }
             if at > 0 {
                 Text(time)

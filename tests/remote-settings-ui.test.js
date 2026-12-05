@@ -110,3 +110,14 @@ test('the standalone mobile window exposes local-network controls without a seco
   assert.match(html, /id="lanAllowJoin"[^>]*role="switch"/);
   assert.match(html, /data-copy="lanSecurity"/);
 });
+
+test('relay device actions have visible labels', () => {
+  const remote = fs.readFileSync(path.join(__dirname, '../src/renderer/remote/remote.js'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '../src/renderer/settings/api-settings.html'), 'utf8');
+  assert.match(html, /id="mobile-relayRename"[^>]*data-copy="rename"/);
+  for (const language of ['zh', 'en']) {
+    const copy = remote.match(new RegExp(`Object\\.assign\\(copy\\.${language}, \\{ pathTitle:[\\s\\S]*?\\}\\);`));
+    assert.ok(copy, language);
+    assert.match(copy[0], /rename: '[^']+'/);
+  }
+});

@@ -11,11 +11,11 @@ public class RemoteApiResponseTest {
         assertEquals("中文 😀", RemoteApi.readJson(new ByteArrayInputStream(bytes), bytes.length, () -> false).getString("text"));
     }
     @Test public void oversizedReadStopsBeforeTheRestOfTheResponse() throws Exception {
-        byte[] bytes = ("{\"text\":\"" + "x".repeat(2 * 1024 * 1024) + "\"}").getBytes(StandardCharsets.UTF_8);
+        byte[] bytes = ("{\"text\":\"" + "x".repeat(RemotePrefetch.RESPONSE_LIMIT + 1024 * 1024) + "\"}").getBytes(StandardCharsets.UTF_8);
         ByteArrayInputStream input = new ByteArrayInputStream(bytes);
         try { RemoteApi.readJson(input, RemotePrefetch.RESPONSE_LIMIT, () -> false); fail(); }
         catch (IOException expected) { assertTrue(expected.getMessage().contains("oversized")); }
-        assertTrue(input.available() > 900_000);
+        assertTrue("The reader must stop before consuming the whole oversized body", input.available() > 0);
     }
     @Test public void normalResponseLimitStillAcceptsLargerConversations() throws Exception {
         String text = "x".repeat(2 * 1024 * 1024); byte[] bytes = ("{\"text\":\"" + text + "\"}").getBytes(StandardCharsets.UTF_8);

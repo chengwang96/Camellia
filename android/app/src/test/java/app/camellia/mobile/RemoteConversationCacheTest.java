@@ -60,6 +60,19 @@ public class RemoteConversationCacheTest {
         assertEquals("recovered-version", text(cache.get(owner("a"), id(1))));
     }
 
+    @Test public void multibyteConversationWindowAboveTheFormerLimitStillPersistsResumeFields() throws Exception {
+        Storage storage = new Storage(); RemoteConversationCache cache = cache(storage);
+        JSONObject value = snapshot(id(1), "中".repeat(1_000_000)).put("instanceId", "server").put("cursor", 11)
+            .put("historyVersion", "v".repeat(64));
+        cache.put(owner("a"), value); cache.flush().get(5, TimeUnit.SECONDS);
+        JSONObject restored = cache(storage).get(owner("a"), id(1));
+        assertNotNull(restored);
+        assertEquals(1_000_000, restored.getJSONArray("messages").getJSONObject(0).getString("text").length());
+        assertEquals("server", restored.getString("instanceId"));
+        assertEquals(11, restored.getLong("cursor"));
+        assertEquals("v".repeat(64), restored.getString("historyVersion"));
+    }
+
     @Test public void entryBoundsEvictTheOldestConversationAndItsPendingContent() throws Exception {
         Storage storage = new Storage(); RemoteConversationCache cache = cache(storage);
         for (int index = 0; index <= RemoteConversationCache.ENTRY_COUNT; index++) {

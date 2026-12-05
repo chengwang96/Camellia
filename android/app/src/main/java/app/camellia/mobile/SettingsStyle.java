@@ -91,6 +91,14 @@ final class SettingsStyle {
         panel.setPadding(dp(18), dp(14), dp(18), dp(18));
     }
 
+    GradientDrawable sheetBackground() {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(background);
+        shape.setCornerRadius(dp(Palette.RADIUS_SHEET));
+        shape.setStroke(dp(1), palette.cardBorder);
+        return shape;
+    }
+
     void sheetPanel(LinearLayout panel) {
         panel.setOrientation(LinearLayout.VERTICAL);
         sheetSurface(panel);
@@ -109,7 +117,27 @@ final class SettingsStyle {
         sheetWindow(window, panel, true);
     }
 
+    /** A content sheet that starts at its own height and grows when its inner view changes. */
+    void adaptiveContentSheetWindow(android.view.Window window, View panel) {
+        sheetWindow(window, panel, true, 0f);
+    }
+
+    /** A taller variant for the work sheet's question view without changing other sheets. */
+    void tallContentSheetWindow(android.view.Window window, View panel) {
+        sheetWindow(window, panel, true, .78f);
+    }
+
+    /** Recompute a sheet's height after switching between overview and question content. */
+    void refitContentSheetWindow(android.view.Window window, View panel, float ratio) {
+        if (window == null || panel == null) return;
+        fitContentHeight(window, panel, ratio);
+    }
+
     void sheetWindow(android.view.Window window, View panel, boolean fillContent) {
+        sheetWindow(window, panel, fillContent, .58f);
+    }
+
+    void sheetWindow(android.view.Window window, View panel, boolean fillContent, float ratio) {
         DisplayRefreshRate.request(window);
         window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
         window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
@@ -132,10 +160,20 @@ final class SettingsStyle {
             android.graphics.Rect visible = new android.graphics.Rect(); decor.getWindowVisibleDisplayFrame(visible);
             int available = visible.height() > 0 ? visible.height() : context.getResources().getDisplayMetrics().heightPixels;
             int limit = Math.max(dp(160), available - dp(32));
-            int target = fillContent ? contentSheetHeight(available) : limit;
+            int target = fillContent && ratio <= 0f
+                ? contentSheetHeight(available)
+                : fillContent ? (ratio > .58f ? tallContentSheetHeight(available) : contentSheetHeight(available)) : limit;
             panel.measure(View.MeasureSpec.makeMeasureSpec(currentWidth, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(target, fillContent ? View.MeasureSpec.EXACTLY : View.MeasureSpec.AT_MOST));
             int height = fillContent ? target : Math.min(limit, panel.getMeasuredHeight());
+            if (fillContent && ratio <= 0f) {
+                View overview = panel.findViewWithTag("workSheet");
+                if (overview != null && overview.getVisibility() == View.VISIBLE) {
+                    overview.measure(View.MeasureSpec.makeMeasureSpec(currentWidth, View.MeasureSpec.AT_MOST),
+                        View.MeasureSpec.makeMeasureSpec(limit, View.MeasureSpec.AT_MOST));
+                    height = Math.max(dp(160), Math.min(limit, overview.getMeasuredHeight()));
+                }
+            }
             var updated = window.getAttributes();
             if (updated.height != height || updated.width != currentWidth) {
                 updated.width = currentWidth;
@@ -147,8 +185,45 @@ final class SettingsStyle {
         panel.post(resize);
     }
 
+    /** Measure a content sheet against the visible window without changing its width. */
+    void fitContentHeight(android.view.Window window, View panel, float ratio) {
+        if (window == null || panel == null) return;
+        int width = sheetWidth();
+        View decor = window.peekDecorView();
+        int available = context.getResources().getDisplayMetrics().heightPixels;
+        if (decor != null) {
+            android.graphics.Rect visible = new android.graphics.Rect();
+            decor.getWindowVisibleDisplayFrame(visible);
+            if (visible.height() > 0) available = visible.height();
+        }
+        int limit = Math.max(dp(160), available - dp(32));
+        View overview = panel.findViewWithTag("workSheet");
+        int contentHeight = 0;
+        if (overview != null && overview.getVisibility() == View.VISIBLE) {
+            overview.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(limit, View.MeasureSpec.AT_MOST));
+            contentHeight = Math.min(limit, overview.getMeasuredHeight());
+        }
+        int target = ratio <= 0f
+            ? Math.max(dp(160), contentHeight) : tallContentSheetHeight(available);
+        panel.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(target, View.MeasureSpec.EXACTLY));
+        var attributes = window.getAttributes();
+        attributes.width = width;
+        attributes.height = target;
+        window.setAttributes(attributes);
+    }
+
     int contentSheetHeight(int available) {
         return contentSheetHeight(available, context.getResources().getDisplayMetrics().density);
+    }
+
+    int tallContentSheetHeight(int available) {
+        float density = context.getResources().getDisplayMetrics().density;
+        int gap = Math.max(160, Math.round(32 * density));
+        int minimum = Math.max(160, Math.round(420 * density));
+        int limit = Math.max(gap, available - gap);
+        return Math.min(limit, Math.max(minimum, Math.round(available * .78f)));
     }
 
     static int contentSheetHeight(int available, float density) {

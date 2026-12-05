@@ -35,6 +35,7 @@ import java.util.concurrent.Executors;
 
 /** A controller for discussions owned by the selected computer. */
 public final class RemoteDiscussionsActivity extends Activity {
+    private static final long ATTACHMENT_TIMEOUT_MS = 90_000;
     @Override protected void attachBaseContext(android.content.Context context) { super.attachBaseContext(MobilePreferences.wrap(context)); }
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Handler viewHandler = new Handler(Looper.getMainLooper());
@@ -89,7 +90,8 @@ public final class RemoteDiscussionsActivity extends Activity {
     private final List<JSONObject> documents = new ArrayList<>();
     private LinearLayout attachmentTray;
     private android.widget.HorizontalScrollView attachmentStrip;
-    private boolean loadingAttachments, rich;
+    private boolean rich;
+    private final AttachmentReadStatus attachmentReads = new AttachmentReadStatus();
     private String preferenceSignature;
     private final ChatNotifications chatNotifications = new ChatNotifications();
     private String pickerGroup, approvalKey = "";
@@ -727,14 +729,14 @@ public final class RemoteDiscussionsActivity extends Activity {
             if (connected) workStatus.reconnected();
             String value = !connected ? tr("等待同步会话…", "Waiting for conversation sync…")
                 : hasPendingFor(groupId) ? tr("操作待确认…", "Awaiting action confirmation…") : RemoteWorkStatus.discussion(group, chinese);
-            if (value.isEmpty()) value = loadingAttachments ? tr("正在读取附件…", "Loading attachments…")
+            if (value.isEmpty()) value = attachmentReads.active(groupId) ? attachmentReads.label(groupId, chinese)
                 : composer != null && selected.isEmpty() ? tr("未选择回答者：仅保存记录", "No respondents selected: saves a note") : tr("就绪", "Ready");
             workStatus.work(value);
         }
         if (toolbar != null) for (int i = 0; i < toolbar.getChildCount(); i++) toolbar.getChildAt(i).setEnabled(connected);
         if (composer != null) {
             boolean active = group != null && (group.optBoolean("active") || group.optBoolean("verifying"));
-            composer.send.setEnabled(connected && !loadingAttachments && !hasPendingFor(groupId) && (composer.input.length() > 0 || !images.isEmpty() || !documents.isEmpty()));
+            composer.send.setEnabled(connected && !attachmentReads.active(groupId) && !hasPendingFor(groupId) && (composer.input.length() > 0 || !images.isEmpty() || !documents.isEmpty()));
             composer.stop.setVisibility(active ? View.VISIBLE : View.GONE); composer.stop.setEnabled(connected && active);
             composer.send.setVisibility(View.VISIBLE);
             composer.model.setText(mode.equals("serial") ? tr("依次回答", "Sequential replies") : tr("并行回答", "Parallel replies"));
@@ -760,7 +762,7 @@ public final class RemoteDiscussionsActivity extends Activity {
     }
     private void send() {
         if (scroll instanceof ChatScrollView) ((ChatScrollView) scroll).followOutput();
-        if (composer == null || loadingAttachments || composer.input.getText().toString().trim().isEmpty() && images.isEmpty() && documents.isEmpty()) return;
+        if (composer == null || attachmentReads.active(groupId) || composer.input.getText().toString().trim().isEmpty() && images.isEmpty() && documents.isEmpty()) return;
         try {
             ChatAttachments.validate(this, images, documents, true);
             if (images.size() + documents.size() > 16) throw new IllegalArgumentException(tr("讨论最多 16 个附件。", "Up to 16 discussion attachments."));
@@ -821,8 +823,45 @@ public final class RemoteDiscussionsActivity extends Activity {
         ChatDocumentTray.append(this, attachmentTray, documents, chinese, index -> { if (pending.length() == 0) { documents.remove(index); renderAttachments(); saveDraft(); controls(); } });
     }
 
+    private void storeEncodedAttachments(String target, List<String> nextImages, List<JSONObject> nextDocuments,
+                                         AttachmentMaintenance.Lease imported) {
+        if (target == null) {
+            ChatAttachments.discard(this, nextImages, nextDocuments);
+            imported.close();
+            return;
+        }
+        try {
+            JSONObject current = drafts.optJSONObject(target);
+            if (current == null) current = new JSONObject();
+            List<String> allImages = new ArrayList<>(); List<JSONObject> allDocuments = new ArrayList<>();
+            ChatAttachments.restore(current, allImages, allDocuments);
+            allImages.addAll(nextImages); allDocuments.addAll(nextDocuments);
+            if (allImages.size() + allDocuments.size() > 16) throw new IllegalArgumentException(tr("最多 16 个附件", "Up to 16 attachments"));
+            current.put("attachments", ChatAttachments.remote(allImages, allDocuments));
+            drafts.put(target, current);
+            persist();
+        } catch (Exception error) {
+            ChatAttachments.discard(this, nextImages, nextDocuments);
+            handler.post(() -> { if (foreground && !isDestroyed()) showError(error.getMessage()); });
+            imported.close();
+            return;
+        }
+        handler.post(() -> {
+            imported.close();
+            if (!isDestroyed() && java.util.Objects.equals(target, groupId)) {
+                // This save writes the draft restored when the group reopens;
+                // finish only after that write so a reopen sees both the
+                // attachments and a ready composer.
+                attachmentReads.finish(target);
+                images.addAll(nextImages); documents.addAll(nextDocuments); renderAttachments(); saveDraft(); controls();
+            } else {
+                attachmentReads.finish(target);
+            }
+        });
+    }
+
     private void attachPastedText(CharSequence text) {
-        if (!connected || groupId == null || loadingAttachments || pending.length() > 0
+        if (!connected || groupId == null || attachmentReads.active(groupId) || pending.length() > 0
                 || images.size() + documents.size() >= 16) {
             showError(images.size() + documents.size() >= 16
                 ? tr("讨论最多 16 个附件。", "Up to 16 discussion attachments.")
@@ -864,7 +903,7 @@ public final class RemoteDiscussionsActivity extends Activity {
     private void attachmentMenu() {
         if (groupId == null) return;
         AttachSheet sheet = new AttachSheet(this); LinearLayout panel = sheet.panel();
-        boolean ready = rich && connected && !loadingAttachments && pending.length() == 0 && images.size() + documents.size() < 16;
+        boolean ready = rich && connected && !attachmentReads.active(groupId) && pending.length() == 0 && images.size() + documents.size() < 16;
         dialog = new CamelliaDialog.Builder(this).setView(panel).create();
         sheet.header(panel, "plus", tr("添加内容", "Add"), tr("关闭", "Close"), () -> dialog.dismiss());
         sheet.sectionLabel(panel, tr("从手机添加", "From this phone"));
@@ -914,27 +953,53 @@ public final class RemoteDiscussionsActivity extends Activity {
             else if (data != null && data.getData() != null) uris.add(data.getData());
         }
         if (uris.isEmpty()) { if (request == 813 && photo != null) photo.delete(); return; }
-        String target = pickerGroup; loadingAttachments = true; controls();
+        String target = pickerGroup;
+        attachmentReads.begin(target, uris.size());
+        controls();
         reads.execute(() -> {
             List<String> nextImages = new ArrayList<>(); List<JSONObject> nextDocuments = new ArrayList<>();
             AttachmentMaintenance.Lease imported = AttachmentMaintenance.protect(this);
             try (AttachmentMaintenance.Import scope = imported.captureImports()) {
                 if (uris.size() > 16) throw new IllegalArgumentException(tr("最多 16 个附件", "Up to 16 attachments"));
-                for (android.net.Uri uri : uris) {
+                List<Object> importedItems = AttachmentImporter.read(imported, uris.size(), ATTACHMENT_TIMEOUT_MS, index -> {
+                    android.net.Uri uri = uris.get(index);
                     String type = getContentResolver().getType(uri);
-                    if (request != 812 || type != null && type.startsWith("image/")) nextImages.add(ChatImage.encode(this, uri, ChatAttachments.IMAGE_MAX_SIDE, ChatAttachments.IMAGE_MAX_BYTES));
-                    else nextDocuments.add(ChatDocument.read(this, uri, false));
+                    if (request != 812 || type != null && type.startsWith("image/")) return ChatImage.encode(this, uri, ChatAttachments.IMAGE_MAX_SIDE, ChatAttachments.IMAGE_MAX_BYTES);
+                    return ChatDocument.read(this, uri, false);
+                }, (completed, total) -> handler.post(() -> {
+                    attachmentReads.progress(target, completed, total);
+                    if (java.util.Objects.equals(target, groupId)) controls();
+                }));
+                for (Object item : importedItems) {
+                    if (item instanceof JSONObject) nextDocuments.add((JSONObject) item);
+                    else nextImages.add((String) item);
                 }
                 runOnUiThread(() -> {
+                    boolean saved = false;
                     try {
-                        if (isDestroyed() || !java.util.Objects.equals(target, groupId)) { ChatAttachments.discard(this, nextImages, nextDocuments); return; }
+                        if (isDestroyed()) { ChatAttachments.discard(this, nextImages, nextDocuments); imported.close(); return; }
+                        if (!java.util.Objects.equals(target, groupId)) {
+                            storeEncodedAttachments(target, nextImages, nextDocuments, imported);
+                            return;
+                        }
                         List<String> allImages = new ArrayList<>(images); allImages.addAll(nextImages); List<JSONObject> allDocuments = new ArrayList<>(documents); allDocuments.addAll(nextDocuments);
                         if (allImages.size() + allDocuments.size() > 16) throw new IllegalArgumentException(tr("最多 16 个附件", "Up to 16 attachments"));
-                        ChatAttachments.validate(this, allImages, allDocuments, true); images.addAll(nextImages); documents.addAll(nextDocuments); renderAttachments(); saveDraft();
-                    } catch (Exception error) { ChatAttachments.discard(this, nextImages, nextDocuments); showError(error.getMessage()); }
-                    finally { imported.close(); loadingAttachments = false; controls(); }
+                        ChatAttachments.validate(this, allImages, allDocuments, true);
+                        images.addAll(nextImages); documents.addAll(nextDocuments);
+                        // Keep the read state active until this batch has been
+                        // saved into the group draft that reopening restores.
+                        if (!persist()) throw new java.io.IOException("Could not save the attachment draft");
+                        saved = true;
+                        renderAttachments();
+                    } catch (Exception error) { attachmentReads.fail(target); ChatAttachments.discard(this, nextImages, nextDocuments); showError(error.getMessage()); imported.close(); }
+                    finally { if (saved) attachmentReads.finish(target); controls(); }
                 });
-            } catch (Exception error) { ChatAttachments.discard(this, nextImages, nextDocuments); imported.close(); runOnUiThread(() -> { loadingAttachments = false; if (!isDestroyed()) { showError(error.getMessage()); controls(); } }); }
+            } catch (Exception error) {
+                ChatAttachments.discard(this, nextImages, nextDocuments); imported.close();
+                String message = error.getMessage();
+                runOnUiThread(() -> { attachmentReads.fail(target);
+                    if (!isDestroyed()) { showError(message); controls(); } });
+            }
             finally { if (request == 813 && photo != null) photo.delete(); }
         });
     }

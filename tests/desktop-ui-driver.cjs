@@ -165,6 +165,21 @@ rl.on('line', async (line) => {
       }) + '\n').join(''));
       c.seq = count; manager.save(c); result = c.id;
     }
+    else if (method === 'seedForkHistory') {
+      const manager = h.api.sharedConversations;
+      let c = payload?.sessionId && manager.items.get(payload.sessionId);
+      if (!c) c = manager.create('codex', null, 'Fork action UI', fixtures.alpha);
+      const count = Math.max(2, Number(payload?.count) || 6);
+      for (let index = 0; index < count; index++) {
+        const user = manager.append(c, { role: 'user', engine: 'codex', text: 'Fork UI question ' + index });
+        manager.append(c, { role: 'assistant', engine: 'codex', text: 'Fork UI answer ' + index, userSeq: user.seq });
+      }
+      manager.save(c);
+      result = { sessionId: c.id, turns: manager.rows(c).filter(row => row.role === 'assistant')
+        .map(row => ({ userSeq: row.userSeq, assistantSeq: row.seq })) };
+    }
+    else if (method === 'lastConversationCommand') result = (h.lastConversationCommands || []).at(-1) || null;
+    else if (method === 'conversationCommands') result = h.lastConversationCommands || [];
     else if (method === 'historyMetrics') result = { ...h.api.sharedConversations.historyStore.metrics, cacheBytes: h.api.sharedConversations.historyStore.used };
     else if (method === 'seedPagedHistory') {
       const manager = h.api.sharedConversations;
@@ -264,7 +279,9 @@ rl.on('line', async (line) => {
       if (['grokAccountSelect', 'grokAccountRefresh', 'grokAccountRemove', 'grokSignOut'].includes(method)) request = { id: payload };
       if (method === 'grokAccountLabel') request = { id: payload[0], label: payload[1] };
       if (!methods[method]) throw new Error('Unmapped test IPC: ' + method);
-      result = await h.call(methods[method], request);
+      const channel = methods[method];
+      result = await h.call(channel, request);
+      if (channel === 'conversation-command') (h.lastConversationCommands ||= []).push(request);
     }
     const events = h.events.splice(0);
     process.stdout.write(JSON.stringify({ result, events }) + '\n');

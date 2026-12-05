@@ -12,12 +12,12 @@ function webLink(value) {
 // Electron reports the link under the pointer, so the menu works even when the
 // label itself is selected. Only web links get these actions: local document
 // links keep their preview behaviour and mail links are not opened in a browser.
-function attachLinkContextMenu(contents, { Menu, clipboard, openExternal, uiText, onError = () => {} }) {
+function attachLinkContextMenu(contents, { showMenu, clipboard, openExternal, uiText, onError = () => {} }) {
   contents.on('context-menu', (_event, params) => {
     if (params.isEditable || params.mediaType === 'image') return;
     const href = webLink(params.linkURL);
     if (!href) return;
-    const menu = Menu.buildFromTemplate([
+    showMenu(params, [
       {
         label: uiText('Open in browser'),
         click: () => {
@@ -35,7 +35,6 @@ function attachLinkContextMenu(contents, { Menu, clipboard, openExternal, uiText
         click: () => clipboard.writeText(href),
       },
     ]);
-    menu.popup({ frame: params.frame });
   });
 }
 

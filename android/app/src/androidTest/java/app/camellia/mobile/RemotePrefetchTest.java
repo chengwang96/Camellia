@@ -21,7 +21,7 @@ public class RemotePrefetchTest extends InstrumentationTestCase {
         Fake fake = fake(); RemotePrefetch cache = cache(fake, 0);
         cache.schedule(identity("one"), rows(1, 5000), rows(10_001, 5000)); idle(cache);
         assertEquals(Arrays.asList(1, 2, 3, 4, 10_001, 10_002), fake.order);
-        assertEquals(6, map(cache, "desired").size()); assertEquals(1, fake.peak.get()); assertEquals(1024 * 1024, fake.limit);
+        assertEquals(6, map(cache, "desired").size()); assertEquals(1, fake.peak.get()); assertEquals(RemotePrefetch.RESPONSE_LIMIT, fake.limit);
     }
     public void testNearbyWaitsForIdleAndActivityRefreshesItsDeadline() throws Exception {
         Fake fake = fake(); RemotePrefetch cache = cache(fake, 250);
@@ -59,13 +59,13 @@ public class RemotePrefetchTest extends InstrumentationTestCase {
         assertEquals("中文 😀", cache.get(owner, id(1)).getJSONArray("messages").getJSONObject(0).getString("text"));
         for (int number = 2; number <= 9; number++) cache.put(owner, snapshot(number, "reply"));
         assertNull(cache.get(owner, id(1))); assertEquals(8, map(cache, "entries").size());
-        cache.put(owner, snapshot(9, "x".repeat(600_000))); assertNull(cache.get(owner, id(9)));
+        cache.put(owner, snapshot(9, "x".repeat(RemotePrefetch.ENTRY_LIMIT))); assertNull(cache.get(owner, id(9)));
     }
     public void testNativeUtf16StringAccountingEnforcesTheHeapBudget() throws Exception {
         RemotePrefetch cache = new RemotePrefetch(fake()::client, 0, android.os.SystemClock::elapsedRealtime, 64L * 1024 * 1024); caches.add(cache);
-        for (int number = 1; number <= 5; number++) cache.put(identity("one"), snapshot(number, "中".repeat(300_000)));
-        assertEquals(3, map(cache, "entries").size()); assertNull(cache.get(identity("one"), id(1))); assertNotNull(cache.get(identity("one"), id(5)));
-        assertTrue((long) field(cache, "size") <= 2 * 1024 * 1024);
+        for (int number = 1; number <= 5; number++) cache.put(identity("one"), snapshot(number, "中".repeat(600_000)));
+        assertEquals(5, map(cache, "entries").size()); assertNotNull(cache.get(identity("one"), id(1))); assertNotNull(cache.get(identity("one"), id(5)));
+        assertTrue((long) field(cache, "size") <= 8 * 1024 * 1024);
     }
     public void testRevocationClearsCachedContentAndStopsPendingRequests() throws Exception {
         Fake fake = fake(); fake.revoked = true; RemotePrefetch cache = cache(fake, 0);

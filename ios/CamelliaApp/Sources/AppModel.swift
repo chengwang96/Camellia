@@ -3861,6 +3861,30 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Forks one completed reply using the same boundary the desktop and
+    /// Android use. A live row has no stable assistant seq, so the footer does
+    /// not offer this action until it settles.
+    func forkReply(userSeq: Int64, assistantSeq: Int64) {
+        guard !commandBusy, !hasPendingDetailOperation, access.canCreate,
+              access.capabilities.contains(.fork), let session,
+              userSeq > 0, assistantSeq > 0, let conversation = transcript.conversation else { return }
+        deliver(session: session, action: "fork", conversationId: conversation.id,
+                payload: ["instanceId": transcript.instanceId, "expectedSeq": transcript.cursor,
+                          "userSeq": userSeq, "assistantSeq": assistantSeq],
+                pendingSlot: .detail) { [weak self] result in
+            guard let self else { return }
+            if case .accepted(let value) = result, let fork = value.conversation {
+                self.conversations.append(fork)
+                self.refreshList()
+                self.notice = Notice(text: self.usesChinese ? "已从这条回复分叉。" : "Forked from this reply.",
+                                     serious: false)
+                self.open(fork.id)
+            } else {
+                self.report(result)
+            }
+        }
+    }
+
     /// Creates a workspace on the desktop.
     ///
     /// Android's `create-workspace` command, and the path is the part worth

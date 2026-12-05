@@ -14,19 +14,23 @@ cli_error = None
 cli_check_mode = 'subscription'
 check_calls = 0
 update_info = {}
+update_failures = {}
 
 
 def rpc(method, payload=None):
     global check_calls, update_info
     if method == 'testBeginUpdate':
-        calls.append(payload['engine'])
         updating.add(payload['engine'])
         return {'ok': True}
     if method == 'testFinishUpdate':
         engine = payload['engine']
         updating.discard(engine)
-        if payload.get('fail'):
+        calls.append(engine)
+        if payload.get('fail') or payload.get('kind'):
+            update_failures[engine] = {'engine': engine, 'from': versions[engine],
+                'attempted': '2.0.0', 'kind': payload.get('kind', 'unknown'), 'error': 'Fixture update failed'}
             return {'ok': False, 'error': 'Fixture update failed'}
+        update_failures.pop(engine, None)
         versions[engine] = '2.0.0'
         return {'ok': True, 'engine': engine, 'changed': True, 'to': '2.0.0'}
     if method == 'runtimeCheckUpdates':
@@ -53,6 +57,7 @@ def rpc(method, payload=None):
                 row['subscriptionRuntime'] = dict(row)
             info = update_info.get(row['id'])
             row['updateInfo'] = info if info and info['installed'] == row.get('version') and info['mode'] == row.get('mode', 'api') else None
+            row['updateFailure'] = update_failures.get(row['id']) if update_failures.get(row['id']) else None
     return result
 
 
@@ -71,7 +76,8 @@ try:
             runtimeListeners.forEach(listener => listener(result.engines));
           };
           window.finishUpdate = async (engine, fail = false) => {
-            const result = await testRpc('testFinishUpdate', {engine, fail});
+            const detail = typeof fail === 'object' ? fail : {fail};
+            const result = await testRpc('testFinishUpdate', {engine, ...detail});
             await redrawRuntimes();
             updateResolvers[engine]?.(result);
           };
@@ -133,16 +139,40 @@ try:
         expect(claude).to_be_disabled()
         page.evaluate('redrawRuntimes()')
         expect(claude).to_have_text('Updating…')
-        assert calls == ['claude', 'kimi'], calls
+        # Record both active requests before finishing either one. Otherwise
+        # the second click's completion can race ahead of the assertion.
+        page.wait_for_function("!!updateResolvers.claude && !!updateResolvers.kimi")
+        assert updating == {'claude', 'kimi'}, updating
         page.evaluate("finishUpdate('claude')")
         expect(claude).to_have_count(0)
         page.locator('[data-engine=kimi]').click()
         expect(kimi).to_have_text('Updating…')
         expect(kimi).to_be_disabled()
-        page.evaluate("finishUpdate('kimi', true)")
+        page.evaluate("finishUpdate('kimi', {kind: 'network'})")
         expect(kimi).to_be_enabled()
         expect(page.locator('#status')).to_have_text('Fixture update failed')
-        kimi.click()
+        failure = page.locator('.runtime-failure:visible')
+        expect(failure).to_contain_text('Update failed')
+        expect(failure).to_contain_text('Kept v1.0.0')
+        expect(failure).to_contain_text('Fixture update failed')
+        expect(failure.locator('[data-runtime-logs]')).to_be_visible()
+        expect(failure.locator('[data-check-updates]')).to_be_visible()
+        expect(failure.locator('[data-retry]')).to_be_visible()
+        update_failures['kimi']['kind'] = 'incompatible'
+        update_failures['kimi']['error'] = 'Kimi v2.0.0 failed the compatibility check. Kept v1.0.0.'
+        page.evaluate('redrawRuntimes()')
+        expect(failure).to_contain_text('not compatible with Camellia')
+        expect(failure.locator('[data-retry]')).to_have_count(0)
+        update_failures['kimi']['kind'] = 'network'
+        update_failures['kimi']['error'] = 'Fixture update failed'
+        page.evaluate('redrawRuntimes()')
+        expect(failure.locator('[data-retry]')).to_be_visible()
+        page.reload(wait_until='networkidle')
+        page.locator('[data-engine=kimi]').click()
+        failure = page.locator('.runtime-failure:visible')
+        expect(failure).to_contain_text('Update failed')
+        expect(failure).to_contain_text('Kept v1.0.0')
+        failure.locator('[data-retry]').click()
         expect(kimi).to_be_disabled()
         page.wait_for_function("!!updateResolvers.kimi")
         page.evaluate('redrawRuntimes()')

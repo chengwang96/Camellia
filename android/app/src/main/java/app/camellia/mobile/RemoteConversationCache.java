@@ -20,7 +20,7 @@ import java.util.function.Consumer;
 
 /** Encrypted per-conversation pages with coalescing writes and no live control state. */
 final class RemoteConversationCache {
-    static final int ENTRY_COUNT = 8, ENTRY_BYTES = 1024 * 1024, TOTAL_BYTES = 8 * 1024 * 1024;
+    static final int ENTRY_COUNT = 8, ENTRY_BYTES = 4 * 1024 * 1024, TOTAL_BYTES = 16 * 1024 * 1024;
     static final long WRITE_DELAY_MS = 750;
     private static final String INDEX = "index", PREFIX = "remote-conversation-cache-", FORMAT = "format";
     private static RemoteConversationCache shared;

@@ -3838,6 +3838,133 @@ test('sidebar fork copies revised history without discarded turns', async contex
   assert.equal(harness.sent.length, 0);
 });
 
+test('a reply-level fork copies a long conversation only through that completed turn', async context => {
+  const harness = fixture(context), manager = harness.manager;
+  const source = manager.create('codex', null, 'Long research thread');
+  const requests = [];
+  for (let index = 0; index < 40; index++) {
+    const user = manager.append(source, { role: 'user', text: 'Question ' + index });
+    const answer = manager.append(source, { role: 'assistant', text: 'Answer ' + index, userSeq: user.seq });
+    manager.append(source, { role: 'tool', text: JSON.stringify({ type: 'gui:tool', id: 'tool-' + index }), userSeq: user.seq });
+    requests.push({ userSeq: user.seq, assistantSeq: answer.seq });
+  }
+  manager.append(source, { role: 'notice', text: 'Context compacted: summary saved', userSeq: requests[1].userSeq });
+  manager.save(source);
+  const target = requests[12];
+  const result = await manager.command('codex', 'fork-session',
+    { sessionId: source.id, userSeq: target.userSeq, assistantSeq: target.assistantSeq });
+  const fork = manager.get(result.sessionId);
+  const copied = manager.messages(fork);
+  assert.equal(copied.at(0).text, 'Question 0');
+  assert.equal(copied.find(row => row.role === 'assistant')?.text, 'Answer 0');
+  assert.ok(copied.some(row => row.text === 'Answer 12'), 'the selected completed reply is included');
+  assert.ok(copied.every(row => row.text !== 'Question 13'));
+  assert.ok(copied.every(row => row.text !== 'Answer 13'));
+  assert.ok(copied.every(row => row.text !== 'Answer 39'));
+  assert.equal(fork.forkPoint.userSeq, target.userSeq);
+  assert.equal(fork.forkPoint.assistantSeq, target.assistantSeq);
+  assert.equal(manager.messages(source).length, 81);
+  assert.equal(harness.sent.length, 0);
+});
+
+test('a reply-level fork rejects a running reply and an unrelated assistant row', async context => {
+  const harness = fixture(context), manager = harness.manager;
+  const source = manager.create('claude', null, 'Active thread');
+  const user = manager.append(source, { role: 'user', text: 'Completed question' });
+  const answer = manager.append(source, { role: 'assistant', text: 'Completed answer', userSeq: user.seq });
+  const run = await manager.send('claude', { sessionId: source.id, prompt: 'Still working' });
+  await assert.rejects(manager.command('claude', 'fork-session',
+    { sessionId: source.id, userSeq: run.userSeq, assistantSeq: answer.seq }), /finish/);
+  await assert.rejects(manager.command('claude', 'fork-session',
+    { sessionId: source.id, userSeq: user.seq, assistantSeq: user.seq }), /no longer available/);
+  harness.finish('claude');
+  await run.done;
+});
+
+test('a reply-level fork does not reuse a complete native session', async context => {
+  const harness = fixture(context), manager = harness.manager;
+  const source = manager.create('codex', null, 'Native conversation');
+  const user = manager.append(source, { role: 'user', text: 'First question' });
+  const answer = manager.append(source, { role: 'assistant', text: 'First answer', userSeq: user.seq });
+  manager.append(source, { role: 'user', text: 'Later question' });
+  manager.append(source, { role: 'assistant', text: 'Later answer' });
+  source.segments.codex = { nativeId: 'source-native', isolated: true, cursor: source.seq };
+  manager.save(source);
+  let nativeForkCalls = 0;
+  harness.drivers.codex.forkNative = async () => { nativeForkCalls++; return { nativeId: 'unexpected' }; };
+  const result = await manager.command('codex', 'fork-session',
+    { sessionId: source.id, userSeq: user.seq, assistantSeq: answer.seq });
+  assert.equal(nativeForkCalls, 0);
+  assert.deepEqual(manager.messages(manager.get(result.sessionId)).map(row => row.text), ['First question', 'First answer']);
+  assert.equal(manager.get(result.sessionId).segments.codex, undefined);
+});
+
+test('a reply-level fork sends only its copied prefix to the next turn', async context => {
+  const harness = fixture(context), manager = harness.manager;
+  const source = manager.create('codex', null, 'Replay boundary');
+  const turns = [];
+  for (let index = 0; index < 8; index++) {
+    const user = manager.append(source, { role: 'user', text: 'TURN_' + index });
+    turns.push({ userSeq: user.seq });
+    manager.append(source, { role: 'assistant', text: 'ANSWER_' + index, userSeq: user.seq });
+  }
+  manager.save(source);
+  const fork = manager.get((await manager.command('codex', 'fork-session', {
+    sessionId: source.id, userSeq: turns[3].userSeq, assistantSeq: turns[3].userSeq + 1,
+  })).sessionId);
+  const run = await manager.send('codex', { sessionId: fork.id, prompt: 'CONTINUE_AFTER_FORK' });
+  const prompt = harness.sent.at(-1).prompt;
+  assert.match(prompt, /TURN_0/);
+  assert.match(prompt, /TURN_3/);
+  assert.doesNotMatch(prompt, /TURN_4|TURN_5|TURN_6|TURN_7/);
+  harness.finish('codex');
+  await run.done;
+  assert.deepEqual(manager.messages(fork).map(row => row.text), [
+    'TURN_0', 'ANSWER_0', 'TURN_1', 'ANSWER_1', 'TURN_2', 'ANSWER_2', 'TURN_3', 'ANSWER_3',
+    'CONTINUE_AFTER_FORK', 'Answer from codex',
+  ]);
+});
+
+test('a reply-level fork at the live boundary may still use a native fork', async context => {
+  const harness = fixture(context), manager = harness.manager;
+  const source = manager.create('codex', null, 'Latest reply');
+  const user = manager.append(source, { role: 'user', text: 'Latest question' });
+  const answer = manager.append(source, { role: 'assistant', text: 'Latest answer', userSeq: user.seq });
+  manager.append(source, { role: 'assistant', text: 'Internal detail', internal: true });
+  source.segments.codex = { nativeId: 'latest-native', isolated: true, cursor: source.seq };
+  manager.save(source);
+  let calls = 0;
+  harness.drivers.codex.forkNative = async options => {
+    calls++;
+    assert.equal(options.boundary, undefined);
+    return { nativeId: 'independent-native' };
+  };
+  const result = await manager.command('codex', 'fork-session',
+    { sessionId: source.id, userSeq: user.seq, assistantSeq: answer.seq });
+  assert.equal(calls, 1);
+  const fork = manager.get(result.sessionId);
+  assert.equal(fork.segments.codex.nativeId, 'independent-native');
+  assert.equal(fork.forkPoint.nativeId, 'independent-native');
+  assert.equal(typeof fork.forkPoint.nativeAt, 'number');
+});
+
+test('a reply-level fork before the live boundary never calls the native fork', async context => {
+  const harness = fixture(context), manager = harness.manager;
+  const source = manager.create('codex', null, 'Historical reply');
+  const user = manager.append(source, { role: 'user', text: 'Historical question' });
+  const answer = manager.append(source, { role: 'assistant', text: 'Historical answer', userSeq: user.seq });
+  manager.append(source, { role: 'user', text: 'Later question' });
+  manager.append(source, { role: 'assistant', text: 'Later answer' });
+  source.segments.codex = { nativeId: 'complete-native', isolated: true, cursor: source.seq };
+  manager.save(source);
+  let calls = 0;
+  harness.drivers.codex.forkNative = async () => { calls++; return { nativeId: 'must-not-run' }; };
+  const result = await manager.command('codex', 'fork-session',
+    { sessionId: source.id, userSeq: user.seq, assistantSeq: answer.seq });
+  assert.equal(calls, 0);
+  assert.equal(manager.get(result.sessionId).segments.codex, undefined);
+});
+
 for (const mode of ['sidebar', 'tool']) for (const first of ['source', 'fork']) test(`${mode} fork retains shared handoffs after deleting ${first}, including after restart`, async context => {
   const harness = fixture(context, { conversationModels: () => [{ id: 'fixture', thinking: [] }] });
   let manager = harness.manager;

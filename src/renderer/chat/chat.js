@@ -887,25 +887,13 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
 
   // ---------- popovers ----------
   function closePops() {
+    window.CamelliaActionMenu.dismissContextMenu();
     for (const p of openPops) p.remove();
     openPops = [];
     $('modelPill').classList.remove('open');
     $('attachBtn').setAttribute('aria-expanded', 'false');
   }
-  document.addEventListener('pointermove', (event) => {
-    if (document.documentElement.dataset.advancedAnimations === 'off') return;
-    const pop = event.target.closest?.('.dsh-pop');
-    if (!pop) return;
-    const bounds = pop.getBoundingClientRect();
-    pop.style.setProperty('--glass-pointer-x', (event.clientX - bounds.left) + 'px');
-    pop.style.setProperty('--glass-pointer-y', (event.clientY - bounds.top) + 'px');
-  }, { passive: true });
-  document.addEventListener('pointerout', (event) => {
-    const pop = event.target.closest?.('.dsh-pop');
-    if (!pop || pop.contains(event.relatedTarget)) return;
-    pop.style.removeProperty('--glass-pointer-x');
-    pop.style.removeProperty('--glass-pointer-y');
-  }, { passive: true });
+  document.addEventListener('camellia:context-menu-opening', closePops);
   document.addEventListener('mousedown', (e) => {
     if (!openPops.length) return;
     if (openPops.some((p) => p.contains(e.target) || p.dataset.dismissOnMousedown === 'false'
@@ -926,17 +914,6 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (alignRightOf != null) {
       pop.style.left = Math.max(8, Math.min(alignRightOf - w, vw - w - 8)) + 'px';
     }
-  }
-
-  function placePopAtPoint(pop, x, y) {
-    const w = pop.offsetWidth;
-    const h = pop.offsetHeight;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const left = x + w > vw - 8 ? x - w : x;
-    const top = y + h > vh - 8 ? y - h : y;
-    pop.style.left = Math.max(8, Math.min(vw - w - 8, left)) + 'px';
-    pop.style.top = Math.max(8, Math.min(vh - h - 8, top)) + 'px';
   }
 
   function showPop(anchorRect, build, width) {
@@ -2205,7 +2182,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   // One footer builder for both sides of the transcript: a message timestamp
   // plus a copy button, so an agent reply offers the same affordances as a user
   // message. The caller supplies the current text because streams keep growing.
-  function messageActions(at, readText) {
+  function messageActions(at, readText, forkTurn = null) {
     const actions = document.createElement('div');
     actions.className = 'message-actions';
     const time = document.createElement('time');
@@ -2226,6 +2203,16 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       catch { setStatus('Could not copy the message'); }
     };
     actions.appendChild(copy);
+    if (forkTurn) {
+      const fork = document.createElement('button');
+      fork.type = 'button'; fork.className = 'message-fork';
+      fork.title = window.CamelliaI18n.t('Fork from this reply');
+      fork.setAttribute('aria-label', window.CamelliaI18n.t('Fork from this reply'));
+      fork.dataset.i18nAttrs = 'title aria-label';
+      fork.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="7" r="2.2"/><path d="M6 7.2v9.6M18 9.2v1.3a5 5 0 0 1-5 5H9.4"/></svg>';
+      fork.onclick = () => void forkFromReply(forkTurn, fork);
+      actions.appendChild(fork);
+    }
     return actions;
   }
 
@@ -2362,6 +2349,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       const edit = div.querySelector('.message-edit');
       if (edit) edit.hidden = !available || failed;
     }
+    updateMessageForks();
   }
 
   function cancelMessageEdit() {
@@ -2754,6 +2742,21 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       : chatAvatar + '<span>Assistant</span>';
   }
   function applyTurnMeta() { const meta = turnEl?.querySelector('.turn-meta'); if (meta) meta.innerHTML = turnMetaHtml(); }
+  // A turn can receive its final assistant seq only when the result arrives.
+  // Keep that row's fork target explicit instead of inferring it from DOM order.
+  function setTurnForks(turn, userSeq, assistantSeq, current, engine = turnEngine) {
+    if (!turn) return;
+    if (!turn.classList?.contains('turn')) return;
+    const available = Number.isSafeInteger(userSeq) && Number.isSafeInteger(assistantSeq);
+    if (!available) {
+      if (turn.messageData) delete turn.messageData.current;
+      updateTurnFork(turn);
+      return;
+    }
+    turn.messageData = { ...(turn.messageData || {}), userSeq, assistantSeq, engine, current: Boolean(current) };
+    if (available) turn.dataset.userSeq = String(userSeq);
+    updateTurnFork(turn);
+  }
   // What a finished reply should put on the clipboard: its own visible text, so
   // a folded execution process is not copied together with the answer.
   function turnCopyText(turn) {
@@ -2764,15 +2767,38 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     return blocks.map(el => el.artifactText ?? el.textContent).filter(text => text?.trim()).join('\n\n').trim()
       || turn?.querySelector('.run-result')?.textContent || '';
   }
-  function turnFooter(turn, at, readText) {
+  function turnFooter(turn, at, readText, forkTurn = null) {
     if (!turn) return null;
     const existing = turn.querySelector('.turn-actions');
     if (existing) return existing;
-    const footer = messageActions(at, readText);
+    const footer = messageActions(at, readText, forkTurn);
     footer.classList.add('turn-actions');
     footer.appendChild(footer.querySelector('time'));
     turn.appendChild(footer);
+    updateTurnFork(turn);
     return footer;
+  }
+  function updateTurnFork(turn) {
+    const fork = turn?.querySelector('.message-fork');
+    if (!fork) return;
+    const data = turn.messageData || {};
+    if (!Number.isSafeInteger(data.userSeq) || !Number.isSafeInteger(data.assistantSeq)) {
+      fork.hidden = true;
+      fork.disabled = true;
+      return;
+    }
+    fork.hidden = false;
+    const available = context.sessionId && !forkingFromReply && !loadingSession && !historyOpening && !sending && !switchingEngine
+      && Number.isSafeInteger(data.userSeq) && Number.isSafeInteger(data.assistantSeq)
+      && !(data.current && running);
+    fork.disabled = !available;
+    const label = window.CamelliaI18n.t(data.current
+      ? 'Wait for this reply to finish before forking from it' : 'Fork from this reply');
+    fork.title = label;
+    fork.setAttribute('aria-label', label);
+  }
+  function updateMessageForks() {
+    for (const turn of chat.querySelectorAll('.turn')) updateTurnFork(turn);
   }
   // Keep the footer below the result chip and artifact cards, which are appended
   // after a turn's text during and at the end of a run.
@@ -2805,7 +2831,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     div.innerHTML =
       '<div class="turn-meta">' + turnMetaHtml() + '</div>' +
       '<div class="turn-body"></div>';
-    turnFooter(div, Date.now(), () => turnCopyText(div));
+    turnFooter(div, Date.now(), () => turnCopyText(div), () => div);
     chat.appendChild(div);
     turnEl = div;
     return div;
@@ -4333,8 +4359,10 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       (turnEl || chat).appendChild(chip);
       if (turnEl?.isConnected && Number.isSafeInteger(ev.assistantSeq)) {
         turnEl.dataset.seq = String(ev.assistantSeq);
+        setTurnForks(turnEl, ev.userSeq, ev.assistantSeq, false, turnEngine || ev.engine);
         if (messageSelection?.isSelecting()) messageSelection.refresh();
       }
+      updateMessageForks();
       moveTurnFooter(turnEl);
       const requestUsage = ev.requestUsageLead && ev.requestUsage?.breakdown ? ev.requestUsage : null;
       if (ev.requestUsageLead && Number.isSafeInteger(ev.userSeq)) requestTurns.set(ev.userSeq, turnEl);
@@ -5392,43 +5420,16 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   });
 
   function openActionMenu(anchor, actions, position, { dismissOnMousedown = true } = {}) {
-    const rect = anchor.getBoundingClientRect();
     closePops();
-    const pop = document.createElement('div');
-    pop.className = 'dsh-pop action-menu';
-    pop.setAttribute('role', 'menu');
+    const pop = window.CamelliaActionMenu.open(anchor, actions, position, {
+      finish: action => {
+        closePops();
+        if (action) action.run();
+        else anchor.focus({ preventScroll: true });
+      },
+    });
     if (!dismissOnMousedown) pop.dataset.dismissOnMousedown = 'false';
-    actions.forEach((action) => {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'pop-row' + (action.current ? ' current' : '') + (action.danger ? ' danger' : '');
-      row.setAttribute('role', 'menuitem');
-      row.disabled = Boolean(action.disabled);
-      row.innerHTML = '<span></span>';
-      row.querySelector('span').textContent = action.label;
-      for (const [key, value] of Object.entries(action.dataset || {})) row.dataset[key] = String(value);
-      if (action.localize !== false) row.querySelector('span').dataset.i18n = '';
-      if (action.title && action.title !== action.label) {
-        row.title = action.title;
-        if (action.localize !== false) row.dataset.i18nAttrs = 'title';
-      }
-      row.addEventListener('click', () => { closePops(); action.run(); });
-      pop.appendChild(row);
-    });
-    pop.addEventListener('keydown', (e) => {
-      const rows = [...pop.querySelectorAll('button:not(:disabled)')];
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        const i = rows.indexOf(document.activeElement);
-        rows[(i + (e.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length]?.focus();
-      }
-      if (e.key === 'Escape') { closePops(); anchor.focus(); }
-    });
-    document.body.appendChild(pop);
-    if (position) placePopAtPoint(pop, position.x, position.y);
-    else clampPopPosition(pop, rect.bottom + 4, rect.left + pop.offsetWidth);
     openPops.push(pop);
-    pop.querySelector('button:not(:disabled)')?.focus();
     return pop;
   }
   function conversationBusy() { return running || Boolean(conversationActivity) || Boolean(pendingConversationSend()) || goalUI.isActive() || manualCompactions.has(context.sessionId); }
@@ -5718,6 +5719,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   const findUI = createFindUI();
 
   let pendingForkId = null;
+  let forkingFromReply = false;
   const tasksUI = createScheduledTasksUI({ $, context, setStatus });
   async function forkSession(s) {
     if (!canChangeContext()) return;
@@ -5737,7 +5739,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       if (workspace?.collapsed) await chatApi.metaOp({ op: 'toggle-collapse', workspaceId: workspace.id });
       await sidebar.load();
       loadingSession = false;
-      if (await openHistorySession(res.sessionId)) {
+      if (await openHistorySession(res.sessionId, { keepStatus: true })) {
         setStatus('Session forked. Use Rename in its sidebar menu to change its name.');
         input.focus();
       }
@@ -5748,6 +5750,45 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       updateConversationControls();
       updateSendEnabled();
       sidebar.updateLabel();
+    }
+  }
+  async function forkFromReply(message, control = null) {
+    const sessionId = context.sessionId;
+    const turn = typeof message === 'function' ? message() : message;
+    const data = turn?.messageData || {};
+    if (forkingFromReply || control?.disabled) return;
+    if (!sessionId || !Number.isSafeInteger(data.userSeq) || !Number.isSafeInteger(data.assistantSeq)) {
+      setStatus('Choose a completed reply to fork from');
+      return;
+    }
+    if (data.current) {
+      setStatus('Wait for this reply to finish before forking from it');
+      return;
+    }
+    if (!canChangeContext()) return;
+    const source = sidebar.sessions.find(entry => entry.id === sessionId);
+    forkingFromReply = true;
+    updateMessageForks();
+    try {
+      await window.CamelliaI18n.ready;
+      const sourceTitle = source?.title || $('headerTitle').textContent || 'this conversation';
+      const title = window.CamelliaI18n.t('Fork of {0}').replace('{0}', () => sourceTitle);
+      setStatus(window.CamelliaI18n.t('Forking from this reply...'));
+      const res = await chatApi.forkSession({ sessionId, title, userSeq: data.userSeq, assistantSeq: data.assistantSeq });
+      if (!res.ok) throw new Error(res.error);
+      pendingForkId = null;
+      const workspace = sidebar.workspaces.find(entry => entry.id === context.workspaceId);
+      if (workspace?.collapsed) await chatApi.metaOp({ op: 'toggle-collapse', workspaceId: workspace.id });
+      await sidebar.load();
+      if (await openHistorySession(res.sessionId, { keepStatus: true })) {
+        setStatus('Session forked. Use Rename in its sidebar menu to change its name.');
+        input.focus();
+      }
+    } catch (error) {
+      setStatus('Could not fork this reply: ' + error.message);
+    } finally {
+      forkingFromReply = false;
+      updateMessageForks();
     }
   }
   function updateConversationLocation() {
@@ -5772,7 +5813,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     window.CamelliaWorkbenchNavigation?.rememberEngine(engine);
     updateConversationLocation();
   }
-  async function openHistorySession(id) {
+  async function openHistorySession(id, { keepStatus = false } = {}) {
     if (!canChangeContext()) return false;
     if (!await saveDraftBeforeNavigation()) return false;
     if (!await leaveDiscussion()) return false;
@@ -5803,7 +5844,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     updateConversationControls();
     updateSendEnabled();
     sidebar.updateLabel();
-    setStatus("Loading history…");
+    if (!keepStatus) setStatus("Loading history…");
     try {
       const res = await chatApi.loadSession(id);
       if (seq !== sessionOpenSeq) return false;
@@ -5881,7 +5922,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       restoreDraft();
       if (canUseUnifiedQueue() && messageQueue.length) void migrateLocalQueueToUnified();
       draftRestored = true;
-      setStatus(res.interrupted ? 'The last turn was interrupted. Review its result before continuing.' : res.truncated ? "Showing the latest 200 messages. Continuation uses the full history." : "History loaded. Your next message continues this session.");
+      if (!keepStatus) setStatus(res.interrupted ? 'The last turn was interrupted. Review its result before continuing.' : res.truncated ? "Showing the latest 200 messages. Continuation uses the full history." : "History loaded. Your next message continues this session.");
       if (!await applyLiveRun(res.live, historyOptions)) return false;
       workPanel.update(res.subagents);
       void reviewPanel?.refreshContext();
@@ -6076,7 +6117,11 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
             layoutTurnProcess(true, body);
             if (runResult) div.appendChild(runResultChip(runResult, false,
               m === latestAssistant && latestUser?.seq < m.seq ? m.userSeq || latestUser.seq : null).chip);
-            turnFooter(div, m.at, () => turnCopyText(div));
+            turnFooter(div, m.at, () => turnCopyText(div), () => div);
+            if (Number.isSafeInteger(m.userSeq)) {
+              div.messageData = { userSeq: m.userSeq, assistantSeq: m.seq, current: false, engine: m.engine };
+              updateTurnFork(div);
+            }
             window.CamelliaTurnDetails.render(div, { ...runResult, ...m.turnMetrics, usage: m.usage || runResult?.usage,
               ...(m.requestUsage ? { requestUsage: m.requestUsage } : {}) });
             if (m.requestUsage && Number.isSafeInteger(m.userSeq)) requestTurns.set(m.userSeq, div);

@@ -12,6 +12,13 @@ the native shell on macOS. Apple Silicon builds use ARM64 Node.js. Optional TUI 
 packages are omitted; ACP uses the runtime's own filesystem and shell tools.
 No global npm install is needed. Desktop packages include only the download manifest;
 the selected runtime is installed under application data and reused across launches.
+An update is installed only after the candidate passes the ACP compatibility check in a
+separate staging directory. If the check fails, Camellia keeps the current runtime and
+shows the rejected version, the still-active version and the failure reason in Engine
+Settings. A known-incompatible release is marked as blocked and does not offer a retry;
+transient failures keep the retry action. The failure state follows the installation, so
+changing the runtime or completing a later update clears it. Registry, download and
+Windows directory-lock errors are retried without weakening the compatibility gate.
 
 For API mode, `KIMI_CODE_HOME` points to `<Electron userData>/kimi-code`. Its generated
 `config.toml` retains native preferences from the globally managed Kimi config, plus only the selected model and the local router address with

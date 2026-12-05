@@ -32,6 +32,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class LocalChatActivity extends Activity {
+    private static final long ATTACHMENT_TIMEOUT_MS = 90_000;
     private AttachmentMaintenance.Lease composerAttachments;
     private ConversationListPane tabletConversationList;
     private String tabletDestination;
@@ -63,6 +64,7 @@ public final class LocalChatActivity extends Activity {
     private LinearLayout imageTray;
     private android.widget.HorizontalScrollView imageStrip;
     private boolean loadingImages;
+    private final AttachmentReadStatus attachmentReads = new AttachmentReadStatus();
     private String imageConversation;
     private java.io.File cameraImageFile;
     private android.net.Uri cameraImageUri;
@@ -781,21 +783,22 @@ public final class LocalChatActivity extends Activity {
             LocalChatConfig.Route route = selectedRoute();
             boolean webTools = store.conversation(conversationId).optBoolean("webTools");
             boolean idle = runningId == null && !sendPending;
+            boolean reading = attachmentReads.active(conversationId);
             toolsButton.setEnabled(idle); toolsButton.setAlpha(idle ? 1 : .45f);
             toolsButton.setContentDescription(tr("联网工具：", "Web tools: ") + (webTools ? tr("已开启", "On") : tr("已关闭", "Off")));
             toolsButton.setImageDrawable(new LineIcon("search", webTools ? accent : ink));
-            boolean attachable = idle && !loadingImages;
+            boolean attachable = idle && !reading;
             attachButton.setEnabled(attachable); attachButton.setAlpha(attachable ? 1f : .45f);
             String thinking = LocalChatThinking.effective(route, store.conversation(conversationId).optString("thinking", "auto"));
             chatComposer.model(route == null ? tr("选择模型", "Select model") : route.displayName(), LocalChatThinking.label(thinking, route, chinese), idle);
             chatComposer.editing(editingMessageIndex >= 0, idle);
-            send.setEnabled(runningId == null && !sendPending && !store.busy() && route != null && !loadingImages
+            send.setEnabled(runningId == null && !sendPending && !store.busy() && route != null && !reading
                 && (!composer.getText().toString().trim().isEmpty() || !selectedImages.isEmpty() || !selectedDocuments.isEmpty()));
             stop.setVisibility(conversationId.equals(runningId) ? View.VISIBLE : View.GONE);
             send.setVisibility(conversationId.equals(runningId) ? View.GONE : View.VISIBLE);
             if (runningId != null) status.setText(tr("正在回复 · 离开应用将停止请求", "Replying · Leaving the app stops the request"));
             else if (sendPending) status.setText(tr("正在发送…", "Sending…"));
-            else if (loadingImages) status.setText(tr("正在读取附件…", "Reading attachments…"));
+            else if (reading) status.setText(attachmentReads.label(conversationId, chinese));
             else if (editingMessageIndex >= 0) status.setText(tr("正在编辑上一条消息 · 发送后将重新生成后续回复", "Editing previous message · sending regenerates later replies"));
             else status.setText(route == null ? tr("请导入配置或重新选择模型。", "Import configuration or select a model.")
                 : storageError.isEmpty() ? tr("就绪", "Ready") : storageError);
@@ -807,7 +810,7 @@ public final class LocalChatActivity extends Activity {
         if (conversationId == null) return;
         // The sheet stays reachable while a reply is running so the capability
         // rows remain visible; only the picture tiles are disabled.
-        boolean images = runningId == null && !loadingImages && selectedImages.size() + selectedDocuments.size() < ChatAttachments.MAX_COUNT;
+        boolean images = runningId == null && !attachmentReads.active(conversationId) && selectedImages.size() + selectedDocuments.size() < ChatAttachments.MAX_COUNT;
         imageConversation = conversationId;
         AttachSheet sheet = new AttachSheet(this);
         LinearLayout panel = sheet.panel();
@@ -866,37 +869,60 @@ public final class LocalChatActivity extends Activity {
             } else if (data != null && data.getData() != null) uris.add(data.getData());
         }
         if (uris.isEmpty()) { if (request == TAKE_PHOTO_REQUEST) clearCameraImage(); return; }
-        if (loadingImages || selectedImages.size() + selectedDocuments.size() + uris.size() > ChatAttachments.MAX_COUNT) {
+        String key = imageConversation;
+        if (key == null) { status.setText(tr("无法确定附件所属会话。", "Could not identify the attachment's conversation.")); clearCameraImage(); return; }
+        if (attachmentReads.active(key) || selectedImages.size() + selectedDocuments.size() + uris.size() > ChatAttachments.MAX_COUNT) {
             status.setText(tr("最多添加 20 个附件。", "Add up to 20 attachments."));
             if (request == TAKE_PHOTO_REQUEST) clearCameraImage(); return;
         }
         String target = imageConversation;
         ArrayList<String> existingImages = new ArrayList<>(selectedImages);
         ArrayList<JSONObject> existingDocuments = new ArrayList<>(selectedDocuments);
-        loadingImages = true; updateControls();
+        attachmentReads.begin(key, uris.size());
+        if (java.util.Objects.equals(target, conversationId)) loadingImages = true;
+        final boolean[] backgroundSave = {false};
+        updateControls();
         worker.submit(() -> {
             ArrayList<String> encoded = new ArrayList<>();
             ArrayList<JSONObject> documents = new ArrayList<>();
             AttachmentMaintenance.Lease imported = AttachmentMaintenance.protect(this);
             String problem = null;
             try (AttachmentMaintenance.Import scope = imported.captureImports()) {
-                for (android.net.Uri uri : uris) {
-                    if (request == PICK_DOCUMENT_REQUEST && !String.valueOf(getContentResolver().getType(uri)).startsWith("image/")) documents.add(ChatDocument.read(this, uri, true));
-                    else encoded.add(ChatImage.encode(this, uri, ChatImage.PHONE_MAX_SIDE, ChatImage.PHONE_MAX_BYTES));
+                List<Object> importedEntries = AttachmentImporter.read(imported, uris.size(), ATTACHMENT_TIMEOUT_MS, index -> {
+                    android.net.Uri uri = uris.get(index);
+                    if (request == PICK_DOCUMENT_REQUEST && !String.valueOf(getContentResolver().getType(uri)).startsWith("image/"))
+                        return ChatDocument.read(this, uri, true);
+                    return ChatImage.encode(this, uri, ChatImage.PHONE_MAX_SIDE, ChatImage.PHONE_MAX_BYTES);
+                }, (completed, total) -> handler.post(() -> {
+                    attachmentReads.progress(key, completed, total);
+                    if (java.util.Objects.equals(target, conversationId)) updateControls();
+                }));
+                for (Object entry : importedEntries) {
+                    if (entry instanceof JSONObject) documents.add((JSONObject) entry);
+                    else encoded.add((String) entry);
                 }
                 existingImages.addAll(encoded); existingDocuments.addAll(documents);
                 ChatAttachments.validate(this, existingImages, existingDocuments, false);
-                runOnUiThread(() -> { try {
-                    if (isFinishing() || isDestroyed() || !java.util.Objects.equals(target, conversationId)) { ChatAttachments.discard(this, encoded, documents); return; }
-                    selectedImages.addAll(encoded); selectedDocuments.addAll(documents); imageConversation = target; renderImages(); persistDraft(); updateControls();
-                } finally { imported.close(); } });
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) { ChatAttachments.discard(this, encoded, documents); imported.close(); return; }
+                    if (!java.util.Objects.equals(target, conversationId)) {
+                        backgroundSave[0] = true;
+                        storeEncodedAttachments(key, target, encoded, documents, imported);
+                        return;
+                    }
+                    try { mergeEncodedAttachments(encoded, documents); }
+                    finally { imported.close(); }
+                });
             } catch (Exception error) {
                 ChatAttachments.discard(this, encoded, documents);
                 imported.close();
                 problem = ErrorDetails.withSummary(tr("无法添加附件。", "Cannot add attachment."), error);
             } finally {
                 String failure = problem;
-                runOnUiThread(() -> { loadingImages = false; if (request == TAKE_PHOTO_REQUEST) clearCameraImage(); if (!isFinishing() && !isDestroyed()) {
+                runOnUiThread(() -> { if (failure != null) attachmentReads.fail(key);
+                    else if (!backgroundSave[0]) attachmentReads.finish(key);
+                    loadingImages = attachmentReads.active(conversationId);
+                    if (request == TAKE_PHOTO_REQUEST) clearCameraImage(); if (!isFinishing() && !isDestroyed()) {
                     updateControls(); if (failure != null && java.util.Objects.equals(target, conversationId)) status.setText(failure);
                 } });
             }
@@ -908,8 +934,87 @@ public final class LocalChatActivity extends Activity {
         cameraImageFile = null; cameraImageUri = null;
     }
 
+    private void storeEncodedAttachments(String readKey, String conversation, List<String> images, List<JSONObject> documents,
+                                         AttachmentMaintenance.Lease imported) {
+        if (conversation == null) {
+            ChatAttachments.discard(this, images, documents);
+            imported.close();
+            attachmentReads.fail(readKey);
+            return;
+        }
+        // The record for a background conversation may not be decrypted into
+        // this Activity. Read it on the storage worker, merge the new files and
+        // write the draft there; never touch the SQLite index on the UI thread.
+        try {
+            store.updateDraft(conversation, draft -> {
+                List<String> mergedImages = rows(LocalChatDraft.images(draft));
+                List<JSONObject> mergedDocuments = documents(LocalChatDraft.documents(draft));
+                mergedImages.addAll(images); mergedDocuments.addAll(documents);
+                if (mergedImages.size() + mergedDocuments.size() > ChatAttachments.MAX_COUNT)
+                    throw new java.io.IOException("Attachment limit reached");
+                LocalChatDraft.save(draft, draft.optString("draft"), LocalChatDraft.editIndex(draft), mergedImages, mergedDocuments);
+            }, new LocalChatStore.Callback<Void>() {
+                public void done(Void value) {
+                    imported.close();
+                    attachmentReads.finish(readKey);
+                    handler.post(() -> {
+                        if (isFinishing() || isDestroyed() || !java.util.Objects.equals(conversation, conversationId)) return;
+                        mergeEncodedAttachments(images, documents);
+                    });
+                }
+                public void failed(Exception error) {
+                    imported.close();
+                    attachmentReads.fail(readKey);
+                    ChatAttachments.discard(LocalChatActivity.this, images, documents);
+                    handler.post(() -> { if (foreground) status.setText(ErrorDetails.withSummary(
+                        tr("无法保存附件草稿。", "Could not save the attachment draft."), error)); });
+                }
+            });
+        } catch (Exception error) {
+            imported.close();
+            attachmentReads.fail(readKey);
+            ChatAttachments.discard(this, images, documents);
+            handler.post(() -> { if (foreground) status.setText(ErrorDetails.withSummary(
+                tr("无法保存附件草稿。", "Could not save the attachment draft."), error)); });
+        }
+    }
+
+    private static List<String> rows(JSONArray values) throws Exception {
+        List<String> result = new ArrayList<>();
+        for (int index = 0; index < values.length(); index++) result.add(values.getString(index));
+        return result;
+    }
+
+    private static List<JSONObject> documents(JSONArray values) throws Exception {
+        List<JSONObject> result = new ArrayList<>();
+        for (int index = 0; index < values.length(); index++) result.add(values.getJSONObject(index));
+        return result;
+    }
+
+    private void mergeEncodedAttachments(List<String> images, List<JSONObject> documents) {
+        if (isFinishing() || isDestroyed()) { ChatAttachments.discard(this, images, documents); return; }
+        List<String> newImages = new ArrayList<>();
+        for (String image : images) if (!selectedImages.contains(image)) newImages.add(image);
+        List<JSONObject> newDocuments = new ArrayList<>();
+        for (JSONObject document : documents) {
+            boolean present = false;
+            for (JSONObject selected : selectedDocuments)
+                if (selected.optString("data").equals(document.optString("data"))) { present = true; break; }
+            if (!present) newDocuments.add(document);
+        }
+        if (selectedImages.size() + selectedDocuments.size() + newImages.size() + newDocuments.size() > ChatAttachments.MAX_COUNT) {
+            // These files may already be referenced by the saved draft. Do not
+            // delete them; expose the limit so the user can remove tiles.
+            status.setText(tr("附件未能全部加入：当前会话已达上限。", "Not all attachments were added: this chat is at its limit."));
+            return;
+        }
+        selectedImages.addAll(newImages); selectedDocuments.addAll(newDocuments);
+        imageConversation = conversationId; renderImages(); persistDraft(); updateControls();
+    }
+
     private void renderImages() {
         if (!java.util.Objects.equals(imageConversation, conversationId)) { selectedImages.clear(); selectedDocuments.clear(); }
+        loadingImages = attachmentReads.active(conversationId);
         composerAttachments.replace(selectedImages, selectedDocuments);
         if (imageTray == null) return;
         imageStrip.setVisibility(selectedImages.isEmpty() && selectedDocuments.isEmpty() ? View.GONE : View.VISIBLE);
@@ -920,7 +1025,7 @@ public final class LocalChatActivity extends Activity {
     }
 
     private void attachPastedText(CharSequence text) {
-        if (loadingImages || sendPending || runningId != null) {
+        if (attachmentReads.active(conversationId) || sendPending || runningId != null) {
             status.setText(tr("正在处理消息，请稍后再粘贴。", "A message is in progress; paste again shortly."));
             return;
         }
@@ -1177,7 +1282,7 @@ public final class LocalChatActivity extends Activity {
     }
 
     private void sendMessage() {
-        if (runningId != null || sendPending || store.busy() || composer == null || loadingImages) return;
+        if (runningId != null || sendPending || store.busy() || composer == null || attachmentReads.active(conversationId)) return;
         String prompt = composer.getText().toString();
         if (prompt.trim().isEmpty() && selectedImages.isEmpty() && selectedDocuments.isEmpty()) return;
         try {
@@ -1194,7 +1299,7 @@ public final class LocalChatActivity extends Activity {
     }
 
     private void sendMessage(String locationContext) {
-        if (runningId != null || sendPending || store.busy() || loadingImages) return;
+        if (runningId != null || sendPending || store.busy() || attachmentReads.active(conversationId)) return;
         String value = composer.getText().toString().trim();
         if (value.isEmpty() && selectedImages.isEmpty() && selectedDocuments.isEmpty()) return;
         try {

@@ -1104,6 +1104,12 @@ do {
     let plain = RemoteMessage(seq: 1, role: .assistant, text: "Reply", at: 0)
     let withCard = RemoteMessage(seq: 1, role: .assistant, text: "Reply", at: 0, visualizations: cards)
     check(RemoteHistoryPage.weight(withCard) > RemoteHistoryPage.weight(plain), "card metadata counts against the history memory budget")
+    let replyFork = RemoteMessage(JSONObject(dictionary: ["seq": 8, "userSeq": 7,
+        "role": "assistant", "text": "Reply", "at": 0]))
+    checkEqual(replyFork.userSeq, 7, "an assistant row keeps the request it belongs to for reply-level forks")
+    checkEqual(RemoteMessage(JSONObject(dictionary: ["seq": 8, "role": "assistant",
+        "text": "Reply", "at": 0])).userSeq, nil,
+        "a legacy assistant row without a request boundary is not forkable")
     let bounded = RemoteVisualization(JSONObject(dictionary: ["cardId": uuid, "title": String(repeating: "x", count: 500),
                                                             "summary": String(repeating: "y", count: 2000)]))!
     checkEqual(bounded.title.count, 120, "card titles stay bounded in the native list")

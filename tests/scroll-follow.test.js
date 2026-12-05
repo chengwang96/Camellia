@@ -238,7 +238,7 @@ test('scroll tracking does not persist an unchanged draft', () => {
 });
 
 test('history is revealed before live replay and final scrolling follows the reader', () => {
-  const history = source.slice(source.indexOf('  async function openHistorySession(id)'), source.search(/  async function renderHistoryMessages\(/));
+  const history = source.slice(source.search(/  async function openHistorySession\(/), source.search(/  async function renderHistoryMessages\(/));
   assert.match(history, /resetConversationView\(\);\s*followRunOutput = true;\s*userScrollActive = false;\s*userScrollIntentUntil = 0;/);
   assert.match(history, /restoreDraft\(\);[\s\S]*await applyLiveRun\(res\.live, historyOptions\)[\s\S]*void goalUI\.refresh\(\);[\s\S]*if \(followRunOutput && !userScrollActive\) scrollToLatest\(\);\s*return true;/);
   const live = source.slice(source.search(/  async function applyLiveRun\(/), source.indexOf('  // ---------- settings panel'));

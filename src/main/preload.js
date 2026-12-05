@@ -16,6 +16,12 @@ function subscribe(channel, callback) {
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
+contextBridge.exposeInMainWorld('camelliaContextMenu', {
+  platform: process.platform,
+  onOpen: callback => subscribe('camellia:context-menu', callback),
+  finish: (id, index) => ipcRenderer.invoke('camellia:context-menu-finish', id, index),
+});
+
 contextBridge.exposeInMainWorld('dshDesktop', {
   platform: process.platform,
   nativeSettingsView: true,

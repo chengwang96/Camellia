@@ -166,7 +166,7 @@ class RemoteCommands {
     if (action === 'delete-workspace') fields.splice(3, fields.length - 3, 'workspaceId', 'expectedName');
     if (action === 'rename-workspace') fields.splice(3, fields.length - 3, 'workspaceId', 'expectedName', 'name');
     if (action === 'restore') fields.splice(3, fields.length - 3, 'conversationId', 'expectedSeq');
-    if (['fork', 'compact', 'switch-engine', 'find'].includes(action)) fields.splice(3, fields.length - 3, 'expectedSeq', ...(action === 'switch-engine' ? ['engine'] : []), ...(action === 'find' ? ['query'] : []));
+    if (['fork', 'compact', 'switch-engine', 'find'].includes(action)) fields.splice(3, fields.length - 3, 'expectedSeq', ...(action === 'fork' ? ['userSeq', 'assistantSeq'] : []), ...(action === 'switch-engine' ? ['engine'] : []), ...(action === 'find' ? ['query'] : []));
     if (['goal-control', 'task-control'].includes(action)) fields.splice(3, fields.length - 3, 'operation', ...(action === 'task-control' ? ['taskId'] : []));
     if (action === 'subagent-command') fields.splice(3, fields.length - 3, 'taskId', 'engine', 'operation', 'expectedTurnId', 'prompt', 'approvalId', 'fingerprint', 'allow', 'input', 'optionId');
     if (['send', 'resend'].includes(action) && payload.attachments !== undefined) fields.push('attachments');
@@ -325,7 +325,11 @@ class RemoteCommands {
       const boundary = payload.action === 'fork' ? manager.forkBoundary(id) : Infinity;
       const currentTurn = Number.isFinite(boundary) && Number.isSafeInteger(payload.expectedSeq)
         && payload.expectedSeq >= boundary - 1 && payload.expectedSeq <= conversation.seq;
-      if (payload.action === 'fork' ? conversation.seq !== payload.expectedSeq && !currentTurn
+      const replyBoundary = payload.action === 'fork' && (payload.userSeq !== undefined || payload.assistantSeq !== undefined);
+      const historyBoundary = replyBoundary && Number.isSafeInteger(payload.assistantSeq)
+        && payload.assistantSeq > 0 && payload.assistantSeq < conversation.seq
+        && payload.expectedSeq > payload.assistantSeq && payload.expectedSeq <= conversation.seq;
+      if (payload.action === 'fork' ? conversation.seq !== payload.expectedSeq && !currentTurn && !historyBoundary
         : conversation.seq !== payload.expectedSeq || manager.busy(id)) fail(409, 'Conversation changed or busy');
       if (payload.action === 'find') {
         // An empty query is meaningful: it lists the files recent conversations
@@ -335,7 +339,12 @@ class RemoteCommands {
       }
       if (payload.action === 'fork') {
         this.authorizeCreate(deviceId, this.reader.summary(conversation).workspaceId);
-        const result = await manager.command(conversation.currentEngine, 'fork-session', { sessionId: id });
+        const replyBoundary = payload.userSeq !== undefined || payload.assistantSeq !== undefined;
+        if (replyBoundary && (!Number.isSafeInteger(payload.userSeq) || !Number.isSafeInteger(payload.assistantSeq)
+          || payload.userSeq <= 0 || payload.assistantSeq <= 0))
+          fail(400, 'Choose a completed reply to fork from');
+        const result = await manager.command(conversation.currentEngine, 'fork-session', { sessionId: id,
+          ...(replyBoundary ? { userSeq: payload.userSeq, assistantSeq: payload.assistantSeq } : {}) });
         return { ok: true, state: 'accepted', conversation: this.reader.summary(manager.get(result.sessionId)) };
       }
       if (payload.action === 'switch-engine') {

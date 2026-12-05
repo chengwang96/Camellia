@@ -16,7 +16,7 @@ public class RemoteApiResponseTest extends InstrumentationTestCase {
     public void testHttpPrefetchRejectsLargeBodyAndNormalJsonStillLoadsIt() throws Exception {
         var context = getInstrumentation().getTargetContext(); EmbeddedNetwork.initialize(context);
         boolean old = EmbeddedNetwork.enabled(); EmbeddedNetwork.setEnabled(false);
-        String text = "x".repeat(2 * 1024 * 1024); byte[] body = ("{\"text\":\"" + text + "\"}").getBytes(StandardCharsets.UTF_8);
+        String text = "x".repeat(RemotePrefetch.RESPONSE_LIMIT + 1024); byte[] body = ("{\"text\":\"" + text + "\"}").getBytes(StandardCharsets.UTF_8);
         try {
             try (Server server = new Server(body)) {
                 RemoteApi client = client(server);

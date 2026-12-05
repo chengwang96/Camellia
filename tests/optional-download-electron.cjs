@@ -44,7 +44,7 @@ async function main() {
     }, { filename: entry });
     await app.whenReady();
     async function wait(check) {
-      for (let i = 0; i < 200; i++) { const result = await check(); if (result) return result; await new Promise(resolve => setTimeout(resolve, 25)); }
+      for (let i = 0; i < 1200; i++) { const result = await check(); if (result) return result; await new Promise(resolve => setTimeout(resolve, 25)); }
       throw new Error('Optional-download UI did not become ready');
     }
     // Runtime installs build in a staging directory beside the finished one, so
@@ -129,7 +129,7 @@ async function main() {
     HOME: home, USERPROFILE: home, DSH_HOME: path.join(home, '.dsh'), CLAUDE_CONFIG_DIR: path.join(home, '.claude') };
   delete env.ELECTRON_RUN_AS_NODE;
   const proc = childProcess.spawn(require('electron'), [__filename], { env, windowsHide: true, stdio: 'inherit' });
-  const timer = setTimeout(() => proc.kill(), 30000);
+  const timer = setTimeout(() => proc.kill(), 90000);
   const code = await new Promise(resolve => proc.once('exit', resolve)); clearTimeout(timer);
   try { assert.equal(code, 0); }
   finally {

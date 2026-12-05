@@ -846,6 +846,53 @@ test('remote fork preserves workspace scope and rejects stale or out-of-scope so
   assert.equal(stale.body.ok, false);
 });
 
+test('remote reply-level fork validates, cuts at that turn and keeps later turns out', async context => {
+  const { gateway, pair, visible, manager } = fixture(context);
+  const { token } = pair();
+  await gateway.start('127.0.0.1', 0);
+  const requests = [];
+  for (let index = 0; index < 6; index++) {
+    const user = manager.append(visible, { role: 'user', text: 'REMOTE_TURN_' + index });
+    const answer = manager.append(visible, { role: 'assistant', text: 'REMOTE_ANSWER_' + index, userSeq: user.seq });
+    requests.push({ userSeq: user.seq, assistantSeq: answer.seq });
+  }
+  manager.save(visible);
+  const target = requests[2];
+  const endpoint = `/v1/conversations/${visible.id}/commands`;
+  const payload = { action: 'fork', requestId: require('node:crypto').randomUUID(), instanceId: gateway.instanceId,
+    expectedSeq: visible.seq, ...target };
+  const result = await request(gateway, endpoint, { token, method: 'POST', payload });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  const child = manager.get(result.body.conversation.id);
+  const texts = manager.messages(child).map(row => row.text);
+  assert.ok(texts.includes('REMOTE_TURN_0'));
+  assert.ok(texts.includes('REMOTE_TURN_2') && texts.includes('REMOTE_ANSWER_2'));
+  assert.ok(!texts.includes('REMOTE_TURN_3') && !texts.includes('REMOTE_ANSWER_3'));
+  assert.equal(child.forkPoint.userSeq, target.userSeq);
+  assert.equal(child.forkPoint.assistantSeq, target.assistantSeq);
+  const snapshot = await request(gateway, `/v1/conversations/${visible.id}`, { token });
+  const answerRow = snapshot.body.messages.find(row => row.seq === target.assistantSeq);
+  assert.equal(answerRow.userSeq, target.userSeq);
+  assert.equal(snapshot.body.messages.find(row => row.seq === target.userSeq).userSeq, undefined,
+    'the request row does not masquerade as a reply boundary');
+  const invalid = await request(gateway, endpoint, { token, method: 'POST', payload: {
+    ...payload, requestId: require('node:crypto').randomUUID(),
+    userSeq: target.userSeq, assistantSeq: target.userSeq } });
+  assert.equal(invalid.body.ok, false, JSON.stringify(invalid.body));
+  const stale = await request(gateway, endpoint, { token, method: 'POST', payload: {
+    ...payload, requestId: require('node:crypto').randomUUID(), expectedSeq: target.assistantSeq } });
+  assert.equal(stale.body.ok, false, JSON.stringify(stale.body));
+});
+
+test('reply-level fork fields are rejected on other remote commands', async context => {
+  const { commands, gateway, access, pair, visible } = fixture(context);
+  const { token } = pair(), device = access.authenticate(token);
+  await gateway.start('127.0.0.1', 0);
+  await assert.rejects(commands.execute(device, visible.id, { action: 'compact',
+    requestId: require('node:crypto').randomUUID(), instanceId: gateway.instanceId,
+    expectedSeq: visible.seq, userSeq: 1, assistantSeq: 2 }, gateway.instanceId), /Unsupported command field/);
+});
+
 for (const live of [false, true]) test(`remote ${live ? 'live' : 'idle'} fork prepares an independent native branch and deduplicates retries`, async context => {
   const { gateway, pair, visible, manager } = fixture(context);
   const { token } = pair();
