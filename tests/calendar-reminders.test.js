@@ -79,9 +79,25 @@ test('a stale recurring occurrence cannot be completed as an early upcoming occu
 
   const [stale] = system.list();
   assert.equal(stale.status, 'scheduled');
+  assert.equal(stale.expiredDay, '2026-12-01');
+  assert.equal(stale.expired, true);
   assert.equal(stale.completableDay, null);
   assert.equal(stale.completableEarly, false);
   assert.deepEqual(system.command('complete', { id: stale.id, day: '2026-12-01' })[0].completedDays, []);
+});
+
+test('one-time reminders expire after their local date while same-day reminders stay completable', t => {
+  const f = fixture(t), system = f.open(), once = f.create(system, 'once');
+  assert.equal(system.list()[0].expiredDay, null);
+  assert.equal(system.list()[0].expired, false);
+  f.at('2026-12-01T02:00:00Z');
+  assert.equal(system.list()[0].expiredDay, null);
+  f.at('2026-12-02T02:00:00Z');
+  const [expired] = system.list();
+  assert.equal(expired.status, 'scheduled');
+  assert.equal(expired.expiredDay, '2026-12-01');
+  assert.equal(expired.completableDay, null);
+  assert.deepEqual(system.command('complete', { id: once.id, day: '2026-12-01' })[0].completedDays, []);
 });
 
 test('early completion is limited to monthly recurring reminders', t => {

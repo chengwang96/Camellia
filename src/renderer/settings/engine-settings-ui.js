@@ -195,13 +195,15 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     if (!$('subscriptionsPage').hidden && ['codex', 'kimi', 'antigravity', 'grok'].includes(focus)) {
       const panel = $(accountPanelPrefix(requested) + 'AccountPanel');
       panel.scrollIntoView({ block: 'start' });
-      const target = requested === 'antigravity' ? panel.querySelector(googleAccount?.verification === 'verified'
+      let target = requested === 'antigravity' ? panel.querySelector(googleAccount?.verification === 'verified'
         ? '[data-card-action="refresh"]:not(:disabled)' : '[data-card-action="verify"]:not(:disabled)')
         || panel.querySelector('[data-card-action="login"]:not(:disabled), #googleAccountActions:not([hidden]) button:not([hidden]):not(:disabled)') || $('googleUseCredits') : $(requested + 'SignIn');
       if (target && !target.disabled) {
+        // An action inside a closed menu is not focusable. Focus its trigger
+        // rather than opening the menu just because the account tab changed.
         const menu = target.closest('.subscription-menu');
-        if (menu) menu.open = true;
-        target.focus({ preventScroll: true });
+        if (menu) target = menu.querySelector('summary');
+        target?.focus({ preventScroll: true });
       }
     }
   }

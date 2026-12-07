@@ -50,6 +50,13 @@ remain enabled. Generic conversation overflow backoff is still a heuristic, sepa
 confirmed upper bounds. These budgets do not guarantee retention or exact token
 fit for different tools, output allowances, or multimodal input.
 
+A heuristic backoff has a compressibility floor derived from the configured or
+catalog window: it must leave room for one summary fragment and the pending
+turn, otherwise every retry can fail before the provider sees it and the
+conversation appears permanently stuck even though the original history is
+intact. A provider-confirmed upper bound is evidence rather than a failed
+heuristic and keeps its own halving behavior; the floor never raises it.
+
 ## Persistence
 
 `context-capacity.json` under application user data stores numerical evidence and

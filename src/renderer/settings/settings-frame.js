@@ -7,6 +7,10 @@
   if (api?.settingsWindow !== true) return;
   // Apply the material before the blocking stylesheets so no square body can paint first.
   document.documentElement.dataset.settingsWindow = '';
+  // This file runs for the desktop settings window regardless of whether the
+  // i18n bundle loads. Keep its content visible if that bundle never releases
+  // the language barrier.
+  setTimeout(() => document.body?.classList.add('settings-first-paint-ready'), 3000);
   const initialize = () => {
     const close = document.getElementById('closeSettings');
     close.hidden = false;

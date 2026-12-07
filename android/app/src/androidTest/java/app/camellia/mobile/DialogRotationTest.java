@@ -60,6 +60,25 @@ public class DialogRotationTest extends InstrumentationTestCase {
         assertEquals(original, new LocalChatFixture(context).conversation(conversation.getString("id")).optString("title"));
     }
 
+    public void testLocalConversationRenameFocusesItsEditorBeforeTheKeyboardAppears() throws Exception {
+        var context = getInstrumentation().getTargetContext(); LocalChatFixture.clear(context);
+        LocalChatFixture fixture = new LocalChatFixture(context); JSONObject conversation = fixture.createConversation("", "missing-route");
+        activity = LocalChatFixture.start(getInstrumentation(), new Intent(context, LocalChatActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        ui(() -> invoke("renameConversation", JSONObject.class, conversation));
+        dialog = (AlertDialog) read(activity, "dialog");
+        EditText editor = dialog.getWindow().getDecorView().findViewWithTag("localRename"); assertNotNull(editor);
+        await(() -> dialog.getWindow().getDecorView().hasWindowFocus() && editor.isLaidOut() && editor.hasFocus(),
+              "The rename editor, not a dialog button, must own initial focus");
+        ui(() -> {
+            editor.setSelection(editor.length());
+            keyboard().showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT);
+        });
+        await(() -> ime() && keyboard().isActive(editor), "The keyboard must belong to the rename editor");
+        InputDeliveryFixture.type(getInstrumentation(), "X");
+        assertTrue("Typed text must land in the rename field", editor.getText().toString().endsWith("X"));
+        assertTrue("The rename field must keep focus after typing", editor.hasFocus());
+    }
+
     public void testComputerRenameKeepsItsEditorWithoutChangingTheSavedName() throws Exception {
         var context = getInstrumentation().getTargetContext();
         JSONObject computer = new JSONObject().put("address", "http://100.80.1.22:43127").put("token", "r".repeat(43)).put("computerName", "Original computer");
@@ -76,6 +95,56 @@ public class DialogRotationTest extends InstrumentationTestCase {
         assertEquals("Original computer", store.load().getString("computerName"));
         ui(() -> { invoke("renameComputer", JSONObject.class, computer); dialog = (AlertDialog) read(activity, "computerDialog"); invoke("homeScreen"); });
         assertFalse("Normal navigation must still dismiss the obsolete form", dialog.isShowing());
+    }
+
+    public void testComputerRemarkUsesItsEditorAsTheInitialFocus() throws Exception {
+        var context = getInstrumentation().getTargetContext();
+        JSONObject computer = new JSONObject().put("address", "http://100.80.1.24:43127")
+            .put("token", "t".repeat(43)).put("computerName", "Original computer");
+        ComputerStore store = new ComputerStore(new CredentialStore(context, "rename-focus-computer-test")); store.save(computer);
+        activity = getInstrumentation().startActivitySync(new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        ui(() -> {
+            set("foreground", false); invoke("stopNetwork"); EmbeddedNetwork.setNetworkListener(null);
+            set("store", store); set("credentials", computer); invoke("computersScreen");
+            invoke("renameComputer", JSONObject.class, computer);
+        });
+        dialog = (AlertDialog) read(activity, "computerDialog");
+        EditText editor = dialog.getWindow().getDecorView().findViewWithTag("computerNameInput"); assertNotNull(editor);
+        await(() -> dialog.getWindow().getDecorView().hasWindowFocus() && editor.isLaidOut() && editor.hasFocus(),
+              "The computer remark editor must own initial focus");
+        ui(() -> editor.setText("Studio"));
+        assertEquals("Studio", editor.getText().toString());
+        ui(() -> dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick());
+    }
+
+    public void testRemoteDiscussionNameUsesItsEditorAsTheInitialFocus() throws Exception {
+        var context = getInstrumentation().getTargetContext();
+        JSONObject computer = new JSONObject().put("address", "http://100.80.1.25:43127")
+            .put("token", "u".repeat(43)).put("computerName", "Discussion host");
+        new ComputerStore(new CredentialStore(context)).save(computer);
+        EmbeddedNetwork.initialize(context); EmbeddedNetwork.setEnabled(false);
+        activity = getInstrumentation().startActivitySync(new Intent(context, RemoteDiscussionsActivity.class)
+            .putExtra("address", computer.getString("address")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        ui(() -> invoke("editTitle", JSONObject.class, new JSONObject()));
+        dialog = (AlertDialog) DialogWindows.focused(activity); assertNotNull(dialog);
+        EditText editor = dialog.getWindow().getDecorView().findViewWithTag("discussionNameInput"); assertNotNull(editor);
+        await(() -> dialog.getWindow().getDecorView().hasWindowFocus() && editor.isLaidOut() && editor.hasFocus(),
+              "The discussion-name editor must own initial focus");
+        assertTrue(editor.getText().toString().isEmpty());
+    }
+
+    public void testLocalWorkspaceNameUsesItsEditorAsTheInitialFocus() throws Exception {
+        var context = getInstrumentation().getTargetContext(); LocalChatFixture.clear(context);
+        LocalChatFixture fixture = new LocalChatFixture(context); JSONObject workspace = fixture.createWorkspace("Original workspace");
+        activity = LocalChatFixture.start(getInstrumentation(), new Intent(context, LocalChatActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        ui(() -> invoke("nameDialog", JSONObject.class, workspace));
+        dialog = (AlertDialog) read(activity, "dialog");
+        EditText editor = dialog.getWindow().getDecorView().findViewWithTag("localWorkspaceName"); assertNotNull(editor);
+        await(() -> dialog.getWindow().getDecorView().hasWindowFocus() && editor.isLaidOut() && editor.hasFocus(),
+              "The workspace-name editor must own initial focus");
+        assertEquals("Original workspace", editor.getText().toString());
+        ui(() -> editor.setText("Renamed workspace"));
+        assertEquals("Renamed workspace", editor.getText().toString());
     }
 
     public void testComputerRemarkLeavesTheComputersOwnNameIntact() throws Exception {

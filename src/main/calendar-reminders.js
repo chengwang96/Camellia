@@ -18,14 +18,27 @@ class CalendarReminders {
   }
   completionFor(item) {
     if (item.status === 'complete') return { day: null, early: false };
-    if (item.repeat === 'once') return { day: item.day, early: false };
     if (item.pendingDay) return { day: item.pendingDay, early: false };
+    if (item.repeat === 'once') {
+      return { day: item.day < calendarDay(this.now(), item.timeZone) ? null : item.day, early: false };
+    }
     if (!Number.isFinite(item.nextAt)) return { day: null, early: false };
     const today = calendarDay(this.now(), item.timeZone);
     const next = calendarDay(item.nextAt, item.timeZone);
     if (next < today || (item.status !== 'scheduled' && next !== today)) return { day: null, early: false };
     if (next > today && item.repeat !== 'monthly') return { day: null, early: false };
     return { day: next, early: next > today };
+  }
+  expiredOccurrence(item, now = this.now()) {
+    if (item.status !== 'scheduled') return null;
+    const today = calendarDay(now, item.timeZone);
+    if (item.repeat === 'once') return item.day < today ? item.day : null;
+    if (item.pendingDay) return item.pendingDay < today ? item.pendingDay : null;
+    if (Number.isFinite(item.nextAt) && item.nextAt <= now) {
+      const due = calendarDay(item.nextAt, item.timeZone);
+      if (due < today) return due;
+    }
+    return null;
   }
   completableDay(item) {
     return this.completionFor(item).day;
@@ -35,7 +48,9 @@ class CalendarReminders {
       .filter(item => !sessionId || item.sessionId === sessionId)
       .map(item => {
         const completion = this.completionFor(item);
-        return { ...structuredClone(item), completableDay: completion.day, completableEarly: completion.early };
+        const expiredDay = this.expiredOccurrence(item);
+        return { ...structuredClone(item), completableDay: completion.day, completableEarly: completion.early,
+          expiredDay, expired: Boolean(expiredDay) };
       });
   }
   save(items) {

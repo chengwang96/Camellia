@@ -63,14 +63,17 @@ with sync_playwright() as playwright:
         expect(recovery).to_be_visible()
         compact = recovery.locator('[data-recovery-action="compact"]')
         markdown = recovery.locator('[data-recovery-action="markdown"]')
+        new_session = recovery.locator('[data-recovery-action="new-session"]')
         expect(compact).to_have_text('Compact context' if language == 'en' else '手动压缩')
         expect(markdown).to_have_text('Markdown handoff' if language == 'en' else 'Markdown 交接')
+        expect(new_session).to_have_text('New conversation' if language == 'en' else '新会话')
 
         # A double click makes one request; failure re-enables both choices.
         compact.evaluate('(button)=>{button.click();button.click();}')
         page.wait_for_function('compactCalls.length===1')
         expect(compact).to_be_disabled()
         expect(markdown).to_be_disabled()
+        expect(new_session).to_be_disabled()
         page.evaluate("resolveCompact({ok:false,error:'Summary service unavailable'})")
         expect(recovery).to_contain_text('Summary service unavailable')
         expect(compact).to_be_enabled()

@@ -267,6 +267,11 @@ async function run() {
     const config = fs.readFileSync(path.join(home, 'config.toml'), 'utf8');
     assert.ok(!config.includes('local-working') && !config.includes('exhausted'));
     assert.match(config, /proxy-managed/);
+    // The final result is emitted before the meter starts its bounded journal
+    // wait. Wait until that turn has closed and its pending scan has settled.
+    const usageDeadline = Date.now() + 10000;
+    while ((!session.usageMeter.idle || session.running) && Date.now() < usageDeadline)
+      await new Promise(resolve => setTimeout(resolve, 25));
     await session.usageMeter.flush();
     const usage = metering.state().accounts[0]?.usage;
     const routerUsage = router.getState().usage;

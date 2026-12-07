@@ -13,6 +13,20 @@ const summaryLimit = budget => Math.min(12000, Math.floor(budget / 3));
 // bound scales with the request budget but never exceeds what a single merge
 // step can still accept without another nesting level.
 const mapSummaryLimit = budget => Math.min(4000, Math.max(1024, Math.floor(budget / 8)));
+const MAP_INSTRUCTION_HEADROOM_CHARS = 2048;
+const MIN_RECOVERY_CONTEXT_TOKENS = 32768;
+
+// A learned backoff is only an operating estimate, never a provider window.
+// Keep enough room for at least one summary fragment plus a small pending turn;
+// otherwise every retry can fail before it starts and the conversation looks
+// stuck even though its original history is intact. Real windows below this
+// threshold keep a proportional share instead of being rounded up to a budget
+// the provider cannot accept.
+function minimumUsableContextBudget(configured) {
+  if (!Number.isFinite(configured) || configured <= 0) return MIN_RECOVERY_CONTEXT_TOKENS;
+  if (configured <= MIN_RECOVERY_CONTEXT_TOKENS) return Math.max(1, Math.floor(configured * 0.5));
+  return MIN_RECOVERY_CONTEXT_TOKENS + mapSummaryLimit(MIN_RECOVERY_CONTEXT_TOKENS) + MAP_INSTRUCTION_HEADROOM_CHARS;
+}
 
 // Measure rows separately and stop as soon as they cannot fit. Testing a large
 // interaction must not first allocate its complete JSON representation.
@@ -217,4 +231,5 @@ function takeFragment(units, limit) {
   return { text, remaining, splitRecords };
 }
 
-module.exports = { planCompaction, planHistoryCompaction, fragmentUnits, mapSummaryLimit, packSummaries, selectFragment, takeFragment, summaryLimit };
+module.exports = { planCompaction, planHistoryCompaction, fragmentUnits, mapSummaryLimit, minimumUsableContextBudget,
+  packSummaries, selectFragment, takeFragment, summaryLimit };

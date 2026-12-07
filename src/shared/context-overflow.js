@@ -37,11 +37,19 @@ const CONTEXT_OVERFLOW_SOURCES = [
   'request.{0,10}too (?:large|long)',
 ];
 const CONTEXT_OVERFLOW = new RegExp(CONTEXT_OVERFLOW_SOURCES.join('|'), 'i');
+const RECOVERY_FAILURE = /^Context recovery failed:|^The continuation is still too large after compaction\./i;
 
 // "Request too large ... on tokens per min (TPM)" is an OpenAI rate limit, not
 // a context error. Rate limits, quota and concurrency messages never trigger a
 // compaction even though they mention size or limits.
 const RATE_LIMIT = /tokens? per (?:min|minute|hour|day)|(?:TPM|RPM|RPD)\b|rate[ _-]?limit|too many requests|quota|concurren/i;
+
+// An HTTP request-body limit is a transport limit, not evidence of the model's
+// token window. Codex reports the router's 413 as "Payload Too Large", and a
+// large base64 image can hit that while the native thread still has plenty of
+// context left. Treating it as an overflow halves the learned budget on every
+// retry until even a short continuation cannot fit.
+const REQUEST_BODY_LIMIT = /payload (?:too|is too) large|request entity too large|request (?:body|entity)[^.]{0,40}(?:too large|exceed\w*|limit)|exceeded the size limit/i;
 
 const textOf = value => typeof value?.result === 'string' ? value.result : String(value?.result ?? value ?? '');
 // A provider error that names the limit is a budget signal; a bare rate limit or
@@ -49,7 +57,12 @@ const textOf = value => typeof value?.result === 'string' ? value.result : Strin
 // message either is a context error everywhere or nowhere.
 const contextOverflowText = value => {
   const text = String(value ?? '');
-  return CONTEXT_OVERFLOW.test(text) && !RATE_LIMIT.test(text);
+  // A recovery that failed because the compacted prompt still did not fit is
+  // not provider evidence of a smaller model window. Treating it as overflow
+  // halves the learned budget repeatedly until a healthy 1M-token route looks
+  // like a few-thousand-token model.
+  return CONTEXT_OVERFLOW.test(text) && !RATE_LIMIT.test(text) && !REQUEST_BODY_LIMIT.test(text)
+    && !RECOVERY_FAILURE.test(text.trim());
 };
 const contextOverflow = event => Boolean(event?.is_error) && contextOverflowText(textOf(event));
 
@@ -78,7 +91,8 @@ function contextError(status, detail) {
   const code = String(error?.code || error?.type || '');
   // HTTP/body limits cannot establish a model capacity, even if a gateway uses
   // status 400. Rate-limit wording takes precedence over an incidental limit.
-  if (RATE_LIMIT.test(code + ' ' + message) || /\b(?:bytes?|payload|request body)\b/i.test(message)) return null;
+  if (RATE_LIMIT.test(code + ' ' + message) || REQUEST_BODY_LIMIT.test(code + ' ' + message)
+      || /\b(?:bytes?|payload|request body)\b/i.test(message)) return null;
   if (!contextOverflowText(code + ' ' + message)) return null;
   const limit = contextTokenLimit(message);
   return { kind: 'context', declared: limit?.scope === 'context' ? limit.tokens : null,
@@ -111,6 +125,6 @@ const recoverySummary = value => {
   return (index < 0 ? text : text.slice(0, index)).trim();
 };
 
-return { CONTEXT_OVERFLOW_SOURCES, RATE_LIMIT, contextOverflow, contextOverflowText, contextTokenLimit, contextError,
+return { CONTEXT_OVERFLOW_SOURCES, RATE_LIMIT, REQUEST_BODY_LIMIT, contextOverflow, contextOverflowText, contextTokenLimit, contextError,
   requestCancelledText, contextRecoveryText, RECOVERY_ADVICE, recoverySummary };
 });

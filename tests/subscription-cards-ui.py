@@ -251,6 +251,7 @@ try:
         expect(google.locator('.subscription-meter.critical')).to_have_count(1)
         page.locator('.account-shortcuts [data-account-engine=antigravity]').click()
         expect(google.locator('[data-card-action=refresh]')).to_be_focused()
+        expect(google.locator('.subscription-menu[open]')).to_have_count(0)
         google.locator('[data-card-action=refresh]').click()
         expect(page.locator('#status')).to_have_text('Account status updated.')
         assert page.evaluate("calls.filter(c=>c.method==='antigravityAccountRefreshUsage').length") == 1
@@ -283,7 +284,8 @@ try:
         expect(google.locator('.subscription-state')).to_contain_text('Previous verification expired')
         expect(google.locator('[data-card-action=login]')).to_have_attribute('aria-label','Sign in again')
         page.locator('.account-shortcuts [data-account-engine=antigravity]').click()
-        expect(google.locator('[data-card-action=verify]')).to_be_focused()
+        expect(google.locator('.subscription-menu summary')).to_be_focused()
+        expect(google.locator('.subscription-menu[open]')).to_have_count(0)
         page.evaluate('window.holdGoogleVerify=true')
         click_card_action(google, 'verify')
         expect(google.locator('[data-card-action]:enabled')).to_have_count(1)

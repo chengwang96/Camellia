@@ -1015,10 +1015,17 @@ public final class RemoteDiscussionsActivity extends Activity {
     }
     private void createGroup() { editTitle(null); }
     private void editTitle(JSONObject target) {
-        EditText input = field(tr("讨论群名称", "Discussion name"), target == null ? "" : target.optString("title"), 120, false, "discussionNameInput");
-        dialog = new CamelliaDialog.Builder(this).setTitle(target == null ? tr("新建讨论群", "New discussion") : tr("重命名", "Rename")).setView(input)
+        EditorInput input = new EditorInput(this); input.setTag("discussionNameInput");
+        input.setText(target == null ? "" : target.optString("title")); input.setHint(tr("讨论群名称", "Discussion name"));
+        input.setTextColor(style.ink); input.setHintTextColor(style.muted); input.setTextSize(16); input.setSingleLine(true);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
+        input.setFilters(new InputFilter[] { new InputFilter.LengthFilter(120) }); input.setMinHeight(dp(52));
+        input.setPadding(dp(14), dp(12), dp(14), dp(12)); input.setBackground(settingsStyle.fieldBackground(settingsStyle.fieldBorder));
+        input.setContentDescription(tr("讨论群名称", "Discussion name"));
+        dialog = new CamelliaDialog.Builder(this).setTitle(target == null ? tr("新建讨论群", "New discussion") : tr("重命名", "Rename")).setView(new SettingsField(input))
             .setPositiveButton(tr("保存", "Save"), (d, w) -> submit(target == null ? "create" : "rename", target == null ? null : target.optString("id"), object("title", input.getText().toString())))
             .setNegativeButton(tr("取消", "Cancel"), (d, w) -> { if (target == null && groupId == null && getIntent().getBooleanExtra("fromNavigation", false)) finish(); }).show();
+        input.beginEditing();
     }
     private void groupMenu(JSONObject target) {
         dismissMenus();

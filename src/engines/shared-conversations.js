@@ -14,12 +14,12 @@ const { ClaudeGoal, goalPrompt, verifyPrompt, verifySignal } = require('./claude
 const { instructions: goalToolInstructions, validateTool, matchesUserRequest } = require('./goal-tools');
 const { collector, referencedArtifacts } = require('../shared/turn-artifacts');
 const { projectOutput } = require('../shared/mobile-output');
-const { contextOverflow, contextTokenLimit, RECOVERY_ADVICE } = require('../shared/context-overflow');
+const { contextOverflow, contextTokenLimit, REQUEST_BODY_LIMIT, RECOVERY_ADVICE } = require('../shared/context-overflow');
 const { resolveArtifacts } = require('../main/turn-artifacts');
 const { ScheduledTasks, taskPrompt } = require('./scheduled-tasks');
 const { callConversationTool } = require('./conversation-control');
 const managedSubagents = require('./subagent-conversations');
-const { planHistoryCompaction } = require('./compaction-plan');
+const { minimumUsableContextBudget, planHistoryCompaction } = require('./compaction-plan');
 const { runSummaryPipeline, DEFAULT_MAX_REQUESTS, MAX_CACHED_SUMMARIES } = require('./compaction-summary');
 const { searchFilesAsync, searchContentsAsync } = require('../main/file-search-process');
 const { buildHistoryIndex, searchHistory: matchHistory } = require('../main/conversation-index');
@@ -221,6 +221,12 @@ const MANUAL_COMPACTION_ATTEMPT_MS = 5 * 60 * 1000;
 // replay much earlier when switching models or recovering a missing native
 // session would otherwise resend the whole transcript.
 const PRE_SEND_COMPACTION_RATIO = 0.7;
+// A heuristic backoff halves on every failed native compaction. Repeated
+// transport failures used to drive a 1M-token route down to a few thousand
+// tokens, after which every continuation was "too large" even though the
+// provider never reported a small window. Keep the recovery floor useful while
+// still honouring explicit provider limits.
+const MIN_BACKOFF_RATIO = 0.05;
 const COLD_REPLAY_COMPACTION_TOKENS = 350000;
 const CONVERSATION_HANDOFF_INLINE_CHARS = 48000;
 const CONVERSATION_HANDOFF_PREVIEW_CHARS = 24000;
@@ -294,6 +300,16 @@ const reportedContextLimit = text => {
   const tokens = chars ? Math.floor(limit / 3) : NaN;
   return Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined;
 };
+const requestBodyLimit = error => Boolean(REQUEST_BODY_LIMIT.test(String(error?.message || error || ''))
+  || REQUEST_BODY_LIMIT.test(String(error?.codexErrorInfo?.httpConnectionFailed?.message || ''))
+  || Number(error?.codexErrorInfo?.httpConnectionFailed?.httpStatusCode
+    || error?.codexErrorInfo?.httpConnectionFailed?.http_status_code) === 413);
+// A 413 is not a token overflow. Continuing through a fresh portable summary
+// would still replay the same oversized history (often images embedded in tool
+// results), so use the local Markdown handoff instead. The native session stays
+// bound: its token window is still healthy and a later short turn can reuse it.
+const contextBodyLimit = event => Boolean(event?.is_error) && requestBodyLimit({ message: event?.result,
+  codexErrorInfo: event?.codexErrorInfo });
 
 // The logical ID belongs to Camellia. Native IDs and synchronization cursors
 // are private to each engine. Original native histories are never rewritten.
@@ -2929,12 +2945,18 @@ class SharedConversations {
       return true;
     }
     if (event.type === 'result' && !a.internal && !a.cancelled
-        && (a.compactRequested && event.subtype === 'stopped' || contextOverflow(event) && (!a.overflowRetried || !a.overflowRescueTried))) {
+        && (a.compactRequested && event.subtype === 'stopped' || contextOverflow(event) && (!a.overflowRetried || !a.overflowRescueTried)
+          || contextBodyLimit(event))) {
       if (contextOverflow(event)) {
         a.compactionLocalOnly = Boolean(a.overflowRetried);
         if (a.compactionLocalOnly) a.overflowRescueTried = true;
         a.overflowRetried = true;
         a.compactionTrigger = { reason: 'provider-overflow', ...this.contextPressure(c, engine, this.runSettings(a, engine, c), a) };
+      } else if (contextBodyLimit(event)) {
+        // Request-body overflow: a portable summary would replay the same large
+        // images. Keep the native window intact and hand off to local history.
+        a.compactionLocalOnly = true;
+        a.compactionTrigger = { reason: 'request-body-limit', ...this.contextPressure(c, engine, this.runSettings(a, engine, c), a) };
       }
       const output = Array.isArray(event.outputBlocks) ? { outputBlocks: event.outputBlocks } : {};
       const text = output.outputBlocks ? output.outputBlocks.filter(block => block.phase === 'final_answer').map(block => block.text).join('\n\n')
@@ -3584,9 +3606,18 @@ class SharedConversations {
     const key = this.contextBudgetKey(engine, settings, undefined, c);
     const current = this.contextPressure(c, engine, settings).cap;
     const reported = reportedContextLimit(error);
-    const cap = Math.max(1, Math.min(current, reported || Math.floor(current / 2)));
     const previous = c.contextBudgets?.[key];
     const knownProviderCap = previous?.providerCap || (previous?.source === 'provider-error' ? previous.cap : null);
+    // A heuristic halving may shrink a route, but it must never compound down
+    // into a few thousand tokens. Halve normally until the compressibility
+    // floor; repeated failures below it describe the pending prompt rather than
+    // a smaller provider window.
+    const ratioFloor = Math.floor(current * MIN_BACKOFF_RATIO);
+    const physicalCap = knownProviderCap || this.contextCap(engine, settings);
+    const heuristicFloor = previous?.source === 'backoff'
+      ? Math.max(ratioFloor, minimumUsableContextBudget(physicalCap)) : ratioFloor;
+    const heuristic = Math.max(Math.floor(current / 2), heuristicFloor);
+    const cap = Math.max(1, Math.min(current, reported || heuristic));
     const providerCap = reported ? Math.min(reported, knownProviderCap || Infinity) : knownProviderCap;
     c.contextBudgets ||= {};
     c.contextBudgets[key] = { cap, source: reported ? 'provider-error' : 'backoff',
@@ -3595,6 +3626,16 @@ class SharedConversations {
     for (const stale of keys.slice(0, Math.max(0, keys.length - 32))) delete c.contextBudgets[stale];
     this.save(c);
     return cap;
+  }
+  // A successful request proves the learned backoff can be relaxed. Capacity is
+  // monotonic within a binding, so never let a single recovery failure become a
+  // permanent few-thousand-token ceiling.
+  relaxContextBudget(c, engine, settings) {
+    const key = this.contextBudgetKey(engine, settings, undefined, c);
+    const learned = c.contextBudgets?.[key];
+    if (!learned || learned.source !== 'backoff') return;
+    delete c.contextBudgets[key];
+    this.save(c);
   }
   // A summarization request is not a conversation turn. Its prompt only carries
   // bounded history fragments and its answer is capped separately, so a context
@@ -3628,8 +3669,24 @@ class SharedConversations {
         ? settings.contextWindow || this.modelContextWindow(settings.model) || ENGINE_CTX_DEFAULTS[engine]
         : this.contextCap(engine, settings, budget);
     const configured = budget && !provisional ? Math.min(nativeCap, budget.cap) : nativeCap;
-    const learned = c.contextBudgets?.[this.contextBudgetKey(engine, settings, budget, c)]?.cap;
-    const cap = Number.isFinite(learned) && learned > 0 ? Math.min(configured, learned) : configured;
+    const learnedBudget = c.contextBudgets?.[this.contextBudgetKey(engine, settings, budget, c)];
+    const learned = learnedBudget?.cap;
+    const ratioFloor = Number.isFinite(configured) && configured > 0 ? Math.floor(configured * MIN_BACKOFF_RATIO) : 0;
+    // A provider-confirmed window may legitimately be small, and a heuristic
+    // backoff on top of it is still meaningful. Only lift a stale heuristic
+    // lock when the underlying bound is a configured/catalog window that is
+    // large enough to support a summary fragment plus the pending turn.
+    // An explicit provider limit is evidence; a heuristic halving below it is
+    // allowed. Without that evidence, a stale backoff (for example after a
+    // timeout on a 1M native window) must not collapse the working budget to a
+    // few thousand tokens. `providerCap` is persisted separately for exactly
+    // that distinction.
+    const knownProviderCap = learnedBudget?.providerCap
+      || (learnedBudget?.source === 'provider-error' ? learnedBudget.cap : null);
+    const recoveryFloor = learnedBudget?.source === 'backoff' && !knownProviderCap
+      ? Math.max(ratioFloor, minimumUsableContextBudget(configured)) : 0;
+    const recovered = learnedBudget?.source === 'backoff' && learned < recoveryFloor ? recoveryFloor : learned;
+    const cap = Number.isFinite(recovered) && recovered > 0 ? Math.min(configured, recovered) : configured;
     return { source: reusable ? 'usage' : 'estimate', used: reusable ? usage.used : estimate, cap, estimate,
       ...(budget ? { budgetSource: budget.source, capacity: budget.routes } : {}) };
   }
@@ -4046,8 +4103,12 @@ class SharedConversations {
         triggerReason: diagnostics.triggerReason,
         nativeCompaction: diagnostics.nativeCompaction, ...(trigger?.subscriptionSelection ? { subscriptionSelection: trigger.subscriptionSelection } : {}) }));
       status('Compacting context before continuing the task…', { state: 'running', native: routeReason === 'native-eligible' });
-      if (localOnly) return byteLimitedTarget && destination
-        ? saveMarkdownFallback('provider overflow after summarized recovery') : saveLocalFallback('provider overflow after summarized recovery');
+      if (localOnly) {
+        const reason = trigger?.reason === 'request-body-limit'
+          ? 'context recovery after a request-body limit'
+          : 'provider overflow after summarized recovery';
+        return byteLimitedTarget ? saveMarkdownFallback(reason) : saveLocalFallback(reason);
+      }
       await withLimit(this.prepare(engine, pinnedSettings || this.settings(engine, id)));
       diagnostics.prepareMs = Date.now() - startedAt;
       if (switching.cancelled) throw new Error('Compaction canceled');
@@ -4111,6 +4172,7 @@ class SharedConversations {
             this.log(`${engine}: native session ${lost || ''} is unavailable; summarizing from the stored history: ${error.message}`);
           }
           const overflow = contextOverflow({ is_error: true, result: error.message });
+          const bodyLimit = requestBodyLimit(error);
           const nativeTimeout = /context compaction timed out/i.test(String(error.message));
           // A replay can contain years of logical history in one native user
           // message. Too few native groups is temporary, not missing support.
@@ -4122,11 +4184,11 @@ class SharedConversations {
           }
           const subscriptionRetry = !switching.cancelled && !recovery?.cancelled && this.switchCompactionAccount(engine, switching,
             { is_error: true, result: error.message, codexErrorInfo: error.codexErrorInfo }, status);
-          if (switching.cancelled || recovery?.cancelled || !lostNative && error.code !== -32601 && !overflow && !nativeTimeout && !tooFewMessages && !subscriptionRetry) throw error;
+          if (switching.cancelled || recovery?.cancelled || !lostNative && error.code !== -32601 && !overflow && !bodyLimit && !nativeTimeout && !tooFewMessages && !subscriptionRetry) throw error;
           if (overflow) this.reduceContextBudget(c, engine, pinnedSettings || this.settings(engine, id), error.message);
-          else if (!lostNative && !nativeTimeout && !tooFewMessages && !subscriptionRetry) { segment.nativeCompactionUnsupported = true; this.save(c); }
+          else if (!lostNative && !bodyLimit && !nativeTimeout && !tooFewMessages && !subscriptionRetry) { segment.nativeCompactionUnsupported = true; this.save(c); }
           routeReason = subscriptionRetry ? 'native-subscription-failure' : lostNative ? 'native-session-unavailable' : overflow ? 'native-overflow'
-            : nativeTimeout ? 'native-timeout' : tooFewMessages ? 'native-too-few-messages' : 'native-unsupported';
+            : bodyLimit ? 'native-request-body-limit' : nativeTimeout ? 'native-timeout' : tooFewMessages ? 'native-too-few-messages' : 'native-unsupported';
           diagnostics.fallbackReason = routeReason;
           this.log('native compaction fallback: ' + JSON.stringify({ sessionId: id, engine, reason: routeReason,
             nativeCompaction: diagnostics.nativeCompaction }));

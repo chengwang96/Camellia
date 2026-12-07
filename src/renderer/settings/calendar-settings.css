@@ -15,6 +15,7 @@
   --calendar-muted: var(--dsw-alias-label-secondary);
   --calendar-accent: var(--dsw-alias-state-business-primary);
   --calendar-success: var(--dsw-alias-state-success-primary);
+  --calendar-warning: var(--dsw-alias-state-warning-primary, #a66a00);
   --calendar-base: var(--dsw-alias-bg-base);
   --calendar-surface: var(--settings-control-fill);
 }
@@ -83,6 +84,7 @@
 .calendar-entry-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .calendar-entry-status[data-state="scheduled"], .calendar-day-event[data-state="scheduled"] { color: var(--calendar-accent); }
 .calendar-entry-status[data-state="complete"], .calendar-day-event[data-state="complete"] { color: var(--calendar-success); }
+.calendar-entry-status[data-state="expired"], .calendar-day-event[data-state="expired"] { color: var(--calendar-warning); }
 .calendar-entry-time { margin-top: 3px; font: var(--f-xs-13); color: var(--calendar-muted); font-variant-numeric: tabular-nums; }
 .calendar-collection .calendar-quiet { border-color: transparent; color: var(--calendar-muted); }
 .calendar-entry-details { margin-top: 7px; padding-top: 8px; border-top: 1px solid var(--calendar-border); }

@@ -58,15 +58,32 @@ window.CamelliaI18n = (() => {
       attributeFilter: ['title', 'placeholder', 'aria-label', 'data-i18n', 'data-i18n-attrs'] });
     scan(root);
   }
-  observe(document);
-  window.dshDesktop.onLanguageChanged(setLanguage);
-  const ready = window.dshDesktop.workbenchSettings().then(preferences => {
-    if (preferences.ok) setLanguage(preferences.language);
+  try { observe(document); }
+  catch { /* keep the page usable if observation is unavailable */ }
+  try { window.dshDesktop.onLanguageChanged(setLanguage); }
+  catch { /* live language changes remain unavailable */ }
+  let firstPaintReleased = false, fallback = null;
+  function releaseFirstPaint() {
+    if (firstPaintReleased) return;
+    firstPaintReleased = true;
+    if (fallback) clearTimeout(fallback);
+    document.documentElement.removeAttribute('data-i18n-pending');
+  }
+  // Saved-language lookup is a convenience, not a reason to leave an entire
+  // page invisible. A stuck main-process request falls back to the source
+  // language, then a later setLanguage call still translates live.
+  const fallbackPromise = new Promise(resolve => {
+    fallback = setTimeout(resolve, 2000);
+  });
+  let preferenceRequest;
+  try { preferenceRequest = Promise.resolve(window.dshDesktop.workbenchSettings()); }
+  catch { preferenceRequest = Promise.resolve(); }
+  const preferences = preferenceRequest.then(preferences => {
+    if (preferences?.ok) setLanguage(preferences.language);
   }).catch(() => {
     // Keep the default language usable when preferences cannot be read.
-  }).finally(() => {
-    document.documentElement.removeAttribute('data-i18n-pending');
   });
+  const ready = Promise.race([preferences, fallbackPromise]).finally(releaseFirstPaint);
   return { ready, setLanguage, observe, t: text => translate(text, language),
     get language() { return language; }, get locale() { return language === 'en' ? 'en-US' : 'zh-CN'; } };
 })();

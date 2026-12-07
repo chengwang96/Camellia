@@ -19,6 +19,27 @@ class EditorInput extends EditText {
         if (focused) EditorFocusState.watch(this);
     }
 
+    /** Requests focus only after the dialog's initial focus assignment has settled. */
+    private void requestInitialFocus() {
+        postDelayed(() -> {
+            if (!isAttachedToWindow() || !isShown() || !isEnabled() || hasFocus()) return;
+            if (requestFocus()) selectAll();
+        }, 60);
+    }
+
+    /**
+     * Makes this editor the form's initial focus after its dialog is shown.
+     *
+     * <p>A dialog that never names its editor lets the platform focus one of
+     * the action buttons first. Tapping the field briefly moves focus, but the
+     * keyboard's resize/layout pass can hand it back to the button, leaving the
+     * IME open while typed characters have nowhere to go. Other name forms
+     * already request focus; keep all text forms on the same path.
+     */
+    void beginEditing() {
+        requestInitialFocus();
+    }
+
     void prepareSelectionRestore(int start, int end) {
         restoreText = getText().toString(); restoreStart = start; restoreEnd = end;
         applyRestoredSelection();

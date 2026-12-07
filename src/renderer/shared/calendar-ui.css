@@ -7,6 +7,7 @@
 .calendar-meta strong { padding: 3px 8px; border-radius: 6px; background: color-mix(in srgb, currentColor 9%, transparent); }
 .calendar-meta strong[data-state=scheduled] { color: var(--dsw-alias-state-business-primary); }
 .calendar-meta strong[data-state=complete] { color: var(--dsw-alias-state-success-primary); }
+.calendar-meta strong[data-state=expired] { color: var(--dsw-alias-state-warning-primary, #a66a00); }
 .calendar-card p { margin: 7px 0; white-space: pre-wrap; }
 .calendar-card .calendar-title { font: var(--f-s-strong-14); }
 .calendar-card .calendar-actions { margin-top: 9px; }

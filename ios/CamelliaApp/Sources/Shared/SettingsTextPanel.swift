@@ -11,6 +11,8 @@ struct SettingsTextPanel: View {
     let onCancel: () -> Void
 
     @FocusState private var focused: Bool
+    @State private var focusedOnce = false
+    @State private var dismissed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -62,6 +64,22 @@ struct SettingsTextPanel: View {
         .padding(.bottom, 18)
         .background(RoundedRectangle(cornerRadius: Palette.sheetRadius, style: .continuous)
             .fill(Palette.grouped))
-        .onAppear { focused = true }
+        // Only the first appearance may take focus. SwiftUI runs `onAppear`
+        // again when the panel's conditional branch is re-created, and that
+        // second write lands while the keyboard is opening: UIKit dismisses the
+        // current first responder as part of the focus handoff, leaving the
+        // keyboard visible with nowhere for typing to go. The panel is one
+        // editing session, so later appearances must not steal it back. Defer
+        // this first request as well: the panel is inserted in the same update
+        // that makes its list disappear, and a synchronous focus write would
+        // race that update's teardown.
+        .onAppear {
+            guard !focusedOnce else { return }
+            focusedOnce = true
+            DispatchQueue.main.async {
+                if !dismissed && !focused { focused = true }
+            }
+        }
+        .onDisappear { dismissed = true }
     }
 }

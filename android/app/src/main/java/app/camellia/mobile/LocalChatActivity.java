@@ -599,15 +599,19 @@ public final class LocalChatActivity extends Activity {
         AlertDialog editor = new CamelliaDialog.Builder(this).setTitle(tr("本机工作区", "Local workspace")).setView(field)
             .setNegativeButton(tr("取消", "Cancel"), null).setPositiveButton(tr("保存", "Save"), null).create();
         dialog = editor;
-        editor.setOnShowListener(event -> editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            String value = name.getText().toString().trim();
-            if (value.isEmpty() || value.length() > 80) { field.showError(tr("请输入 1–80 字名称", "Enter a name of 1–80 characters")); return; }
-            try {
-                Stored<JSONObject> saved = result -> { if (dialog == editor) { editor.dismiss(); list(); } };
-                if (workspace == null) store.createWorkspace(value, stored(saved));
-                else store.renameWorkspace(workspace.getString("id"), value, stored(saved));
-            } catch (Exception error) { failure(error); }
-        })); editor.show();
+        editor.setOnShowListener(event -> {
+            editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                String value = name.getText().toString().trim();
+                if (value.isEmpty() || value.length() > 80) { field.showError(tr("请输入 1–80 字名称", "Enter a name of 1–80 characters")); return; }
+                try {
+                    Stored<JSONObject> saved = result -> { if (dialog == editor) { editor.dismiss(); list(); } };
+                    if (workspace == null) store.createWorkspace(value, stored(saved));
+                    else store.renameWorkspace(workspace.getString("id"), value, stored(saved));
+                } catch (Exception error) { failure(error); }
+            });
+            ((EditorInput) name).beginEditing();
+        });
+        editor.show();
     }
 
     private void workspaceMenu(JSONObject workspace) {
@@ -640,12 +644,16 @@ public final class LocalChatActivity extends Activity {
         AlertDialog editor = new CamelliaDialog.Builder(this).setTitle(tr("重命名", "Rename")).setView(field).setNegativeButton(tr("取消", "Cancel"), null)
             .setPositiveButton(tr("保存", "Save"), null).create();
         dialog = editor;
-        editor.setOnShowListener(event -> editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            String value = name.getText().toString().trim();
-            if (value.isEmpty() || value.length() > 100) { field.showError(tr("请输入 1–100 字标题", "Enter a title of 1–100 characters")); return; }
-            try { store.patchConversation(conversation.getString("id"), new JSONObject().put("title", value), stored(result -> { if (dialog == editor) { editor.dismiss(); if (conversationId == null) list(); else detail(); } })); }
-            catch (Exception error) { failure(error); }
-        })); editor.show();
+        editor.setOnShowListener(event -> {
+            editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                String value = name.getText().toString().trim();
+                if (value.isEmpty() || value.length() > 100) { field.showError(tr("请输入 1–100 字标题", "Enter a title of 1–100 characters")); return; }
+                try { store.patchConversation(conversation.getString("id"), new JSONObject().put("title", value), stored(result -> { if (dialog == editor) { editor.dismiss(); if (conversationId == null) list(); else detail(); } })); }
+                catch (Exception error) { failure(error); }
+            });
+            ((EditorInput) name).beginEditing();
+        });
+        editor.show();
     }
 
     private void deleteSelectedConversations() {

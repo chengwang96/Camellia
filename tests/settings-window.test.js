@@ -56,6 +56,14 @@ test('the native settings material is active before the first stylesheet', () =>
   assert.match(settingsFrame, /document\.readyState === 'loading'\) document\.addEventListener\('DOMContentLoaded', initialize/);
 });
 
+test('settings has an animation-independent frame watchdog and a CSS fallback', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../src/renderer/settings/api-settings.css'), 'utf8');
+  assert.match(css, /html\[data-i18n-pending\] body \{ visibility: hidden; \}/);
+  assert.match(css, /html\[data-i18n-pending\] body:not\(\.settings-first-paint-ready\) \{\s*animation: settings-first-paint 0s linear 3s forwards;/);
+  assert.match(settingsFrame, /setTimeout\(\(\) => document\.body\?\.classList\.add\('settings-first-paint-ready'\), 3000\)/);
+  assert.match(css, /html\[data-i18n-pending\] body\.settings-first-paint-ready \{ visibility: visible; animation: none; \}/);
+});
+
 test('the floating panel stays centered inside small and secondary-monitor workbenches', () => {
   const preferred = { width: 1160, height: 960 };
   assert.deepEqual(settingsWindowBounds(preferred, { x: 100, y: 50, width: 1320, height: 900 }),

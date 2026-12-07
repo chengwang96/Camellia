@@ -46,7 +46,7 @@ function createCalendarSettingsCollection({ edit, commit, repeatNames }) {
   translated(search, 'Search reminders', 'aria-label');
   search.addEventListener('input', () => render());
   const filter = translated(el('select', 'calendar-status-filter'), 'Reminder status', 'aria-label');
-  for (const [value, label] of Object.entries({ all: 'All statuses', scheduled: 'To do', paused: 'Paused', complete: 'Completed' })) {
+  for (const [value, label] of Object.entries({ all: 'All statuses', scheduled: 'To do', expired: 'Expired', paused: 'Paused', complete: 'Completed' })) {
     const option = translated(el('option'), label);
     option.value = value;
     filter.append(option);
@@ -74,11 +74,13 @@ function createCalendarSettingsCollection({ edit, commit, repeatNames }) {
   function listDay(item) {
     if (item.status === 'complete') return item.lastCompleted || item.day;
     if (item.status === 'paused') return item.day;
+    if (item.expiredDay) return item.expiredDay;
     return item.pendingDay || (Number.isFinite(item.nextAt) ? calendarDay(item.nextAt, item.timeZone) : item.day);
   }
   function rowStatus(item, day, now) {
     if (item.status === 'complete' || day && item.completedDays?.includes(day)) return ['complete', 'Completed'];
     if (item.status === 'paused') return ['paused', 'Paused'];
+    if (item.expiredDay && (!day || item.expiredDay === day)) return ['expired', 'Expired'];
     if (item.pendingDay && (!day || item.pendingDay === day)) return ['scheduled', 'Awaiting completion'];
     if (!day && item.completedDays?.includes(calendarDay(now, item.timeZone))) return ['complete', 'Today completed'];
     return ['scheduled', 'Scheduled event'];
@@ -95,7 +97,7 @@ function createCalendarSettingsCollection({ edit, commit, repeatNames }) {
     const date = listDay(item);
     const dateLabel = (date.slice(0, 4) === formats.today.slice(0, 4) ? formats.short : formats.full).format(dateFrom(date));
     const time = (day ? '' : dateLabel + ' ') + item.time;
-    const next = !day && item.status === 'scheduled' && !item.pendingDay && item.repeat !== 'once' && Number.isFinite(item.nextAt);
+    const next = !day && item.status === 'scheduled' && !item.pendingDay && !item.expiredDay && item.repeat !== 'once' && Number.isFinite(item.nextAt);
     const when = next ? t('Next reminder {0}').replace('{0}', time) : time;
     const zone = item.timeZone === localZone ? '' : ' · ' + item.timeZone;
     const main = el('div', 'calendar-entry-main');
@@ -126,6 +128,7 @@ function createCalendarSettingsCollection({ edit, commit, repeatNames }) {
       const dates = new Intl.ListFormat(i18n.locale, { style: 'short', type: 'unit' }).format(history);
       panel.append(el('p', '', t('Time zone') + ' · ' + item.timeZone),
         el('p', 'calendar-history', t('Completion history') + ' · ' + (dates || t('None'))));
+      if (item.expiredDay) panel.insertBefore(el('p', '', t('Missed occurrence') + ' · ' + formats.full.format(dateFrom(item.expiredDay))), panel.firstChild);
       if (item.status !== 'complete') {
         const controls = el('div', 'calendar-actions');
         const paused = item.status === 'paused';
@@ -140,9 +143,11 @@ function createCalendarSettingsCollection({ edit, commit, repeatNames }) {
 
   function renderList(formats) {
     const panel = el('div', 'calendar-entries');
-    const rank = { scheduled: 1, paused: 2, complete: 3 };
-    const group = item => item.status === 'scheduled' && item.pendingDay ? 0 : rank[item.status];
-    const displayed = items.filter(item => matchesSearch(item) && (filter.value === 'all' || item.status === filter.value))
+    const rank = { scheduled: 1, expired: 2, paused: 3, complete: 4 };
+    const group = item => item.expiredDay ? 2
+      : item.status === 'scheduled' && item.pendingDay ? 0 : rank[item.status];
+    const status = item => item.expiredDay ? 'expired' : item.status;
+    const displayed = items.filter(item => matchesSearch(item) && (filter.value === 'all' || status(item) === filter.value))
       .map(item => {
         const order = group(item);
         const at = order === 1 && Number.isFinite(item.nextAt) ? item.nextAt : Date.parse(listDay(item) + 'T' + item.time + ':00Z');

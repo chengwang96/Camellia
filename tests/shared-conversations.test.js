@@ -8,12 +8,14 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { planCompaction } = require('../src/engines/compaction-plan');
+const { minimumUsableContextBudget } = require('../src/engines/compaction-plan');
 const { captureTarget, createReviewController, normalizeReport } = require('../src/engines/review-control');
 const { SharedConversations, preferences, ENGINES } = require('../src/engines/shared-conversations');
 const { SessionPool } = require('../src/engines/session-pool');
 const { createCodex } = require('../src/engines/codex');
 const { callConversationTool } = require('../src/engines/conversation-control');
 const { windowsExecutionInstructions } = require('../src/engines/windows-execution');
+const { RECOVERY_ADVICE } = require('../src/shared/context-overflow');
 
 // These small-window fixtures reserve the same summary headroom on each host.
 // Windows adds process-launch guidance to every tool-enabled user turn.
@@ -117,6 +119,79 @@ test('API route progress stays live-only and records the last failure on an inte
   await h.flush();
   assert.equal(h.events.filter(event => event.type === 'gui:api-route').length, 2,
     'a finished run ignores late route progress');
+});
+
+test('a 413 request-body failure does not halve the learned context budget', async t => {
+  const h = fixture(t);
+  const run = await h.manager.send('codex', { prompt: 'Continue the design' });
+  const conversation = h.manager.get(run.sessionId);
+  const settings = h.manager.settings('codex', conversation.id);
+  const before = h.manager.contextPressure(conversation, 'codex', settings).cap;
+  h.manager.capture('codex', { type: 'result', subtype: 'error', is_error: true,
+    runId: h.sent.at(-1).session.gen, result: 'unexpected status 413 Payload Too Large: '
+      + '{"error":{"message":"Request Entity Too Large (ref: 3cb0baee)","type":"api_error"}}' });
+  await h.flush();
+  assert.equal(h.manager.contextPressure(conversation, 'codex',
+    h.manager.settings('codex', conversation.id)).cap, before);
+});
+
+test('a historic backoff lock cannot make a healthy native window unusable', async context => {
+  const harness = fixture(context, { modelContextWindow: () => 1000000 });
+  harness.drivers.codex.nativeCompaction = true;
+  const manager = harness.manager, conversation = manager.create('codex');
+  conversation.engineSettings.codex = { model: 'fixture', connection: 'api' };
+  manager.append(conversation, { role: 'user', text: 'Continue' });
+  conversation.segments.codex = { nativeId: 'native', isolated: true, cursor: conversation.seq,
+    contextSettings: { model: 'fixture', connection: 'api' }, nativeContextWindow: 1000000,
+    contextUsage: { used: 60000, cap: 996147, model: 'fixture', connection: 'api' } };
+  const settings = manager.settings('codex', conversation.id);
+  const budget = manager.routeContextBudget('codex', settings);
+  conversation.contextBudgets = { [manager.contextBudgetKey('codex', settings, budget, conversation)]:
+    { cap: 3891, source: 'backoff', at: Date.now() } };
+  manager.save(conversation);
+  assert.ok(manager.contextPressure(conversation, 'codex', settings).cap
+    >= minimumUsableContextBudget(996147));
+});
+
+test('a stale backoff above the ratio floor is raised to the minimum compressible budget', async context => {
+  const harness = fixture(context, { modelContextWindow: () => 1000000 });
+  const manager = harness.manager, conversation = manager.create('kimi');
+  const settings = manager.settings('kimi', conversation.id);
+  const budget = manager.routeContextBudget('kimi', settings);
+  conversation.contextBudgets = { [manager.contextBudgetKey('kimi', settings, budget, conversation)]:
+    { cap: 5000, source: 'backoff', at: Date.now() } };
+  manager.save(conversation);
+  assert.ok(manager.contextPressure(conversation, 'kimi', settings).cap
+    >= minimumUsableContextBudget(100000));
+});
+
+test('repeated heuristic backoffs cannot collapse a large window below the compressible floor', async context => {
+  const harness = fixture(context, { modelContextWindow: () => 1000000 });
+  harness.drivers.codex.nativeCompaction = true;
+  const manager = harness.manager, conversation = manager.create('codex');
+  conversation.engineSettings.codex = { model: 'fixture', connection: 'api' };
+  manager.append(conversation, { role: 'user', text: 'Continue' });
+  conversation.segments.codex = { nativeId: 'native', isolated: true, cursor: conversation.seq,
+    contextSettings: { model: 'fixture', connection: 'api' }, nativeContextWindow: 1000000,
+    contextUsage: { used: 60000, cap: 996147, model: 'fixture', connection: 'api' } };
+  const settings = manager.settings('codex', conversation.id);
+  assert.ok(manager.reduceContextBudget(conversation, 'codex', settings, 'context_length_exceeded') > 100000);
+  for (let attempt = 0; attempt < 8; attempt++)
+    manager.reduceContextBudget(conversation, 'codex', settings, 'context_length_exceeded');
+  assert.ok(manager.contextPressure(conversation, 'codex', settings).cap
+    >= minimumUsableContextBudget(996147));
+  assert.ok(manager.summaryTransportCap(conversation, 'codex', settings) > 4096);
+});
+
+test('a confirmed small provider window still allows its normal halving backoff', async context => {
+  const harness = fixture(context, { modelContextWindow: () => 128000 });
+  const manager = harness.manager, conversation = manager.create('kimi');
+  const settings = manager.settings('kimi', conversation.id);
+  assert.equal(manager.reduceContextBudget(conversation, 'kimi', settings,
+    'maximum context length is 32,768 tokens'), 32768);
+  assert.equal(manager.reduceContextBudget(conversation, 'kimi', settings,
+    'context_length_exceeded'), 16384);
+  assert.equal(manager.contextPressure(conversation, 'kimi', settings).cap, 16384);
 });
 
 test('context snapshots work for every supported engine', async t => {
@@ -8831,6 +8906,20 @@ test('a second overflow uses a smaller local handoff, then a third stops the ret
   await f.flush();
   assert.equal(f.sent.length, 4);
   assert.equal(f.manager.busy(run.sessionId), false);
+});
+
+test('a recovery failure never becomes a learned context-capacity backoff', async t => {
+  const harness = fixture(t, { modelContextWindow: () => 1000000 });
+  harness.drivers.codex.nativeCompaction = true;
+  const run = await harness.manager.send('codex', { prompt: 'Work' });
+  const conversation = harness.manager.get(run.sessionId);
+  const settings = harness.manager.settings('codex', conversation.id);
+  const before = harness.manager.contextPressure(conversation, 'codex', settings).cap;
+  harness.finish('codex', 'error',
+    'Context recovery failed: The continuation is still too large after compaction. ' + RECOVERY_ADVICE);
+  await harness.flush();
+  assert.ok(harness.manager.contextPressure(conversation, 'codex', settings).cap >= before);
+  assert.equal(conversation.contextBudgets, undefined);
 });
 
 test('stopping automatic compaction preserves history and never resumes the task', async t => {

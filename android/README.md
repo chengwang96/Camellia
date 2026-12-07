@@ -1,6 +1,6 @@
 # Camellia for Android
 
-The current Android client uses the fixed version name `1.2.0`, build 234. The Android version code advances independently for installability.
+The current Android client uses the fixed version name `1.2.0`, build 235. The Android version code advances independently for installability.
 
 Build 234 resumes cached remote conversations from their saved history cursor before the first live frame, labels retained content as awaiting the latest messages, and refreshes goal and task control availability when connectivity changes. Its signed ARM64 package is `dist/android-1.2.0-build234-conversation-cache-goal/Camellia-Android-1.2.0-arm64-v8a.apk` (23,125,966 bytes). SHA-256: `266f34a60860c3dc7b62cc7325b11d88b6315270a8368c1164bea1ceef910c2e`. Unit tests, Lint, instrumented-test compilation and the release build passed; the APK passed signature, ARM64, non-debuggable, uncompressed-native-library and 16 KiB ELF alignment checks. No Android device or emulator was connected, so instrumentation tests and in-place installation were not run.
 

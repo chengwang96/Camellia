@@ -4,7 +4,18 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { planCompaction, planHistoryCompaction, takeFragment, summaryLimit } = require('../src/engines/compaction-plan');
 const { packSummaries, selectFragment } = require('../src/engines/compaction-plan');
+const { minimumUsableContextBudget } = require('../src/engines/compaction-plan');
 const { runSummaryPipeline } = require('../src/engines/compaction-summary');
+
+test('a recovery budget retains room for a summary fragment and a pending turn', () => {
+  assert.equal(minimumUsableContextBudget(1048576), 38816);
+  assert.equal(minimumUsableContextBudget(200000), 38816);
+  assert.equal(minimumUsableContextBudget(32768), 16384);
+  assert.equal(minimumUsableContextBudget(16384), 8192);
+  assert.equal(minimumUsableContextBudget(8192), 4096);
+  assert.equal(minimumUsableContextBudget(4096), 2048);
+  assert.equal(minimumUsableContextBudget(1024), 512);
+});
 
 test('retains recent complete interactions under an independent budget', () => {
   const rows = [

@@ -25,7 +25,10 @@ bridge = """(() => {
   let languageRequested = false;
   const languageReady = new Promise(resolve => { window.releaseLanguage = resolve; });
   window.dshDesktop = new Proxy({}, {get: (_, method) => method.startsWith('on')
-    ? fn => {listeners[method] = fn; return () => {};}
+    ? fn => {
+        if (window.breakLanguageListener) throw new Error('listener unavailable');
+        listeners[method] = fn; return () => {};
+      }
     : async payload => {
       const initialLanguage = method === 'workbenchSettings' && !languageRequested;
       if (method === 'workbenchSettings') languageRequested = true;
@@ -44,12 +47,14 @@ try:
         browser = p.chromium.launch(headless=True)
         errors = []
 
-        def open_settings(hold=False, fail=False):
+        def open_settings(hold=False, fail=False, break_listener=False, track_errors=True):
             page = browser.new_page(viewport={'width': 1160, 'height': 900})
-            page.on('pageerror', lambda error: errors.append(str(error)))
+            if track_errors:
+                page.on('pageerror', lambda error: errors.append(str(error)))
             page.expose_function('testRpc', rpc)
             page.add_init_script(f'window.holdLanguage = {json.dumps(hold)};'
-                f'window.failLanguage = {json.dumps(fail)};' + bridge)
+                f'window.failLanguage = {json.dumps(fail)};'
+                f'window.breakLanguageListener = {json.dumps(break_listener)};' + bridge)
             page.goto((repo / 'src/renderer/settings/api-settings.html').as_uri(),
                 wait_until='networkidle')
             return page
@@ -98,6 +103,47 @@ try:
         expect(page.locator('#pageTitle')).to_have_text('General')
         page.locator('#language').select_option('zh-CN')
         expect(page.locator('#pageTitle')).to_have_text('通用')
+        page.close()
+
+        # A never-settling preference read must release the first-paint barrier.
+        stuck = open_settings(hold=True)
+        expect(stuck.locator('#pageTitle')).to_be_visible(timeout=6000)
+        assert stuck.evaluate("document.documentElement.hasAttribute('data-i18n-pending')") is False
+        assert stuck.evaluate("Promise.race([window.CamelliaI18n.ready.then(() => 'ready'), "
+            "new Promise(resolve => setTimeout(() => resolve('pending'), 1000))])") == 'ready'
+        stuck.close()
+
+        # A listener that fails during setup must not skip the language read.
+        broken = open_settings(break_listener=True, track_errors=False)
+        expect(broken.locator('#pageTitle')).to_be_visible()
+        expect(broken.locator('[data-view=general]')).to_have_text('通用')
+        assert broken.evaluate("document.documentElement.hasAttribute('data-i18n-pending')") is False
+        broken.close()
+
+        # The page owns its final safety net: even if the i18n script never
+        # executes, the desktop frame watchdog must make the content visible.
+        no_script = browser.new_page(viewport={'width': 1160, 'height': 900})
+        no_script.add_init_script("window.dshDesktop = { settingsWindow: true };")
+        no_script.route("**/shared/i18n.js",
+            lambda route: route.fulfill(body="", content_type="application/javascript"))
+        no_script.goto((repo / 'src/renderer/settings/api-settings.html').as_uri(), wait_until='commit')
+        no_script.wait_for_timeout(3500)
+        expect(no_script.locator('#pageTitle')).to_be_visible()
+        assert no_script.evaluate("document.documentElement.hasAttribute('data-i18n-pending')") is True
+        assert no_script.evaluate("getComputedStyle(document.body).visibility") == 'visible'
+        no_script.close()
+
+        # The desktop frame's own watchdog covers reduced-motion, where the CSS
+        # animation path is disabled by the browser.
+        reduced = browser.new_page(viewport={'width': 1160, 'height': 900}, reduced_motion='reduce')
+        reduced.add_init_script("window.dshDesktop = { settingsWindow: true };")
+        reduced.route("**/shared/i18n.js",
+            lambda route: route.fulfill(body="", content_type="application/javascript"))
+        reduced.goto((repo / 'src/renderer/settings/api-settings.html').as_uri(), wait_until='commit')
+        reduced.wait_for_timeout(3500)
+        expect(reduced.locator('#pageTitle')).to_be_visible()
+        assert reduced.evaluate("getComputedStyle(document.body).visibility") == 'visible'
+        reduced.close()
         assert not errors, errors
         browser.close()
     print('PASS: English/Chinese settings first paint, slow and failed preferences, live language switching')

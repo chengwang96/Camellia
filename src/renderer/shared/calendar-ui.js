@@ -119,13 +119,14 @@ function createCalendarUI(root, api, { createButton = null, createCollection = n
     const list = el('div', '', 'calendar-list');
     content.append(list);
     if (!items.length) list.append(el('p', t('No calendar reminders yet.'), 'calendar-empty'));
-    const priority = item => item.status === 'complete' ? 2 : item.status === 'paused' ? 1 : 0;
+    const priority = item => item.status === 'complete' ? 3 : item.status === 'paused' ? 2 : item.expiredDay ? 1 : 0;
     for (const item of [...items].sort((a, b) => priority(a) - priority(b) || (a.nextAt ?? Infinity) - (b.nextAt ?? Infinity))) {
       const row = el('article', '', 'calendar-card'); row.tabIndex = -1;
       const state = item.status === 'complete' ? 'Completed' : item.status === 'paused' ? 'Paused'
-        : item.pendingDay ? 'Awaiting completion' : item.lastCompleted ? 'Occurrence completed' : 'Scheduled event';
+        : item.expiredDay ? 'Expired' : item.pendingDay ? 'Awaiting completion'
+          : item.lastCompleted ? 'Occurrence completed' : 'Scheduled event';
       const header = el('div', '', 'calendar-meta');
-      const badge = el('strong', t(state)); badge.dataset.state = item.status;
+      const badge = el('strong', t(state)); badge.dataset.state = item.expiredDay ? 'expired' : item.status;
       header.append(badge, el('span', displayTime(item) + ' · ' + t(repeatNames[item.repeat])));
       row.append(header, el('p', item.text, 'calendar-title'));
       const controls = el('div', '', 'calendar-actions');
@@ -139,6 +140,7 @@ function createCalendarUI(root, api, { createButton = null, createCollection = n
       }
       const details = el('details');
       details.append(el('summary', t('Task details')), el('p', t('Time zone') + ' · ' + item.timeZone));
+      if (item.expiredDay) details.append(el('p', t('Missed occurrence') + ' · ' + item.expiredDay));
       if (item.completedDays.length) details.append(el('p', t('Completion history') + ' · ' + item.completedDays.join(', ')));
       row.append(controls, details);
       if (focus === item.id) {

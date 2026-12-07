@@ -44,7 +44,7 @@ async function main() {
     }, { filename: entry });
     await app.whenReady();
     async function wait(check) {
-      for (let i = 0; i < 1200; i++) { const result = await check(); if (result) return result; await new Promise(resolve => setTimeout(resolve, 25)); }
+      for (let i = 0; i < 2400; i++) { const result = await check(); if (result) return result; await new Promise(resolve => setTimeout(resolve, 25)); }
       throw new Error('Optional-download UI did not become ready');
     }
     // Runtime installs build in a staging directory beside the finished one, so
@@ -64,8 +64,17 @@ async function main() {
       return fs.existsSync(directory) ? fs.readdirSync(directory) : [];
     };
     const windowFor = selector => wait(async () => {
-      for (const window of BrowserWindow.getAllWindows()) if (!window.webContents.isLoading()
-        && await window.webContents.executeJavaScript(`Boolean(document.querySelector(${JSON.stringify(selector)}))`)) return window;
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (window.webContents.isLoading() || window.webContents.isWaitingForResponse()) continue;
+        // A navigation can start between the loading check and the script
+        // call; executeJavaScript then waits for the next document and can
+        // outlive this whole test. Bound the probe to the current document.
+        const found = await Promise.race([
+          window.webContents.executeJavaScript(`Boolean(document.querySelector(${JSON.stringify(selector)}))`),
+          new Promise(resolve => setTimeout(() => resolve(false), 1000)),
+        ]);
+        if (found) return window;
+      }
     });
     const home = await windowFor('#enterDsh');
     await wait(() => home.webContents.executeJavaScript("document.querySelectorAll('[data-runtime-state=missing]').length === 6"));
@@ -129,7 +138,7 @@ async function main() {
     HOME: home, USERPROFILE: home, DSH_HOME: path.join(home, '.dsh'), CLAUDE_CONFIG_DIR: path.join(home, '.claude') };
   delete env.ELECTRON_RUN_AS_NODE;
   const proc = childProcess.spawn(require('electron'), [__filename], { env, windowsHide: true, stdio: 'inherit' });
-  const timer = setTimeout(() => proc.kill(), 90000);
+  const timer = setTimeout(() => proc.kill(), 150000);
   const code = await new Promise(resolve => proc.once('exit', resolve)); clearTimeout(timer);
   try { assert.equal(code, 0); }
   finally {

@@ -22,6 +22,33 @@ test('Claude autocompact thrashing offers recovery without becoming an overflow 
   assert.equal(contextOverflow({ is_error: true, result: text }), false);
 });
 
+test('HTTP request-body limits never reduce the model token window', () => {
+  // Codex surfaces a local router 413 as `unexpected status 413 Payload Too
+  // Large`. A large base64 image in an earlier tool result can trigger it while
+  // the native thread still has plenty of token context. Halving the context
+  // budget on every retry eventually makes even a short continuation fail.
+  for (const text of [
+    'unexpected status 413 Payload Too Large: {"error":{"message":"Request Entity Too Large (ref: 3cb0baee)","type":"api_error"}}',
+    'HTTP 413: Request Entity Too Large',
+    'Request exceeded the size limit',
+    'The request body is too large',
+  ]) {
+    assert.equal(contextOverflowText(text), false, text);
+    assert.equal(contextOverflow({ is_error: true, result: text }), false, text);
+    assert.equal(contextTokenLimit(text), null, text);
+  }
+});
+
+test('recovery-only failures never count as provider context overflow', () => {
+  for (const text of [
+    'The continuation is still too large after compaction. The original history is retained.',
+    'Context recovery failed: The continuation is still too large after compaction.',
+  ]) {
+    assert.equal(contextOverflowText(text), false, text);
+    assert.equal(contextOverflow({ is_error: true, result: text }), false, text);
+  }
+});
+
 test('cancelled summaries do not offer context recovery', () => {
   for (const text of ['Compaction canceled', 'Compaction cancelled',
     'Compaction canceled; the original conversation is retained.',

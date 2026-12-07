@@ -4780,11 +4780,15 @@ public final class MainActivity extends Activity {
         SettingsField field = new SettingsField(name);
         AlertDialog dialog = new CamelliaDialog.Builder(this).setTitle(tr("重命名", "Rename")).setView(field)
             .setNegativeButton(tr("取消", "Cancel"), null).setPositiveButton(tr("保存", "Save"), null).create();
-        dialog.setOnShowListener(event -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            String value = name.getText().toString().trim();
-            if (value.isEmpty() || value.length() > 100) { field.showError(tr("请输入 1–100 字标题", "Enter a title of 1–100 characters")); return; }
-            manageConversations("rename", java.util.Set.of(conversation.optString("id")), value, false); dialog.dismiss();
-        })); dialog.show();
+        dialog.setOnShowListener(event -> {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                String value = name.getText().toString().trim();
+                if (value.isEmpty() || value.length() > 100) { field.showError(tr("请输入 1–100 字标题", "Enter a title of 1–100 characters")); return; }
+                manageConversations("rename", java.util.Set.of(conversation.optString("id")), value, false); dialog.dismiss();
+            });
+            ((EditorInput) name).beginEditing();
+        });
+        dialog.show();
     }
     private void forkConversation(JSONObject conversation) {
         if (screen.equals("detail") && tabletConversationList != null) { persistDraft(); listScreen(); }

@@ -174,7 +174,8 @@ function createSubscriptionMeter({ engine, accountId = 'default', model, home, v
     })().catch(error => log(`Subscription usage could not be saved: ${error.message}`));
     return pending;
   }
-  return { begin, codex, reroute, incomplete, antigravityStep, end, flush: () => pending };
+  return { begin, codex, reroute, incomplete, antigravityStep, end, flush: () => pending,
+    get idle() { return !turn; } };
 }
 
 module.exports = { createSubscriptionMeter, readKimiUsage, kimiFiles, codexTokens, antigravityTokens };

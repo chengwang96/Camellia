@@ -3275,14 +3275,17 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       return 'deferred';
     }
     const cardRevision = Number(card.revision);
-    const mounted = [...chat.querySelectorAll(
-      '.visualize-block[data-visualize-card-id="' + CSS.escape(String(card.cardId)) + '"]',
-    )].filter(block => {
-      const shownRevision = Number(block.dataset.visualizeRevision);
-      return !Number.isSafeInteger(shownRevision)
-        || !Number.isSafeInteger(cardRevision)
-        || shownRevision <= cardRevision;
-    });
+    const selector = '.visualize-block[data-visualize-card-id="' + CSS.escape(String(card.cardId)) + '"]';
+    // Restored turns are painted while their body is still detached. Look in
+    // that turn as well as the mounted transcript so several tool results for
+    // the same card update one block instead of mounting one block each.
+    const mounted = [...new Set([...target.querySelectorAll(selector), ...chat.querySelectorAll(selector)])]
+      .filter(block => {
+        const shownRevision = Number(block.dataset.visualizeRevision);
+        return !Number.isSafeInteger(shownRevision)
+          || !Number.isSafeInteger(cardRevision)
+          || shownRevision <= cardRevision;
+      });
     if (mounted.length) {
       for (const block of mounted) block.updateVisualize?.(card);
       return 'rendered';
@@ -4898,17 +4901,32 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     const sessionId = context.sessionId;
     const row = document.createElement('div'); row.className = 'context-recovery';
     const hint = document.createElement('p'); hint.dataset.i18n = '';
-    hint.textContent = 'Recover here. Your message and attachments are kept.';
+    hint.textContent = 'Recover here. Your message and attachments are kept. The original history remains saved.';
     const actions = document.createElement('div'); actions.className = 'context-recovery-actions';
     for (const [action, label, title] of [
       ['compact', 'Compact context', 'Summarize this conversation; if that fails, keep recent messages. Full history stays saved.'],
       ['markdown', 'Markdown handoff', 'Open a fresh session in the current harness with a Markdown overview and the full saved transcript.'],
+      ['new-session', 'New conversation', 'Keep this transcript saved and start a fresh conversation. Use this when no recovery path fits the current window.'],
     ]) {
       const button = document.createElement('button'); button.type = 'button'; button.dataset.recoveryAction = action;
       button.textContent = label; button.title = title; button.dataset.i18n = ''; button.dataset.i18nAttrs = 'title';
       button.disabled = conversationBusy() || contextBusy() || sending || handoffForCurrentSession();
       button.onclick = async () => {
         if (sessionId !== context.sessionId || conversationBusy() || contextBusy() || sending || handoffForCurrentSession()) return;
+        if (action === 'new-session') {
+          const editing = editingMessage;
+          if (editing) {
+            const snapshot = snapshotMessageEdit(editing);
+            suspendedMessageDrafts.set(editing.state.div, snapshot.text);
+            suspendMessageEditor(editing.state, snapshot.originalText, snapshot.originalAt);
+            if (!input.value.trim() && snapshot.text !== snapshot.originalText) {
+              input.value = snapshot.text;
+              input.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+          }
+          await newSession(context.workspaceId);
+          return;
+        }
         const edit = editingMessage;
         const editSnapshot = action === 'compact' ? snapshotMessageEdit(edit) : null;
         if (editSnapshot) {

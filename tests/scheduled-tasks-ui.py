@@ -109,13 +109,24 @@ with sync_playwright() as playwright:
         expect(page.locator('#tasksCalendar')).not_to_contain_text('Other schedule')
         page.evaluate("""calendarItems=[{id:'calendar-monthly',sessionId:'task-conversation',text:'Monthly payment',
           day:'2026-12-16',repeat:'monthly',time:'09:00',timeZone:'Asia/Hong_Kong',status:'scheduled',
-          completedDays:[],nextAt:Date.parse('2026-12-16T01:00:00Z'),completableDay:'2026-12-16',completableEarly:true}];
+          completedDays:[],nextAt:Date.parse('2026-12-16T01:00:00Z'),completableDay:'2026-12-16',completableEarly:true,
+          expiredDay:null,expired:false}];
           calendarHandlers.forEach(fn=>fn())""")
         monthly = page.locator('#tasksCalendar .calendar-card', has_text='Monthly payment')
         expect(monthly.get_by_role('button', name='提前完成下次', exact=True)).to_be_visible()
         monthly.get_by_role('button', name='提前完成下次', exact=True).click()
         page.wait_for_function("""calendarCalls.some(call => call.action === 'complete'
           && call.payload.id === 'calendar-monthly' && call.payload.day === '2026-12-16')""")
+        page.evaluate("""calendarItems=[{id:'calendar-expired',sessionId:'task-conversation',text:'Missed coupon',
+          day:'2026-12-01',repeat:'once',time:'09:00',timeZone:'Asia/Hong_Kong',status:'scheduled',completedDays:[],
+          completableDay:null,completableEarly:false,expiredDay:'2026-12-01',expired:true}];
+          calendarHandlers.forEach(fn=>fn())""")
+        expired = page.locator('#tasksCalendar .calendar-card', has_text='Missed coupon')
+        expect(expired.locator('.calendar-meta strong')).to_have_text('已过期')
+        expect(expired.locator('.calendar-meta strong')).to_have_attribute('data-state', 'expired')
+        expect(expired.get_by_role('button', name='标记为完成', exact=True)).not_to_be_visible()
+        expired.locator('summary').click()
+        expect(expired).to_contain_text('错过的时间 · 2026-12-01')
         page.locator('#tasksClose').click()
         expect(page.locator('#tasksToggle')).to_be_visible()
         page.evaluate("calendarItems=[]; calendarHandlers.forEach(fn=>fn())")
