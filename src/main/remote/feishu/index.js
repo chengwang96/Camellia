@@ -1294,8 +1294,28 @@ class FeishuChannel {
     if (!entry) return this.answer(event.chatId, '先发送 /queue，再用 /queue-edit 编号 新内容。');
     if (!this.manager.remoteQueue.entries.some(item => item.id === entry.id && item.conversationId === found.conversation.id))
       return this.answer(event.chatId, '这条消息已被处理，重新发送 /queue 查看队列。');
-    const result = this.manager.remoteQueue.edit(found.conversation.id, entry.id, match[2].trim(), entry.text);
-    await this.answer(event.chatId, result.ok ? '已修改排队消息。' : (result.error || '修改失败。'));
+    // Feishu has no modal editor. Take a short lease, apply the submitted text
+    // immediately, and release it before the queue can send. This keeps the
+    // same "never save into a message that already started" rule as the apps.
+    let lease;
+    try {
+      lease = this.manager.remoteQueue.beginEdit(found.conversation.id, entry.id, entry.text,
+        { source: 'mobile', deviceId: this.deviceId(event.senderOpenId) });
+    } catch (error) {
+      return this.answer(event.chatId, error.message || '修改失败。');
+    }
+    try {
+      const result = this.manager.remoteQueue.saveEdit(found.conversation.id, entry.id, match[2].trim(),
+        lease.editToken, { source: 'mobile', deviceId: this.deviceId(event.senderOpenId) });
+      if (!result.ok) throw new Error(result.error || '修改失败。');
+      await this.answer(event.chatId, '已修改排队消息。');
+    } catch (error) {
+      try {
+        this.manager.remoteQueue.cancelEdit(found.conversation.id, entry.id, lease.editToken,
+          { source: 'mobile', deviceId: this.deviceId(event.senderOpenId) });
+      } catch {}
+      await this.answer(event.chatId, error.message || '修改失败。');
+    }
   }
 
   async beginQueueEdit(event, value) {

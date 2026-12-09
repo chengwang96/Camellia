@@ -87,7 +87,17 @@ jobs:
         run: node scripts/verify-tailnet-isolation.cjs ios/Frameworks/tailnet.xcframework
       - name: Check both apps for iOS 15 compatibility
         timeout-minutes: 10
-        run: bash ios/check-client.sh
+        run: |
+          set -o pipefail
+          if bash ios/check-client.sh 2>&1 | tee ios-check-client.log; then
+            exit 0
+          fi
+          lines="$(grep -E 'error:|fatal error:|note:|checking (client|diagnostics)' ios-check-client.log || tail -n 20 ios-check-client.log)"
+          while IFS= read -r line; do
+            line="${line//%/%%}"
+            printf '::error title=iOS typecheck::%s\n' "$line"
+          done <<< "$lines"
+          exit 1
       - name: Composer, dock and navigation simulator regressions
         timeout-minutes: 30
         run: |

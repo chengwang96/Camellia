@@ -7,6 +7,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.util.ArrayList;
+import java.util.List;
 
 public class RemoteAttachmentRenderingTest extends InstrumentationTestCase {
     public void testSentImageDownloadsAllowDesktopPasteSizes() {
@@ -44,6 +46,64 @@ public class RemoteAttachmentRenderingTest extends InstrumentationTestCase {
             });
         } finally {
             getInstrumentation().runOnMainSync(activity::finish);
+        }
+    }
+
+    public void testSentDocumentChipDownloadsItsOwnAttachment() throws Exception {
+        Activity activity = getInstrumentation().startActivitySync(
+            new Intent(getInstrumentation().getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try {
+            getInstrumentation().runOnMainSync(() -> {
+                try {
+                    JSONArray files = new JSONArray()
+                        .put(new JSONObject().put("name", "screen.jpg").put("isImage", true))
+                        .put(new JSONObject().put("name", "notes.pdf").put("isImage", false).put("size", 120));
+                    List<String> opened = new ArrayList<>();
+                    View tray = RemoteAttachmentTray.create(activity, new ChatStyle(activity), files, 9,
+                        "http://100.64.0.1:43127", "t".repeat(43), "12345678-1234-1234-1234-123456789abc", true,
+                        value -> null,
+                        (name, index, seq, address, token, conversation, size, clients, chinese) ->
+                            opened.add(name + ":" + index + ":" + seq + ":" + size));
+                    View chip = findByTag(tray, "remoteAttachmentDocument");
+                    assertNotNull(chip);
+                    assertTrue(chip.isClickable());
+                    assertTrue(chip.performClick());
+                    assertEquals(List.of("notes.pdf:1:9:120"), opened);
+                } catch (Exception error) {
+                    throw new AssertionError(error);
+                }
+            });
+        } finally {
+            getInstrumentation().runOnMainSync(activity::finish);
+        }
+    }
+
+    public void testLocalSentDocumentOpensTheEncryptedCopyWithoutARemoteSequence() throws Exception {
+        Activity activity = getInstrumentation().startActivitySync(
+            new Intent(getInstrumentation().getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        String reference = AttachmentStore.save(activity, "local notes".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        try {
+            getInstrumentation().runOnMainSync(() -> {
+                try {
+                    JSONArray files = new JSONArray().put(new JSONObject().put("name", "notes.txt")
+                        .put("isImage", false).put("size", 11).put("data", reference));
+                    View tray = RemoteAttachmentTray.create(activity, new ChatStyle(activity), files, 0,
+                        "", "", "", true, value -> null,
+                        (name, index, seq, address, token, conversation, size, clients, chinese) -> {
+                            fail("A local document must not use the remote attachment route");
+                        });
+                    View chip = findByTag(tray, "remoteAttachmentDocument");
+                    assertNotNull(chip);
+                    assertTrue(chip.performClick());
+                } catch (Throwable error) {
+                    throw new AssertionError(error);
+                }
+            });
+        } finally {
+            getInstrumentation().runOnMainSync(() -> {
+                AttachmentStore.remove(activity, reference);
+                activity.finish();
+            });
         }
     }
 

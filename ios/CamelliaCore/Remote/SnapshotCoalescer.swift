@@ -116,6 +116,7 @@ public final class SnapshotCoalescer: @unchecked Sendable {
                 && next.historyVersion == previous.historyVersion)
         guard sameHistory,
               next.instanceId == previous.instanceId, next.cursor >= previous.cursor,
+              next.historyReset == previous.historyReset,
               next.conversation == previous.conversation, next.permission == previous.permission,
               next.messages == previous.messages, next.settings == previous.settings,
               next.subagents == previous.subagents,

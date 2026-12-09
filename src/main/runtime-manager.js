@@ -10,6 +10,7 @@ const { locateAntigravityCliAsync, locateAntigravityCliCached, installAntigravit
 const { createLocalRuntimeDiscovery } = require('./local-runtimes');
 const { checkRuntimeFile, validateRuntimePath, validatePythonPath } = require('./custom-runtimes');
 const { runtimeRemovalPlan, removeRuntime } = require('./runtime-removal');
+const { writeText } = require('../shared/json-store');
 
 // Python is not an engine runtime: one interpreter is shared by every harness
 // and is stored as its own top-level setting.
@@ -31,6 +32,9 @@ const ENGINES = {
   grok: { name: 'Grok Build', package: '@xai-official/grok', entry: '.grok/bin/grok' },
   antigravity: { name: 'Antigravity', type: 'python' },
 };
+// Except for Antigravity, both connections use the same executable and files.
+const runtimeKey = (engine, mode) => engine === 'antigravity' && mode === 'subscription' ? 'antigravity-cli' : engine;
+
 function run(exe, args, options = {}, onOutput = () => {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(exe, args, { ...options, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -54,6 +58,11 @@ function createRuntimeManager({ root, installRoot, node, npm, onChange = () => {
   const pending = new Map(), progress = new Map();
   const changingPaths = new Set();
   const uninstalling = new Set();
+  // A second copy in the checkout, on PATH or in a shared npm prefix must
+  // stay out of this profile until the user chooses to enable it again.
+  const uninstallMarker = (engine, mode) => path.join(installRoot, 'runtimes', `.${runtimeKey(engine, mode)}.uninstalled`);
+  const isUninstalled = (engine, mode = runtimeMode(engine)) => fs.existsSync(uninstallMarker(engine, mode));
+  const clearUninstallMarker = (engine, mode) => fs.rmSync(uninstallMarker(engine, mode), { force: true });
   const locateLocal = createLocalRuntimeDiscovery({ engines: ENGINES, node, platform, arch, env, home });
   const managedPackages = () => path.join(installRoot, 'runtimes', 'antigravity', 'packages');
   // Saving an interpreter is explicit; an unset choice falls back to the first
@@ -93,7 +102,8 @@ function createRuntimeManager({ root, installRoot, node, npm, onChange = () => {
     return { file, dir, version: JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', ENGINES[engine].package, 'package.json'))).version };
   }
   function locate(engine, mode = runtimeMode(engine)) {
-    if (!ENGINES[engine]) throw new Error("Unknown engine");
+    if (!Object.hasOwn(ENGINES, engine)) throw new Error("Unknown engine");
+    if (isUninstalled(engine, mode)) return null;
     const custom = usesCustomPath(engine, mode) ? customPaths()[engine] : null;
     if (custom?.file) {
       checkRuntimeFile(custom.file, platform);
@@ -113,7 +123,13 @@ function createRuntimeManager({ root, installRoot, node, npm, onChange = () => {
     return discoverLocal ? locateLocal.cached(engine, mode) : null;
   }
   async function locateAsync(engine, mode = runtimeMode(engine)) {
-    if (!ENGINES[engine]) throw new Error('Unknown runtime');
+    if (!Object.hasOwn(ENGINES, engine)) throw new Error('Unknown runtime');
+    if (isUninstalled(engine, mode)) return null;
+    const found = await findRuntimeAsync(engine, mode);
+    // A version probe can finish after the user uninstalls the engine.
+    return isUninstalled(engine, mode) ? null : found;
+  }
+  async function findRuntimeAsync(engine, mode) {
     const custom = usesCustomPath(engine, mode) ? customPaths()[engine] : null;
     if (custom?.file) {
       checkRuntimeFile(custom.file, platform);
@@ -138,7 +154,7 @@ function createRuntimeManager({ root, installRoot, node, npm, onChange = () => {
       [connection, usesCustomPath(id, connection) ? customPaths()[id]?.file || '' : '']));
     try {
       const found = locate(id, mode);
-      return { id, name: engine.name, mode, customPath, paths, ...found, status: found ? 'ready' : 'missing', ...progress.get(id + ':' + mode) };
+      return { id, name: engine.name, mode, customPath, paths, ...found, status: found ? 'ready' : 'missing', ...progress.get(runtimeKey(id, mode)) };
     } catch (error) { return { id, name: engine.name, mode, customPath, paths, external: Boolean(customPath), status: 'error', message: error.message }; }
   }
   function state() {
@@ -152,7 +168,7 @@ function createRuntimeManager({ root, installRoot, node, npm, onChange = () => {
     });
   }
   async function stateAsync() {
-    return Promise.all(Object.entries(ENGINES).map(async ([id, engine]) => {
+    const rows = await Promise.all(Object.entries(ENGINES).map(async ([id, engine]) => {
       const mode = runtimeMode(id);
       const runtimeStateAsync = async connection => {
         const customPath = usesCustomPath(id, connection) ? customPaths()[id]?.file || '' : '';
@@ -160,7 +176,7 @@ function createRuntimeManager({ root, installRoot, node, npm, onChange = () => {
           const found = await locateAsync(id, connection);
           return { id, name: engine.name, mode: connection, customPath,
             paths: Object.fromEntries(['api', 'subscription'].map(value => [value, usesCustomPath(id, value) ? customPaths()[id]?.file || '' : ''])),
-            ...found, status: found ? 'ready' : 'missing', ...progress.get(id + ':' + connection) };
+            ...found, status: found ? 'ready' : 'missing', ...progress.get(runtimeKey(id, connection)) };
         } catch (error) {
           return { id, name: engine.name, mode: connection, customPath,
             paths: Object.fromEntries(['api', 'subscription'].map(value => [value, usesCustomPath(id, value) ? customPaths()[id]?.file || '' : ''])),
@@ -171,8 +187,12 @@ function createRuntimeManager({ root, installRoot, node, npm, onChange = () => {
       if (id === 'antigravity') row.subscriptionRuntime = mode === 'subscription' ? { ...row } : await runtimeStateAsync('subscription');
       return row;
     }));
+    // Waiting for another engine's probe can outlive this engine's uninstall.
+    const current = row => isUninstalled(row.id, row.mode) ? runtimeState(row.id, ENGINES[row.id], row.mode) : row;
+    return rows.map(row => row.subscriptionRuntime
+      ? { ...current(row), subscriptionRuntime: current(row.subscriptionRuntime) } : current(row));
   }
-  function report(engine, mode, value) { progress.set(engine + ':' + mode, value); onChange(state()); }
+  function report(engine, mode, value) { progress.set(runtimeKey(engine, mode), value); onChange(state()); }
   async function install(engine, mode, options) {
     const connection = createDownloadConnection(options);
     const source = path.join(root, 'runtimes', engine);
@@ -185,6 +205,8 @@ function createRuntimeManager({ root, installRoot, node, npm, onChange = () => {
         const installer = mode === 'subscription' ? installAntigravityCli : installPythonRuntime;
         const found = await installer({ source, dir, run: runCommand, connection, python: pythonSelection(),
           report: message => update({ status: 'installing', message }) });
+        if (!found) throw new Error('Installation did not produce an executable. Please retry.');
+        clearUninstallMarker(engine, mode);
         update({ status: 'ready', message: 'Ready' });
         return found;
       }
@@ -233,18 +255,21 @@ function createRuntimeManager({ root, installRoot, node, npm, onChange = () => {
         try { fs.rmSync(staging, { recursive: true, force: true }); }
         catch (error) { cleanupWarning = 'Runtime temporary cleanup is pending: ' + error.message; }
       }
-      const found = await locateAsync(engine);
+      const found = locateIn(dir, engine, mode);
       if (!found) throw new Error("Installation did not produce an executable. Please retry.");
+      clearUninstallMarker(engine, mode);
       update({ status: 'ready', message: cleanupWarning || 'Ready', ...(cleanupWarning ? { warning: cleanupWarning } : {}) });
-      return found;
+      return { ...found, source: 'Installed by Camellia' };
     } catch (e) { update({ status: 'error', message: e.message }); throw e; }
     finally { await connection.close(); }
   }
-  function ensure(engine, mode = runtimeMode(engine)) {
+  function ensure(engine, mode = runtimeMode(engine), { explicitInstall = false } = {}) {
     if (!Object.hasOwn(ENGINES, engine) || !['api', 'subscription'].includes(mode)) return Promise.reject(new Error('Unknown runtime'));
     if (uninstalling.has(engine)) return Promise.reject(new Error('Wait for the engine uninstall to finish'));
     if (changingPaths.has(engine)) return Promise.reject(new Error('Wait for runtime path validation to finish'));
-    const key = engine + ':' + mode;
+    if (!explicitInstall && isUninstalled(engine, mode))
+      return Promise.reject(new Error('Download this engine in Settings → Engine Settings first.'));
+    const key = runtimeKey(engine, mode);
     if (pending.has(key)) return pending.get(key);
     const task = Promise.resolve().then(() => locateAsync(engine, mode)).then(found => {
       if (found) {
@@ -318,13 +343,18 @@ function createRuntimeManager({ root, installRoot, node, npm, onChange = () => {
   }
   function uninstall(engine, expected) {
     if (changingPaths.size || pending.size) return Promise.reject(new Error('Wait for runtime installation or path validation to finish'));
-    const plan = uninstallPlan(engine, expected?.mode), key = engine + ':' + plan.mode;
+    const plan = uninstallPlan(engine, expected?.mode), key = runtimeKey(engine, plan.mode);
     if (!expected || JSON.stringify(plan) !== JSON.stringify(expected)) return Promise.reject(new Error('The runtime path changed. Review the installation before uninstalling.'));
     const task = Promise.resolve().then(async () => {
       // Recheck after idle sessions have stopped and immediately before removal.
       if (JSON.stringify(uninstallPlan(engine, plan.mode)) !== JSON.stringify(plan)) throw new Error('The runtime path changed. Review the installation before uninstalling.');
-      report(engine, plan.mode, { status: 'uninstalling', message: 'Uninstalling…' });
+      let recorded = false;
       try {
+        // Persist the user's choice before touching the installation. A
+        // failed removal rolls it back so the surviving runtime can be used.
+        writeText(uninstallMarker(engine, plan.mode), '');
+        recorded = true;
+        report(engine, plan.mode, { status: 'uninstalling', message: 'Uninstalling…' });
         if (plan.targets) {
           // DSH owns hundreds of sibling packages. Removing that tree
           // synchronously blocks every window and IPC call in the main process.
@@ -334,6 +364,14 @@ function createRuntimeManager({ root, installRoot, node, npm, onChange = () => {
           const paths = { ...customPaths() }; delete paths[engine]; saveCustomPaths(paths);
         }
         return { engine, mode: plan.mode };
+      } catch (error) {
+        if (recorded) {
+          try { clearUninstallMarker(engine, plan.mode); }
+          catch (rollbackError) {
+            throw new AggregateError([error, rollbackError], `${error.message}; could not restore runtime discovery: ${rollbackError.message}`);
+          }
+        }
+        throw error;
       } finally { progress.delete(key); onChange(state()); }
     }).finally(() => { pending.delete(key); uninstalling.delete(engine); });
     uninstalling.add(engine);
@@ -343,7 +381,7 @@ function createRuntimeManager({ root, installRoot, node, npm, onChange = () => {
   function reinstall(engine, expected) {
     if (uninstalling.has(engine)) return Promise.reject(new Error('Wait for the engine uninstall to finish'));
     if (changingPaths.has(engine)) return Promise.reject(new Error('Wait for runtime path validation to finish'));
-    const plan = reinstallPlan(engine, expected?.mode), key = engine + ':' + plan.mode;
+    const plan = reinstallPlan(engine, expected?.mode), key = runtimeKey(engine, plan.mode);
     if (pending.has(key)) return Promise.reject(new Error('Wait for the runtime download to finish'));
     const matches = previous => previous.file === plan.file && previous.mode === plan.mode
       && previous.removal.realFile === plan.removal.realFile && previous.removal.signature === plan.removal.signature;
@@ -453,7 +491,7 @@ function createRuntimeManager({ root, installRoot, node, npm, onChange = () => {
     if (!usesCustomPath(engine, mode)) throw new Error('Antigravity API mode uses the shared Python interpreter, not an engine path');
     if (!saveCustomPaths) throw new Error('Custom runtime paths are unavailable');
     if (changingPaths.has(engine)) throw new Error('Wait for runtime path validation to finish');
-    if (['api', 'subscription'].some(connection => pending.has(engine + ':' + connection))) throw new Error('Wait for the runtime download to finish');
+    if (['api', 'subscription'].some(connection => pending.has(runtimeKey(engine, connection)))) throw new Error('Wait for the runtime download to finish');
     if (typeof file !== 'string') throw new Error('Choose an executable path');
     changingPaths.add(engine);
     try {
@@ -463,7 +501,8 @@ function createRuntimeManager({ root, installRoot, node, npm, onChange = () => {
       if (selected) paths[engine] = selected;
       else delete paths[engine];
       saveCustomPaths(paths);
-      progress.delete(engine + ':' + mode);
+      clearUninstallMarker(engine, mode);
+      progress.delete(runtimeKey(engine, mode));
       const engines = await stateAsync();
       onChange(engines);
       return engines;
@@ -505,7 +544,7 @@ function createRuntimeManager({ root, installRoot, node, npm, onChange = () => {
   }
   // pythonSelection is handed to engine launchers so the same interpreter
   // serves every harness; pythonState carries it to the settings page.
-  return { locate, locateAsync, ensure, reinstallPlan, reinstall, uninstallPlan, uninstall, state, stateAsync, setPath, setPython, pythonState, pythonStateAsync, pythonSelection,
+  return { locate, locateAsync, ensure, reinstallPlan, reinstall, uninstallPlan, uninstall, isUninstalled, state, stateAsync, setPath, setPython, pythonState, pythonStateAsync, pythonSelection,
     get busy() { return pending.size > 0 || changingPaths.size > 0; } };
 }
 async function locateRuntime(manager, engine, mode) {

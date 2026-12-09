@@ -123,6 +123,60 @@ test('monthly recurrence keeps its original anchor and skips stale recurring rem
   assert.equal(system.list()[0].nextAt, Date.parse('2027-03-31T01:00:00Z'));
 });
 
+test('weekly reminders can run on several weekdays from one record', t => {
+  const f = fixture(t), system = f.open();
+  const item = f.create(system, 'weekly', { day: '2026-12-02', time: '20:00', weekdays: [1, 3, 5] });
+  assert.deepEqual(system.list()[0].weekdays, [1, 3, 5]);
+  assert.equal(system.list()[0].nextAt, Date.parse('2026-12-02T12:00:00Z'));
+
+  f.at('2026-12-02T12:00:00Z'); system.tick();
+  assert.equal(system.list()[0].pendingDay, '2026-12-02');
+  assert.equal(system.list()[0].nextAt, Date.parse('2026-12-04T12:00:00Z'));
+  system.command('complete', { id: item.id, day: '2026-12-02' });
+  assert.equal(system.list()[0].nextAt, Date.parse('2026-12-04T12:00:00Z'));
+
+  f.at('2026-12-04T12:00:00Z'); system.tick();
+  assert.equal(system.list()[0].pendingDay, '2026-12-04');
+  system.command('complete', { id: item.id, day: '2026-12-04' });
+  assert.equal(system.list()[0].nextAt, Date.parse('2026-12-07T12:00:00Z'));
+});
+
+test('month projections include every weekday in a multi-day weekly reminder', t => {
+  const f = fixture(t), system = f.open(), now = '2026-12-01T00:00:00Z';
+  f.at(now);
+  const [event] = [f.create(system, 'weekly', { day: '2026-11-30', time: '20:00', weekdays: [1, 3, 5] })];
+  assert.deepEqual([...calendarDaysInRange(event, '2026-11-01', '2026-12-12', Date.parse(now))],
+    ['2026-12-02', '2026-12-04', '2026-12-07', '2026-12-09', '2026-12-11']);
+});
+
+test('weekly reminders without weekdays keep their original weekday', t => {
+  const f = fixture(t), system = f.open();
+  f.create(system, 'weekly');
+  assert.equal(system.list()[0].weekdays, undefined);
+  assert.equal(system.list()[0].nextAt, Date.parse('2026-12-01T01:00:00Z'));
+});
+
+test('weekly weekday edits preserve prior completion history', t => {
+  const f = fixture(t), system = f.open();
+  const item = f.create(system, 'weekly', { day: '2026-11-30' });
+  f.at('2026-11-30T13:00:00Z'); system.tick();
+  system.command('complete', { id: item.id, day: '2026-11-30' });
+  const [saved] = system.command('update', {
+    ...system.list()[0], weekdays: [1, 3, 5],
+  });
+  assert.deepEqual(saved.completedDays, ['2026-11-30']);
+  assert.equal(saved.lastCompleted, '2026-11-30');
+  assert.equal(saved.nextAt, Date.parse('2026-12-02T01:00:00Z'));
+});
+
+test('invalid weekday selections are rejected', t => {
+  const f = fixture(t), system = f.open();
+  const base = { text: 'Brush', day: '2026-11-30', time: '09:00', timeZone: 'Asia/Hong_Kong', repeat: 'weekly' };
+  for (const weekdays of [[], [7], [1, 1.5], '1,3'])
+    assert.throws(() => system.command('create', { ...base, weekdays }), /weekdays/);
+  assert.equal(system.list().length, 0);
+});
+
 test('month projections keep history and skip an occurrence at a nonexistent local time', t => {
   const f = fixture(t), system = f.open(), now = '2026-03-06T12:00:00Z';
   f.at(now);

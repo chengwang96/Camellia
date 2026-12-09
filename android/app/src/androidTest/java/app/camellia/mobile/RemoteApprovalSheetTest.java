@@ -182,6 +182,11 @@ public class RemoteApprovalSheetTest extends InstrumentationTestCase {
         ui(() -> {
             View root = openSheet();
             root.findViewWithTag("workApprovalAnswer:question-1").performClick();
+        });
+        getInstrumentation().waitForIdleSync();
+        android.os.SystemClock.sleep(300);
+        getInstrumentation().waitForIdleSync();
+        ui(() -> {
             View question = sheet().getWindow().getDecorView().findViewWithTag("workQuestionView");
             assertNotNull(question);
             ViewGroup footer = (ViewGroup) question.findViewWithTag("workQuestionFooter");
@@ -189,13 +194,77 @@ public class RemoteApprovalSheetTest extends InstrumentationTestCase {
             View next = footer.findViewWithTag("workQuestionNext");
             assertNotNull(next);
             assertFalse("Nothing is preselected: the user must choose an answer first", next.isEnabled());
-            assertEquals(Math.round(52 * activity.getResources().getDisplayMetrics().density),
-                next.getMinimumHeight());
+            float density = activity.getResources().getDisplayMetrics().density;
+            if (next instanceof TextView) {
+                TextView label = (TextView) next;
+                assertTrue("The submit action must have been laid out", label.getHeight() > 0);
+                assertTrue("The submit label must fit on one line at its actual height",
+                    label.getMinimumHeight() >= label.getPaint().getFontMetricsInt(null) + Math.round(16 * density));
+                assertEquals("Submit answer", 1, label.getLineCount());
+            }
             assertTrue(hasText(footer, "提交回答"));
             View option = question.findViewWithTag("workQuestionOption:network:允许重启");
             assertNotNull(option);
             option.performClick();
             assertTrue("Choosing an option enables the main action", next.isEnabled());
+        });
+    }
+
+    public void testWorkQuestionPromptIsFullyVisibleWhenTheSheetOpens() throws Exception {
+        ui(() -> {
+            View root = openSheet();
+            root.findViewWithTag("workApprovalAnswer:question-1").performClick();
+        });
+        getInstrumentation().waitForIdleSync();
+        android.os.SystemClock.sleep(300);
+        getInstrumentation().waitForIdleSync();
+        ui(() -> {
+            View question = sheet().getWindow().getDecorView().findViewWithTag("workQuestionView");
+            assertNotNull(question);
+            TextView prompt = question.findViewWithTag("workQuestionPrompt");
+            assertNotNull(prompt);
+            assertEquals(View.VISIBLE, prompt.getVisibility());
+            assertTrue("The question prompt needs a measured, non-zero height", prompt.getHeight() > 0);
+            assertEquals(0, question.findViewWithTag("workQuestionBodyScroll")
+                instanceof android.widget.ScrollView
+                ? ((android.widget.ScrollView) question.findViewWithTag("workQuestionBodyScroll")).getScrollY() : 0);
+        });
+    }
+
+    public void testLongAnswersStillLeaveAResizableQuestionBody() throws Exception {
+        final String longPrompt = "你希望把这一套 0.824 / basic 旧口径的统计方式，从 ELON 主稿、"
+            + "补充材料、主图以及所有下游分析中移除到什么范围？请同时说明是否保留旧口径以便审计。";
+        ui(() -> {
+            JSONObject question = request.getJSONArray("questions").getJSONObject(0);
+            question.put("question", longPrompt);
+            JSONArray options = question.getJSONArray("options");
+            options.put(new JSONObject().put("label", "canonical 608 口径")
+                .put("description", "保留旧 reproduction 记录，仅统一主稿与主图的报告口径")
+                .put("recommended", true));
+            snapshot.getJSONObject("live").put("approvals", new JSONArray().put(request));
+            apply();
+            View root = openSheet();
+            root.findViewWithTag("workApprovalAnswer:question-1").performClick();
+        });
+        getInstrumentation().waitForIdleSync();
+        android.os.SystemClock.sleep(300);
+        getInstrumentation().waitForIdleSync();
+        ui(() -> {
+            View question = sheet().getWindow().getDecorView().findViewWithTag("workQuestionView");
+            TextView prompt = question.findViewWithTag("workQuestionPrompt");
+            View body = question.findViewWithTag("workQuestionBody");
+            View scroll = question.findViewWithTag("workQuestionBodyScroll");
+            assertNotNull(prompt); assertNotNull(body); assertNotNull(scroll);
+            android.util.Log.i("CamelliaApproval", "long question: panel=" + question.getHeight()
+                + " scroll=" + scroll.getHeight() + " min=" + scroll.getMinimumHeight()
+                + " body=" + body.getHeight() + " prompt=" + prompt.getHeight()
+                + " footer=" + question.findViewWithTag("workQuestionFooter").getHeight()
+                + " density=" + activity.getResources().getDisplayMetrics().density);
+            assertTrue("A long prompt must keep a useful answer viewport",
+                scroll.getHeight() >= Math.round(120 * activity.getResources().getDisplayMetrics().density));
+            assertTrue("The options and prompt must remain in the scrolling answer body",
+                body.getParent() == scroll);
+            assertTrue("The prompt itself must not be clamped to zero", prompt.getHeight() > 0);
         });
     }
 
@@ -229,6 +298,26 @@ public class RemoteApprovalSheetTest extends InstrumentationTestCase {
             assertNotNull(later.getBackground());
             assertTrue(later instanceof android.view.ViewGroup);
             assertEquals(2, ((android.view.ViewGroup) later).getChildCount());
+        });
+    }
+
+    public void testWorkStatusPagesShareOneHeaderAndActionSystem() throws Exception {
+        ui(() -> {
+            View root = openSheet();
+            View overviewTitle = root.findViewWithTag("workSheetHeading");
+            assertNotNull(overviewTitle);
+            assertEquals(18 * activity.getResources().getDisplayMetrics().density,
+                ((TextView) overviewTitle).getTextSize(), 1f);
+            root.findViewWithTag("workApprovalAnswer:question-1").performClick();
+            View questionTitle = sheet().getWindow().getDecorView().findViewWithTag("workQuestionTitle");
+            assertNotNull(questionTitle);
+            assertEquals("回答问题", ((TextView) questionTitle).getText().toString());
+            assertEquals(18 * activity.getResources().getDisplayMetrics().density,
+                ((TextView) questionTitle).getTextSize(), 1f);
+            View answer = sheet().getWindow().getDecorView().findViewWithTag("workQuestionNext");
+            assertNotNull(answer);
+            assertEquals(48 * activity.getResources().getDisplayMetrics().density,
+                answer.getMinimumHeight(), 1f);
         });
     }
 
@@ -356,4 +445,25 @@ public class RemoteApprovalSheetTest extends InstrumentationTestCase {
         assertTrue("The answer must reach the remote command transport", dispatched.await(5, TimeUnit.SECONDS));
         assertEquals(1, calls.get()); assertEquals("允许重启", sent.get().getJSONObject("input").getString("network"));
     }
+
+    public void testWorkSheetClosesSubmittingWhenTheAnswerReceiptCompletes() throws Exception {
+        ui(() -> {
+            field("foreground", true);
+            openSheet().findViewWithTag("workApprovalAnswer:question-1").performClick();
+            View root = sheet().getWindow().getDecorView();
+            root.findViewWithTag("workQuestionOption:network:允许重启").performClick();
+            root.findViewWithTag("workQuestionNext").performClick();
+            JSONObject pending = RemotePendingCommands.get((JSONObject) field("credentials"),
+                "approval-sheet-test", false).getJSONObject("payload");
+            View submitting = root.findViewWithTag("workQuestionNext");
+            assertFalse(submitting.isEnabled());
+            assertTrue(hasText(root, "正在提交"));
+            var finish = MainActivity.class.getDeclaredMethod("finishCommand", JSONObject.class, JSONObject.class);
+            finish.setAccessible(true); finish.invoke(activity, pending, new JSONObject().put("ok", true).put("state", "accepted"));
+            assertEquals("An accepted answer must leave its submitting form immediately",
+                View.GONE, root.findViewWithTag("workQuestionView").getVisibility());
+            assertEquals(View.VISIBLE, root.findViewWithTag("workSheet").getVisibility());
+        });
+    }
+
 }

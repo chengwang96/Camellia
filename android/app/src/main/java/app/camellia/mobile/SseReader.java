@@ -13,6 +13,10 @@ public final class SseReader {
     }
 
     public static void read(Reader reader, Listener listener, HeartbeatListener heartbeatListener) throws IOException {
+        read(reader, listener, heartbeatListener, null);
+    }
+
+    static void read(Reader reader, Listener listener, HeartbeatListener heartbeatListener, Runnable progress) throws IOException {
         StringBuilder line = new StringBuilder();
         StringBuilder data = new StringBuilder();
         String type = "";
@@ -45,6 +49,7 @@ public final class SseReader {
                     if (data.length() > LIMIT) throw new IOException("Event exceeds the size limit");
                 }
             }
+            if (progress != null && type.equals("snapshot")) progress.run();
         }
     }
 

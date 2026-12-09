@@ -195,10 +195,8 @@ public class ConversationListScrollTest extends InstrumentationTestCase {
         } finally { getInstrumentation().removeMonitor(monitor); }
     }
 
-    public void testFilterAndSearchSurviveReturn() throws Exception {
+    public void testSearchSurvivesReturn() throws Exception {
         ui(() -> {
-            set(activity, "conversationFilter", "pinned");
-            invoke(activity, "renderConversations");
             ((View) get(activity, "searchBar")).setVisibility(View.VISIBLE);
             ((EditText) get(activity, "searchInput")).setText("Scroll fixture");
         });
@@ -206,7 +204,6 @@ public class ConversationListScrollTest extends InstrumentationTestCase {
         scrollTo("list-scroll-28");
         openAndBack("list-scroll-29");
         ui(() -> {
-            assertEquals("pinned", get(activity, "conversationFilter"));
             assertEquals("Scroll fixture", ((EditText) get(activity, "searchInput")).getText().toString());
             assertEquals(View.VISIBLE, ((View) get(activity, "searchBar")).getVisibility());
         });

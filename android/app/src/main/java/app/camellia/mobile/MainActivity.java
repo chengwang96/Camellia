@@ -49,7 +49,7 @@ public final class MainActivity extends Activity {
     private static final String[] TASK_CALENDAR_PERMISSIONS = { Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR };
     private static final long COMMAND_CONFIRM_TIMEOUT_MS = 30_000;
     private static final long COMMAND_POLL_INTERVAL_MS = 1_500;
-    private static final long FOREGROUND_STREAM_GRACE_MS = 5_000;
+    private static final long FOREGROUND_STREAM_GRACE_MS = 15_000;
     private static final long BACKGROUND_RECONNECT_MS = 10_000;
     // Importing a phone photo includes reading the content provider, decoding,
     // resizing and sealing it. A cloud-backed picker must not leave every chat
@@ -57,6 +57,8 @@ public final class MainActivity extends Activity {
     private static final long ATTACHMENT_TIMEOUT_MS = 90_000;
     static long reconnectBaseDelayMs = 1_000;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final java.util.function.Consumer<String> lanFallbackListener =
+        address -> handler.post(() -> onLanFallback(address));
     private final Handler commandHandler = new Handler(Looper.getMainLooper());
     private final LocationConsent locationConsent = new LocationConsent(this);
     private Runnable pendingTaskCalendar;
@@ -92,20 +94,21 @@ public final class MainActivity extends Activity {
     private final RemoteWorkbenchSync homeSync = new RemoteWorkbenchSync(address -> this.homeClientFactory.apply(address));
     private final java.util.function.Function<String, RemoteApi> remoteClientFactory = address -> new RemoteApi(this, address);
     private final RemoteConversationSync conversationSync = new RemoteConversationSync(address -> remoteClientFactory.apply(address));
-    private long conversationListRevision;
+    private long sidebarSubscription;
     private final RemotePrefetch prefetch = new RemotePrefetch(address -> new RemoteApi(this, address));
     private final ArrayList<View> prefetchRows = new ArrayList<>();
     private boolean prefetchViewportPosted;
     private final Runnable prefetchViewportUpdate = () -> {
         prefetchViewportPosted = false; updatePrefetchViewport();
     };
+    private boolean prefetchUnreadPosted;
     private RemoteReplyState replyState;
     private final RemoteReadSync replyReadSync = new RemoteReadSync();
     private String replyReadError = "";
     private JSONObject outgoingMessage;
     private long commandCheckDeadline;
     private long listCommandDeadline;
-    private boolean canCommandReceipts, canStopStart, canStopBackgroundWork, canIncremental, canLiveDelta;
+    private boolean canCommandReceipts, canStopStart, canStopBackgroundWork, canIncremental, canLiveDelta, canResumeHistory;
     private LinearLayout backgroundWorkBar;
     private TextView backgroundWorkLabel, backgroundWorkStop;
     private LinearLayout workInline;
@@ -123,6 +126,8 @@ public final class MainActivity extends Activity {
     private ConnectionTestDialog connectionTest;
     private Future<?> job;
     private RemoteStreamHealth streamHealth;
+    private enum DetailFormat { AUTO, INCREMENTAL, LEGACY }
+    private DetailFormat streamFormat = DetailFormat.AUTO;
     private boolean streamRetryPending;
     private final Runnable inspectStream = this::inspectStream;
     private volatile int generation;
@@ -145,12 +150,25 @@ public final class MainActivity extends Activity {
     private boolean homeRunningExpanded;
     private boolean homeRecentExpanded;
     private long homeRefreshAt;
+    private String homeNodeState = "";
+    private boolean homeNodeFailed;
+    private StartupGate startupGate;
+    private boolean startupLaunchConsumed;
+    private boolean startupGateActive;
+    private boolean startupHasCachedHome;
+    private boolean startupDrawn;
+    private StartupGate probingStartupGate;
+    private final Runnable startupProbe = this::probeHomeStartup;
+    private final Runnable startupDismiss = this::showHomeAfterStartup;
+    private long computerStatusCheckedAt;
+    private int computerStatusGeneration = -1;
+    private String computerStatusRefreshAddress = "";
+    private final int[] computerStatusRemaining = {0};
     private WorkbenchList homeConversations;
     private TextView homeHeading, homeEmptyHint;
     private ConversationSidebar detailSidebar;
     private ConversationListPane tabletConversationList;
     private RemoteApi tabletListClient;
-    private RemoteApi tabletArchiveClient;
     private volatile int tabletListRequest;
     private int sidebarScrollRestore = -1;
     private String sidebarStateAddress = "";
@@ -166,8 +184,6 @@ public final class MainActivity extends Activity {
     private WorkbenchList tabletHomeRecent;
     private ScrollView tabletHomeActiveScroll, tabletHomeRecentScroll;
     private int tabletHomeActiveY, tabletHomeRecentY;
-    private volatile boolean sidebarRefreshBusy;
-    private long sidebarRefreshAt;
     private JSONArray discussionGroups = new JSONArray();
     private boolean moreDiscussions;
     private boolean canDiscussions;
@@ -200,7 +216,7 @@ public final class MainActivity extends Activity {
     private TailnetDiscovery.Candidate pendingTailnet;
     private int tailnetAttempt;
     private boolean tailnetClaimInFlight;
-    private android.net.ConnectivityManager.NetworkCallback lanNetworkCallback;
+    private boolean refreshingNetworkRoute;
     private String activeRouteSignature = "";
     private String conversationId;
     private String conversationTitle = "";
@@ -212,17 +228,14 @@ public final class MainActivity extends Activity {
     private boolean olderAutomatic;
     private RemoteHistoryLoad historyLoad = new RemoteHistoryLoad();
     private String historyVersion = "";
+    private JSONObject latestHistoryPage;
     private boolean automaticHistoryScheduled;
     private final Runnable automaticHistoryLoad = () -> { automaticHistoryScheduled = false; loadOlder(true); };
     private int nextOffset;
     private final LinkedHashMap<String, JSONObject> conversations = new LinkedHashMap<>();
-    private final LinkedHashMap<String, JSONObject> archivedConversations = new LinkedHashMap<>();
-    private boolean archivedLoaded, archivedLoading;
-    private int archivedNextOffset = -1;
     private JSONObject archivedConversation;
     private boolean archivedRestorable;
     private LinearLayout archivedBar;
-    private String conversationFilter = "all";
     private final LinkedHashMap<String, Boolean> collapsedGroups = new LinkedHashMap<>();
     private Button older;
     private String instance = "";
@@ -277,6 +290,12 @@ public final class MainActivity extends Activity {
     private long queueVersion = -1;
     private String queueSignature = "";
     private String queueSteeringGoalId = "";
+    /** One line of local, non-destructive feedback inside an open queue sheet. */
+    private String queueFeedback = "";
+    private boolean queueFeedbackError;
+    /** The queue entry whose editor currently holds the computer-side lease. */
+    private String queueEditId = "", queueEditToken = "", queueEditConversation = "";
+    private boolean queueEditSaving;
     private final RemoteGoalVisibility goalVisibility = new RemoteGoalVisibility();
     private final RemoteHostReachability hostReachability = new RemoteHostReachability();
     private boolean controlAllowed, connected, commandBusy;
@@ -485,6 +504,8 @@ public final class MainActivity extends Activity {
             if (saved.containsKey(TabletScaffold.CATEGORY_SCROLL)) getIntent().putExtra(TabletScaffold.CATEGORY_SCROLL, saved.getInt(TabletScaffold.CATEGORY_SCROLL));
             homeRecentExpanded = saved.getBoolean("homeRecentExpanded");
             homeRunningExpanded = saved.getBoolean("homeRunningExpanded");
+            startupLaunchConsumed = saved.getBoolean("startupLaunchConsumed");
+            startupGateActive = saved.getBoolean("startupGateActive");
             Bundle sidebarStates = saved.getBundle("tabletSidebarStates");
             if (sidebarStates != null) for (String key : sidebarStates.keySet()) tabletSidebarStates.put(key, sidebarStates.getBundle(key));
             conversationListScroll.load(saved.getBundle("conversationListScroll"));
@@ -514,32 +535,34 @@ public final class MainActivity extends Activity {
         backgroundConnection = false;
         RemoteKeepAliveService.finish(this, true);
         EmbeddedNetwork.setNetworkListener(this::networkRouteChanged);
+        ComputerRoutes.setFallbackListener(lanFallbackListener);
         EmbeddedNetwork.foreground();
-        syncLanDiscoveryForScreen();
+        refreshingNetworkRoute = true;
+        try { syncLanDiscoveryForScreen(); }
+        finally { refreshingNetworkRoute = false; }
+        if (retained && (!EmbeddedNetwork.online() || !api.onCurrentNetwork()
+                || !api.usesRoute(ComputerRoutes.route(credentials.optString("address"))))) {
+            stopConversationSync();
+            retained = false;
+        }
         pushDeviceName(MobilePreferences.deviceName(this));
         if (screen.equals("pair") && !tailnetScanning && tailnetCandidates.isEmpty())
             startTailnetDiscovery();
-        if (lanNetworkCallback == null) {
-            lanNetworkCallback = new android.net.ConnectivityManager.NetworkCallback() {
-                @Override public void onAvailable(android.net.Network network) { restartLanDiscovery(); }
-                @Override public void onLost(android.net.Network network) { restartLanDiscovery(); }
-            };
-            try {
-                ((android.net.ConnectivityManager) getSystemService(android.content.Context.CONNECTIVITY_SERVICE))
-                    .registerDefaultNetworkCallback(lanNetworkCallback);
-            } catch (Exception error) {
-                android.util.Log.w("CamelliaLan", "Could not watch network changes", error);
-                lanNetworkCallback = null;
-            }
-        }
         resumePendingCommands();
-        if (retained && !longAway) {
+        if (retained) {
             if (screen.equals("detail")) { resumeDetail(); return; }
             if (screen.equals("list")) { resumeList(); return; }
         }
         if (networkScreen) { refreshNetwork(false); return; }
-        if (screen.equals("computers")) { refreshComputers(); return; }
-        if (screen.equals("home")) { refreshHomeConversations(); return; }
+        if (screen.equals("computers")) { refreshComputers(false); return; }
+        if (screen.equals("home")) {
+            if (startupGateActive && startupGate == null) showHomeAfterStartup();
+            else {
+                if (startupGate != null) probeHomeStartup();
+                refreshHomeConversations();
+            }
+            return;
+        }
         // Coming back from Mobile access, which is where the mode is actually
         // changed. Without this the row kept whatever it said when the index
         // was built, so toggling Tailscale off and back left it claiming to be
@@ -551,6 +574,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (credentials.has("token")) {
+            if (!EmbeddedNetwork.online()) { remoteOffline(); return; }
             if (screen.equals("detail") && conversationId != null) connectEvents(longAway);
             else if (screen.equals("list")) loadList(false);
         } else if (credentials.has("claim")) waitForApproval();
@@ -560,6 +584,17 @@ public final class MainActivity extends Activity {
         clearComputerRoutes();
         computerInformation.clear();
         if (!networkActive()) return;
+        stopConversationSync();
+        if (foreground && lanDiscovery != null) {
+            refreshingNetworkRoute = true;
+            try {
+                lanServices.clear();
+                lanDiscovery.stop();
+                syncLanDiscoveryForScreen();
+                if (screen.equals("pair")) renderLanPairList();
+            } finally { refreshingNetworkRoute = false; }
+        }
+        if (screen.equals("home") && startupGate != null) probeHomeStartup();
         if (EmbeddedNetwork.online()) resumePendingCommands();
         if (screen.equals("home")) { homeSync.stop(); refreshHomeConversations(); return; }
         // These two report the network state on a row, and a route change flips
@@ -577,19 +612,21 @@ public final class MainActivity extends Activity {
                 try { for (JSONObject computer : store.all()) updateComputerState(computer.optString("address"), tr("网络已断开", "Offline")); }
                 catch (Exception ignored) { /* keep existing device rows available */ }
             }
-            stopNetwork(); updateControls();
-            connectionFailure(tr("网络已断开，联网后自动重连。未确认的消息不会重复发送。", "Offline. Reconnecting when the network returns; unconfirmed messages will not be resent."));
+            remoteOffline();
             return;
         }
         // A route switch keeps the embedded node but cannot invalidate an
         // already-open socket. Rebuild the transport before reusing a stream.
-        if (screen.equals("computers")) refreshComputers();
+        if (screen.equals("computers")) refreshComputers(false);
         else if (credentials.has("token")) {
-            if (screen.equals("detail")) {
-                connectEvents();
-                refreshDetailSidebar();
-            } else loadList(false);
+            if (screen.equals("detail")) connectEvents(true);
+            else loadList(false);
         }
+    }
+
+    private void remoteOffline() {
+        stopNetwork(); updateControls();
+        connectionFailure(tr("网络已断开，联网后自动重连。未确认的消息不会重复发送。", "Offline. Reconnecting when the network returns; unconfirmed messages will not be resent."));
     }
 
     private void onLanServices(java.util.List<LanDiscovery.Service> services) {
@@ -767,8 +804,7 @@ public final class MainActivity extends Activity {
             if (changed) credentials = store.load();
             ComputerRoutes.configure(computers);
             ComputerRoutes.Route after = ComputerRoutes.route(current);
-            if ((changed && screen.equals("computers")) || !java.util.Objects.equals(before.url, after.url)
-                    || !java.util.Objects.equals(before.transport, after.transport)) {
+            if ((changed && (screen.equals("computers") || screen.equals("home"))) || !before.sameConnection(after)) {
                 lanConnectionChanged();
             }
             if (!foreground) return;
@@ -838,13 +874,35 @@ public final class MainActivity extends Activity {
     }
 
     private void lanConnectionChanged() {
-        if (!foreground) return;
-        if (screen.equals("computers")) { refreshComputers(); return; }
+        if (!foreground || refreshingNetworkRoute) return;
+        stopConversationSync();
+        if (screen.equals("computers")) { refreshComputers(false); return; }
         if (screen.equals("home")) { refreshHomeConversations(); return; }
         if (screen.equals("pair")) { renderLanPairList(); return; }
         if (!credentials.has("token")) return;
         if (screen.equals("list")) loadList(false);
-        else if (screen.equals("detail")) { connectEvents(); refreshDetailSidebar(); }
+        else if (screen.equals("detail")) connectEvents(true);
+    }
+
+    private void onLanFallback(String address) {
+        if (!networkActive() || !EmbeddedNetwork.online()
+                || !ComputerRoutes.TAILSCALE.equals(ComputerRoutes.activeTransport(address))) return;
+        computerRoutes.remove(address);
+        computerInformation.remove(address);
+        if (screen.equals("home")) { refreshHomeConversations(); return; }
+        if (foreground && screen.equals("computers")) {
+            JSONObject computer = storedComputer(address);
+            if (computer == null) return;
+            int ticket = generation;
+            computerStatusRemaining[0]++;
+            statusWorker.submit(() -> refreshComputerStatus(ticket, computer));
+            return;
+        }
+        if (!address.equals(credentials.optString("address")) || api == null
+                || api.usesRoute(ComputerRoutes.route(address))) return;
+        stopConversationSync();
+        if (screen.equals("list")) loadList(false);
+        else if (screen.equals("detail")) connectEvents(true);
     }
 
     private boolean observeTransportInfo(JSONObject info, String address) {
@@ -895,16 +953,6 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void restartLanDiscovery() {
-        handler.postDelayed(() -> {
-            if (!foreground || lanDiscovery == null) return;
-            lanServices.clear();
-            lanDiscovery.stop();
-            syncLanDiscoveryForScreen();
-            if (screen.equals("pair")) renderLanPairList();
-        }, 600);
-    }
-
     @Override public void onConfigurationChanged(android.content.res.Configuration configuration) {
         VisualizationDialog card = visualizationDialog;
         boolean retainCard = card != null && card.isShowing();
@@ -920,7 +968,7 @@ public final class MainActivity extends Activity {
             } else if (screen.equals("home")) {
                 renderHomeContent(); if (foreground) refreshHomeConversations();
             } else if (screen.equals("computers")) {
-                computersScreen(); if (foreground) refreshComputers();
+                computersScreen(); if (foreground) refreshComputers(false);
             } else if (screen.equals("settings")) {
                 settingsScreen();
             } else if (screen.equals("network")) {
@@ -955,11 +1003,13 @@ public final class MainActivity extends Activity {
             stopNetwork();
             forgetHostConnection();
             EmbeddedNetwork.setNetworkListener(null);
+            ComputerRoutes.removeFallbackListener(lanFallbackListener);
             EmbeddedNetwork.endBackground();
         }
     }
 
     @Override protected void onStop() {
+        foreground = false;
         cancelTabletListRequest();
         closeVisualization();
         if (connectionTest != null) { connectionTest.close(); connectionTest = null; }
@@ -977,21 +1027,13 @@ public final class MainActivity extends Activity {
         pendingTailnet = null;
         tailnetClaimInFlight = false;
         if (tailnetDiscovery != null) tailnetDiscovery.cancel();
-        if (lanNetworkCallback != null) {
-            try {
-                ((android.net.ConnectivityManager) getSystemService(android.content.Context.CONNECTIVITY_SERVICE))
-                    .unregisterNetworkCallback(lanNetworkCallback);
-            } catch (Exception ignored) { }
-            lanNetworkCallback = null;
-        }
         if (conversationCache != null) conversationCache.flush();
         artifactDownloads.stop();
         if (conversationPopup != null) conversationPopup.dismiss();
         locationConsent.cancel();
         if (pages != null) pages.finishTransition();
-        foreground = false;
         backgroundedAt = android.os.SystemClock.elapsedRealtime();
-        handler.removeCallbacks(prefetchViewportUpdate); prefetchViewportPosted = false;
+        handler.removeCallbacks(prefetchViewportUpdate); prefetchViewportPosted = false; prefetchUnreadPosted = false;
         prefetch.cancel();
         if (!backgroundConnection || !RemoteKeepAliveService.active() || isFinishing() || isChangingConfigurations()) {
             RemoteKeepAliveService.finish(this, false);
@@ -999,6 +1041,7 @@ public final class MainActivity extends Activity {
             stopNetwork();
             forgetHostConnection();
             EmbeddedNetwork.setNetworkListener(null);
+            ComputerRoutes.removeFallbackListener(lanFallbackListener);
         }
         EmbeddedNetwork.background();
         super.onStop();
@@ -1010,6 +1053,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        ComputerRoutes.removeFallbackListener(lanFallbackListener);
         if (connectionTest != null) { connectionTest.close(); connectionTest = null; }
         stopNetwork();
         conversationSync.close();
@@ -1035,6 +1079,8 @@ public final class MainActivity extends Activity {
         if (screen.equals("network")) saved.putInt(TabletScaffold.CATEGORY_SCROLL, TabletScaffold.savedCategoryScroll(this));
         saved.putBoolean("homeRecentExpanded", homeRecentExpanded);
         saved.putBoolean("homeRunningExpanded", homeRunningExpanded);
+        saved.putBoolean("startupLaunchConsumed", startupLaunchConsumed);
+        saved.putBoolean("startupGateActive", startupGateActive);
         if (detailSidebar != null) tabletSidebarStates.put(sidebarStateAddress, detailSidebar.saveState());
         Bundle sidebarStates = new Bundle();
         for (var state : tabletSidebarStates.entrySet()) sidebarStates.putBundle(state.getKey(), state.getValue());
@@ -1053,10 +1099,19 @@ public final class MainActivity extends Activity {
         if (conversationId != null) { saved.putString("conversationId", conversationId); saved.putString("conversationTitle", conversationTitle); }
     }
 
-    private void stopNetwork() {
+    private void stopNetwork() { stopNetwork(false); }
+
+    private void stopConversationSync() {
+        sidebarSubscription++;
+        conversationSync.stop();
+    }
+
+    private void stopNetwork(boolean keepSidebar) {
+        handler.removeCallbacks(startupProbe);
         cancelHomeConversationMenu();
         homeSync.stop();
-        conversationSync.stop();
+        startupGate = null;
+        if (!keepSidebar) stopConversationSync();
         if (subtaskPage != null) { subtaskPage.dismiss(); subtaskPage = null; }
         replyReadSync.reset();
         if (computerPicker != null) { computerPicker.dismiss(); computerPicker = null; }
@@ -1069,6 +1124,7 @@ public final class MainActivity extends Activity {
             tailnetStatusMessage = "";
         }
         handler.removeCallbacks(prefetchViewportUpdate); prefetchViewportPosted = false;
+        prefetchUnreadPosted = false;
         prefetch.cancel();
         olderLoading = false;
         olderAutomatic = false;
@@ -1099,8 +1155,10 @@ public final class MainActivity extends Activity {
         synchronized (this) { pendingSnapshot = null; snapshotPosted = false; }
     }
 
-    private RemoteApi begin() {
-        stopNetwork();
+    private RemoteApi begin() { return begin(false); }
+
+    private RemoteApi begin(boolean keepSidebar) {
+        stopNetwork(keepSidebar);
         connectionBlocked = false;
         updateControls();
         // A socket/native read may take time to observe cancellation. Its
@@ -1146,11 +1204,23 @@ public final class MainActivity extends Activity {
         button.setOnClickListener(view -> action.run()); return button;
     }
 
-    /** A work-sheet action: 52dp high, with the primary action visually dominant. */
-    private Button workAction(String label, boolean primary) {
-        Button button = new Button(this);
-        button.setText(label);
-        ActionStyle.apply(button, primary, Palette.TEXT_BODY, 52, Palette.RADIUS_DIALOG_ACTION);
+    /**
+     * Keeps the primary action's words visible even when the platform theme
+     * supplies a button text colour with less contrast than the accent fill.
+     */
+    private void workActionInk(TextView button, boolean primary) {
+        Palette palette = Palette.of(this);
+        button.setTextColor(new ColorStateList(new int[][]{{-android.R.attr.state_enabled}, {}},
+            new int[]{palette.muted, primary ? palette.onAccent : palette.ink}));
+    }
+
+    /** One work-sheet action role, shared by goals, task details and questions. */
+    private TextView workAction(String label, boolean primary) {
+        TextView button = new TextView(this);
+        button.setText(label); button.setSingleLine(true);
+        button.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        ActionStyle.apply(button, primary, Palette.TEXT_BODY, 48, Palette.RADIUS_SETTINGS_CARD);
+        workActionInk(button, primary);
         button.setTag("workAction:" + label);
         return button;
     }
@@ -1217,7 +1287,7 @@ public final class MainActivity extends Activity {
             detailSidebar = new ConversationSidebar(this, chinese, detailSidebarItems(), new ConversationSidebar.Listener() {
                 @Override public void open(ConversationSidebar.Item item) { openSidebarConversation(item); }
                 @Override public void all() { navigateSessions(); }
-                @Override public void refresh() { sidebarRefreshAt = 0; refreshDetailSidebar(); }
+                @Override public void refresh() { stopConversationSync(); startConversationSync(); }
             });
             int restoreSidebarScroll = sidebarScrollRestore;
             sidebarScrollRestore = -1;
@@ -1406,7 +1476,13 @@ public final class MainActivity extends Activity {
                 search = lineButton("search", tr("搜索会话", "Search conversations"), this::showConversationSearch);
                 search.setTag("remoteSearchButton");
             }
-            if (paired || detail) {
+            if (detail) {
+                ImageButton menu = lineButton("more", tr("会话菜单", "Conversation menu"), () -> { });
+                menu.setOnClickListener(view -> showDetailMenu(view));
+                menu.setTag("remoteConversationMenu");
+                header.addView(menu, new LinearLayout.LayoutParams(dp(48), dp(48)));
+                return connection;
+            } else if (paired) {
                 switcher = lineButton("switch-computer", tr("切换电脑", "Switch computer"), () -> showComputerPicker());
                 switcher.setTag("remoteComputerPicker");
             }
@@ -1422,7 +1498,7 @@ public final class MainActivity extends Activity {
                 header.addView(actions, new LinearLayout.LayoutParams(dp(96), dp(48)));
             } else if (switcher != null) {
                 header.addView(switcher, new LinearLayout.LayoutParams(dp(48), dp(48)));
-            } else {
+            } else if (paired) {
                 ImageButton manage = lineButton("computer", tr("管理电脑", "Manage computers"), this::navigateComputers);
                 manage.setTag("sessionsManageComputers");
                 header.addView(manage, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -1541,9 +1617,9 @@ public final class MainActivity extends Activity {
         switchDestination(() -> {
             if (!screen.equals("computers")) {
                 computersScreen();
-                refreshComputers();
+                refreshComputers(false);
             } else {
-                refreshComputers();
+                refreshComputers(false);
             }
         });
     }
@@ -1561,9 +1637,19 @@ public final class MainActivity extends Activity {
 
     private void homeScreen() {
         stopNetwork(); screen = "home"; networkScreen = false; conversationId = null;
+        homeNodeState = "";
+        homeNodeFailed = false;
+        boolean restoringGate = startupGateActive;
+        startupGateActive = false;
         readHomeComputers();
-        renderHomeContent();
-        if (foreground) refreshHomeConversations();
+        boolean launch = (restoringGate || !startupLaunchConsumed) && startupCanOpen();
+        startupLaunchConsumed = true;
+        if (launch) {
+            openStartupGate();
+        } else {
+            renderHomeContent();
+            if (foreground) refreshHomeConversations();
+        }
     }
 
     private void renderHomeContent() {
@@ -1613,6 +1699,130 @@ public final class MainActivity extends Activity {
         status.setVisibility(View.GONE);
     }
 
+    /**
+     * The A launch page is shown only when embedded mode is on and at least one
+     * computer is paired. Local-only users and external-VPN users go straight
+     * to Home.
+     */
+    private boolean startupCanOpen() {
+        if (!EmbeddedNetwork.enabled()) return false;
+        boolean paired = credentials.has("token");
+        if (!paired) {
+            try { for (JSONObject computer : store.all()) if (computer.has("token")) { paired = true; break; } }
+            catch (Exception ignored) { }
+        }
+        if (!paired) return false;
+        return true;
+    }
+
+    private StartupNotice.Stage startupStage() {
+        return StartupNotice.stage(EmbeddedNetwork.hasIdentity(), EmbeddedNetwork.enabled(), false,
+            homeNodeState, homeNodeFailed, !EmbeddedNetwork.online());
+    }
+
+    private void openStartupGate() {
+        shell("", "");
+        int page = Palette.of(this).background;
+        getWindow().setStatusBarColor(page);
+        getWindow().setNavigationBarColor(page);
+        root.removeAllViews();
+        startupGate = new StartupGate(this, chinese, this::showHomeAfterStartup, () -> {
+            closeStartupGate();
+            showNetwork();
+        });
+        StartupGate gate = startupGate;
+        startupGateActive = true;
+        startupDrawn = false;
+        startupHasCachedHome = homeComputers.stream().anyMatch(computer -> homeCachedPage(computer) != null);
+        StartupNotice.Stage initial = startupStage();
+        if (initial != StartupNotice.Stage.READY) gate.stage(initial);
+        gate.afterFirstDraw(() -> {
+            if (startupGate != gate || !foreground) return;
+            startupDrawn = true;
+            // Cached Home remains a quick exit even while the node is starting.
+            if (startupHasCachedHome) handler.postDelayed(startupDismiss, 650);
+            updateStartupGate();
+        });
+        root.addView(gate, new LinearLayout.LayoutParams(-1, -1));
+        pages.show(root, "startup", 0, true);
+        root.requestApplyInsets();
+        status.setVisibility(View.GONE);
+        if (foreground) {
+            probeHomeStartup();
+            refreshHomeConversations();
+        }
+    }
+
+    private void closeStartupGate() {
+        startupGate = null;
+        startupGateActive = false;
+        handler.removeCallbacks(startupProbe);
+        handler.removeCallbacks(startupDismiss);
+    }
+
+    private void showHomeAfterStartup() {
+        closeStartupGate();
+        renderHomeContent();
+        refreshHomeConversations();
+    }
+
+    /**
+     * The animation follows the local node. Workbench sync can start as soon
+     * as the node is ready, while the progress bar finishes its transition.
+     */
+    private void updateStartupGate() {
+        if (!screen.equals("home")) return;
+        if (startupGate == null) return;
+        if (!startupCanOpen()) {
+            showHomeAfterStartup();
+            return;
+        }
+        StartupNotice.Stage stage = startupStage();
+        if (startupGate.stage() == stage) return;
+        if (stage == StartupNotice.Stage.READY) {
+            refreshHomeConversations();
+            if (!startupDrawn) return;
+            handler.postDelayed(startupDismiss, 500);
+        }
+        startupGate.stage(stage);
+    }
+
+    /**
+     * Reads the node once while the launch page is open, so "starting" becomes
+     * "waiting for sign-in", "offline" or ready without keeping a second
+     * network client alive beside the workbench subscriptions.
+     */
+    private void probeHomeStartup() {
+        if (!foreground || !screen.equals("home") || startupGate == null) return;
+        handler.removeCallbacks(startupProbe);
+        StartupGate gate = startupGate;
+        if (probingStartupGate == gate) return;
+        probingStartupGate = gate;
+        networkWorker.submit(() -> {
+            String state = "";
+            boolean failed = false;
+            try {
+                var node = EmbeddedNetwork.node();
+                state = new JSONObject(node.status()).optString("state");
+            } catch (Exception error) {
+                failed = ConnectionFailure.classify(error, EmbeddedNetwork.online())
+                    == ConnectionFailure.Code.NETWORK_START_FAILED;
+            }
+            String observed = state;
+            boolean failure = failed;
+            handler.post(() -> {
+                if (probingStartupGate == gate) probingStartupGate = null;
+                if (!foreground || !screen.equals("home") || startupGate != gate) return;
+                homeNodeState = observed;
+                homeNodeFailed = failure;
+                updateStartupGate();
+                if (startupGate == gate && startupStage() != StartupNotice.Stage.FAILED
+                        && startupStage() != StartupNotice.Stage.READY)
+                    handler.postDelayed(startupProbe, 1_500);
+            });
+        });
+    }
+
     private void refreshHomeContent() {
         if (!screen.equals("home") || homeConversations == null) return;
         if (tabletHomeActiveScroll != null) ((ChatScrollView) tabletHomeActiveScroll).whenScrollIdle(() -> {
@@ -1638,6 +1848,7 @@ public final class MainActivity extends Activity {
         } else renderHomeRecent(cached, shown, items);
         renderHomeUnavailable(items);
         homeConversations.show(items);
+        requestUnreadPrefetch();
     }
 
     private JSONArray homeCachedConversations() {
@@ -2056,6 +2267,7 @@ public final class MainActivity extends Activity {
 
     private void refreshHomeConversations(boolean force) {
         if (!foreground || !screen.equals("home") || homeCache == null) return;
+        if (startupGate != null && !startupHasCachedHome && startupStage() != StartupNotice.Stage.READY) return;
         homeSync.setRecentLimit(homeRecentExpanded ? 30 : 3);
         readHomeComputers();
         if (!EmbeddedNetwork.online()) { homeSync.stop(); refreshHomeContent(); return; }
@@ -2066,6 +2278,7 @@ public final class MainActivity extends Activity {
                 homeCache.remove(update.computer); listCache.remove(update.computer); conversationCache.remove(update.computer, null);
             } else if (update.page != null) {
                 homeCache.put(update.computer, update.page.optJSONArray("conversations"), -1, new JSONArray(), false);
+                updateComputerState(update.computer.optString("address"), tr("已连接", "Connected"));
             }
             refreshHomeContent();
         });
@@ -2523,7 +2736,7 @@ public final class MainActivity extends Activity {
                     ComputerRoutes.configure(store.all());
                     android.widget.Toast.makeText(this, tr("Tailscale 连接已保存。", "Tailscale connection saved."),
                         android.widget.Toast.LENGTH_SHORT).show();
-                    if (screen.equals("computers")) refreshComputers();
+                    if (screen.equals("computers")) refreshComputers(false);
                     else if (address.equals(credentials.optString("address"))) lanConnectionChanged();
                 } catch (Exception error) {
                     reportError("无法保存 Tailscale 连接。", "Could not save the Tailscale connection.", error);
@@ -2668,30 +2881,12 @@ public final class MainActivity extends Activity {
         gripParams.bottomMargin = dp(12);
         panel.addView(handle, gripParams);
 
-        LinearLayout header = new LinearLayout(this);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView avatar = new ImageView(this);
-        avatar.setImageDrawable(new LineIcon("spark", accent));
-        avatar.setPadding(dp(9), dp(9), dp(9), dp(9));
-        avatar.setBackground(accentActionBackground());
-        avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(dp(38), dp(38));
-        avatarParams.setMarginEnd(dp(10));
-        header.addView(avatar, avatarParams);
-        LinearLayout copy = column();
-        TextView title = text(tr("Codex 需要你确认", "Codex needs your input"), Palette.TEXT_ROW, ink);
-        title.setTag("workQuestionTitle");
-        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        copy.addView(title);
         workQuestionContext = text("", Palette.TEXT_SMALL, muted);
         workQuestionContext.setTag("workQuestionContext");
-        workQuestionContext.setSingleLine(true);
-        workQuestionContext.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        copy.addView(workQuestionContext);
-        header.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
         View later = workLaterAction("workQuestionLater", this::closeWorkQuestions);
-        header.addView(later, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout header = workSheetHeader(tr("工作状态", "Work status"), workQuestionContext, later);
         panel.addView(header);
+        header.findViewWithTag("workSheetHeading").setTag("workQuestionTitle");
 
         LinearLayout progress = new LinearLayout(this);
         progress.setGravity(Gravity.CENTER_VERTICAL);
@@ -2706,8 +2901,12 @@ public final class MainActivity extends Activity {
         workQuestionSegments.setTag("workQuestionSegments");
         panel.addView(workQuestionSegments);
 
+        // The questions are the reason this sheet exists. Give the body a
+        // floor that can show a prompt and its first answer on a phone; the
+        // sheet grows to 78% of the viewport and the body scrolls past that.
         ScrollView bodyScroll = ScrollViews.plain(this);
         bodyScroll.setTag("workQuestionBodyScroll");
+        bodyScroll.setMinimumHeight(dp(168));
         workQuestionBody = column();
         workQuestionBody.setTag("workQuestionBody");
         bodyScroll.addView(workQuestionBody);
@@ -2765,72 +2964,118 @@ public final class MainActivity extends Activity {
     }
 
     private void refreshComputers() {
+        refreshComputers(true);
+    }
+
+    /**
+     * A first visit has nothing truthful to show but the probe. Once a row has
+     * an answer, entering the list again keeps it visible while one quiet
+     * background refresh confirms it; pull-to-refresh still asks for the
+     * explicit checking state.
+     */
+    private void refreshComputers(boolean showChecking) {
         if (!foreground || !screen.equals("computers")) return;
         pushDeviceName(MobilePreferences.deviceName(this));
-        stopNetwork(); int ticket = generation;
+        if (showChecking) {
+            stopNetwork();
+            refreshComputerRows(generation, true);
+            return;
+        }
+        int ticket = generation;
+        if (computerStatusCheckedAt > 0
+                && android.os.SystemClock.elapsedRealtime() - computerStatusCheckedAt < 30_000
+                && computerStatusGeneration == ticket) {
+            if (!computerStatusRefreshAddress.isEmpty()) {
+                computerStatusRemaining[0] = 1;
+                statusWorker.submit(() -> refreshComputerStatus(ticket, computerStatusRefreshAddress));
+            }
+            setStatusNotice(tr("正在后台更新电脑状态…", "Updating computer status in the background…"));
+            return;
+        }
+        refreshComputerRows(ticket, false);
+    }
+
+    private void refreshComputerRows(int ticket, boolean showChecking) {
         clearComputerRoutes();
         try {
             var computers = store.all();
             ((RefreshScrollView) scroll).setRefreshing(false);
-            setStatusNotice(computers.isEmpty() ? tr("尚未添加电脑", "No computers added") : tr("正在检查电脑状态…", "Checking computers…"));
-            int[] remaining = {computers.size()};
+            setStatusNotice(computers.isEmpty() ? tr("尚未添加电脑", "No computers added")
+                : showChecking ? tr("正在检查电脑状态…", "Checking computers…")
+                : tr("正在后台更新电脑状态…", "Updating computer status in the background…"));
+            computerStatusRemaining[0] = computers.size();
             for (JSONObject computer : computers) {
                 String address = computer.getString("address");
-                String checking = tr("正在检查…", "Checking…");
-                updateComputerState(address, checking);
+                if (showChecking || !computerStates.containsKey(address)) {
+                    updateComputerState(address, tr("正在检查…", "Checking…"));
+                }
             }
             for (JSONObject computer : computers) {
-                String address = computer.getString("address");
-                statusWorker.submit(() -> {
-                    if (ticket != generation) return;
-                    String result;
-                    JSONObject info = null;
-                    boolean revoked = false;
-                    RemoteApi client = null;
-                    try {
-                        if (!computer.has("token")) throw new RemoteApi.Failure(401);
-                        client = statusClientFactory.apply(address); statusClients.add(client);
-                        if (ticket != generation) { statusClients.remove(client); client.cancel(); return; }
-                        String token = computer.getString("token");
-                        info = client.json("/v1/status", token, null);
-                        if (info.optInt("protocol") != 1) throw new IOException("Unsupported protocol");
-                        String reported = info.optString("computerName", "").trim();
-                        if (!reported.isEmpty()) store.updateComputerName(address, reported);
-                        result = tr("已连接", "Connected");
-                        if (ComputerRoutes.LAN.equals(ComputerRoutes.activeTransport(address))) {
-                            // No Tailscale path diagnostic is meaningful for a LAN route.
-                        } else if (EmbeddedNetwork.enabled()) {
-                            try {
-                                String host = java.net.URI.create(ComputerRoutes.route(address).url).getHost();
-                                if (host != null) probeComputerPath(ticket, address, host);
-                            } catch (Exception ignored) { /* path is diagnostic, not connection state */ }
-                        }
-                    } catch (Exception error) {
-                        revoked = error instanceof RemoteApi.Failure && ((RemoteApi.Failure) error).status == 401;
-                        result = RemoteApi.failureMessage(error, chinese);
-                    }
-                    String state = result;
-                    JSONObject metadata = info;
-                    boolean unauthorized = revoked;
-                    deliver(ticket, () -> {
-                        if (metadata == null) computerInformation.remove(address); else computerInformation.put(address, metadata);
-                        if (observeTransportInfo(metadata, address)) handler.post(this::applyLanRoutes);
-                        if (unauthorized) { listCache.remove(computer); homeCache.remove(computer); prefetch.remove(computer, null); conversationCache.remove(computer, null); }
-                        if (ComputerRoutes.LAN.equals(ComputerRoutes.activeTransport(address)))
-                            computerRoutes.put(address, tr("局域网直连", "LAN direct"));
-                        updateComputerState(address, state);
-                        if (--remaining[0] == 0) {
-                            ((RefreshScrollView) scroll).setRefreshing(false);
-                            setStatusNotice(tr("电脑状态已更新", "Computer status updated"));
-                        }
-                    });
-                    if (client != null) { statusClients.remove(client); client.cancel(); }
-                });
+                statusWorker.submit(() -> refreshComputerStatus(ticket, computer));
             }
         } catch (Exception error) {
             ((RefreshScrollView) scroll).setRefreshing(false);
             reportError("无法检查电脑状态，请下拉重试。", "Could not check computers. Pull to retry.", error);
         }
+    }
+
+    private void refreshComputerStatus(int ticket, String address) {
+        try {
+            JSONObject computer = storedComputer(address);
+            if (computer == null) return;
+            computerStatusRemaining[0] = 1;
+            refreshComputerStatus(ticket, computer);
+        } catch (Exception ignored) { /* a removed computer must not recreate a row */
+        }
+    }
+
+    private void refreshComputerStatus(int ticket, JSONObject computer) {
+        if (ticket != generation) return;
+        String address = computer.optString("address");
+        String result;
+        JSONObject info = null;
+        boolean revoked = false;
+        RemoteApi client = null;
+        try {
+            if (!computer.has("token")) throw new RemoteApi.Failure(401);
+            client = statusClientFactory.apply(address); statusClients.add(client);
+            if (ticket != generation) { statusClients.remove(client); client.cancel(); return; }
+            String token = computer.getString("token");
+            info = client.json("/v1/status", token, null);
+            if (info.optInt("protocol") != 1) throw new IOException("Unsupported protocol");
+            String reported = info.optString("computerName", "").trim();
+            if (!reported.isEmpty()) store.updateComputerName(address, reported);
+            result = tr("已连接", "Connected");
+            if (ComputerRoutes.LAN.equals(ComputerRoutes.activeTransport(address))) {
+                // No Tailscale path diagnostic is meaningful for a LAN route.
+            } else if (EmbeddedNetwork.enabled()) {
+                try {
+                    String host = java.net.URI.create(ComputerRoutes.route(address).url).getHost();
+                    if (host != null) probeComputerPath(ticket, address, host);
+                } catch (Exception ignored) { /* path is diagnostic, not connection state */ }
+            }
+        } catch (Exception error) {
+            revoked = error instanceof RemoteApi.Failure && ((RemoteApi.Failure) error).status == 401;
+            result = RemoteApi.failureMessage(error, chinese);
+        }
+        String state = result;
+        JSONObject metadata = info;
+        boolean unauthorized = revoked;
+        deliver(ticket, () -> {
+            if (metadata == null) computerInformation.remove(address); else computerInformation.put(address, metadata);
+            if (observeTransportInfo(metadata, address)) handler.post(this::applyLanRoutes);
+            if (unauthorized) { listCache.remove(computer); homeCache.remove(computer); prefetch.remove(computer, null); conversationCache.remove(computer, null); }
+            if (ComputerRoutes.LAN.equals(ComputerRoutes.activeTransport(address)))
+                computerRoutes.put(address, tr("局域网直连", "LAN direct"));
+            updateComputerState(address, state);
+            if (--computerStatusRemaining[0] == 0) {
+                computerStatusCheckedAt = android.os.SystemClock.elapsedRealtime();
+                computerStatusGeneration = ticket;
+                ((RefreshScrollView) scroll).setRefreshing(false);
+                setStatusNotice(tr("电脑状态已更新", "Computer status updated"));
+            }
+        });
+        if (client != null) { statusClients.remove(client); client.cancel(); }
     }
 
     private void clearComputerRoutes() {
@@ -3159,6 +3404,13 @@ public final class MainActivity extends Activity {
     }
 
     private void showComputerPicker() {
+        showComputerPicker(root.findViewWithTag("remoteComputerPicker") != null
+            ? root.findViewWithTag("remoteComputerPicker") : root.findViewWithTag("remoteConversationMenu"));
+    }
+
+    private void showComputerPicker(View anchor) {
+        if (anchor == null) anchor = root.findViewWithTag("remoteComputerPicker");
+        if (anchor == null) return;
         if (computerPicker != null) computerPicker.dismiss();
         try {
             var computers = store.all();
@@ -3171,7 +3423,7 @@ public final class MainActivity extends Activity {
                 entries.add(new ComputerPickerPopup.Entry(address, computerName(computer), tr("正在检查…", "Checking…"), selected,
                     () -> { if (!selected) openComputer(computer); }));
             }
-            computerPicker = new ComputerPickerPopup(root.findViewWithTag("remoteComputerPicker"), chatStyle, chinese, entries,
+            computerPicker = new ComputerPickerPopup(anchor, chatStyle, chinese, entries,
                 this::addComputer, () -> { persistDraft(); navigateComputers(); });
             ComputerPickerPopup picker = computerPicker;
             int ticket = generation;
@@ -3198,6 +3450,97 @@ public final class MainActivity extends Activity {
                 });
             });
         } catch (Exception error) { reportError("无法读取电脑列表。", "Could not load computers.", error); }
+    }
+
+    private void showDetailMenu(View anchor) {
+        if (!screen.equals("detail") || anchor == null) return;
+        if (conversationPopup != null) {
+            boolean reopen = conversationPopup.isShowing() && conversationPopup.isDetailMenu();
+            conversationPopup.dismiss(); conversationPopup = null;
+            if (reopen) return;
+        }
+        if (computerPicker != null) { computerPicker.dismiss(); computerPicker = null; }
+        JSONObject conversation = detailedConversation();
+        boolean manage = canManageConversations;
+        boolean archive = canArchive;
+        boolean fork = canFork && conversation != null && conversation.has("seq");
+        boolean busy = commandBusy || credentials.has("pendingCreate");
+        boolean work = remoteGoal != null || remoteTasks.length() > 0 || remoteQueue.length() > 0
+            || lastLive != null && lastLive.optJSONArray("approvals") != null
+            && lastLive.optJSONArray("approvals").length() > 0
+            || RemoteWorkStatus.backgroundCount(displayedConversation) > 0;
+        boolean connectedComputer = credentials.has("token");
+        String[] names = {
+            tr("工作状态", "Work status"),
+            tr("会话文件", "Conversation files"),
+            tr("重命名", "Rename"),
+            conversation != null && conversation.optBoolean("pinned") ? tr("取消置顶", "Unpin") : tr("置顶", "Pin"),
+            tr("分叉会话", "Fork chat"),
+            tr("归档会话", "Archive chat"),
+            tr("删除会话", "Delete chat"),
+            tr("切换电脑", "Switch computer")
+        };
+        String[] icons = {"target", "folder", "edit", "pin", "branch", "archive", "delete", "switch-computer"};
+        String[] notes = {
+            work ? tr("目标、任务、日程与等待处理事项", "Goals, tasks, schedules and waiting items")
+                : tr("当前没有需要处理的工作", "Nothing needs attention right now"),
+            tr("查看并下载本轮与历史产物", "Review and download files"),
+            "", "", "", "", "", ""
+        };
+        boolean[] enabled = {
+            true, true, manage && !busy, manage && !busy, fork && !busy, archive && !busy, manage && !busy, connectedComputer
+        };
+        Runnable[] actions = {
+            () -> {
+                if (work) showWorkSheet();
+                else setStatusNotice(tr("当前没有需要处理的工作。", "Nothing needs attention right now."));
+            },
+            () -> artifactDownloads.show(credentials.optString("address"), credentials.optString("token"), conversationId),
+            () -> { if (conversation != null) renameConversation(conversation); },
+            () -> { if (conversation != null) manageConversations("pin", java.util.Set.of(conversation.optString("id")), "", !conversation.optBoolean("pinned")); },
+            () -> { if (conversation != null) forkConversation(conversation); },
+            () -> { if (conversation != null) archiveConversation(conversation); },
+            () -> { if (conversation != null) confirmConversationDelete(java.util.Set.of(conversation.optString("id"))); },
+            this::requestComputerPickerFromMenuAnchor
+        };
+        ConversationMenu menu = new ConversationMenu(anchor, chatStyle, chinese, true, names, icons, enabled, actions, notes);
+        menu.afterDismiss(() -> {
+            if (screen.equals("detail") && menu.isComputerPickerAction()) requestComputerPickerFromMenuAnchor();
+        });
+        conversationPopup = menu;
+    }
+
+    private JSONObject currentListedConversation() {
+        JSONObject conversation = conversations.get(conversationId);
+        if (conversation == null) setStatusNotice(tr("会话列表正在同步，请稍后再试。",
+            "The conversation list is syncing. Try again shortly."));
+        return conversation;
+    }
+
+    private void requestComputerPickerFromMenuAnchor() {
+        View anchor = root.findViewWithTag("remoteConversationMenu");
+        if (anchor == null) return;
+        if (computerPicker != null) { computerPicker.dismiss(); computerPicker = null; }
+        showComputerPicker(anchor);
+    }
+
+    /** The action menu needs the listed seq, not only the live detail snapshot. */
+    private JSONObject detailedConversation() {
+        JSONObject conversation = currentListedConversation();
+        if (conversation != null) return conversation;
+        JSONObject snapshot = displayedConversation;
+        return snapshot != null && conversationId.equals(snapshot.optString("id")) ? snapshot : null;
+    }
+
+    /**
+     * Conversation commands validate the seq they already hold. Outside the
+     * list, prefer the live listing copy so an old detail snapshot cannot send
+     * a stale seq.
+     */
+    private JSONObject listedCopy(JSONObject conversation) {
+        if (!screen.equals("detail") || conversation == null) return conversation;
+        JSONObject listed = conversations.get(conversation.optString("id"));
+        return listed == null ? conversation : listed;
     }
 
     private void rememberPairingDraft() {
@@ -4010,8 +4353,6 @@ public final class MainActivity extends Activity {
         tabletListRequest++;
         RemoteApi previous = tabletListClient; tabletListClient = null;
         if (previous != null) new Thread(previous::cancel, "camellia-list-disconnect").start();
-        RemoteApi archive = tabletArchiveClient; tabletArchiveClient = null;
-        if (archive != null) { archivedLoading = false; new Thread(archive::cancel, "camellia-archive-disconnect").start(); }
     }
 
     private void openListConversation(String id, String title) {
@@ -4082,7 +4423,6 @@ public final class MainActivity extends Activity {
         if (reuse) { shell("", ""); return; }
         if (!MobileLayout.useTabletRail(getResources().getConfiguration())) discardTabletConversationList();
         conversations.clear(); nextOffset = -1;
-        archivedConversations.clear(); archivedLoaded = false; archivedLoading = false; archivedNextOffset = -1;
         canCreate = false; canCreateWorkspace = false; canArchive = false; canManageConversations = false;
         canDiscussions = false;
         selectingConversations = false; selectedConversations.clear();
@@ -4100,7 +4440,6 @@ public final class MainActivity extends Activity {
             .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
         conversationListScroll.attach(credentials.optString("address") + "/" + pairing, scroll, content);
         Bundle listContext = conversationListScroll.context();
-        conversationFilter = listContext.getString("filter", "all");
         root.setClipChildren(false);
         if (!credentials.has("token")) {
             status.setVisibility(View.GONE);
@@ -4210,6 +4549,15 @@ public final class MainActivity extends Activity {
         prefetchViewportPosted = true; handler.postDelayed(prefetchViewportUpdate, 50);
     }
 
+    private void requestUnreadPrefetch() {
+        if (!foreground || prefetchUnreadPosted) return;
+        prefetchUnreadPosted = true; handler.postDelayed(() -> {
+            prefetchUnreadPosted = false;
+            if (screen.equals("list")) prefetchUnreadList();
+            else if (screen.equals("home")) prefetchUnreadHome();
+        }, 250);
+    }
+
     private void updatePrefetchViewport() {
         if (!foreground || !screen.equals("list") || selectingConversations || !credentials.has("token")) { prefetch.cancel(); return; }
         if (scroll.getHeight() == 0 || !prefetchRows.isEmpty() && prefetchRows.get(0).getHeight() == 0) return;
@@ -4229,6 +4577,47 @@ public final class MainActivity extends Activity {
             if (row != null) nearby.put(row);
         }
         prefetch.schedule(credentials, visible, nearby);
+        requestUnreadPrefetch();
+    }
+
+    /**
+     * Unread replies may sit below the viewport. They keep the same bounded
+     * idle prefetch as nearby rows, so opening one does not wait for a fresh
+     * transcript while the phone is otherwise idle.
+     */
+    private void prefetchUnreadList() {
+        if (!foreground || !screen.equals("list") || !credentials.has("token")) return;
+        JSONArray unread = new JSONArray();
+        for (JSONObject conversation : conversations.values()) {
+            if (conversation.optLong("archivedAt", 0) > 0 || !replies().unread(credentials, conversation)) continue;
+            unread.put(conversation);
+        }
+        java.util.LinkedHashMap<JSONObject, JSONArray> computers = new java.util.LinkedHashMap<>();
+        computers.put(credentials, unread);
+        prefetch.unread(computers);
+    }
+
+    /**
+     * Home can show unread conversations from several paired computers. Feed
+     * those rows into the same preview cache, but never fetch a transcript
+     * from this page outside the prefetch worker's bounded queue.
+     */
+    private void prefetchUnreadHome() {
+        if (!foreground || !screen.equals("home") || !EmbeddedNetwork.online()) return;
+        java.util.LinkedHashMap<String, JSONObject> computers = new java.util.LinkedHashMap<>();
+        for (JSONObject computer : homeComputers) computers.put(computer.optString("address"), computer);
+        java.util.LinkedHashMap<JSONObject, JSONArray> unread = new java.util.LinkedHashMap<>();
+        JSONArray cached = homeCachedConversations();
+        for (int index = 0; index < cached.length(); index++) {
+            JSONObject conversation = cached.optJSONObject(index);
+            if (conversation == null) continue;
+            JSONObject computer = computers.get(conversation.optString("homeAddress"));
+            if (computer == null || !replies().unread(computer, conversation)) continue;
+            JSONArray rows = unread.get(computer);
+            if (rows == null) { rows = new JSONArray(); unread.put(computer, rows); }
+            rows.put(conversation);
+        }
+        prefetch.unread(unread);
     }
 
     // Conversation cards follow vertical display order, so locating the viewport takes O(log n) bounds checks.
@@ -4240,80 +4629,6 @@ public final class MainActivity extends Activity {
             if ((lowerEdge ? bounds.bottom : bounds.top) <= y) low = middle + 1; else high = middle;
         }
         return low;
-    }
-
-    static boolean matchesConversationFilter(String filter, String activity) {
-        if (activity == null) return filter == null || filter.equals("all");
-        return switch (filter == null ? "all" : filter) {
-            case "running" -> activity.equals("running");
-            case "waiting" -> activity.equals("permission") || activity.equals("question");
-            default -> true;
-        };
-    }
-
-    private boolean matchesConversationFilter(JSONObject conversation) {
-        return matchesConversationFilter(conversationFilter, conversation);
-    }
-
-    static boolean matchesConversationFilter(String filter, JSONObject conversation) {
-        filter = filter == null || filter.equals("files") ? "all" : filter;
-        if (filter.equals("archived")) return conversation.optLong("archivedAt", 0) > 0;
-        return matchesConversationFilter(filter, conversation.optString("activity"));
-    }
-
-    private void addConversationFilters() {
-        LinearLayout content = conversationListContent();
-        LinearLayout filters = new LinearLayout(this);
-        filters.setOrientation(LinearLayout.VERTICAL);
-        filters.setTag("conversationFilters");
-        if (conversationFilter.equals("files")) conversationFilter = "all";
-        LinearLayout row = conversationFilterRow();
-        addConversationFilter(row, "all", tr("全部", "All"));
-        addConversationFilter(row, "running", tr("运行中", "Running"));
-        addConversationFilter(row, "waiting", tr("等待处理", "Waiting"));
-        addConversationFilter(row, "archived", tr("已归档", "Archived"));
-        filters.addView(row, new LinearLayout.LayoutParams(-1, -2));
-        filters.setPadding(0, 0, 0, dp(8));
-        content.addView(filters, new LinearLayout.LayoutParams(-1, -2));
-    }
-
-    private LinearLayout conversationFilterRow() {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        return row;
-    }
-
-    private void addConversationFilter(LinearLayout row, String value, String label) {
-        boolean compactList = tabletConversationList != null || tabletShell;
-        boolean active = conversationFilter.equals(value);
-        TextView chip = new TextView(this);
-        chip.setText(label);
-        chip.setTextSize(Palette.TEXT_SMALL);
-        chip.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        chip.setTextColor(active ? accent : muted);
-        chip.setGravity(Gravity.CENTER);
-        chip.setMinHeight(dp(48));
-        chip.setMinimumWidth(dp(48));
-        chip.setPadding(dp(compactList ? 4 : 12), dp(8), dp(compactList ? 4 : 12), dp(8));
-        if (compactList) { chip.setTextSize(11); chip.setMaxLines(2); }
-        chip.setTag("sessionFilter:" + value);
-        chip.setFocusable(true);
-        GradientDrawable face = active
-            ? chatStyle.capsule(Color.argb(24, Color.red(accent), Color.green(accent), Color.blue(accent)))
-            : null;
-        chip.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_PAGE),
-            face, chatStyle.capsule(Color.WHITE)));
-        chip.setElevation(0);
-        chip.setOnClickListener(view -> {
-            if (!conversationFilter.equals(value)) {
-                conversationFilter = value;
-                if (value.equals("archived") && !archivedLoaded) loadArchived(false);
-                renderConversations();
-            }
-        });
-        LinearLayout.LayoutParams params = compactList ? new LinearLayout.LayoutParams(0, -2, 1) : new LinearLayout.LayoutParams(-2, -2);
-        params.setMarginEnd(dp(compactList ? 2 : 4));
-        row.addView(chip, params);
     }
 
     private void renderConversations() {
@@ -4334,53 +4649,38 @@ public final class MainActivity extends Activity {
         }
         if (credentials.has("pendingCreate")) content.addView(button(tr("查询操作结果 / 重试", "Check operation / retry"), this::retryCreate, false));
         String query = searchInput == null ? "" : searchInput.getText().toString().trim().toLowerCase(Locale.ROOT);
-        boolean filtered = !conversationFilter.equals("all");
-        boolean archivedFilter = conversationFilter.equals("archived");
-        if (archivedFilter && !archivedLoaded && !archivedLoading) loadArchived(false);
-        if (!selectingConversations && query.isEmpty()) addConversationFilters();
         LinkedHashMap<String, ArrayList<JSONObject>> groups = new LinkedHashMap<>();
-        if (query.isEmpty() && !filtered) for (int index = 0; index < availableWorkspaces.length(); index++) {
+        if (query.isEmpty()) for (int index = 0; index < availableWorkspaces.length(); index++) {
             JSONObject workspace = availableWorkspaces.optJSONObject(index); if (workspace != null) groups.put(workspace.optString("id"), new ArrayList<>());
         }
         int visibleConversations = 0;
-        java.util.Collection<JSONObject> source = archivedFilter ? archivedConversations.values() : conversations.values();
-        for (JSONObject conversation : source) {
+        for (JSONObject conversation : conversations.values()) {
             if (!query.isEmpty() && !conversation.optString("title").toLowerCase(Locale.ROOT).contains(query)) continue;
-            if (!matchesConversationFilter(conversation)) continue;
             visibleConversations++;
             String workspace = conversation.isNull("workspaceId") ? "" : conversation.optString("workspaceId");
             groups.computeIfAbsent(workspace, key -> new ArrayList<>()).add(conversation);
         }
         ArrayList<JSONObject> independent = groups.remove("");
-        if (independent != null || allowIndependent && query.isEmpty() && !filtered) groups.put("", independent == null ? new ArrayList<>() : independent);
+        if (independent != null || allowIndependent && query.isEmpty()) groups.put("", independent == null ? new ArrayList<>() : independent);
         boolean matchingDiscussion = false;
-        if (canDiscussions && !filtered) for (int index = 0; index < discussionGroups.length(); index++) {
+        if (canDiscussions) for (int index = 0; index < discussionGroups.length(); index++) {
             JSONObject discussion = discussionGroups.optJSONObject(index);
             if (discussion != null && discussion.optString("title").toLowerCase(Locale.ROOT).contains(query)) { matchingDiscussion = true; break; }
         }
-        boolean hasContent = visibleConversations > 0 || !filtered && availableWorkspaces.length() > 0 || matchingDiscussion || !filtered && canDiscussions && moreDiscussions;
-        boolean dataLoaded = archivedFilter ? archivedLoaded : listLoaded;
-        if (!hasContent && !dataLoaded) {
+        boolean hasContent = visibleConversations > 0 || availableWorkspaces.length() > 0 || matchingDiscussion || canDiscussions && moreDiscussions;
+        if (!hasContent && !listLoaded) {
             content.addView(new ChatEmptyState(this, chatStyle, "computer",
-                listLoadFailed && !archivedFilter ? tr("暂时无法读取会话", "Could not load conversations")
-                    : archivedFilter ? tr("正在读取已归档会话…", "Loading archived conversations…") : tr("正在同步会话…", "Syncing conversations…"),
-                listLoadFailed && !archivedFilter ? tr("请检查连接后重试。", "Check your connection and try again.")
-                    : archivedFilter ? tr("归档会话只在你主动打开此筛选时读取。", "Archived conversations are read only when you open this filter.")
+                listLoadFailed ? tr("暂时无法读取会话", "Could not load conversations") : tr("正在同步会话…", "Syncing conversations…"),
+                listLoadFailed ? tr("请检查连接后重试。", "Check your connection and try again.")
                     : tr("连接电脑后，将显示授权范围内的工作区与会话。", "Your authorized workspaces and conversations will appear after connecting."),
-                listLoadFailed && !archivedFilter ? tr("重新同步", "Retry sync") : "",
-                listLoadFailed && !archivedFilter ? () -> loadList(false) : null));
+                listLoadFailed ? tr("重新同步", "Retry sync") : "",
+                listLoadFailed ? () -> loadList(false) : null));
             layoutConversationList(true); return;
         }
         if (!query.isEmpty() && groups.values().stream().allMatch(java.util.List::isEmpty) && !matchingDiscussion) {
             content.addView(new ChatEmptyState(this, chatStyle, "search", tr("没有找到会话", "No conversations found"),
                 tr("试试更短的关键词，或清除搜索查看全部会话。", "Try a shorter keyword, or clear the search to see all conversations."),
                 tr("清除搜索", "Clear search"), () -> searchInput.setText("")));
-            layoutConversationList(true); return;
-        }
-        if (filtered && visibleConversations == 0 && !matchingDiscussion && dataLoaded) {
-            content.addView(new ChatEmptyState(this, chatStyle, "sessions", archivedFilter ? tr("没有已归档会话", "No archived conversations") : tr("没有符合筛选的会话", "No matching conversations"),
-                archivedFilter ? tr("归档后仍可在这里找到会话。", "Archived conversations remain available here.") : tr("清除筛选，查看全部会话。", "Clear the filter to see all conversations."),
-                tr("查看全部", "Show all"), () -> { conversationFilter = "all"; renderConversations(); }));
             layoutConversationList(true); return;
         }
         if (!hasContent) {
@@ -4397,7 +4697,7 @@ public final class MainActivity extends Activity {
                 welcome.getChildAt(index).setEnabled(!commandBusy && !credentials.has("pendingCreate"));
             content.addView(welcome); layoutConversationList(true); return;
         }
-        if (!filtered && (availableWorkspaces.length() > 0 || canCreateWorkspace)) {
+        if (availableWorkspaces.length() > 0 || canCreateWorkspace) {
             LinearLayout workspaceHeader = chatStyle.workspaceHeader(availableWorkspaces.length() == 0 ? tr("新建工作区", "New workspace") : tr("工作区", "Workspaces"),
                 tr("新建工作区", "New workspace"), "remoteNewWorkspace", this::createWorkspace);
             View create = workspaceHeader.findViewWithTag("remoteNewWorkspace");
@@ -4452,9 +4752,8 @@ public final class MainActivity extends Activity {
             }
             content.addView(group);
         }
-        if (!filtered && (query.isEmpty() || matchingDiscussion)) renderDiscussionSection(query);
-        if (archivedFilter && archivedNextOffset >= 0) content.addView(button(tr("加载更多归档会话", "Load more archived conversations"), () -> loadArchived(true), false));
-        else if (!archivedFilter && nextOffset >= 0) content.addView(button(tr("加载更多会话", "Load more conversations"), () -> loadList(true), false));
+        if (query.isEmpty() || matchingDiscussion) renderDiscussionSection(query);
+        if (nextOffset >= 0) content.addView(button(tr("加载更多会话", "Load more conversations"), () -> loadList(true), false));
         layoutConversationList(false);
     }
 
@@ -4462,9 +4761,8 @@ public final class MainActivity extends Activity {
         LinearLayout content = conversationListContent();
         content.setGravity(Gravity.TOP);
         if (centered) {
-            // Keep filters and pending actions at the top; only the placeholder
-            // fills and centers in the remaining space. WRAP_CONTENT preserves
-            // its full height so actions stay scrollable on short screens.
+            // The placeholder starts at the top and fills the remaining space
+            // so its quiet background reaches the navigation bar.
             View empty = content.findViewWithTag("chatEmptyState");
             empty.setLayoutParams(new LinearLayout.LayoutParams(-1, -2, 1));
         }
@@ -4476,7 +4774,6 @@ public final class MainActivity extends Activity {
     private void rememberConversationListContext() {
         Bundle context = conversationListScroll.context();
         if (context == null) return;
-        context.putString("filter", conversationFilter);
         context.putString("query", searchInput == null ? "" : searchInput.getText().toString());
         context.putBoolean("searchVisible", searchBar != null && searchBar.getVisibility() == View.VISIBLE);
     }
@@ -4527,7 +4824,7 @@ public final class MainActivity extends Activity {
     private View conversationCard(JSONObject conversation) {
         String id = conversation.optString("id");
         String title = conversation.optString("title");
-        boolean archived = conversation.optLong("archivedAt", 0) > 0 || conversationFilter.equals("archived");
+        boolean archived = conversation.optLong("archivedAt", 0) > 0;
         boolean unread = replies().unread(credentials, conversation);
         boolean draft = !archived && hasSavedDraft(credentials, id);
         // Work that outlives its reply still belongs in the state column: it is
@@ -4668,57 +4965,6 @@ public final class MainActivity extends Activity {
         connectEvents();
     }
 
-    private void refreshDetailSidebar() {
-        if (tabletConversationList != null) return; // The existing list summary stream refreshes this pane.
-        if (detailSidebar == null || !screen.equals("detail") || !foreground || sidebarRefreshBusy
-                || !credentials.has("token") || !EmbeddedNetwork.online() || listCache == null) return;
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (now - sidebarRefreshAt < 5_000) return;
-        sidebarRefreshAt = now;
-        sidebarRefreshBusy = true;
-        int ticket = generation;
-        long revision = conversationListRevision;
-        JSONObject snapshot;
-        JSONObject before;
-        try {
-            snapshot = new JSONObject(credentials.toString());
-            before = listCache.get(snapshot);
-        } catch (Exception error) {
-            sidebarRefreshBusy = false;
-            return;
-        }
-        String token = snapshot.optString("token");
-        RemoteApi request = homeClientFactory.apply(snapshot.optString("address"));
-        worker.submit(() -> {
-            try {
-                JSONObject page = request.json("/v1/conversations?offset=0", token, null);
-                deliver(ticket, () -> {
-                    if (revision != conversationListRevision || !screen.equals("detail")) return;
-                    JSONArray rows = page.optJSONArray("conversations");
-                    if (rows == null) return;
-                    JSONArray workspaces = page.optJSONArray("workspaces");
-                    if (workspaces == null) workspaces = before == null ? null : before.optJSONArray("workspaces");
-                    if (workspaces == null) workspaces = new JSONArray();
-                    boolean independent = page.has("includeUnassigned")
-                        ? page.optBoolean("includeUnassigned") : before != null && before.optBoolean("includeUnassigned");
-                    listCache.put(snapshot, rows, page.optInt("nextOffset", -1), workspaces, independent);
-                    conversationListRevision++;
-                    JSONObject after = listCache.get(snapshot);
-                    boolean changed = before == null ? after != null : after != null && !before.toString().equals(after.toString());
-                    if (!changed) return;
-                    if (screen.equals("detail") && detailSidebar != null) {
-                        detailSidebar.update(detailSidebarItems());
-                    }
-                });
-            } catch (Exception ignored) {
-                // The cached sidebar remains usable while the next open retries.
-            } finally {
-                sidebarRefreshBusy = false;
-                request.cancel();
-            }
-        });
-    }
-
     private void restoreArchivedConversation(JSONObject conversation) {
         if (screen.equals("detail") && tabletConversationList != null) { persistDraft(); listScreen(); }
         if (!canManageConversations || commandBusy || credentials.has("pendingCreate")) {
@@ -4735,7 +4981,6 @@ public final class MainActivity extends Activity {
                         .put("expectedSeq", conversation.optLong("seq"));
                     JSONObject saved = new JSONObject(credentials.toString()).put("pendingCreate", payload);
                     store.save(saved); credentials = saved;
-                    archivedConversations.remove(id);
                     renderConversations();
                     retryCreate();
                 } catch (Exception error) {
@@ -4776,7 +5021,8 @@ public final class MainActivity extends Activity {
     }
 
     private void renameConversation(JSONObject conversation) {
-        EditText name = new EditorInput(this); name.setSingleLine(true); name.setText(conversation.optString("title")); name.setTag("remoteRename");
+        final JSONObject target = listedCopy(conversation);
+        EditText name = new EditorInput(this); name.setSingleLine(true); name.setText(target.optString("title")); name.setTag("remoteRename");
         SettingsField field = new SettingsField(name);
         AlertDialog dialog = new CamelliaDialog.Builder(this).setTitle(tr("重命名", "Rename")).setView(field)
             .setNegativeButton(tr("取消", "Cancel"), null).setPositiveButton(tr("保存", "Save"), null).create();
@@ -4784,13 +5030,15 @@ public final class MainActivity extends Activity {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
                 String value = name.getText().toString().trim();
                 if (value.isEmpty() || value.length() > 100) { field.showError(tr("请输入 1–100 字标题", "Enter a title of 1–100 characters")); return; }
-                manageConversations("rename", java.util.Set.of(conversation.optString("id")), value, false); dialog.dismiss();
+                String id = target.optString("id");
+                manageConversations("rename", java.util.Set.of(id), value, false); dialog.dismiss();
             });
             ((EditorInput) name).beginEditing();
         });
         dialog.show();
     }
     private void forkConversation(JSONObject conversation) {
+        conversation = listedCopy(conversation);
         if (screen.equals("detail") && tabletConversationList != null) { persistDraft(); listScreen(); }
         if (!canFork || commandBusy || credentials.has("pendingCreate")) return;
         try {
@@ -4833,6 +5081,7 @@ public final class MainActivity extends Activity {
     }
 
     private void archiveConversation(JSONObject conversation) {
+        conversation = listedCopy(conversation);
         if (screen.equals("detail") && tabletConversationList != null) { persistDraft(); listScreen(); }
         if (!canArchive) {
             setStatusNotice(tr("这台电脑未开放归档，请更新电脑端并授予控制权限。", "This computer does not allow archiving. Update the desktop and grant control permission."));
@@ -4861,6 +5110,10 @@ public final class MainActivity extends Activity {
 
     private void resumeList() {
         long now = android.os.SystemClock.elapsedRealtime();
+        if (!listRetryPending && listHealth != null && !listHealth.synced() && listHealth.remaining(now) > 0) {
+            inspectListStream();
+            return;
+        }
         boolean fresh = listHealth != null ? listHealth.fresh(now, FOREGROUND_STREAM_GRACE_MS)
             : listLastFrameAt != 0 && now - listLastFrameAt <= FOREGROUND_STREAM_GRACE_MS;
         boolean stale = !connected || listRetryPending || !fresh;
@@ -4884,6 +5137,10 @@ public final class MainActivity extends Activity {
         int pageSize = Math.min(1000, Math.max(100, conversations.size()));
         setStatusNotice(conversations.isEmpty() ? tr("正在同步…", "Syncing…")
             : tr("显示上次缓存，正在同步…", "Showing cached conversations; syncing…"));
+        if (!append && !searching && !listEventsUnavailable && pageSize == 100) {
+            streamList(client, ticket, attempt);
+            return;
+        }
         job = worker.submit(() -> {
             try {
                 JSONObject page = client.json(conversationListPath(offset, pageSize, query, modern), token, null);
@@ -4942,58 +5199,6 @@ public final class MainActivity extends Activity {
         return Math.min(30_000, 1000L << Math.min(attempt, 5));
     }
 
-    private void loadArchived(boolean append) {
-        if (archivedLoading || !credentials.has("token") || !networkActive()) {
-            archivedLoaded = true;
-            renderConversations();
-            return;
-        }
-        archivedLoading = true;
-        setStatusNotice(tr("正在读取已归档会话…", "Loading archived conversations…"));
-        ConversationListPane owner = screen.equals("detail") ? tabletConversationList : null;
-        RemoteApi client = owner == null ? api == null ? begin() : api : homeClientFactory.apply(credentials.optString("address"));
-        if (owner != null) tabletArchiveClient = client;
-        int ticket = generation;
-        String token = credentials.optString("token");
-        int offset = append ? Math.max(0, archivedNextOffset) : 0;
-        worker.submit(() -> {
-            try {
-                JSONObject page = client.json("/v1/archived?offset=" + offset, token, null);
-                JSONArray rows = page.optJSONArray("conversations");
-                if (owner == null && ticket != generation) return;
-                deliverListResponse(ticket, owner, client, () -> {
-                    archivedLoading = false;
-                    archivedLoaded = true;
-                    if (!append) archivedConversations.clear();
-                    for (int index = 0; rows != null && index < rows.length(); index++) {
-                        JSONObject conversation = rows.optJSONObject(index);
-                        if (conversation != null && !conversation.optString("id").isEmpty())
-                            archivedConversations.put(conversation.optString("id"), conversation);
-                    }
-                    archivedNextOffset = page.optInt("nextOffset", -1);
-                    setStatusNotice("");
-                    renderConversations();
-                });
-            } catch (Exception error) {
-                deliverListResponse(ticket, owner, client, () -> {
-                    archivedLoading = false;
-                    archivedLoaded = true;
-                    showFailure(error, true);
-                    renderConversations();
-                });
-            } finally { if (owner != null) client.cancel(); }
-        });
-    }
-
-    private void deliverListResponse(int ticket, ConversationListPane owner, RemoteApi client, Runnable action) {
-        if (owner == null) deliver(ticket, action);
-        else handler.post(() -> {
-            if (networkActive() && tabletConversationList == owner && tabletArchiveClient == client) {
-                tabletArchiveClient = null; action.run();
-            }
-        });
-    }
-
     private JSONObject listInfo(RemoteApi client, String token, JSONObject page) throws IOException {
         JSONObject info = page.has("protocol") ? page : client.json("/v1/status", token, null);
         if (info.optInt("protocol") != 1) throw new IOException("Unsupported protocol");
@@ -5024,6 +5229,8 @@ public final class MainActivity extends Activity {
         canStopBackgroundWork = capabilities.contains("\"stop-background-work\"");
         canIncremental = capabilities.contains("\"incremental-snapshots\"");
         canLiveDelta = capabilities.contains("\"live-deltas\"");
+        canResumeHistory = capabilities.contains("\"history-resume\"");
+        if (info.optInt("protocol") == 1) prefetch.historyResume(credentials, canResumeHistory);
         canListQuery = capabilities.contains("\"list-query\""); capabilityAddress = credentials.optString("address");
         capabilityToken = credentials.optString("token");
         canDiscussions = info.optString("permission").equals("control") && capabilities.contains("\"discussions\"");
@@ -5714,20 +5921,13 @@ public final class MainActivity extends Activity {
     }
 
     private void watchList(RemoteApi client, int ticket) {
-        listConnected();
-        if (foreground && credentials.has("pendingCreate") && !commandBusy) {
-            listCommandDeadline = android.os.SystemClock.elapsedRealtime() + COMMAND_CONFIRM_TIMEOUT_MS;
-            retryCreate(false);
-        }
+        listReady();
         if (listEventsUnavailable) {
             setStatusNotice(tr("已连接，定时刷新列表。更新并重启电脑端可启用实时同步。", "Connected; refreshing periodically. Update and restart the desktop for live sync."));
             handler.postDelayed(() -> {
                 if (networkActive() && ticket == generation && screen.equals("list")) loadList(false);
             }, 15_000);
-        } else {
-            listHealth = new RemoteStreamHealth(android.os.SystemClock.elapsedRealtime());
-            streamList(client, ticket, 0);
-        }
+        } else streamList(client, ticket, 0);
     }
 
     private void streamList(RemoteApi client, int ticket, int attempt) {
@@ -5736,7 +5936,10 @@ public final class MainActivity extends Activity {
         int limit = Math.max(100, conversations.size());
         long syncedCursor = listCursor;
         String syncedInstance = listInstance;
-        RemoteStreamHealth health = new RemoteStreamHealth(android.os.SystemClock.elapsedRealtime());
+        RemoteStreamHealth health = new RemoteStreamHealth(android.os.SystemClock.elapsedRealtime(),
+            client.firstFrameTimeout(token, RemoteStreamHealth.INITIAL_TIMEOUT_MS));
+        client.listHeadOnly(limit == 100 && (searchInput == null || searchInput.getText().toString().trim().isEmpty()));
+        client.streamProgress(() -> health.progress(android.os.SystemClock.elapsedRealtime()));
         listHealth = health;
         inspectListStream();
         job = eventWorker.submit(() -> {
@@ -5750,7 +5953,12 @@ public final class MainActivity extends Activity {
                     if (initial && attempt == 0 && syncedCursor >= 0 && syncedCursor == snapshot.optLong("cursor", -1)
                             && syncedInstance.equals(snapshot.optString("instanceId"))) {
                         received[0] = true;
-                        deliver(ticket, () -> { markListFrame(); health.snapshot(android.os.SystemClock.elapsedRealtime()); listConnected(); });
+                        deliver(ticket, () -> {
+                            markListFrame(); health.snapshot(android.os.SystemClock.elapsedRealtime());
+                            JSONObject page = snapshot.optJSONObject("conversationList");
+                            if (page != null && page.optInt("protocol") == 1) updateCapabilities(page);
+                            listReady();
+                        });
                         return;
                     }
                     received[0] = true;
@@ -5765,7 +5973,7 @@ public final class MainActivity extends Activity {
                 handler.removeCallbacks(inspectListStream);
                 if (!streamOpened[0] && error instanceof RemoteApi.Failure && ((RemoteApi.Failure) error).status == 404) {
                     listEventsUnavailable = true;
-                    watchList(client, ticket); return;
+                    loadList(false); return;
                 }
                 if (error instanceof RemoteApi.Failure && (((RemoteApi.Failure) error).status == 401 || ((RemoteApi.Failure) error).status == 403 || ((RemoteApi.Failure) error).status == 404)) {
                     connected = false;
@@ -5792,6 +6000,7 @@ public final class MainActivity extends Activity {
         if (!networkActive() || !screen.equals("list") || listHealth == null) return;
         long remaining = listHealth.remaining(android.os.SystemClock.elapsedRealtime());
         if (remaining > 0) { handler.postDelayed(inspectListStream, remaining); return; }
+        if (api != null && api.fallbackLan(credentials.optString("token"))) return;
         boolean synced = listHealth.synced();
         listHealth = null;
         listRetryPending = true;
@@ -5802,7 +6011,7 @@ public final class MainActivity extends Activity {
         handler.postDelayed(() -> {
             if (ticket == generation && screen.equals("list") && listHealth == null) {
                 if (pollingFallback) loadList(false);
-                else { RemoteApi client = begin(); watchList(client, generation); }
+                else { RemoteApi client = begin(); streamList(client, generation, 0); }
             }
         }, 0);
         connectionFailure(synced
@@ -5824,7 +6033,8 @@ public final class MainActivity extends Activity {
             remoteListQuery = "";
             applyConversationPage(page, false);
             cacheConversations();
-            listConnected();
+            if (observeTransportInfo(page, credentials.optString("address"))) handler.post(this::applyLanRoutes);
+            listReady();
             return;
         }
         listRefreshSnapshot = snapshot;
@@ -5857,7 +6067,7 @@ public final class MainActivity extends Activity {
                     updateCapabilities(updatedInfo); listCursor = updated.optLong("cursor", trigger.optLong("cursor", -1));
                     remoteListQuery = modern ? updated.optString("query") : "";
                     applyConversationPage(updated, false); cacheConversations();
-                    computerStates.put(credentials.optString("address"), tr("已连接", "Connected")); listConnected();
+                    listReady();
                     listRefreshBusy = false;
                     if (listRefreshSnapshot != null) scheduleListRefresh(client, ticket, listRefreshSnapshot);
                 });
@@ -5921,7 +6131,7 @@ public final class MainActivity extends Activity {
         processState.clear();
         screen = "detail"; networkScreen = false;
         carryConnectedHost();
-        stopNetwork(); clearHistory(); instance = ""; cursor = -1; nextBefore = null; lastLive = null; olderLoading = false; editingSeq = -1;
+        stopNetwork(true); clearHistory(); instance = ""; cursor = -1; nextBefore = null; lastLive = null; olderLoading = false; editingSeq = -1;
         remoteSettings = null;
         remotePreparation = null;
         remoteCompaction = null;
@@ -6105,6 +6315,7 @@ public final class MainActivity extends Activity {
         }
         instance = cached.optString("instanceId"); historyInstance = instance;
         cursor = cached.optLong("cursor", -1); historyVersion = cached.optString("historyVersion");
+        latestHistoryPage = cached;
         nextBefore = cached.isNull("nextBefore") ? null : cached.optLong("nextBefore");
         connected = false; controlAllowed = false; lastLive = null; remoteSettings = null;
         trimHistory(false); renderMessages(null);
@@ -6123,6 +6334,7 @@ public final class MainActivity extends Activity {
         }
         instance = cached.optString("instanceId"); historyInstance = instance;
         cursor = cached.optLong("cursor", -1); historyVersion = cached.optString("historyVersion");
+        latestHistoryPage = cached;
         nextBefore = cached.isNull("nextBefore") ? null : cached.optLong("nextBefore");
         if (conversationTitle.isEmpty()) {
             JSONObject conversation = cached.optJSONObject("conversation");
@@ -6138,8 +6350,9 @@ public final class MainActivity extends Activity {
     private void resumeDetail() {
         if (history.isEmpty() && !historyDetached) showAvailableConversation();
         long now = android.os.SystemClock.elapsedRealtime();
-        boolean stale = streamRetryPending || streamHealth == null
-            || !streamHealth.fresh(now, FOREGROUND_STREAM_GRACE_MS);
+        boolean reusable = streamHealth != null && (streamHealth.synced()
+            ? streamHealth.fresh(now, FOREGROUND_STREAM_GRACE_MS) : streamHealth.remaining(now) > 0);
+        boolean stale = streamRetryPending || !reusable;
         if (stale) { reconnecting = true; connectEvents(true); }
         else {
             inspectStream();
@@ -6151,7 +6364,6 @@ public final class MainActivity extends Activity {
             syncReplyRead(displayedConversation);
         }
         updateControls();
-        refreshDetailSidebar();
         if (stale) setStatusNotice(history.isEmpty() ? tr("正在恢复连接…", "Restoring the connection…")
             : tr("显示上次内容，正在恢复连接…", "Showing the latest available content; restoring the connection…"));
     }
@@ -6159,56 +6371,57 @@ public final class MainActivity extends Activity {
     private void connectEvents() { connectEvents(false); }
 
     private void connectEvents(boolean foregroundRecovery) {
+        connectEvents(foregroundRecovery, 0, DetailFormat.AUTO);
+    }
+
+    private void connectEvents(boolean foregroundRecovery, int attempt, DetailFormat format) {
         if (!networkActive()) return;
         carryConnectedHost();
-        RemoteApi client = begin(); int ticket = generation;
+        RemoteApi client = begin(true); int ticket = generation;
+        streamFormat = format;
         long initialTimeout = foregroundRecovery ? RemoteStreamHealth.RECOVERY_INITIAL_TIMEOUT_MS : RemoteStreamHealth.INITIAL_TIMEOUT_MS;
-        boolean incremental = canIncremental || !historyVersion.isEmpty();
-        startConversationSync();
         updateWorkStatus();
         String token = credentials.optString("token");
-        if (capabilityAddress.equals(credentials.optString("address")) && capabilityToken.equals(token)) {
-            // Capabilities only select the wire format. Fresh permission and
-            // command state still come from the initial conversation snapshot.
-            client.incremental(incremental); client.liveDelta(canLiveDelta);
-            stream(client, ticket, 0, initialTimeout);
-            return;
-        }
-        // Optional capability discovery must not gate the first transcript.
-        // Clear another computer's flags; the legacy stream is always valid.
-        updateCapabilities(new JSONObject()); capabilityAddress = ""; capabilityToken = "";
-        statusWorker.submit(() -> {
-            if (ticket != generation) return;
-            try {
-                JSONObject info = client.json("/v1/status", token, null);
-                deliver(ticket, () -> {
-                    updateCapabilities(info);
-                    client.incremental(canIncremental || !historyVersion.isEmpty());
-                    client.liveDelta(canLiveDelta);
-                    markHostConnected();
-                    updateControls();
+        boolean known = capabilityAddress.equals(credentials.optString("address")) && capabilityToken.equals(token);
+        String checkpoint = RemoteHistorySync.checkpoint(latestHistoryPage);
+        boolean resume = format == DetailFormat.AUTO && (!known || canResumeHistory);
+        client.incremental(format != DetailFormat.LEGACY && (resume || format == DetailFormat.INCREMENTAL || known && canIncremental));
+        client.liveDelta(client.incremental() && (resume || known && canLiveDelta));
+        if (resume) client.historyResume(checkpoint.isEmpty() ? "latest" : checkpoint);
+        if (!known) {
+            // Give the detail its first frame before starting the sidebar.
+            // If it is slow, discover capabilities on an independent worker.
+            updateCapabilities(new JSONObject()); capabilityAddress = ""; capabilityToken = "";
+            handler.postDelayed(() -> {
+                if (ticket != generation || capabilityToken.equals(token) && capabilityAddress.equals(credentials.optString("address"))) return;
+                statusWorker.submit(() -> {
+                    if (ticket != generation) return;
+                    try {
+                        JSONObject info = client.json("/v1/status", token, null);
+                        deliver(ticket, () -> { updateCapabilities(info); markHostConnected(); updateControls(); });
+                    } catch (Exception ignored) { /* The stream reports connection and authorization failures. */ }
                 });
-            } catch (Exception ignored) { /* The stream reports connection and authorization failures. */ }
-        });
-        client.incremental(incremental); client.liveDelta(canLiveDelta);
-        stream(client, ticket, 0, initialTimeout);
+            }, 1_500);
+        }
+        stream(client, ticket, attempt, format, initialTimeout);
     }
 
     private void startConversationSync() {
         if (!networkActive() || !EmbeddedNetwork.online() || !credentials.has("token")
                 || !screen.equals("detail")) return;
-        int ticket = generation;
+        long subscription = sidebarSubscription;
         JSONObject target;
         try { target = new JSONObject(credentials.toString()); }
         catch (Exception error) { return; }
-        conversationSync.start(target.optString("address"), target.optString("token"), page -> deliver(ticket, () -> {
-            if (listCache == null || !(screen.equals("home") || screen.equals("detail"))) return;
+        conversationSync.start(target.optString("address"), target.optString("token"), page -> runOnUiThread(() -> {
+            if (!networkActive() || sidebarSubscription != subscription || listCache == null || !screen.equals("detail")
+                    || !credentials.optString("address").equals(target.optString("address"))
+                    || !credentials.optString("token").equals(target.optString("token"))) return;
             JSONArray rows = page.optJSONArray("conversations");
             if (rows == null) return;
             if (page.optInt("protocol") == 1) updateCapabilities(page);
             markHostConnected();
             notifyConversationPage(page);
-            conversationListRevision++;
             JSONObject cached = listCache.get(target);
             JSONArray workspaces = page.optJSONArray("workspaces");
             if (workspaces == null) workspaces = cached == null ? new JSONArray() : cached.optJSONArray("workspaces");
@@ -6217,9 +6430,7 @@ public final class MainActivity extends Activity {
             listCache.put(target, rows, page.optInt("nextOffset", -1), workspaces, independent);
             JSONObject updated = listCache.get(target);
             if (cached != null && updated != null && cached.toString().equals(updated.toString())) return;
-            if (screen.equals("home")) {
-                refreshHomeContent();
-            } else if (tabletConversationList != null) {
+            if (tabletConversationList != null) {
                 if (remoteListQuery.isEmpty()) {
                     if (page.optInt("nextOffset", -1) < 0 || rows.length() >= conversations.size()) applyConversationPage(page, false);
                     else {
@@ -6244,17 +6455,15 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void stream(RemoteApi client, int ticket, int attempt) {
-        stream(client, ticket, attempt, RemoteStreamHealth.INITIAL_TIMEOUT_MS);
-    }
-
-    private void stream(RemoteApi client, int ticket, int attempt, long initialTimeout) {
+    private void stream(RemoteApi client, int ticket, int attempt, DetailFormat format, long initialTimeout) {
         if (!networkActive() || ticket != generation) return;
         replyReadSync.retry();
         String id = conversationId, token = credentials.optString("token");
-        String syncedHistoryVersion = historyVersion;
-        client.historyVersion(syncedHistoryVersion);
-        RemoteStreamHealth health = new RemoteStreamHealth(android.os.SystemClock.elapsedRealtime(), initialTimeout);
+        client.historyVersion(RemoteHistorySync.version(latestHistoryPage));
+        RemoteHistorySync historySync = new RemoteHistorySync(latestHistoryPage);
+        RemoteStreamHealth health = new RemoteStreamHealth(android.os.SystemClock.elapsedRealtime(),
+            client.firstFrameTimeout(token, initialTimeout));
+        client.streamProgress(() -> health.progress(android.os.SystemClock.elapsedRealtime()));
         streamHealth = health;
         inspectStream();
         job = eventWorker.submit(() -> {
@@ -6264,12 +6473,9 @@ public final class MainActivity extends Activity {
                 client.events(id, token, snapshot -> {
                     JSONObject conversation = snapshot.optJSONObject("conversation");
                     if (conversation == null || !id.equals(conversation.optString("id"))) throw new IOException("Invalid snapshot");
-                    if (!received[0] && snapshot.optJSONArray("messages") == null
-                            && (syncedHistoryVersion.isEmpty() || !syncedHistoryVersion.equals(snapshot.optString("historyVersion")))) {
-                        throw new IOException("Invalid incremental snapshot");
-                    }
+                    JSONObject applied = historySync.apply(snapshot, !received[0]);
                     received[0] = true;
-                    queueSnapshot(ticket, snapshot);
+                    queueSnapshot(ticket, applied);
                 }, () -> health.heartbeat(android.os.SystemClock.elapsedRealtime()));
             } catch (Exception error) { failure = error; }
             final Exception error = failure;
@@ -6277,11 +6483,14 @@ public final class MainActivity extends Activity {
             deliver(ticket, () -> {
                 if (streamHealth != health) return;
                 streamHealth = null; handler.removeCallbacks(inspectStream);
+                if (error instanceof RemoteHistorySync.MissingBase && latestHistoryPage != null) {
+                    latestHistoryPage = null;
+                    connectEvents(true, attempt, format);
+                    return;
+                }
                 if (!received[0] && error instanceof RemoteApi.Failure && ((RemoteApi.Failure) error).status == 400 && client.incremental()) {
-                    // The desktop may have been downgraded since the cached
-                    // capability was read. Retry the legacy stream once.
-                    client.incremental(false); client.liveDelta(false); canIncremental = false; canLiveDelta = false; capabilityAddress = ""; capabilityToken = "";
-                    connectEvents(true);
+                    DetailFormat fallback = client.resumesHistory() && canIncremental ? DetailFormat.INCREMENTAL : DetailFormat.LEGACY;
+                    connectEvents(true, attempt, fallback);
                     return;
                 }
                 if (error instanceof RemoteApi.Failure && (((RemoteApi.Failure) error).status == 401 || ((RemoteApi.Failure) error).status == 403 || ((RemoteApi.Failure) error).status == 404)) {
@@ -6295,7 +6504,7 @@ public final class MainActivity extends Activity {
                 // A failed stream owns a client and worker that may never
                 // observe cancellation. Rebuild both instead of retrying on it.
                 handler.postDelayed(() -> {
-                    if (ticket == generation && screen.equals("detail")) connectEvents(true);
+                    if (ticket == generation && screen.equals("detail")) connectEvents(true, nextAttempt, format);
                 }, delay);
             });
         });
@@ -6306,28 +6515,39 @@ public final class MainActivity extends Activity {
         if (!networkActive() || !screen.equals("detail") || streamHealth == null) return;
         long remaining = streamHealth.remaining(android.os.SystemClock.elapsedRealtime());
         if (remaining > 0) { handler.postDelayed(inspectStream, remaining); return; }
+        if (api != null && api.fallbackLan(credentials.optString("token"))) return;
         boolean synced = streamHealth.synced();
         // Start a new generation so late frames from the stalled stream are
         // ignored and cancellation cannot block the replacement connection.
-        connectEvents();
+        connectEvents(false, 0, streamFormat);
         connectionFailure(synced
             ? tr("实时连接已失去响应，正在重新同步会话。", "The live connection stopped responding. Reconnecting to sync the conversation.")
             : tr("会话同步超时，正在重新连接。请确认电脑保持在线。", "Conversation sync timed out. Reconnecting; check that the computer stays online."));
     }
 
     private void queueSnapshot(int ticket, JSONObject snapshot) {
+        long delay;
         synchronized (this) {
             if (ticket != generation) return;
             // Coalescing must keep the full history page that precedes a delta.
-            if (!snapshot.has("messages") && pendingSnapshot != null && pendingSnapshot.has("messages")
+            if (snapshot.optJSONArray("messages") == null && pendingSnapshot != null && pendingSnapshot.optJSONArray("messages") != null
                     && snapshot.optString("instanceId").equals(pendingSnapshot.optString("instanceId"))
                     && snapshot.optString("historyVersion").equals(pendingSnapshot.optString("historyVersion"))) {
-                try { snapshot.put("messages", pendingSnapshot.getJSONArray("messages")); snapshot.put("nextBefore", pendingSnapshot.opt("nextBefore")); }
+                try {
+                    snapshot = RemoteHistorySync.copy(snapshot);
+                    snapshot.put("messages", pendingSnapshot.getJSONArray("messages")).put("nextBefore", pendingSnapshot.opt("nextBefore"));
+                }
+                catch (org.json.JSONException error) { throw new IllegalStateException(error); }
+            }
+            if (pendingSnapshot != null && pendingSnapshot.optBoolean("historyReset")
+                    && snapshot.optJSONArray("messages") != null && !snapshot.optBoolean("historyReset")) {
+                try { snapshot = RemoteHistorySync.copy(snapshot).put("historyReset", true); }
                 catch (org.json.JSONException error) { throw new IllegalStateException(error); }
             }
             pendingSnapshot = snapshot;
             if (snapshotPosted) return;
             snapshotPosted = true;
+            delay = streamHealth != null && streamHealth.synced() ? 120 : 0;
         }
         handler.postDelayed(() -> {
             JSONObject latest;
@@ -6341,7 +6561,7 @@ public final class MainActivity extends Activity {
                 applySnapshot(latest);
                 if (connected && streamHealth != null) streamHealth.snapshot(android.os.SystemClock.elapsedRealtime());
             }
-        }, 120);
+        }, delay);
     }
 
     private void applySnapshot(JSONObject snapshot) {
@@ -6372,8 +6592,8 @@ public final class MainActivity extends Activity {
         }
         remoteSettings = settings;
         JSONArray rows = snapshot.optJSONArray("messages");
-        if (rows != null && !server.equals(historyInstance)) { clearHistory(); historyInstance = server; }
-        if (rows != null) historyVersion = snapshot.optString("historyVersion");
+        if (rows != null && (!server.equals(historyInstance) || snapshot.optBoolean("historyReset"))) { clearHistory(); historyInstance = server; }
+        if (rows != null) { historyVersion = snapshot.optString("historyVersion"); latestHistoryPage = snapshot; }
         // Live metadata and controls continue updating while the reader browses
         // an older window. A latest-page snapshot must not evict that window.
         if (rows != null && !historyDetached) {
@@ -6413,6 +6633,7 @@ public final class MainActivity extends Activity {
         updateOlderControl();
         if (following && (!olderLoading || olderAutomatic)) positionMessages(Integer.MAX_VALUE);
         if (reconnect && foreground) {
+            startConversationSync();
             commandCheckDeadline = android.os.SystemClock.elapsedRealtime() + COMMAND_CONFIRM_TIMEOUT_MS;
             if (pendingCommand() != null) retryCommand(false);
             JSONObject stop = RemotePendingCommands.get(credentials, conversationId, true);
@@ -7193,7 +7414,7 @@ public final class MainActivity extends Activity {
                             updateOlderControl(); scheduleAutomaticHistory(); return;
                         }
                     }
-                    if (!server.equals(instance)) {
+                    if (load != historyLoad || !server.equals(instance)) {
                         updateOlderControl();
                         setStatusNotice(tr("会话已更新，请重新加载更早消息。", "Conversation updated. Load earlier messages again.")); return;
                     }
@@ -7255,7 +7476,7 @@ public final class MainActivity extends Activity {
     private void clearHistory() {
         disposeMessageViews(); history.clear(); historyBytes = 0; historyInstance = "";
         nextBefore = null; historyDetached = false; goalVisibility.reset();
-        historyLoad = new RemoteHistoryLoad(); historyVersion = "";
+        historyLoad = new RemoteHistoryLoad(); historyVersion = ""; latestHistoryPage = null;
     }
 
     private void retainHistory(long seq, JSONObject row) {
@@ -7376,6 +7597,17 @@ public final class MainActivity extends Activity {
     private void listConnected() {
         markHostConnected();
         connected = true; reconnecting = false; listRetryPending = false; updateConnectionHeader(); setStatusNotice("");
+    }
+
+    private void listReady() {
+        boolean first = !connected;
+        listConnected();
+        ((RefreshScrollView) scroll).setRefreshing(false);
+        computerStates.put(credentials.optString("address"), tr("已连接", "Connected"));
+        if (first && foreground && credentials.has("pendingCreate") && !commandBusy) {
+            listCommandDeadline = android.os.SystemClock.elapsedRealtime() + COMMAND_CONFIRM_TIMEOUT_MS;
+            retryCreate(false);
+        }
     }
 
     private void carryConnectedHost() {
@@ -7594,22 +7826,11 @@ public final class MainActivity extends Activity {
         workTaskHistoryOpen = false;
         workTaskHistoryTouched = false;
         workTaskFilter = "all";
-        LinearLayout workHeader = new LinearLayout(this);
-        workHeader.setGravity(Gravity.CENTER_VERTICAL);
-        TextView heading = text(tr("工作状态", "Work status"), Palette.TEXT_DIALOG, ink);
-        heading.setTag("workSheetHeading");
-        heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        workHeader.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-        View done = workLaterAction("workSheetDone", dialog::dismiss);
-        workHeader.addView(done, new LinearLayout.LayoutParams(-2, -2));
-        panel.addView(workHeader);
         JSONArray approvalRows = lastLive == null ? null : lastLive.optJSONArray("approvals");
         TextView subtitle = text(workSheetSubtitle(), Palette.TEXT_SMALL, muted);
         subtitle.setTag("workSheetSubtitle");
-        subtitle.setSingleLine(true);
-        subtitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        subtitle.setPadding(0, 0, 0, dp(4));
-        panel.addView(subtitle);
+        View done = workLaterAction("workSheetDone", dialog::dismiss);
+        panel.addView(workSheetHeader(tr("工作状态", "Work status"), subtitle, done));
         boolean added = false;
         workApprovalSection = column();
         workApprovalSignature = "";
@@ -7737,7 +7958,9 @@ public final class MainActivity extends Activity {
             if (!RemoteApprovalDialog.supported(request)) {
                 workApprovalSection.addView(text(tr("此请求暂不支持手机回答，请在电脑处理。", "This request cannot be answered on this phone. Respond on the computer."), Palette.TEXT_NOTE, muted));
             } else if (RemoteApprovalDialog.hasQuestions(request)) {
-                Button answer = workAction(tr("回答问题", "Answer questions"), true);
+                TextView answer = workAction(tr("回答问题", "Answer questions"), true);
+                answer.setSingleLine(true);
+                answer.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 answer.setOnClickListener(view -> {
                     if (!currentRemoteApproval(request, target, server, runId)) return;
                     showWorkQuestions(request, target, server, runId);
@@ -7844,13 +8067,8 @@ public final class MainActivity extends Activity {
         }
         if (selected == null) selectedWorkTask = "";
         View sectionParent = (View) workAutomationSection.getParent();
-        View headingView = sectionParent == null ? null : sectionParent.findViewWithTag("workSheetHeading");
-        if (headingView != null) headingView.setVisibility(selected == null ? View.VISIBLE : View.GONE);
         View subtitleView = sectionParent == null ? null : sectionParent.findViewWithTag("workSheetSubtitle");
-        if (subtitleView != null) {
-            subtitleView.setVisibility(selected == null ? View.VISIBLE : View.GONE);
-            if (subtitleView instanceof TextView subtitle) subtitle.setText(workSheetSubtitle());
-        }
+        if (subtitleView instanceof TextView subtitle) subtitle.setText(workSheetSubtitle());
         String signature = String.valueOf(remoteGoal) + ":" + remoteTasks + ":" + enabled + ":" + chinese
             + ":" + selectedWorkTask + ":" + workTaskFilter + ":" + workTaskHistoryOpen + ":" + workTaskHistoryTouched;
         if (signature.equals(workAutomationSignature)) return;
@@ -7881,22 +8099,16 @@ public final class MainActivity extends Activity {
             else if (status.equals("complete") || status.equals("cancelled")) endedCount++;
         }
         if (!workTaskHistoryTouched) workTaskHistoryOpen = endedCount > 0;
-        LinearLayout taskHeader = new LinearLayout(this);
-        taskHeader.setGravity(Gravity.CENTER_VERTICAL);
-        TextView heading = text(tr("定时任务", "Scheduled tasks"), Palette.TEXT_NOTE, ink);
-        heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        taskHeader.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
         String summary = workTaskFilter.equals("paused") ? pausedCount + " " + tr("条已暂停", "paused")
             : workTaskFilter.equals("active") ? activeCount + " " + tr("条进行中", "active")
             : endedCount > 0 && activeCount + pausedCount == 0 ? endedCount + " " + tr("条已结束", "ended")
             : allCount + " " + tr("项", "items");
+        LinearLayout taskHeader = workSheetSection(tr("定时任务", "Scheduled tasks"));
         TextView taskSummary = text(summary, Palette.TEXT_SMALL, muted);
         taskSummary.setTag("remoteTaskSummary");
         taskSummary.setGravity(Gravity.END);
         taskHeader.addView(taskSummary, new LinearLayout.LayoutParams(-2, -2));
-        LinearLayout.LayoutParams taskHeaderParams = new LinearLayout.LayoutParams(-1, -2);
-        taskHeaderParams.topMargin = dp(12); taskHeaderParams.bottomMargin = dp(8);
-        workAutomationSection.addView(taskHeader, taskHeaderParams);
+        workAutomationSection.addView(taskHeader);
         LinearLayout filters = new LinearLayout(this);
         filters.setOrientation(LinearLayout.HORIZONTAL);
         filters.setPadding(dp(3), dp(3), dp(3), dp(3));
@@ -8042,11 +8254,15 @@ public final class MainActivity extends Activity {
 
     private TextView workTaskAction(String label, String tag, int foreground, int fill, Runnable action) {
         Button view = new Button(this);
-        view.setAllCaps(false); view.setText(label); view.setTag(tag); view.setTextSize(Palette.TEXT_NOTE);
-        view.setTextColor(enabledColors(foreground, muted)); view.setMinHeight(dp(48)); view.setMinimumHeight(dp(48));
-        view.setPadding(dp(4), dp(4), dp(4), dp(4)); view.setGravity(Gravity.CENTER);
-        view.setStateListAnimator(null);
-        view.setBackground(interactive(fill)); view.setOnClickListener(ignored -> action.run());
+        view.setAllCaps(false); view.setText(label); view.setTag(tag);
+        boolean primary = fill == accent;
+        ActionStyle.apply(view, primary, Palette.TEXT_NOTE, 48, Palette.RADIUS_SETTINGS_CARD);
+        if (!primary) {
+            view.setTextColor(enabledColors(foreground, muted));
+            view.setBackground(interactive(fill));
+        }
+        view.setPadding(dp(8), dp(4), dp(8), dp(4));
+        view.setOnClickListener(ignored -> action.run());
         return view;
     }
 
@@ -8075,6 +8291,57 @@ public final class MainActivity extends Activity {
         view.addView(label);
         view.setOnClickListener(ignored -> action.run());
         return view;
+    }
+
+    /**
+     * The one header vocabulary for every page shown inside the work sheet.
+     * The content below may change (goal, scheduled task, question), but the
+     * title, explanation and deferred action must not move or restyle.
+     */
+    private LinearLayout workSheetHeader(String title, TextView subtitle, View trailing) {
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView icon = new ImageView(this);
+        icon.setImageDrawable(new LineIcon("target", accent));
+        icon.setPadding(dp(9), dp(9), dp(9), dp(9));
+        icon.setBackground(rounded(goalTint(accent, 0x14)));
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(dp(38), dp(38));
+        iconParams.setMarginEnd(dp(10));
+        header.addView(icon, iconParams);
+        LinearLayout copy = column();
+        TextView heading = text(title, Palette.TEXT_DIALOG, ink);
+        heading.setTag("workSheetHeading");
+        heading.setSingleLine(true);
+        heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        copy.addView(heading);
+        subtitle.setSingleLine(true);
+        subtitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        subtitle.setPadding(0, 0, 0, 0);
+        copy.addView(subtitle);
+        header.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+        if (trailing != null) {
+            LinearLayout.LayoutParams trailingParams = new LinearLayout.LayoutParams(-2, -2);
+            trailingParams.setMarginStart(dp(8));
+            header.addView(trailing, trailingParams);
+        }
+        return header;
+    }
+
+    private LinearLayout workSheetSection(String title) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(14), 0, dp(7));
+        TextView label = text(title, Palette.TEXT_SMALL, muted);
+        label.setSingleLine(true);
+        label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        label.setPadding(0, 0, 0, 0);
+        row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+        return row;
     }
 
     private LinearLayout workTaskFilter(String label, int count, String tag, boolean active, Runnable action) {
@@ -8188,26 +8455,28 @@ public final class MainActivity extends Activity {
         String id = task.optString("id");
         int secondary = Palette.of(this).controlFill;
         LinearLayout navigation = new LinearLayout(this);
+        navigation.setOrientation(LinearLayout.HORIZONTAL);
         navigation.setGravity(Gravity.CENTER_VERTICAL);
-        navigation.setPadding(dp(12), 0, dp(12), 0);
+        navigation.setPadding(dp(14), dp(2), dp(14), dp(2));
         TextView back = workTaskAction(tr("‹ 定时任务", "‹ Scheduled tasks"), "remoteTaskBack", accent,
             Color.TRANSPARENT, () -> selectWorkTask(""));
-        navigation.addView(back);
+        back.setMinWidth(dp(96));
+        navigation.addView(back, new LinearLayout.LayoutParams(-2, dp(44)));
         navigation.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
         TextView status = text(workTaskState(task), Palette.TEXT_SMALL, muted);
         status.setTag("remoteTaskState"); status.setPadding(dp(8), dp(4), dp(8), dp(4));
         status.setBackground(capsule(secondary)); navigation.addView(status);
         card.addView(navigation);
         addWorkTaskRule(card);
-        LinearLayout body = column(); body.setPadding(dp(14), dp(8), dp(14), dp(8)); card.addView(body);
-        TextView title = text(workTaskTitle(task), Palette.TEXT_TITLE, ink);
+        LinearLayout body = column(); body.setPadding(dp(14), dp(10), dp(14), dp(12)); card.addView(body);
+        TextView title = text(workTaskTitle(task), Palette.TEXT_ROW, ink);
         title.setMaxLines(3); title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL)); body.addView(title);
 
         LinearLayout schedule = new LinearLayout(this);
         schedule.setGravity(Gravity.CENTER_VERTICAL);
-        schedule.setPadding(dp(10), dp(4), dp(10), dp(4)); schedule.setBackground(rounded(secondary));
-        TextView time = text(workTaskTime(task), Palette.TEXT_TITLE, ink);
+        schedule.setPadding(dp(10), dp(6), dp(10), dp(6)); schedule.setBackground(rounded(secondary));
+        TextView time = text(workTaskTime(task), Palette.TEXT_ROW, ink);
         time.setSingleLine(true); time.setTag("remoteTaskTime"); schedule.addView(time, new LinearLayout.LayoutParams(-2, -2));
         String frequency = taskScheduleText(task, false);
         JSONObject rule = task.optJSONObject("schedule");
@@ -8226,7 +8495,8 @@ public final class MainActivity extends Activity {
         if (draft != null) {
             TextView add = workTaskAction(draft.nextCheckOnly() ? tr("添加下次检查到日历", "Add next check to calendar")
                 : tr("添加到手机日历", "Add to calendar"), "remoteTaskCalendar", accent,
-                (accent & 0x00ffffff) | 0x19000000, () -> addTaskToCalendar(task));
+                secondary, () -> addTaskToCalendar(task));
+            add.setBackground(interactive(secondary));
             LineIcon calendarIcon = new LineIcon("calendar-add", accent);
             calendarIcon.setBounds(0, 0, dp(17), dp(17));
             add.setCompoundDrawablePadding(dp(5));
@@ -8240,10 +8510,11 @@ public final class MainActivity extends Activity {
         if (!task.optBoolean("stopping") && java.util.List.of("scheduled", "running", "paused").contains(state)) {
             boolean paused = state.equals("paused");
             LinearLayout actions = new LinearLayout(this); actions.setTag("remoteTaskControls");
+            actions.setOrientation(LinearLayout.HORIZONTAL);
             TextView toggle = workTaskAction(paused ? tr("恢复任务", "Resume task") : tr("暂停任务", "Pause task"),
-                "remoteTaskToggle", accent, secondary, () -> submitAutomation("task-control", paused ? "resume" : "pause", id));
+                "remoteTaskToggle", accent, accent, () -> submitAutomation("task-control", paused ? "resume" : "pause", id));
             String target = conversationId, server = instance;
-            TextView cancel = workTaskAction(tr("取消任务", "Cancel task"), "remoteTaskCancel", Palette.of(this).error, secondary, () -> {
+            TextView cancel = workTaskAction(tr("取消任务", "Cancel task"), "remoteTaskCancel", Palette.of(this).error, Color.TRANSPARENT, () -> {
                 var confirm = new CamelliaDialog.Builder(this).setTitle(tr("取消任务？", "Cancel task?"))
                     .setMessage(tr("取消后将停止定时检查，已生成的记录会保留。", "Scheduled checks will stop. Existing records are kept."))
                     .setNegativeButton(tr("返回", "Back"), null).setPositiveButton(tr("取消任务", "Cancel task"), (dialog, which) -> {
@@ -8423,12 +8694,7 @@ public final class MainActivity extends Activity {
         if (toggle != null) { toggle.setEnabled(enabled); toggle.setAlpha(enabled ? 1f : .45f); }
     }
 
-    private TextView sheetSection(String label) {
-        TextView section = text(label, Palette.TEXT_SMALL, muted);
-        section.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        section.setPadding(0, dp(16), 0, dp(3));
-        return section;
-    }
+    private LinearLayout sheetSection(String label) { return workSheetSection(label); }
 
     /**
      * Text that stays a normal wrapping view but can still be copied whole.
@@ -8472,7 +8738,10 @@ public final class MainActivity extends Activity {
             .put("approvalId", request.getString("requestId")).put("fingerprint", request.getString("fingerprint")).put("allow", allow);
         if (input != null) payload.put("input", input);
         if (optionId != null) payload.put("optionId", optionId);
-        submitCommand(payload); return true;
+        submitCommand(payload);
+        JSONObject saved = pendingCommand();
+        JSONObject savedPayload = saved == null ? null : saved.optJSONObject("payload");
+        return savedPayload != null && payload.optString("requestId").equals(savedPayload.optString("requestId"));
     }
 
     private void showRemoteQuestions(JSONObject request, String target, String server, long runId) {
@@ -8520,14 +8789,19 @@ public final class MainActivity extends Activity {
         workQuestionSubmitting = false;
         workQuestionAnswers.clear();
         workQuestionCustomAnswers.clear();
+        View heading = workQuestionView.findViewWithTag("workQuestionTitle");
+        if (heading instanceof TextView title) title.setText(tr("回答问题", "Answer questions"));
         workOverviewScroll.setVisibility(View.GONE);
         workQuestionView.setVisibility(View.VISIBLE);
-        new SettingsStyle(this).refitContentSheetWindow(workDialog == null ? null : workDialog.getWindow(),
-            workSheetContent, .78f);
-        workDialog.getWindow().getDecorView().post(() ->
-            new SettingsStyle(this).refitContentSheetWindow(workDialog == null ? null : workDialog.getWindow(),
-                workSheetContent, .78f));
         renderWorkQuestion();
+        // The overview and the question view are two different layouts in the
+        // same frame. Measuring the old overview height here would leave the
+        // answer body at a few lines even though the sheet claims to be tall.
+        // Remeasure after the question body has been populated and laid out.
+        workQuestionView.post(() -> {
+            if (workDialog == null || !workDialog.isShowing() || workSheetContent == null) return;
+            new SettingsStyle(this).tallContentSheetWindow(workDialog.getWindow(), workSheetContent);
+        });
     }
 
     private void closeWorkQuestions() {
@@ -8577,15 +8851,20 @@ public final class MainActivity extends Activity {
         }
 
         workQuestionBody.removeAllViews();
+        // Reusing this ScrollView must not carry the previous step's scroll
+        // offset into a shorter question. Otherwise the prompt starts halfway
+        // up under the progress header.
+        workQuestionScroll.scrollTo(0, 0);
         TextView label = text(question.optString("header", tr("问题", "Question")), Palette.TEXT_SMALL, muted);
+        label.setTag("workQuestionHeader");
         label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         label.setPadding(0, dp(14), 0, dp(3));
         workQuestionBody.addView(label);
         TextView prompt = text(question.optString("question", question.optString("header", "")),
-            Palette.TEXT_ROW_STRONG, ink);
+            Palette.TEXT_BODY, ink);
         prompt.setTag("workQuestionPrompt");
         prompt.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        prompt.setPadding(0, 0, 0, dp(8));
+        prompt.setPadding(0, dp(2), 0, dp(8));
         makeReadableCopyable(prompt, tr("问题", "Question"));
         workQuestionBody.addView(prompt);
 
@@ -8671,7 +8950,7 @@ public final class MainActivity extends Activity {
 
         workQuestionFooter.removeAllViews();
         if (workQuestionStep > 0) {
-            Button back = workAction(tr("上一题", "Back"), false);
+            TextView back = workAction(tr("上一题", "Back"), false);
             back.setEnabled(enabled);
             back.setOnClickListener(view -> {
                 if (workQuestionSubmitting) return;
@@ -8683,7 +8962,7 @@ public final class MainActivity extends Activity {
             params.setMarginEnd(dp(8));
             workQuestionFooter.addView(back, params);
         }
-        Button next = workAction(workQuestionSubmitting ? tr("正在提交", "Submitting")
+        TextView next = workAction(workQuestionSubmitting ? tr("正在提交", "Submitting")
             : last ? tr("提交回答", "Submit answer") : tr("下一步", "Next"), true);
         next.setTag("workQuestionNext");
         next.setOnClickListener(view -> {
@@ -8700,6 +8979,7 @@ public final class MainActivity extends Activity {
         });
         workQuestionFooter.addView(next, new LinearLayout.LayoutParams(0, -2, 1));
         refreshWorkQuestionNext(questionId);
+        workQuestionScroll.post(() -> workQuestionScroll.scrollTo(0, 0));
         workDialog.setCanceledOnTouchOutside(false);
     }
 
@@ -8785,7 +9065,15 @@ public final class MainActivity extends Activity {
     private void applyQueue(JSONObject value) {
         JSONArray queue = value.optJSONArray("queue");
         long version = value.optLong("queueVersion", 0);
-        if (queue != null && version >= queueVersion) { remoteQueue = queue; queueVersion = version; }
+        if (queue != null && version >= queueVersion) {
+            remoteQueue = queue; queueVersion = version;
+            // A lease belongs to one entry. If the server no longer reports it
+            // as editing, the editor cannot still save, so do not keep a stale
+            // token blocking the next edit.
+            if (!queueEditId.isEmpty() && !RemoteQueueStatus.isEditing(queue, queueEditId)) {
+                queueEditId = ""; queueEditToken = ""; queueEditConversation = "";
+            }
+        }
     }
 
     private void renderQueue() {
@@ -8798,7 +9086,13 @@ public final class MainActivity extends Activity {
             return;
         }
         boolean enabled = connected && controlAllowed && !commandBusy && !(pendingCommand() != null);
-        String signature = remoteQueue.toString() + ":" + enabled + ":" + (lastLive == null ? 0 : lastLive.optLong("runId")) + ":" + queueSteeringGoalId;
+        boolean failed = RemoteQueueStatus.hasFailed(remoteQueue);
+        boolean paused = !failed && RemoteQueueStatus.hasState(remoteQueue, "paused");
+        boolean starting = remoteQueue.length() > 0
+            && remoteQueue.optJSONObject(0) != null
+            && remoteQueue.optJSONObject(0).optString("state").equals("starting");
+        String signature = remoteQueue + ":" + enabled + ":" + failed + ":" + paused + ":" + starting
+            + ":" + (lastLive == null ? 0 : lastLive.optLong("runId")) + ":" + queueSteeringGoalId;
         if (signature.equals(queueSignature)) return;
         queueSignature = signature;
         queueBar.removeAllViews(); queueBar.setVisibility(remoteQueue.length() == 0 ? View.GONE : View.VISIBLE);
@@ -8808,9 +9102,6 @@ public final class MainActivity extends Activity {
             return;
         }
         JSONObject first = remoteQueue.optJSONObject(0);
-        boolean failed = queueHasState("failed");
-        boolean paused = !failed && queueHasState("paused");
-        boolean starting = first != null && first.optString("state").equals("starting");
         Palette palette = Palette.of(this);
         int titleColor = failed ? palette.error : paused ? palette.warning : starting ? accent : ink;
         String count = tr(remoteQueue.length() + " 条", remoteQueue.length() + " queued");
@@ -8837,9 +9128,10 @@ public final class MainActivity extends Activity {
         tray.setOnClickListener(view -> showQueueSheet());
 
         ImageView icon = new ImageView(this);
-        icon.setImageDrawable(new LineIcon("select", accent));
+        icon.setImageDrawable(new LineIcon(failed ? "close" : starting ? "up" : "select",
+            failed ? palette.error : paused ? palette.warning : accent));
         icon.setPadding(dp(9), dp(9), dp(9), dp(9));
-        icon.setBackground(accentActionBackground());
+        icon.setBackground(tonalCapsule(failed ? palette.error : paused ? palette.warning : accent, 0x18));
         icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(dp(34), dp(34));
         iconParams.setMarginEnd(dp(11));
@@ -8871,40 +9163,31 @@ public final class MainActivity extends Activity {
         updateWorkStatus();
     }
 
-    private boolean queueHasState(String wanted) {
-        for (int index = 0; index < remoteQueue.length(); index++) {
-            JSONObject entry = remoteQueue.optJSONObject(index);
-            if (entry != null && wanted.equals(entry.optString("state"))) return true;
-        }
-        return false;
-    }
-
     private String queuePreview(JSONObject entry) {
         String text = entry.optString("text").replace('\n', ' ').trim();
         if (text.isEmpty()) text = tr("附件消息", "Attachment message");
         JSONArray files = entry.optJSONArray("attachments");
         if (files != null && files.length() > 0) text += tr(" · 附件 " + files.length(), " · " + files.length() + " attachments");
-        return queueSourceLabel(entry) + " · " + text;
-    }
-
-    private String queueSourceLabel(JSONObject entry) {
-        return entry.optString("source").equals("desktop") ? tr("电脑", "Computer") : tr("手机", "Mobile");
-    }
-
-    private String queueStateLabel(JSONObject entry) {
-        String state = entry.optString("state");
-        if (state.equals("starting")) return tr("正在发送", "Sending");
-        if (state.equals("failed")) return tr("发送失败", "Failed");
-        if (state.equals("paused")) return tr("已暂停", "Paused");
-        return lastLive == null && queueSteeringGoalId.isEmpty()
-            ? tr("下一条发送", "Next to send") : tr("等待当前任务结束", "Waiting for the current task");
+        return RemoteQueueStatus.source(entry, chinese) + " · " + text;
     }
 
     private void showQueueSheet() {
         if (!screen.equals("detail") || remoteQueue.length() == 0) return;
         if (queueDialog != null && queueDialog.isShowing()) { refreshQueueSheet(); return; }
-        queueDialog = new android.app.Dialog(this);
+        queueDialog = new android.app.Dialog(this) {
+            @Override public boolean onTouchEvent(android.view.MotionEvent event) {
+                View decor = getWindow().getDecorView();
+                if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN
+                        && (event.getX() < 0 || event.getY() < 0
+                        || event.getX() > decor.getWidth() || event.getY() > decor.getHeight())) {
+                    cancel(); return true;
+                }
+                return super.onTouchEvent(event);
+            }
+        };
         queueSheetPanel = column();
+        queueFeedback = "";
+        queueFeedbackError = false;
         queueDialog.setContentView(queueSheetPanel);
         populateQueueSheet();
         queueDialog.setOnDismissListener(dialog -> { queueDialog = null; queueSheetPanel = null; });
@@ -8914,8 +9197,17 @@ public final class MainActivity extends Activity {
 
     private void refreshQueueSheet() {
         if (queueDialog == null || !queueDialog.isShowing() || queueSheetPanel == null) return;
+        int listY = 0;
+        View listView = queueSheetPanel.findViewWithTag("remoteQueueList");
+        if (listView instanceof ScrollView listScroll) listY = listScroll.getScrollY();
         populateQueueSheet();
         new SettingsStyle(this).sheetWindow(queueDialog.getWindow(), queueSheetPanel);
+        View refreshed = queueSheetPanel == null ? null : queueSheetPanel.findViewWithTag("remoteQueueList");
+        if (refreshed instanceof ScrollView) {
+            final ScrollView listScroll = (ScrollView) refreshed;
+            final int restoreY = listY;
+            listScroll.post(() -> listScroll.scrollTo(0, restoreY));
+        }
     }
 
     private void populateQueueSheet() {
@@ -8925,150 +9217,230 @@ public final class MainActivity extends Activity {
         style.sheetPanel(queueSheetPanel);
         queueSheetPanel.setTag("queueSheet");
 
+        boolean failed = RemoteQueueStatus.hasFailed(remoteQueue);
+        boolean paused = RemoteQueueStatus.paused(remoteQueue);
+        boolean enabled = connected && controlAllowed && !commandBusy && pendingCommand() == null;
+        RemoteQueueStatus.Phase phase = RemoteQueueStatus.phase(remoteQueue, lastLive != null,
+            !queueSteeringGoalId.isEmpty(), pendingCommand() != null);
+        Palette palette = Palette.of(this);
+
+        // Queue operations render into this panel in place while it is open.
+        // Refresh the inherited sheet height with the new content so the
+        // header cannot be covered by the keyboard or a shorter list.
+        queueSheetPanel.setOnApplyWindowInsetsListener((view, insets) -> {
+            view.post(() -> {
+                if (queueDialog == null || !queueDialog.isShowing() || queueDialog.getWindow() == null) return;
+                new SettingsStyle(this).fitContentHeight(queueDialog.getWindow(), queueSheetPanel, 0f);
+            });
+            return insets;
+        });
+
         LinearLayout header = new LinearLayout(this); header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout heading = column();
         TextView title = text(tr("发送队列", "Send queue"), Palette.TEXT_TITLE, ink);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
-        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        heading.addView(title);
+        TextView subtitle = text(RemoteQueueStatus.counts(remoteQueue, chinese)
+            + " · " + RemoteQueueStatus.phaseLabel(phase, chinese), Palette.TEXT_SMALL,
+            failed ? palette.error : paused ? palette.warning : muted);
+        subtitle.setTag("remoteQueueSummary");
+        subtitle.setSingleLine(true);
+        subtitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        subtitle.setPadding(0, dp(1), 0, 0);
+        heading.addView(subtitle);
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
         ImageButton close = chatStyle.composerToolButton("close", tr("关闭", "Close"), muted, this::dismissQueueSheet);
         close.setTag("queueSheetClose");
         header.addView(close, new LinearLayout.LayoutParams(dp(48), dp(48)));
         queueSheetPanel.addView(header);
 
-        boolean failed = queueHasState("failed");
-        boolean paused = failed || queueHasState("paused");
-        boolean enabled = connected && controlAllowed && !commandBusy && pendingCommand() == null;
-        TextView summary = text(paused
-                ? tr("队列已暂停。检查内容后再继续。", "The queue is paused. Review it before continuing.")
-                : lastLive != null || !queueSteeringGoalId.isEmpty()
-                    ? tr("当前任务结束后按顺序发送；“插入任务”会立即发给正在执行的任务。", "Messages send in order after this task. Insert delivers one to the current task now.")
-                    : tr("当前没有可插入的任务，队列会在连接就绪后继续。", "No task can accept an insert now. The queue continues when the connection is ready."),
-            Palette.TEXT_SMALL, paused ? Palette.of(this).warning : muted);
-        summary.setPadding(0, dp(4), 0, dp(8));
-        queueSheetPanel.addView(summary);
+        String error = RemoteQueueStatus.error(remoteQueue);
+        if (paused && !error.isEmpty()) {
+            TextView reason = text(error, Palette.TEXT_SMALL, palette.error);
+            reason.setTag("remoteQueueError");
+            reason.setPadding(dp(12), dp(9), dp(12), dp(9));
+            reason.setBackground(rounded(goalTint(palette.error, 0x0e)));
+            reason.setMaxLines(3);
+            reason.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            makeReadableCopyable(reason, tr("队列错误", "Queue error"));
+            LinearLayout.LayoutParams reasonParams = new LinearLayout.LayoutParams(-1, -2);
+            reasonParams.setMargins(0, 0, 0, dp(8));
+            queueSheetPanel.addView(reason, reasonParams);
+        }
+
+        if (!queueFeedback.isEmpty()) {
+            int feedbackColor = queueFeedbackError ? palette.error : accent;
+            TextView feedback = text(queueFeedback, Palette.TEXT_SMALL, feedbackColor);
+            feedback.setTag("remoteQueueFeedback");
+            feedback.setPadding(dp(12), dp(7), dp(12), dp(7));
+            feedback.setBackground(rounded(goalTint(feedbackColor, 0x0c)));
+            feedback.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            LinearLayout.LayoutParams feedbackParams = new LinearLayout.LayoutParams(-1, -2);
+            feedbackParams.setMargins(0, 0, 0, dp(8));
+            queueSheetPanel.addView(feedback, feedbackParams);
+        }
 
         if (paused) {
-            String error = queueErrorMessage();
-            if (!error.isEmpty()) {
-                TextView reason = text(error, Palette.TEXT_SMALL, Palette.of(this).error);
-                reason.setPadding(dp(12), dp(9), dp(12), dp(9));
-                reason.setBackground(rounded(Palette.of(this).controlFill));
-                reason.setTag("remoteQueueError");
-                queueSheetPanel.addView(reason);
-            }
-            TextView resume = queueSheetButton(tr("继续队列", "Resume queue"), true, false, enabled,
-                () -> { dismissQueueSheet(); queueCommand("queue-resume", null); });
-            resume.setTag("remoteQueueResume");
-            LinearLayout.LayoutParams resumeParams = new LinearLayout.LayoutParams(-1, dp(44));
-            resumeParams.setMargins(0, dp(8), 0, 0);
-            queueSheetPanel.addView(resume, resumeParams);
+            LinearLayout resumeRow = new LinearLayout(this);
+            resumeRow.setGravity(Gravity.CENTER_VERTICAL);
+            ImageView resumeIcon = new ImageView(this);
+            resumeIcon.setImageDrawable(new LineIcon("play", palette.onAccent));
+            resumeIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams resumeIconParams = new LinearLayout.LayoutParams(dp(16), dp(16));
+            resumeIconParams.setMarginEnd(dp(7));
+            resumeRow.addView(resumeIcon, resumeIconParams);
+            TextView resumeLabel = text(tr("继续队列", "Resume queue"), Palette.TEXT_NOTE, palette.onAccent);
+            resumeLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            resumeLabel.setSingleLine(true);
+            resumeLabel.setPadding(0, 0, 0, 0);
+            resumeRow.addView(resumeLabel, new LinearLayout.LayoutParams(-2, -2));
+            GradientDrawable resumeFace = rounded(accent);
+            resumeRow.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_ACCENT_LIGHT),
+                resumeFace, rounded(Color.WHITE)));
+            resumeRow.setTag("remoteQueueResume");
+            resumeRow.setFocusable(true);
+            resumeRow.setContentDescription(tr("继续发送队列", "Resume send queue"));
+            resumeRow.setEnabled(enabled);
+            resumeRow.setAlpha(enabled ? 1f : .45f);
+            resumeRow.setOnClickListener(view -> {
+                if (enabled) queueCommand("queue-resume", null);
+            });
+            LinearLayout.LayoutParams resumeParams = new LinearLayout.LayoutParams(-1, dp(46));
+            resumeParams.setMargins(0, 0, 0, dp(10));
+            queueSheetPanel.addView(resumeRow, resumeParams);
         }
 
         android.widget.ScrollView list = ScrollViews.capped(this, () -> dp(getResources().getConfiguration().fontScale > 1.15f ? 260 : 320));
         list.setVerticalScrollBarEnabled(false);
         list.setTag("remoteQueueList");
         LinearLayout rows = column();
+        rows.setTag("remoteQueueRows");
         for (int index = 0; index < remoteQueue.length(); index++) {
             JSONObject entry = remoteQueue.optJSONObject(index);
             if (entry != null) rows.addView(queueSheetItem(entry, index, enabled));
         }
         list.addView(rows);
         LinearLayout.LayoutParams listParams = new LinearLayout.LayoutParams(-1, -2);
-        listParams.setMargins(0, dp(paused ? 10 : 2), 0, 0);
+        listParams.setMargins(0, dp(2), 0, 0);
         queueSheetPanel.addView(list, listParams);
-    }
-
-    private String queueErrorMessage() {
-        for (int index = 0; index < remoteQueue.length(); index++) {
-            String error = remoteQueue.optJSONObject(index) == null ? "" : remoteQueue.optJSONObject(index).optString("error");
-            if (!error.isEmpty()) return error;
-        }
-        return "";
     }
 
     private LinearLayout queueSheetItem(JSONObject entry, int index, boolean enabled) {
         String id = entry.optString("id"), state = entry.optString("state");
         boolean starting = state.equals("starting");
-        boolean canSteer = enabled && !starting && !queueHasState("paused") && !queueHasState("failed")
+        boolean editing = state.equals("editing");
+        boolean canSteer = enabled && !starting && !editing && !RemoteQueueStatus.paused(remoteQueue)
             && (lastLive != null || !queueSteeringGoalId.isEmpty());
+        Palette palette = Palette.of(this);
         LinearLayout item = column();
         item.setTag("remoteQueue:" + id);
-        item.setPadding(dp(16), dp(13), dp(14), dp(8));
-        GradientDrawable face = rounded(Palette.of(this).surface);
-        face.setStroke(dp(1), Palette.of(this).cardBorder);
+        item.setPadding(dp(11), dp(9), dp(5), dp(2));
+        int tone = state.equals("failed") ? palette.error : state.equals("paused") ? palette.warning
+            : palette.cardBorder;
+        GradientDrawable face = rounded(goalTint(tone, state.equals("failed") ? 0x0a : state.equals("paused") ? 0x08 : 0));
+        face.setStroke(dp(1), starting ? accent : editing ? palette.warning : tone);
         item.setBackground(face);
         LinearLayout.LayoutParams itemParams = new LinearLayout.LayoutParams(-1, -2);
-        itemParams.setMargins(0, index == 0 ? 0 : dp(10), 0, 0);
+        itemParams.setMargins(0, index == 0 ? dp(1) : dp(7), 0, 0);
         item.setLayoutParams(itemParams);
 
         LinearLayout head = new LinearLayout(this); head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView position = text(String.valueOf(index + 1), Palette.TEXT_SMALL, accent);
+        boolean next = index == 0 && state.equals("queued") && !RemoteQueueStatus.paused(remoteQueue);
+        TextView position = text(String.valueOf(index + 1), Palette.TEXT_TINY, muted);
         position.setGravity(Gravity.CENTER);
-        position.setBackground(accentActionBackground());
-        LinearLayout.LayoutParams positionParams = new LinearLayout.LayoutParams(dp(28), dp(28));
-        positionParams.setMarginEnd(dp(9));
+        position.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        position.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams positionParams = new LinearLayout.LayoutParams(-2, -2);
+        positionParams.gravity = Gravity.CENTER_VERTICAL;
+        positionParams.setMarginEnd(dp(7));
         head.addView(position, positionParams);
-        TextView status = text(queueSourceLabel(entry) + " · " + queueStateLabel(entry), Palette.TEXT_SMALL,
-            state.equals("failed") ? Palette.of(this).error : state.equals("paused") ? Palette.of(this).warning
-                : state.equals("starting") ? accent : muted);
+        if (next) {
+            TextView nextLabel = text(tr("下一条", "Next"), Palette.TEXT_TINY, accent);
+            nextLabel.setTag("remoteQueueNext");
+            nextLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            nextLabel.setIncludeFontPadding(false);
+            nextLabel.setGravity(Gravity.CENTER);
+            nextLabel.setPadding(dp(7), 0, dp(7), 0);
+            nextLabel.setBackground(capsule(goalTint(accent, 0x12)));
+            LinearLayout.LayoutParams nextParams = new LinearLayout.LayoutParams(-2, dp(21));
+            nextParams.setMarginEnd(dp(6));
+            nextParams.gravity = Gravity.CENTER_VERTICAL;
+            head.addView(nextLabel, nextParams);
+        }
+        TextView status = text(RemoteQueueStatus.source(entry, chinese) + " · "
+            + RemoteQueueStatus.state(entry, index, lastLive != null, !queueSteeringGoalId.isEmpty(), chinese), Palette.TEXT_SMALL,
+            state.equals("failed") ? palette.error : state.equals("paused") || editing ? palette.warning
+                : starting ? accent : muted);
         status.setTag("remoteQueueState:" + id);
         status.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        status.setSingleLine(true);
+        status.setEllipsize(android.text.TextUtils.TruncateAt.END);
         head.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
         JSONArray files = entry.optJSONArray("attachments");
         if (files != null && files.length() > 0) {
             TextView count = text(files.length() + tr(" 个附件", " files"), Palette.TEXT_TINY, muted);
             count.setGravity(Gravity.CENTER); count.setPadding(dp(8), dp(3), dp(8), dp(3));
-            count.setBackground(chatStyle.capsule(Palette.of(this).controlFill));
+            count.setBackground(capsule(palette.controlFill));
             head.addView(count);
         }
         item.addView(head);
 
         String promptText = entry.optString("text").trim();
         if (promptText.isEmpty()) promptText = tr("附件消息", "Attachment message");
-        TextView prompt = text(promptText, Palette.TEXT_BODY, ink);
+        TextView prompt = text(promptText, Palette.TEXT_BODY, starting ? muted : ink);
         prompt.setTag("remoteQueuePrompt:" + id);
-        prompt.setMaxLines(5); prompt.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        prompt.setPadding(0, dp(7), 0, 0); prompt.setLineSpacing(dp(3), 1);
+        prompt.setMaxLines(index == 0 ? 3 : 2); prompt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        prompt.setPadding(dp(28), dp(4), dp(5), 0); prompt.setLineSpacing(dp(2), 1);
+        ReadableText.wrap(prompt);
         item.addView(prompt);
 
         if (files != null && files.length() > 0) {
             TextView names = text(queueAttachmentNames(files), Palette.TEXT_SMALL, muted);
             names.setTag("remoteQueueAttachments:" + id);
-            names.setPadding(0, dp(5), 0, 0);
+            names.setPadding(dp(28), dp(2), dp(5), 0);
             names.setSingleLine(true); names.setEllipsize(android.text.TextUtils.TruncateAt.END);
             item.addView(names);
         }
         String error = entry.optString("error");
         if (!error.isEmpty()) {
-            TextView detail = text(error, Palette.TEXT_SMALL, Palette.of(this).error);
-            detail.setPadding(0, dp(6), 0, 0); detail.setMaxLines(2);
+            TextView detail = text(error, Palette.TEXT_SMALL, palette.error);
+            detail.setPadding(dp(28), dp(4), dp(5), 0); detail.setMaxLines(3);
             detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            makeReadableCopyable(detail, tr("队列错误", "Queue error"));
             item.addView(detail);
         }
 
         LinearLayout actions = new LinearLayout(this);
         actions.setGravity(Gravity.END);
         actions.setClipChildren(false); actions.setClipToPadding(false);
-        actions.setPadding(0, dp(2), 0, 0);
-        TextView edit = queueSheetAction(tr("编辑", "Edit"), 0, enabled && !starting,
-            () -> { dismissQueueSheet(); showQueueEditor(id, entry.optString("text"), entry.optString("text")); });
+        actions.setPadding(dp(24), dp(4), 0, dp(1));
+        View actionRule = new View(this);
+        actionRule.setBackgroundColor(palette.cardBorder);
+        LinearLayout.LayoutParams ruleParams = new LinearLayout.LayoutParams(-1, dp(1));
+        ruleParams.setMargins(dp(20), 0, 0, 0);
+        item.addView(actionRule, ruleParams);
+        TextView edit = queueSheetAction(tr("编辑", "Edit"), "edit", 0, enabled && !starting && !editing,
+            () -> beginQueueEdit(id, entry.optString("text")));
         edit.setTag("remoteQueueEdit:" + id);
-        LinearLayout.LayoutParams editParams = new LinearLayout.LayoutParams(-2, dp(48));
+        LinearLayout.LayoutParams editParams = new LinearLayout.LayoutParams(-2, dp(44));
         actions.addView(edit, editParams);
 
         String steerLabel = queueSteeringGoalId.isEmpty() ? tr("插入任务", "Insert") : tr("发给目标", "To goal");
-        TextView steer = queueSheetAction(steerLabel, 1, canSteer,
-            () -> { dismissQueueSheet(); queueCommand("queue-steer", id); });
+        TextView steer = queueSheetAction(steerLabel,
+            queueSteeringGoalId.isEmpty() ? "up" : "target", 1, canSteer,
+            () -> queueCommand("queue-steer", id));
         steer.setTag("remoteQueueSteer:" + id);
         steer.setContentDescription(tr("插入当前任务", "Send into the current task"));
-        LinearLayout.LayoutParams steerParams = new LinearLayout.LayoutParams(-2, dp(48));
+        LinearLayout.LayoutParams steerParams = new LinearLayout.LayoutParams(-2, dp(44));
         steerParams.setMarginStart(dp(4));
         actions.addView(steer, steerParams);
 
-        TextView remove = queueSheetAction(tr("移出", "Remove"), 2, enabled && !starting,
-            () -> { dismissQueueSheet(); queueCommand("queue-remove", id); });
+        TextView remove = queueSheetAction(tr("移出", "Remove"), "delete", 2, enabled && !starting && !editing,
+            () -> queueCommand("queue-remove", id));
         remove.setTag("remoteQueueRemove:" + id);
-        LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(-2, dp(48));
+        remove.setContentDescription(tr("移出队列：", "Remove from queue: ") + promptText);
+        LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(-2, dp(44));
         removeParams.setMarginStart(dp(4));
         actions.addView(remove, removeParams);
         item.addView(actions);
@@ -9087,36 +9459,25 @@ public final class MainActivity extends Activity {
         return names.toString();
     }
 
-    private TextView queueSheetButton(String label, boolean accentAction, boolean destructive, boolean enabled, Runnable action) {
+    /** A queue-card action with a compact symbol and a visible 44dp touch target. */
+    private TextView queueSheetAction(String label, String icon, int kind, boolean enabled, Runnable action) {
         Palette palette = Palette.of(this);
-        TextView button = text(label, Palette.TEXT_SMALL, destructive ? palette.error : accentAction ? accent : ink);
-        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        if (!enabled) button.setTextColor(muted);
-        int fill = destructive && enabled
-            ? Color.argb(16, Color.red(palette.error), Color.green(palette.error), Color.blue(palette.error))
-            : accentAction && enabled ? Color.argb(22, Color.red(accent), Color.green(accent), Color.blue(accent))
-            : palette.controlFill;
-        GradientDrawable face = rounded(fill);
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_CARD), face, rounded(Color.WHITE)));
-        button.setMinWidth(0); button.setMinHeight(dp(48)); button.setPadding(dp(3), 0, dp(3), 0);
-        button.setSingleLine(true); button.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        button.setGravity(Gravity.CENTER); button.setFocusable(true);
-        button.setEnabled(enabled); button.setAlpha(enabled ? 1f : .5f);
-        button.setOnClickListener(view -> { if (enabled) action.run(); });
-        return button;
-    }
-
-    private TextView queueSheetAction(String label, int kind, boolean enabled, Runnable action) {
-        Palette palette = Palette.of(this);
-        int color = kind == 2 ? palette.error : kind == 1 ? accent : ink;
+        int color = kind == 2 ? palette.error : kind == 1 ? palette.onAccent : muted;
         TextView button = text(label, Palette.TEXT_SMALL, enabled ? color : muted);
         button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        GradientDrawable face = rounded(kind == 1 && enabled
-            ? Color.argb(22, Color.red(accent), Color.green(accent), Color.blue(accent))
-            : Color.TRANSPARENT);
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_CARD), face,
-            rounded(Color.WHITE)));
-        button.setMinWidth(0); button.setMinHeight(dp(48)); button.setPadding(dp(12), 0, dp(12), 0);
+        LineIcon glyph = new LineIcon(icon, enabled ? color : muted);
+        glyph.setBounds(0, 0, dp(14), dp(14));
+        button.setCompoundDrawablePadding(dp(5));
+        button.setCompoundDrawablesRelative(glyph, null, null, null);
+        int fill = kind == 1 && enabled ? accent
+            : kind == 2 && enabled ? palette.controlFill : Color.TRANSPARENT;
+        GradientDrawable face = rounded(fill);
+        face.setStroke(dp(1), kind == 2 && enabled ? palette.cardBorder : fill);
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(
+            kind == 1 && enabled ? Palette.RIPPLE_ON_ACCENT_LIGHT : Palette.RIPPLE_ON_CARD),
+            face, rounded(Color.WHITE)));
+        button.setMinWidth(0); button.setMinHeight(dp(44));
+        button.setPadding(dp(kind == 1 ? 11 : 9), 0, dp(kind == 1 ? 11 : 9), 0);
         button.setSingleLine(true); button.setEllipsize(android.text.TextUtils.TruncateAt.END);
         button.setGravity(Gravity.CENTER); button.setFocusable(true);
         button.setEnabled(enabled); button.setAlpha(enabled ? 1f : .5f);
@@ -9127,6 +9488,8 @@ public final class MainActivity extends Activity {
     private void dismissQueueSheet() {
         if (queueDialog != null) queueDialog.dismiss();
         queueDialog = null; queueSheetPanel = null;
+        queueFeedback = "";
+        queueFeedbackError = false;
     }
 
     private void queueCommand(String action, String id) {
@@ -9143,29 +9506,64 @@ public final class MainActivity extends Activity {
         } catch (Exception error) { reportError("无法保存队列操作，请重试。", "Could not save the queue operation. Retry.", error); }
     }
 
-    private void showQueueEditor(String id, String expectedText, String draft) {
+    private void beginQueueEdit(String id, String expectedText) {
+        if (!connected || !controlAllowed || commandBusy || pendingCommand() != null) return;
+        try {
+            submitCommand(command("queue-edit-begin").put("queueId", id).put("expectedText", expectedText));
+        } catch (Exception error) {
+            reportError("无法开始编辑排队消息，请重试。", "Could not start editing the queued message. Retry.", error);
+        }
+    }
+
+    private void cancelQueueEdit() {
+        String id = queueEditId, token = queueEditToken, target = queueEditConversation;
+        queueEditId = ""; queueEditToken = ""; queueEditConversation = "";
+        if (id.isEmpty() || token.isEmpty() || !target.equals(conversationId)
+                || !connected || !controlAllowed || commandBusy || pendingCommand() != null) return;
+        try { submitCommand(command("queue-edit-cancel").put("queueId", id).put("editToken", token)); }
+        catch (Exception error) { /* The desktop lease expires on its own. */ }
+    }
+
+    private void showQueueEditor(String id, String expectedText, String draft, String token) {
         if (!connected || !controlAllowed || commandBusy || pendingCommand() != null) return;
         String target = conversationId, server = instance;
+        queueEditId = id; queueEditToken = token; queueEditConversation = target;
+        openQueueEditor(id, expectedText, draft, token, target, server);
+    }
+
+    private void openQueueEditor(String id, String expectedText, String draft, String token,
+                                 String target, String server) {
         EditText editor = new EditorInput(this); editor.setTag("remoteQueueEditor");
         editor.setText(draft); editor.setTextSize(Palette.TEXT_INPUT); editor.setTextColor(ink);
         editor.setGravity(Gravity.TOP); editor.setMinLines(3); editor.setMaxLines(10);
         editor.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         editor.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(16000)});
         SettingsField field = new SettingsField(editor);
-        CamelliaDialog dialog = new CamelliaDialog.Builder(this).setTitle(tr("重新编辑", "Edit"))
+        CamelliaDialog.Builder builder = new CamelliaDialog.Builder(this).setTitle(tr("重新编辑", "Edit"))
             .setMessage(tr("保存后保留消息原来的设备归属、排队位置和附件。", "Saving keeps this message's source, queue position and attachments."))
             .setView(field).setPositiveButton(tr("保存", "Save"), null)
-            .setNegativeButton(tr("取消", "Cancel"), null).show();
+            .setNegativeButton(tr("取消", "Cancel"), null);
+        builder.setOnCancelListener(ignored -> cancelQueueEdit());
+        CamelliaDialog dialog = builder.create();
+        dialog.setOnDismissListener(ignored -> {
+            if (queueEditConversation.equals(target) && queueEditId.equals(id) && !queueEditSaving) cancelQueueEdit();
+        });
+        dialog.show();
         dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             if (editor.getText().toString().trim().isEmpty()) { editor.setError(tr("请输入消息", "Enter a message")); return; }
             if (!connected || !controlAllowed || commandBusy || pendingCommand() != null || !target.equals(conversationId) || !server.equals(instance)) {
                 editor.setError(tr("请等待连接恢复或当前操作完成", "Wait for the connection or current operation")); return;
             }
             try {
-                JSONObject payload = command("queue-edit").put("queueId", id).put("expectedText", expectedText).put("prompt", editor.getText().toString());
+                JSONObject payload = command("queue-edit-save").put("queueId", id).put("editToken", token).put("prompt", editor.getText().toString());
+                queueEditSaving = true;
                 submitCommand(payload); dialog.dismiss();
-            } catch (Exception error) { editor.setError(tr("无法保存，请重试", "Could not save. Retry.")); }
+            } catch (Exception error) {
+                queueEditSaving = false;
+                editor.setError(tr("无法保存，请重试", "Could not save. Retry."));
+            }
         });
+        dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).setOnClickListener(view -> { cancelQueueEdit(); dialog.dismiss(); });
         editor.requestFocus(); editor.setSelection(editor.length());
     }
 
@@ -9511,6 +9909,23 @@ public final class MainActivity extends Activity {
         };
     }
 
+    /**
+     * Settles this sheet's optimistic submitting state when the answer command
+     * finishes. An accepted answer closes the form; a refused one returns it to
+     * its normal state so the same request can be answered again. The approval
+     * also disappears from the next snapshot, so the receipt cannot be the only
+     * path that ends the spinner.
+     */
+    private void finishWorkQuestionSubmission(JSONObject payload, boolean accepted) {
+        if (workQuestionRequest == null || payload == null || !"approve".equals(payload.optString("action"))) return;
+        String requestId = payload.optString("approvalId");
+        if (requestId.isEmpty() || !requestId.equals(workQuestionRequest.optString("requestId"))) return;
+        if (!workQuestionTarget.equals(conversationId) || !workQuestionServer.equals(instance)) return;
+        if (accepted) { closeWorkQuestions(); return; }
+        workQuestionSubmitting = false;
+        if (workQuestionView != null) renderWorkQuestion();
+    }
+
     private View automationTask(JSONObject task) {
         LinearLayout card = automationCard(); card.setTag("remoteTask");
         LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
@@ -9788,6 +10203,7 @@ public final class MainActivity extends Activity {
                     catch (Exception saveError) { if (current) reportError("无法保存待确认状态。", "Could not save pending state.", saveError); }
                     if (current) {
                         if (!urgent) commandBusy = false;
+                        if ("approve".equals(payload.optString("action"))) finishWorkQuestionSubmission(payload, false);
                         if (payload.optString("action").equals("send") || payload.optString("action").equals("resend")) outgoingState("unconfirmed");
                         setStatusError(ErrorDetails.withSummary(tr("发送未确认：连接失败或超时。请重试同一请求，避免重复发送。", "Send unconfirmed: connection failed or timed out. Retry the same request to avoid duplicates."), error));
                         updateControls();
@@ -9914,6 +10330,7 @@ public final class MainActivity extends Activity {
         if (!sameComputer(owner) || !foreground || isDestroyed() || !screen.equals("detail")
                 || !target.equals(conversationId)) return;
         commandBusy = false;
+        if ("approve".equals(payload.optString("action"))) finishWorkQuestionSubmission(payload, false);
         if (payload.optString("action").equals("send") || payload.optString("action").equals("resend"))
             outgoingState("unconfirmed");
         setStatusError(tr("等待电脑确认超时，操作可能已执行。请重试同一请求，不要重复发送。", "Timed out waiting for confirmation; the operation may have executed. Retry the same request, not a new copy."));
@@ -9998,7 +10415,8 @@ public final class MainActivity extends Activity {
                 || !payload.optString("requestId").equals(queued.optJSONObject("payload").optString("requestId"))) return;
         boolean urgent = payload.optString("action").startsWith("stop");
         if (!urgent) commandBusy = false;
-        if (result.optBoolean("ok") && workStatus != null) workStatus.clear();
+        finishWorkQuestionSubmission(payload, result.optBoolean("ok"));
+        if ((result.optBoolean("ok") || !result.optString("state").isEmpty()) && workStatus != null) workStatus.clear();
         if (result.optString("state").equals("pending")) {
             if (android.os.SystemClock.elapsedRealtime() >= commandCheckDeadline) {
                 markCommandTimedOut(credentials, payload); return;
@@ -10033,6 +10451,7 @@ public final class MainActivity extends Activity {
             JSONObject current = result.optJSONObject("current");
             boolean currentState = payload.optString("instanceId").equals(instance) || current != null && current.optString("instanceId").equals(instance);
             if (current != null && currentState) applySnapshot(current);
+            if (currentState && conversationId.equals(target)) renderApprovals();
             if (result.optBoolean("ok")) {
                 if (payload.optString("action").equals("fork") && target != null && target.equals(forkReplyTarget)) {
                     JSONObject fork = result.optJSONObject("conversation");
@@ -10072,6 +10491,28 @@ public final class MainActivity extends Activity {
                     if (!result.isNull("warning") && !result.optString("warning").isEmpty()) message += tr(" 刷新额度失败，请稍后重新查询。", " Refresh failed. Check the quota again later.");
                     setStatusNotice(message);
                 }
+                if (currentState && conversationId.equals(target)) {
+                    String action = payload.optString("action");
+                    if (action.equals("queue-edit-begin") && conversationId.equals(target)) {
+                        queueFeedback = ""; queueFeedbackError = false;
+                        String text = result.optString("prompt", "");
+                        if (text.isEmpty()) text = payload.optString("expectedText");
+                        showQueueEditor(payload.optString("queueId"), payload.optString("expectedText"),
+                            text, result.optString("editToken"));
+                    } else if (action.equals("queue-edit-save")) {
+                        queueEditSaving = false;
+                        queueEditId = ""; queueEditToken = ""; queueEditConversation = "";
+                        queueFeedback = tr("排队消息已保存", "Queued message saved");
+                        queueFeedbackError = false;
+                        if (queueDialog != null && queueDialog.isShowing()) refreshQueueSheet();
+                    } else {
+                        queueFeedback = action.equals("queue-remove") ? tr("已移出队列", "Removed from queue")
+                            : action.equals("queue-steer") ? tr("已交给当前任务", "Sent into the current task")
+                            : action.equals("queue-resume") ? tr("队列已继续", "Queue resumed") : queueFeedback;
+                        queueFeedbackError = false;
+                        if (queueDialog != null && queueDialog.isShowing()) refreshQueueSheet();
+                    }
+                }
             } else {
                 if (submitted && outgoingMessage != null) {
                     // A refused edit stays an edit: keep its target so the restored
@@ -10085,9 +10526,19 @@ public final class MainActivity extends Activity {
                     persistDraft();
                     outgoingState("failed");
                 }
-                if (payload.optString("action").equals("queue-edit") && conversationId.equals(target)) {
+                if (payload.optString("action").equals("queue-edit-save") && conversationId.equals(target)) {
                     setStatusError(result.optString("error"));
-                    showQueueEditor(payload.optString("queueId"), payload.optString("expectedText"), payload.optString("prompt"));
+                    queueFeedback = tr("操作未完成：", "Not completed: ") + result.optString("error");
+                    queueFeedbackError = true;
+                    openQueueEditor(payload.optString("queueId"), payload.optString("expectedText"),
+                        payload.optString("prompt"), queueEditToken, target, instance);
+                    queueEditSaving = false;
+                } else if (payload.optString("action").equals("queue-edit-begin") && conversationId.equals(target)) {
+                    setStatusError(result.optString("error"));
+                } else if (currentState && conversationId.equals(target) && payload.optString("action").startsWith("queue-")) {
+                    queueFeedback = tr("操作未完成：", "Not completed: ") + result.optString("error");
+                    queueFeedbackError = true;
+                    if (queueDialog != null && queueDialog.isShowing()) refreshQueueSheet();
                 } else new CamelliaDialog.Builder(this).setTitle(tr("操作未确认成功", "Operation not confirmed successful"))
                     .setMessage(tr("请先检查最新会话状态，再决定是否重新操作。", "Inspect the latest conversation before deciding whether to submit a new operation.") + "\n" + result.optString("error"))
                     .setPositiveButton(tr("知道了", "OK"), null).show();

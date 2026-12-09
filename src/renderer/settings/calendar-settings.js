@@ -1,6 +1,6 @@
 'use strict';
 
-function createCalendarSettingsCollection({ edit, commit, repeatNames }) {
+function createCalendarSettingsCollection({ edit, commit, repeatLabel }) {
   const { calendarDay, calendarDaysInRange } = window.CamelliaTaskSchedule;
   const i18n = window.CamelliaI18n;
   const t = key => i18n.t(key);
@@ -101,7 +101,7 @@ function createCalendarSettingsCollection({ edit, commit, repeatNames }) {
     const when = next ? t('Next reminder {0}').replace('{0}', time) : time;
     const zone = item.timeZone === localZone ? '' : ' · ' + item.timeZone;
     const main = el('div', 'calendar-entry-main');
-    main.append(title, el('div', 'calendar-entry-time', when + ' · ' + t(repeatNames[item.repeat]) + zone));
+    main.append(title, el('div', 'calendar-entry-time', when + ' · ' + repeatLabel(item) + zone));
 
     const isOpen = openId === item.id;
     const actions = el('div', 'calendar-actions calendar-entry-actions');

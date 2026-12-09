@@ -36,6 +36,32 @@ struct ScrollViewportFrameKey: PreferenceKey {
     }
 }
 
+/// Publishes only the threshold crossing, not every scroll frame, so showing
+/// the return control does not re-render the transcript on each movement.
+private struct JumpToLatestVisibilityModifier: ViewModifier {
+    @Binding var visible: Bool
+    @State private var viewportBottom: CGFloat = .nan
+    @State private var contentBottom: CGFloat = .nan
+
+    func body(content: Content) -> some View {
+        content
+            .onPreferenceChange(ScrollViewportBottomKey.self) { value in
+                viewportBottom = value
+                update()
+            }
+            .onPreferenceChange(ScrollContentBottomKey.self) { value in
+                contentBottom = value
+                update()
+            }
+    }
+
+    private func update() {
+        guard !viewportBottom.isNaN, !contentBottom.isNaN else { return }
+        let next = contentBottom - viewportBottom >= ScrollFollow.threshold
+        if next != visible { visible = next }
+    }
+}
+
 extension View {
     /// Probes this view's bottom edge as the scroll viewport.
     func measuringViewportBottom() -> some View {
@@ -68,5 +94,11 @@ extension View {
             .simultaneousGesture(DragGesture(minimumDistance: 1)
                 .onChanged { tracker.userScrolled(translation: $0.translation.height) }
                 .onEnded { _ in tracker.endUserScroll() })
+    }
+
+    /// Binds whether the reader is far enough from the end for the return
+    /// control to be useful.
+    func trackingJumpToLatestVisibility(_ visible: Binding<Bool>) -> some View {
+        modifier(JumpToLatestVisibilityModifier(visible: visible))
     }
 }

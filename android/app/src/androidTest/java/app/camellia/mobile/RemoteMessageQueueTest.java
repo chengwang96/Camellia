@@ -198,19 +198,73 @@ public class RemoteMessageQueueTest extends InstrumentationTestCase {
                 view("remoteQueue:one").getElevation(), 0f);
             assertFalse("The sheet list should rely on the visible next card, not a scrollbar",
                 ((android.widget.ScrollView) view("remoteQueueList")).isVerticalScrollBarEnabled());
+            assertNull("The queue phase explanation must stay in the header, not repeat as a banner",
+                view("remoteQueueNotice"));
             for (String tag : new String[]{"remoteQueueEdit:one", "remoteQueueSteer:one"}) {
                 TextView action = (TextView) view(tag);
                 assertTrue(action.getGlobalVisibleRect(bounds)); assertEquals(action.getHeight(), bounds.height());
                 assertEquals(1, action.getLineCount());
+                assertNotNull("Each queue action must carry its icon", action.getCompoundDrawablesRelative()[0]);
                 assertTrue("Action label must fit on narrow screens", action.getPaint().measureText(action.getText().toString())
                     <= action.getWidth() - action.getPaddingLeft() - action.getPaddingRight());
             }
         });
+        android.os.SystemClock.sleep(2200);
+        getInstrumentation().waitForIdleSync();
         android.graphics.Bitmap screenshot = getInstrumentation().getUiAutomation().takeScreenshot();
         assertNotNull(screenshot);
         java.io.File target = new java.io.File(getInstrumentation().getTargetContext().getExternalFilesDir(null), "remote-queue.png");
         try (java.io.FileOutputStream output = new java.io.FileOutputStream(target)) { screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output); }
         screenshot.recycle();
+    }
+
+    public void testQueueSheetLightAppearanceKeepsHierarchyAndActionsInsideTheSheet() throws Exception {
+        ui(() -> snapshot(true, true, new JSONArray().put(entry("one", "queued")).put(entry("two", "queued")), 3));
+        openQueueSheet();
+        var context = getInstrumentation().getTargetContext();
+        String theme = MobilePreferences.get(context, "theme");
+        String language = MobilePreferences.get(context, "language");
+        try {
+            MobilePreferences.set(context, "theme", "light");
+            MobilePreferences.set(context, "language", "zh-CN");
+            activity.finish();
+            getInstrumentation().waitForIdleSync();
+            activity = (MainActivity) getInstrumentation().startActivitySync(
+                new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            ui(() -> {
+                invoke("stopNetwork"); field("store", store); field("credentials", store.load());
+                field("chinese", true); field("foreground", false); field("conversationId", id);
+                invoke("detailScreen"); field("api", null);
+                field("connected", true); field("controlAllowed", true);
+                snapshot(true, true, new JSONArray().put(entry("one", "queued")).put(entry("two", "queued")), 4);
+            });
+            openQueueSheet();
+        } catch (Exception error) {
+            throw new AssertionError(error);
+        }
+        ui(() -> {
+            android.graphics.Rect bounds = new android.graphics.Rect();
+            android.graphics.Rect sheetBounds = new android.graphics.Rect();
+            View sheet = view("queueSheet");
+            assertTrue(sheet.getGlobalVisibleRect(sheetBounds));
+            assertTrue("A light sheet must draw its panel before the screenshot", sheetBounds.width() > 0 && sheetBounds.height() > 0);
+            TextView edit = (TextView) view("remoteQueueEdit:one");
+            assertTrue(edit.getGlobalVisibleRect(bounds));
+            assertTrue("The actions must remain visible in light appearance", bounds.bottom <= sheetBounds.bottom);
+            TextView summary = (TextView) view("remoteQueueSummary");
+            assertEquals("手机 1 · 电脑 1 · 等待当前任务结束", summary.getText().toString());
+            assertEquals("下一条", ((TextView) view("remoteQueueNext")).getText().toString());
+        });
+        android.os.SystemClock.sleep(900);
+        android.graphics.Bitmap screenshot = getInstrumentation().getUiAutomation().takeScreenshot();
+        assertNotNull(screenshot);
+        java.io.File target = new java.io.File(context.getExternalFilesDir(null), "remote-queue-light.png");
+        try (java.io.FileOutputStream output = new java.io.FileOutputStream(target)) {
+            screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output);
+        }
+        screenshot.recycle();
+        MobilePreferences.set(context, "theme", theme);
+        MobilePreferences.set(context, "language", language);
     }
 
     public void testQueueEditAndSteerAvailabilityTracksRunConnectionAndStartingState() {
@@ -298,6 +352,14 @@ public class RemoteMessageQueueTest extends InstrumentationTestCase {
             input().setText("保留草稿"); field("foreground", true); view("remoteQueueEdit:one").performClick();
         });
         getInstrumentation().waitForIdleSync();
+        ui(() -> {
+            JSONObject pending = ((JSONObject) field("credentials")).getJSONObject("pendingCommand").getJSONObject("payload");
+            assertEquals("queue-edit-begin", pending.getString("action"));
+            assertEquals("one", pending.getString("queueId"));
+            assertEquals(original, pending.getString("expectedText"));
+            finish(pending, new JSONObject().put("ok", true).put("state", "accepted").put("editToken", "lease-1"));
+        });
+        getInstrumentation().waitForIdleSync();
         android.os.Bundle value = new android.os.Bundle();
         value.putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "修改后的排队消息");
         assertTrue(accessibleText(original).performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, value));
@@ -306,8 +368,8 @@ public class RemoteMessageQueueTest extends InstrumentationTestCase {
         getInstrumentation().waitForIdleSync();
         ui(() -> {
             JSONObject pending = ((JSONObject) field("credentials")).getJSONObject("pendingCommand").getJSONObject("payload");
-            assertEquals("queue-edit", pending.getString("action")); assertEquals("one", pending.getString("queueId"));
-            assertEquals(original, pending.getString("expectedText")); assertEquals("修改后的排队消息", pending.getString("prompt"));
+            assertEquals("queue-edit-save", pending.getString("action")); assertEquals("one", pending.getString("queueId"));
+            assertEquals("lease-1", pending.getString("editToken")); assertEquals("修改后的排队消息", pending.getString("prompt"));
             assertEquals("保留草稿", input().getText().toString());
             assertEquals(1, ((JSONArray) field("remoteQueue")).getJSONObject(0).getJSONArray("attachments").length());
             assertEquals("desktop", ((JSONArray) field("remoteQueue")).getJSONObject(0).getString("source"));

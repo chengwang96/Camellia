@@ -1103,6 +1103,8 @@ struct ConversationDetailView: View {
     /// Set on open and on send, where Android scrolls to the end outright
     /// rather than only from the bottom. Cleared by the first follow.
     @State private var pendingFollow = true
+    @State private var showsJumpToLatest = false
+    @State private var latestButtonY: CGFloat?
     @State private var showsSubtaskPage = false
     @State private var subtaskTurn: Int64 = 0
     @State private var selectedSubtask: String?
@@ -1111,77 +1113,7 @@ struct ConversationDetailView: View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        olderControl().id("history-start")
-                        ForEach(model.transcript.earlierSubtaskTurns, id: \.self) { turn in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(model.usesChinese ? "更早轮次的子任务" : "Subtasks from an earlier turn")
-                                    .font(.caption).foregroundColor(Palette.muted)
-                                SubtaskTurnCard(tasks: model.transcript.subagents.filter { $0.userSeq == turn }) { id in
-                                    selectedSubtask = id; subtaskTurn = turn; showsSubtaskPage = true
-                                }.environmentObject(model)
-                            }.id("earlier-subtasks:\(turn)")
-                        }
-                        if showsEmptyState {
-                            EmptyConversationView()
-                                .id("empty")
-                        }
-                        ForEach(model.transcript.messages, id: \.id) { row in
-                            MessageView(row: row,
-                                        editable: canEdit(row),
-                                        onEdit: { model.beginEdit(row.id) },
-                                        onFork: row.message.role == .assistant && row.message.userSeq != nil
-                                            && !model.transcript.busy && model.canDrive
-                                            && model.access.canCreate && model.access.capabilities.contains(.fork)
-                                            ? { model.forkReply(userSeq: row.message.userSeq ?? 0, assistantSeq: row.id) } : nil,
-                                        onOpenArtifacts: { reference in
-                                            artifactSelection = ArtifactSelection(seq: row.id, reference: reference)
-                                            showArtifacts = true
-                                        },
-                                        images: model.inlineImageLoader(seq: row.id), chinese: model.usesChinese)
-                                .environment(\.processIdentity, "remote:\(model.transcript.messages.last(where: { $0.message.role == .user && $0.id < row.id })?.id ?? row.id)")
-                                .id(row.id)
-                            if row.message.role == .user {
-                                let tasks = model.transcript.subagents.filter { $0.userSeq == row.id }
-                                if !tasks.isEmpty {
-                                    SubtaskTurnCard(tasks: tasks) { id in
-                                        selectedSubtask = id; subtaskTurn = row.id; showsSubtaskPage = true
-                                    }.environmentObject(model)
-                                }
-                            }
-                        }
-                        if !model.transcript.historyDetached, let live = model.transcript.live {
-                            LiveView(live: live, process: model.transcript.liveProcess).id("live")
-                                .environment(\.processIdentity, "remote:\(live.userSeq)")
-                            if live.showsDesktopApprovalNotice(
-                                canControl: model.transcript.permission == .control) {
-                                Text("有待处理授权，请回到电脑处理。")
-                                    .font(.system(size: Palette.textNote))
-                                    .foregroundColor(Palette.accent)
-                                    .id("desktop-approval-notice")
-                            }
-                            ForEach(live.visibleApprovals(
-                                canControl: model.transcript.permission == .control)) { approval in
-                                ApprovalCard(approval: approval).id("approval-\(approval.id)")
-                            }
-                        } else if !model.transcript.historyDetached, !model.transcript.pendingProcess.isEmpty {
-                            ProcessView(entries: model.transcript.pendingProcess)
-                                .id("pendingProcess")
-                                .environment(\.processIdentity, "remote:\(model.transcript.messages.last(where: { $0.message.role == .user })?.id ?? 0)")
-                        }
-                        if !model.transcript.historyDetached, let outgoing = model.outgoing,
-                           model.detailAccessFailure == nil {
-                            PendingView(state: outgoing,
-                                        at: model.outgoingAt,
-                                        legacyImage: model.outgoingLegacyImage,
-                                        chinese: model.usesChinese,
-                                        showBubble: !model.outgoingBubbleIsSynced,
-                                        retryEnabled: model.canDrive && !model.commandBusy
-                                            && model.hasPendingDetailOperation,
-                                        onRetry: { model.retryPendingDetailOperation() })
-                                .id("outgoing")
-                        }
-                    }
+                    transcriptContent
                     .padding(.horizontal, PageGutter.horizontal)
                     .padding(.vertical, 12)
                     .chatContentTailPadding()
@@ -1239,8 +1171,24 @@ struct ConversationDetailView: View {
                     pendingFollow = true
                     DispatchQueue.main.async { followIfNeeded(proxy, animated: false) }
                 }
+                .overlay {
+                    GeometryReader { geometry in
+                        if showsJumpToLatest, let latestButtonY {
+                            JumpToLatestPlacement(composerTop: latestButtonY,
+                                                  pageHeight: geometry.size.height) {
+                                follow.following()
+                                pendingFollow = true
+                                if let last = bottomId {
+                                    withAnimation { proxy.scrollTo(last, anchor: .bottom) }
+                                }
+                            }
+                        }
+                    }
+                    .allowsHitTesting(showsJumpToLatest)
+                }
             }
             .trackingScrollFollow(follow)
+            .trackingJumpToLatestVisibility($showsJumpToLatest)
             .chatDock {
                 VStack(spacing: 0) {
                     if model.transcript.historyDetached {
@@ -1263,6 +1211,10 @@ struct ConversationDetailView: View {
                                  onModelPicker: { remotePopup = .models },
                                  onPermission: { remotePopup = .permissions })
                             .environmentObject(model)
+                            .background(GeometryReader { geometry in
+                                Color.clear.preference(key: RemoteComposerTopKey.self,
+                                                       value: geometry.frame(in: .named("remote-chat-detail")).minY)
+                            })
                     }
                     StreamBar().environmentObject(model)
                 }
@@ -1272,6 +1224,7 @@ struct ConversationDetailView: View {
         .coordinateSpace(name: "remote-chat-detail")
         .onPreferenceChange(RemoteModelAnchorKey.self) { modelAnchor = $0 }
         .onPreferenceChange(RemotePermissionAnchorKey.self) { permissionAnchor = $0 }
+        .onPreferenceChange(RemoteComposerTopKey.self) { latestButtonY = $0 }
         .overlay {
             GeometryReader { geometry in
                 if showComputerPicker {
@@ -1448,6 +1401,93 @@ struct ConversationDetailView: View {
         }
     }
 
+    private var transcriptContent: some View {
+        LazyVStack(alignment: .leading, spacing: 14) {
+            olderControl().id("history-start")
+            ForEach(model.transcript.earlierSubtaskTurns, id: \.self) { turn in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(model.usesChinese ? "更早轮次的子任务" : "Subtasks from an earlier turn")
+                        .font(.caption).foregroundColor(Palette.muted)
+                    SubtaskTurnCard(tasks: model.transcript.subagents.filter { $0.userSeq == turn }) { id in
+                        selectedSubtask = id; subtaskTurn = turn; showsSubtaskPage = true
+                    }.environmentObject(model)
+                }.id("earlier-subtasks:\(turn)")
+            }
+            if showsEmptyState {
+                EmptyConversationView()
+                    .id("empty")
+            }
+            ForEach(model.transcript.messages, id: \.id) { row in
+                transcriptRow(row)
+            }
+            transcriptTail
+        }
+        .padding(.horizontal, PageGutter.horizontal)
+        .padding(.vertical, 12)
+        .chatContentTailPadding()
+        .measuringContentBottom()
+        .environment(\.processDisclosures, processDisclosures)
+    }
+
+    @ViewBuilder
+    private func transcriptRow(_ row: RenderedMessage) -> some View {
+        MessageView(row: row,
+                    editable: canEdit(row),
+                    onEdit: { model.beginEdit(row.id) },
+                    onFork: row.message.role == .assistant && row.message.userSeq != nil
+                        && !model.transcript.busy && model.canDrive
+                        && model.access.canCreate && model.access.capabilities.contains(.fork)
+                        ? { model.forkReply(userSeq: row.message.userSeq ?? 0, assistantSeq: row.id) } : nil,
+                    onOpenArtifacts: { reference in
+                        artifactSelection = ArtifactSelection(seq: row.id, reference: reference)
+                        showArtifacts = true
+                    },
+                    images: model.inlineImageLoader(seq: row.id), chinese: model.usesChinese)
+            .environment(\.processIdentity, "remote:\(model.transcript.messages.last(where: { $0.message.role == .user && $0.id < row.id })?.id ?? row.id)")
+            .id(row.id)
+        if row.message.role == .user {
+            let tasks = model.transcript.subagents.filter { $0.userSeq == row.id }
+            if !tasks.isEmpty {
+                SubtaskTurnCard(tasks: tasks) { id in
+                    selectedSubtask = id; subtaskTurn = row.id; showsSubtaskPage = true
+                }.environmentObject(model)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var transcriptTail: some View {
+        if !model.transcript.historyDetached, let live = model.transcript.live {
+            LiveView(live: live, process: model.transcript.liveProcess).id("live")
+                .environment(\.processIdentity, "remote:\(live.userSeq)")
+            if live.showsDesktopApprovalNotice(canControl: model.transcript.permission == .control) {
+                Text("有待处理授权，请回到电脑处理。")
+                    .font(.system(size: Palette.textNote))
+                    .foregroundColor(Palette.accent)
+                    .id("desktop-approval-notice")
+            }
+            ForEach(live.visibleApprovals(canControl: model.transcript.permission == .control)) { approval in
+                ApprovalCard(approval: approval).id("approval-\(approval.id)")
+            }
+        } else if !model.transcript.historyDetached, !model.transcript.pendingProcess.isEmpty {
+            ProcessView(entries: model.transcript.pendingProcess)
+                .id("pendingProcess")
+                .environment(\.processIdentity, "remote:\(model.transcript.messages.last(where: { $0.message.role == .user })?.id ?? 0)")
+        }
+        if !model.transcript.historyDetached, let outgoing = model.outgoing,
+           model.detailAccessFailure == nil {
+            PendingView(state: outgoing,
+                        at: model.outgoingAt,
+                        legacyImage: model.outgoingLegacyImage,
+                        chinese: model.usesChinese,
+                        showBubble: !model.outgoingBubbleIsSynced,
+                        retryEnabled: model.canDrive && !model.commandBusy
+                            && model.hasPendingDetailOperation,
+                        onRetry: { model.retryPendingDetailOperation() })
+                .id("outgoing")
+        }
+    }
+
     private func pickComputer(_ action: ComputerPickerAction) {
         showComputerPicker = false
         if case .open(let computer) = action,
@@ -1574,6 +1614,7 @@ struct ConversationDetailView: View {
 }
 
 private struct MessageView: View {
+    @EnvironmentObject private var model: AppModel
     let row: RenderedMessage
     let editable: Bool
     let onEdit: () -> Void
@@ -2079,7 +2120,9 @@ struct RemoteFeedbackFixtureView: View {
                 .foregroundColor(Palette.accent)
                 MessageView(row: RenderedMessage(
                     message: RemoteMessage(seq: 1, role: .user,
-                                           text: "Repeat prompt", at: at), process: []),
+                                           text: "Repeat prompt", at: at,
+                                           attachedFiles: [RemoteAttachmentFile(name: "notes.pdf", isImage: false, size: 120)]),
+                    process: []),
                     editable: true, onEdit: { editTaps += 1 }, onOpenArtifacts: { _ in })
                 MessageView(row: RenderedMessage(
                     message: RemoteMessage(seq: 2, role: .assistant,
@@ -2440,6 +2483,11 @@ private struct RemotePermissionAnchorKey: PreferenceKey {
 private struct RemoteAttachHeightKey: PreferenceKey {
     static var defaultValue: CGFloat = 460
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+private struct RemoteComposerTopKey: PreferenceKey {
+    static var defaultValue: CGFloat? = nil
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = nextValue() }
 }
 
 struct Composer: View {

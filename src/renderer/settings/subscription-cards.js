@@ -173,14 +173,18 @@ window.renderSubscriptionCards = ({
     if (engine !== 'codex' || typeof onReset !== 'function' || !account.signedIn) return '';
     const count = account.rateLimitResetCredits?.availableCount;
     const countText = Number.isSafeInteger(count) ? ' · ' + count : '';
+    const nearestExpiry = count > 0 ? (account.rateLimitResetCredits?.credits || [])
+      .filter(credit => credit.status === 'available' && credit.resetType === 'codexRateLimits'
+        && (!credit.expiresAt || credit.expiresAt * 1000 > Date.now()))
+      .reduce((earliest, credit) => credit.expiresAt && (!earliest || credit.expiresAt < earliest) ? credit.expiresAt : earliest, null) : null;
+    const expiryDate = nearestExpiry ? date(nearestExpiry * 1000) : '';
+    const expiry = expiryDate ? t('Earliest expiry: {0}').replace('{0}', expiryDate) : '';
     const hint = Number.isSafeInteger(count) ? t('{0} reset credits available').replace('{0}', count) : t('Reset credit information is unavailable.');
     const label = `<span class="subscription-reset-label">${esc(t('Reset credits'))}${countText}</span>`;
-    if (compact) return `<button type="button" class="subscription-reset is-compact" data-card-action="reset"
-      title="${esc(t('Manual only') + ' · ' + hint)}" aria-label="${esc(t('Use an official reset credit'))}"
-      ${count === 0 ? 'disabled' : ''}>${icon('refresh')}${label}</button>`;
-    return `<button type="button" class="subscription-reset is-current" data-card-action="reset"
-      title="${esc(t('Manual only') + ' · ' + hint)}" aria-label="${esc(t('Use an official reset credit'))}"
-      ${count === 0 ? 'disabled' : ''}>${icon('refresh')}${label}<small class="subscription-reset-note">${esc(t('Manual only'))}</small></button>`;
+    return `<button type="button" class="subscription-reset ${compact ? 'is-compact' : 'is-current'}" data-card-action="reset"
+      title="${esc(hint + (expiry ? ' · ' + expiry : ''))}" aria-label="${esc(t('Use an official reset credit'))}"
+      ${count === 0 ? 'disabled' : ''}>${icon('refresh')}<span class="subscription-reset-copy">${label}${!compact && expiry
+        ? `<small class="subscription-reset-note">${esc(expiry)}</small>` : ''}</span></button>`;
   };
   const stateMarkup = account => `<p class="subscription-state ${stateFor(account)}"><i aria-hidden="true"></i>${esc(stateText(account))}</p>`;
   const noteMarkup = account => typeof onLabel === 'function' && account.label

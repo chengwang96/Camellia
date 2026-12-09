@@ -26,7 +26,20 @@ function createCalendarUI(root, api, { createButton = null, createCollection = n
   const content = el('div');
   root.append(error, content);
   const repeatNames = { once: 'Does not repeat', daily: 'Every day', weekly: 'Weekly', monthly: 'Monthly' };
-  const collection = createCollection?.({ edit: editor, commit, repeatNames });
+  const weekdayOrder = [1, 2, 3, 4, 5, 6, 0];
+  const weekdayOf = day => new Date(day + 'T00:00:00Z').getUTCDay();
+  const weekdaysOf = item => Array.isArray(item.weekdays) && item.weekdays.length
+    ? item.weekdays : [weekdayOf(item.day)];
+  const weekdayLabel = value => new Intl.DateTimeFormat(window.CamelliaI18n.locale, {
+    timeZone: 'UTC', weekday: 'short',
+  }).format(new Date(Date.UTC(2023, 0, 1 + value)));
+  const repeatLabel = item => {
+    const name = t(repeatNames[item.repeat]);
+    if (item.repeat !== 'weekly') return name;
+    const days = [...weekdaysOf(item)].sort((a, b) => weekdayOrder.indexOf(a) - weekdayOrder.indexOf(b));
+    return name + ' · ' + days.map(weekdayLabel).join(window.CamelliaI18n.locale.startsWith('zh') ? '、' : ', ');
+  };
+  const collection = createCollection?.({ edit: editor, commit, repeatNames, repeatLabel });
   const newReminderButton = createButton ?? collection?.createButton;
   const displayTime = item => item.nextAt
     ? new Intl.DateTimeFormat(window.CamelliaI18n.locale, {
@@ -80,6 +93,29 @@ function createCalendarUI(root, api, { createButton = null, createCollection = n
       const option = el('option', t(label)); option.value = value; repeat.append(option);
     }
     repeat.value = item?.repeat || 'once';
+    const weekdayField = el('fieldset', '', 'calendar-weekdays-field');
+    const weekdayLegend = el('legend', t('Days of week'));
+    const weekdayChoices = el('div', '', 'calendar-weekdays');
+    const selectedWeekdays = new Set(item?.repeat === 'weekly' ? weekdaysOf(item) : [weekdayOf(date.value)]);
+    for (const value of weekdayOrder) {
+      const choice = el('label', '', 'calendar-weekday-choice');
+      const checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.value = String(value);
+      checkbox.checked = selectedWeekdays.has(value);
+      choice.append(checkbox, el('span', weekdayLabel(value)));
+      weekdayChoices.append(choice);
+    }
+    let pristineWeekdays = !item || item.repeat !== 'weekly';
+    weekdayChoices.addEventListener('change', event => {
+      if (!(event.target instanceof HTMLInputElement) || !event.target.checked) return;
+      if (!pristineWeekdays) return;
+      for (const input of weekdayChoices.querySelectorAll('input')) {
+        if (input !== event.target) input.checked = false;
+      }
+      pristineWeekdays = false;
+    });
+    weekdayField.append(weekdayLegend, weekdayChoices);
+    weekdayField.hidden = repeat.value !== 'weekly';
+    repeat.addEventListener('change', () => { weekdayField.hidden = repeat.value !== 'weekly'; });
     const field = (label, control) => {
       const wrapper = el('label'); wrapper.append(el('span', t(label)), control); return wrapper;
     };
@@ -92,11 +128,18 @@ function createCalendarUI(root, api, { createButton = null, createCollection = n
     }), save);
     const fields = el('div', '', 'calendar-fields');
     fields.append(field('First date', date), field('Time of day', time), field('Repeat', repeat), field('Time zone', zone));
-    form.append(el('h3', t(item ? 'Edit reminder' : 'New reminder')), field('Reminder text', name), fields, actions);
+    form.append(el('h3', t(item ? 'Edit reminder' : 'New reminder')), field('Reminder text', name), fields, weekdayField, actions);
     form.addEventListener('submit', event => {
       event.preventDefault();
+      const weekdays = [...weekdayChoices.querySelectorAll('input:checked')].map(input => Number(input.value));
+      if (repeat.value === 'weekly' && !weekdays.length) {
+        error.textContent = t('Choose one or more weekdays');
+        weekdayChoices.querySelector('input')?.focus();
+        return;
+      }
       void commit(item ? 'update' : 'create', {
         id: item?.id, text: name.value, day: date.value, time: time.value, timeZone: zone.value.trim(), repeat: repeat.value,
+        ...(repeat.value === 'weekly' ? { weekdays } : {}),
       });
     });
     content.append(form); name.focus();
@@ -127,7 +170,7 @@ function createCalendarUI(root, api, { createButton = null, createCollection = n
           : item.lastCompleted ? 'Occurrence completed' : 'Scheduled event';
       const header = el('div', '', 'calendar-meta');
       const badge = el('strong', t(state)); badge.dataset.state = item.expiredDay ? 'expired' : item.status;
-      header.append(badge, el('span', displayTime(item) + ' · ' + t(repeatNames[item.repeat])));
+      header.append(badge, el('span', displayTime(item) + ' · ' + repeatLabel(item)));
       row.append(header, el('p', item.text, 'calendar-title'));
       const controls = el('div', '', 'calendar-actions');
       if (item.status !== 'complete') {

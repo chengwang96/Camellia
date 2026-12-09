@@ -449,6 +449,7 @@ struct RootView: View {
         #if targetEnvironment(simulator)
         if LaunchScreen.requested == "remoteFeedbackFixture" {
             RemoteFeedbackFixtureView()
+                .environmentObject(holder.model)
         } else {
             normalContent
         }

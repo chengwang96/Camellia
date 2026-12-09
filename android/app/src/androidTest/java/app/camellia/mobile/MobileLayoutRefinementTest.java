@@ -54,12 +54,30 @@ public class MobileLayoutRefinementTest extends InstrumentationTestCase {
         var method = MainActivity.class.getDeclaredMethod("renderMessages", JSONObject.class); method.setAccessible(true); method.invoke(activity, live);
     }
     private View root() { return activity.getWindow().getDecorView(); }
+    private void click(String tag) {
+        View view = root().findViewWithTag(tag);
+        if (view == null) {
+            try {
+                ConversationMenu menu = (ConversationMenu) field("conversationPopup");
+                if (menu != null) view = menu.panel.findViewWithTag(tag);
+            } catch (Exception ignored) {}
+        }
+        assertNotNull("Missing view: " + tag, view);
+        view.performClick();
+    }
     private void detail() throws Exception { field("conversationId", "layout-chat"); field("conversationTitle", "移动端布局评审"); invoke("detailScreen"); }
 
     public void testSwitchingComputerPreservesDraftAndPendingRequest() throws Exception {
         ui(() -> { detail(); ((EditText) root().findViewWithTag("remoteComposer")).setText("尚未发送的修改意见"); field("editingSeq", 7L); });
         getInstrumentation().waitForIdleSync();
-        ui(() -> root().findViewWithTag("remoteComputerPicker").performClick());
+        ui(() -> click("remoteConversationMenu"));
+        getInstrumentation().waitForIdleSync();
+        ui(() -> invoke("showComputerPicker"));
+        long pickerDeadline = android.os.SystemClock.elapsedRealtime() + 3000;
+        while (android.os.SystemClock.elapsedRealtime() < pickerDeadline) {
+            if (field("computerPicker") != null) break;
+            android.os.SystemClock.sleep(50);
+        }
         getInstrumentation().waitForIdleSync(); screenshot("layout-computer-picker");
         ui(() -> {
             ComputerPickerPopup popup = (ComputerPickerPopup) field("computerPicker"); assertTrue(popup.isShowing());
@@ -126,13 +144,13 @@ public class MobileLayoutRefinementTest extends InstrumentationTestCase {
             assertFalse(row.getContentDescription().toString().contains("移动端设计评审报告.pdf"));
         });
         ui(() -> {
-            root().findViewWithTag("remoteSearchButton").performClick();
+            click("remoteSearchButton");
             ((EditText) root().findViewWithTag("remoteSearchInput")).setText("整理");
             assertNotNull(root().findViewWithTag("conversation:layout-chat"));
         });
         screenshot("layout-conversation-search");
         ui(() -> {
-            root().findViewWithTag("remoteSearchClose").performClick();
+            click("remoteSearchClose");
             assertEquals(View.GONE, root().findViewWithTag("remoteSearchBar").getVisibility());
             detail();
             assertNull(root().findViewWithTag("remoteSearchButton"));
@@ -193,7 +211,7 @@ public class MobileLayoutRefinementTest extends InstrumentationTestCase {
                 assertTrue("footer controls fit the available width", child.getLeft() >= 0 && child.getRight() <= footer.getWidth());
             }
         });
-        ui(() -> root().findViewWithTag("turnUsage").performClick());
+        ui(() -> click("turnUsage"));
         final int expectedSheetWidth = new SettingsStyle(activity).sheetWidth();
         ui(() -> {
             android.app.AlertDialog dialog = usageDialog();

@@ -82,6 +82,11 @@ public class RemoteStartupTest extends InstrumentationTestCase {
                 field("capabilityAddress", known ? sameAddress ? address : "http://100.80.1.3:43127" : "");
                 field("capabilityToken", known ? sameToken ? token : "b".repeat(43) : "");
                 field("canIncremental", known);
+                if (downgraded) {
+                    String version = "1".repeat(64);
+                    field("latestHistoryPage", new JSONObject().put("historyVersion", version).put("messages", new JSONArray()));
+                    field("historyVersion", version);
+                }
                 if (busyReads) {
                     // Isolate the read pool from any Activity-startup work so
                     // the test controls exactly which two calls occupy it.
@@ -236,6 +241,7 @@ public class RemoteStartupTest extends InstrumentationTestCase {
                 field("capabilityAddress", address); field("capabilityToken", token);
                 field("remoteClientFactory", (Function<String, RemoteApi>) target -> new RemoteApi(target) {
                     private final int client = clients.incrementAndGet();
+                    private final CountDownLatch closed = new CountDownLatch(1);
                     @Override void events(String conversation, String credential, SnapshotListener listener, SseReader.HeartbeatListener heartbeat) throws IOException {
                         if (failedClient.compareAndSet(0, client)) {
                             eventCalls.incrementAndGet();
@@ -245,12 +251,12 @@ public class RemoteStartupTest extends InstrumentationTestCase {
                         replacementClient.set(client);
                         replacementOpened.countDown();
                         listener.onSnapshot(fresh);
-                        try { shutdown.await(); } catch (InterruptedException error) { throw new IOException(error); }
+                        try { closed.await(); } catch (InterruptedException error) { throw new IOException(error); }
                     }
                     @Override public void listEvents(String credential, SnapshotListener listener, SseReader.HeartbeatListener heartbeat) throws IOException {
                         try { shutdown.await(); } catch (InterruptedException error) { throw new IOException(error); }
                     }
-                    @Override public void cancel() { shutdown.countDown(); }
+                    @Override public void cancel() { closed.countDown(); }
                 });
                 field("foreground", true); call("connectEvents");
             } catch (Exception error) { throw new AssertionError(error); }

@@ -32,6 +32,11 @@
             android:authorities="${applicationId}.camera"
             android:exported="false"
             android:grantUriPermissions="true" />
+        <provider
+            android:name=".MessageAttachmentProvider"
+            android:authorities="${applicationId}.attachments"
+            android:exported="false"
+            android:grantUriPermissions="true" />
         <activity android:name=".SettingsActivity" android:exported="false" android:enableOnBackInvokedCallback="false" tools:ignore="UnusedAttribute" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" />
         <activity android:name=".RemoteUsageActivity" android:exported="false" android:enableOnBackInvokedCallback="false" tools:ignore="UnusedAttribute" />
         <activity android:name=".ArtifactInstallActivity" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" />

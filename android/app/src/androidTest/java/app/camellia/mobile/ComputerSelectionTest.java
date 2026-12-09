@@ -219,6 +219,23 @@ public class ComputerSelectionTest extends InstrumentationTestCase {
         });
     }
 
+    public void testReturningToComputersKeepsTheLastResultWhileItRefreshes() throws Exception {
+        ui(() -> {
+            field("foreground", true);
+            field("statusClientFactory", (java.util.function.Function<String, RemoteApi>) address -> new RemoteApi(address) {
+                @Override public JSONObject json(String path, String token, JSONObject payload) throws java.io.IOException {
+                    try { return new JSONObject().put("protocol", 1); }
+                    catch (org.json.JSONException error) { throw new java.io.IOException(error); }
+                }
+            });
+            state(first, "已连接");
+            invoke("refreshComputerRows", new Class<?>[]{int.class, boolean.class}, (int) field("generation"), false);
+            assertEquals("Returning must not erase the answer already on screen", "已连接",
+                ((TextView) root().findViewWithTag("computerState:" + first.getString("address"))).getText().toString());
+        });
+        getInstrumentation().waitForIdleSync();
+    }
+
     private void applyRoute(int ticket, JSONObject computer, String path) throws Exception {
         var method = MainActivity.class.getDeclaredMethod("applyComputerPath", int.class, String.class, JSONObject.class); method.setAccessible(true);
         method.invoke(activity, ticket, computer.getString("address"), new JSONObject().put("path", path));

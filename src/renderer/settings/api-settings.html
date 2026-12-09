@@ -132,7 +132,7 @@
           <div class="api-section-heading api-quota-heading">
             <div>
               <h2 id="balancesTitle" class="usage-api-title" data-i18n>Balances &amp; Quotas</h2>
-              <p class="hint" data-i18n>Balances and quota are read per account. Shared balances are not summed.</p>
+              <p class="hint" data-i18n>Balances are summed across keys by currency. Quotas remain per account.</p>
             </div>
             <button id="refreshBalances" type="button" data-i18n>Refresh all</button>
           </div>
@@ -148,7 +148,7 @@
             <span data-i18n>Provider / account</span><span data-i18n>Remaining</span><span data-i18n>Reset</span><span data-i18n>Updated</span><span></span>
           </div>
           <div id="balanceCards" class="balance-grid"></div>
-          <p class="hint footnote" data-i18n>Keys can share a balance; amounts are not summed.</p>
+          <p class="hint footnote" data-i18n>If several keys use the same account, its balance may be counted more than once.</p>
         </section>
       </div>
     </section>
@@ -226,16 +226,16 @@
               <h2 id="usageDestinationsTitle" class="usage-panel-title" data-i18n>Destinations</h2>
               <p id="usageDestinationsSub" class="usage-panel-sub"></p>
             </div>
-            <button type="button" id="usageViewAll" class="usage-text-button" data-i18n>View all details</button>
+            <button type="button" id="usageViewAll" class="usage-text-button" aria-controls="usageDetails" data-i18n>View all details</button>
           </div>
           <div id="usageDestinations" class="usage-destinations"></div>
         </aside>
       </div>
 
-      <section id="usageDetails" class="usage-details">
+      <section id="usageDetails" class="usage-details" aria-labelledby="usageDetailsTitle">
         <div class="usage-details-head">
           <div>
-            <h2 data-i18n>Usage details</h2>
+            <h2 id="usageDetailsTitle" data-i18n>Usage details</h2>
             <p class="hint" data-i18n>Model, account, token volume and cost basis.</p>
           </div>
           <div class="usage-details-actions">

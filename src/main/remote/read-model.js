@@ -11,6 +11,17 @@ const { latestFilePreview } = require('./conversation-preview');
 const { MAX_COUNT: MAX_ATTACHMENTS } = require('./attachments');
 
 const TEXT_LIMIT = 256 * 1024;
+const REMOTE_TAIL_ROWS = 32;
+const REMOTE_TAIL_BYTES = 96 * 1024;
+
+function sessionGroup(meta, id) {
+  return meta.pinned[id] ? 'pinned' : meta.sessionWorkspace[id] || 'recent';
+}
+
+function sessionRanks(order) {
+  return new Map(order.map((id, index) => [id, index]));
+}
+
 function boundedSubtasks(tasks) {
   const budget = Math.floor(512 * 1024 / Math.max(1, tasks.length));
   return tasks.map(task => {
@@ -287,9 +298,15 @@ class RemoteReadModel {
     const conversations = [...this.manager.items.values()].filter(conversation => this.allowed(device, conversation, meta)
       && (!query || String(meta.titles[conversation.id] || conversation.title).toLowerCase().includes(query)))
       .sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id));
-    for (const [group, order] of Object.entries(meta.sessionOrder)) {
-      const ranks = new Map(order.map((id, index) => [id, index]));
-      const slots = conversations.map((conversation, index) => (meta.pinned[conversation.id] ? 'pinned' : meta.sessionWorkspace[conversation.id] || 'recent') === group ? index : -1).filter(index => index >= 0);
+    const groups = new Map();
+    conversations.forEach((conversation, index) => {
+      const group = sessionGroup(meta, conversation.id);
+      if (!Object.hasOwn(meta.sessionOrder, group)) return;
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group).push(index);
+    });
+    for (const [group, slots] of groups) {
+      const ranks = sessionRanks(meta.sessionOrder[group]);
       const sorted = slots.map(index => conversations[index]).sort((first, second) => (ranks.get(first.id) ?? -1) - (ranks.get(second.id) ?? -1));
       slots.forEach((slot, index) => { conversations[slot] = sorted[index]; });
     }
@@ -321,15 +338,17 @@ class RemoteReadModel {
     const meta = this.manager.workspaces.sessionMeta();
     const hash = createHash('sha256');
     hash.update(JSON.stringify(meta.workspaces.filter(workspace => device.allWorkspaces === true || device.workspaceIds.includes(workspace.id)).map(({ id, name }) => ({ id, name }))));
+    const orders = new Map();
     for (const conversation of this.manager.items.values()) {
       if (this.allowed(device, conversation, meta)) {
-        const group = meta.pinned[conversation.id] ? 'pinned' : meta.sessionWorkspace[conversation.id] || 'recent';
-        hash.update(JSON.stringify([this.summary(conversation, meta), group, (meta.sessionOrder[group] || []).indexOf(conversation.id)]));
+        const group = sessionGroup(meta, conversation.id);
+        if (!orders.has(group)) orders.set(group, sessionRanks(meta.sessionOrder[group] || []));
+        hash.update(JSON.stringify([this.summary(conversation, meta), group, orders.get(group).get(conversation.id) ?? -1]));
       }
     }
     return { listVersion: hash.digest('hex') };
   }
-  snapshot(device, id, before, previousHistoryVersion) {
+  snapshot(device, id, before, previousHistoryVersion, resume) {
     const conversation = this.manager.items.get(id);
     if (!conversation || !this.readable(device, conversation)) fail(404, 'Conversation not found');
     const state = this.conversationState(device, conversation);
@@ -341,21 +360,34 @@ class RemoteReadModel {
     const historyVersion = createHash('sha256').update(JSON.stringify(info
       ? [info.generation, info.source] : transcript)).digest('hex');
     const unchanged = before === undefined && (previousHistoryVersion === null || previousHistoryVersion === historyVersion);
-    const build = () => {
-      const messages = []; let size = 0, older = false;
-      const source = info ? this.manager.remoteHistoryRows(conversation, before) : rows.slice(-200).reverse();
+    const tail = Boolean(info && resume && before === undefined);
+    const historyResume = tail && info.ordered && Number.isSafeInteger(info.maxSeq) ? `${info.generation}.${info.maxSeq}` : undefined;
+    const [generation, sequence] = tail ? resume.split('.') : [];
+    const boundary = Number(sequence);
+    const after = historyResume && generation === info.generation && Number.isSafeInteger(boundary) && boundary >= 0 && boundary <= info.maxSeq
+      ? boundary : undefined;
+    const build = (afterSeq) => {
+      const messages = []; let size = 0, more = false, revisedUsage = false;
+      const source = info ? this.manager.remoteHistoryRows(conversation, before, afterSeq) : rows.slice(-200).reverse();
       for (const row of source) {
-        if (messages.length === 200) { older = true; break; }
+        if (messages.length === (tail ? REMOTE_TAIL_ROWS : 200)) { more = true; break; }
         const selected = message(this.manager.withRequestUsage?.(conversation, row) || row);
-        size += selected.text.length + JSON.stringify(selected.process || []).length
-          + JSON.stringify(selected.visualizations || []).length;
-        if (messages.length && size > 1024 * 1024) { older = true; break; }
+        size += tail ? Buffer.byteLength(JSON.stringify(selected))
+          : selected.text.length + JSON.stringify(selected.process || []).length + JSON.stringify(selected.visualizations || []).length;
+        // Send a single oversized message intact so its text and file references
+        // are available. A catch-up page with any missing rows cannot be appended.
+        if (messages.length && size > (tail ? REMOTE_TAIL_BYTES : 1024 * 1024)) { more = true; break; }
         messages.unshift(selected);
+        if (afterSeq !== undefined && row.role === 'assistant' && row.usage
+            && conversation.requestUsage?.[row.userSeq]?.leadSeq <= afterSeq) revisedUsage = true;
       }
-      return { messages, nextBefore: older || !info && rows.length > messages.length ? messages[0]?.seq ?? null : null };
+      return { messages, nextBefore: more || !info && rows.length > messages.length ? messages[0]?.seq ?? null : null,
+        ...(afterSeq !== undefined && !more && !revisedUsage ? { historyAppendFrom: resume } : {}) };
     };
-    const saved = unchanged ? {} : info ? this.manager.historyStore.projection(id, 'remote:' + (before ?? 'latest'), build) : build();
-    const { messages, nextBefore } = saved;
+    const catchup = !unchanged && after !== undefined ? build(after) : null;
+    const saved = unchanged ? {} : catchup?.historyAppendFrom ? { messages: catchup.messages, historyAppendFrom: resume }
+      : info ? this.manager.historyStore.projection(id, tail ? 'remote:tail' : 'remote:' + (before ?? 'latest'), () => build()) : build();
+    const historyReset = tail && !unchanged && !saved.historyAppendFrom;
     const active = this.manager.recovering.get(id) || this.manager.active.get(id);
     const output = this.activeOutput(active);
     const apiRoute = apiRouteView(active?.events?.findLast?.(event => event?.type === 'gui:api-route'));
@@ -376,7 +408,8 @@ class RemoteReadModel {
         pendingApprovals: approvals.length, canReply: permission === 'control' && task.canReply,
         canStop: permission === 'control' && task.canStop };
     }));
-    return { conversation: this.summary(conversation), historyVersion, ...(unchanged ? {} : { messages, nextBefore }), live, permission,
+    return { conversation: this.summary(conversation), historyVersion, ...saved,
+      ...(historyResume ? { historyResume } : {}), ...(historyReset ? { historyReset: true } : {}), live, permission,
       canRestore: this.canRestore(device, conversation),
       ...(state.archived ? { archived: state.archived } : {}),
       subagents,

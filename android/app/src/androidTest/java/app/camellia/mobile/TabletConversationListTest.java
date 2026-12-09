@@ -60,7 +60,7 @@ public class TabletConversationListTest extends InstrumentationTestCase {
         assertEquals(65, rowTags(pane, "conversation:").size());
         assertFalse("JSON null is never a workspace name", textSnapshot(pane).contains("null"));
         assertNotNull(find(pane, "group:empty")); assertNotNull(find(pane, "remoteSearchButton"));
-        assertNotNull(find(pane, "sessionFilter:archived"));
+        assertNull("The conversation list has no status filter bar", find(pane, "conversationFilters"));
         ui(() -> find(pane, "group:empty").performClick());
         ScrollView scroll = listScroll(pane); ui(() -> scroll.scrollTo(0, 400)); settle();
         int y = scroll.getScrollY(), width = pane.getWidth();
@@ -87,14 +87,12 @@ public class TabletConversationListTest extends InstrumentationTestCase {
         capture("remote-after-back");
     }
 
-    public void testRemoteSearchAndStatusFilterStaySharedWithTheOpenedChat() throws Exception {
+    public void testRemoteSearchStaysSharedWithTheOpenedChat() throws Exception {
         if (!wide()) return;
         View pane = pane(main);
-        ui(() -> find(pane, "sessionFilter:running").performClick());
-        List<String> filtered = rowTags(pane, "conversation:"); assertEquals(33, filtered.size());
+        List<String> all = rowTags(pane, "conversation:"); assertEquals(65, all.size());
         openRemote(10);
-        assertSame(pane, pane(main)); assertEquals(filtered, rowTags(pane, "conversation:"));
-        assertTrue(find(pane, "sessionFilter:running").isSelected() || "running".equals(field(main, "conversationFilter")));
+        assertSame(pane, pane(main)); assertEquals(all, rowTags(pane, "conversation:"));
         ui(() -> {
             find(pane, "remoteSearchButton").performClick();
             ((EditText) find(pane, "remoteSearchInput")).setText("Session 1");
@@ -108,7 +106,7 @@ public class TabletConversationListTest extends InstrumentationTestCase {
         assertEquals(id(12), field(main, "conversationId")); assertEquals("do not replace this chat", ((EditText) field(main, "composer")).getText().toString());
         assertTrue(rowTags(pane, "conversation:").isEmpty());
         ui(() -> find(pane, "remoteSearchClose").performClick());
-        assertEquals(filtered, rowTags(pane, "conversation:"));
+        assertEquals(all, rowTags(pane, "conversation:"));
     }
 
     public void testActiveConversationHighlightDoesNotOverwriteBulkSelection() throws Exception {
@@ -138,14 +136,13 @@ public class TabletConversationListTest extends InstrumentationTestCase {
         View pane = pane(main); assertNotNull(pane);
         assertEquals(65, rowTags(pane, "conversation:").size());
         assertNotNull(find(pane, "group:empty")); assertNotNull(find(pane, "group:"));
-        assertNotNull(find(pane, "sessionFilter:archived"));
+        assertNull(find(pane, "conversationFilters"));
         assertFalse(textSnapshot(pane).contains("null"));
     }
 
-    public void testRotationAndHiddenListUpdatesKeepTheSameFilterQueryAndDraft() throws Exception {
+    public void testRotationAndHiddenListUpdatesKeepTheSameQueryAndDraft() throws Exception {
         if (!wide()) return;
         View pane = pane(main);
-        ui(() -> find(pane, "sessionFilter:running").performClick());
         openRemote(10);
         ui(() -> {
             ((EditText) find(pane, "remoteSearchInput")).setText("Session 1");
@@ -158,13 +155,11 @@ public class TabletConversationListTest extends InstrumentationTestCase {
         ui(() -> invoke(main, "renderConversations"));
         ui(() -> main.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE));
         await(() -> wide() && pane(main) != null, "Landscape must restore the full master pane"); settle();
-        assertSame(pane, pane(main)); assertEquals("running", field(main, "conversationFilter"));
+        assertSame(pane, pane(main));
         assertEquals("Session 1", ((EditText) find(pane, "remoteSearchInput")).getText().toString());
         assertEquals("rotation draft", ((EditText) field(main, "composer")).getText().toString());
         ui(() -> find(pane, "remoteSearchClose").performClick()); settle();
-        View filters = find(pane, "conversationFilters");
-        View first = find(filters, "sessionFilter:all"), last = find(filters, "sessionFilter:archived");
-        assertEquals(first.getWidth(), last.getWidth()); assertTrue(last.getRight() <= filters.getWidth());
+        assertNull(find(pane, "conversationFilters"));
     }
 
     public void testSwitchingComputerOrPairingDoesNotReuseThePreviousListOrQuery() throws Exception {
@@ -179,7 +174,7 @@ public class TabletConversationListTest extends InstrumentationTestCase {
         assertEquals("", ((EditText) find(newPane, "remoteSearchInput")).getText().toString());
     }
 
-    public void testListRefreshPaginationAndArchiveDoNotReplaceTheChatConnectionOrDraft() throws Exception {
+    public void testListRefreshAndPaginationDoNotReplaceTheChatConnectionOrDraft() throws Exception {
         if (!wide()) return;
         openRemote(10);
         View pane = pane(main); ScrollView scroll = listScroll(pane);
@@ -199,8 +194,6 @@ public class TabletConversationListTest extends InstrumentationTestCase {
         settle(); assertEquals(y, scroll.getScrollY());
         assertSame(chat, field(main, "api")); assertFalse(chat.cancelled); assertEquals(generation, field(main, "generation"));
         assertSame(composer, field(main, "composer"));
-        ui(() -> find(pane, "sessionFilter:archived").performClick());
-        await(() -> find(pane, "conversation:archived-fixture") != null, "Archive filter must populate inside the same pane");
         assertEquals(id(10), field(main, "conversationId")); assertSame(chat, field(main, "api")); assertFalse(chat.cancelled);
         assertSame(composer, field(main, "composer")); assertEquals(generation, field(main, "generation"));
         assertEquals("draft during list requests", ((EditText) composer).getText().toString());
@@ -238,8 +231,6 @@ public class TabletConversationListTest extends InstrumentationTestCase {
         FixtureApi(JSONArray entries) { super("http://100.80.1.19:43127"); this.entries = entries; }
         @Override public JSONObject json(String path, String token, JSONObject payload) throws java.io.IOException {
             try {
-                if (path.startsWith("/v1/archived")) return new JSONObject().put("conversations", new JSONArray().put(new JSONObject()
-                    .put("id", "archived-fixture").put("title", "Archived fixture").put("archivedAt", 1700000000000L)));
                 int offset = Integer.parseInt(android.net.Uri.parse("http://fixture" + path).getQueryParameter("offset"));
                 JSONArray result = new JSONArray(); int end = Math.min(entries.length(), offset + 100);
                 for (int index = offset; index < end; index++) result.put(entries.getJSONObject(index));

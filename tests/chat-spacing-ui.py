@@ -51,6 +51,20 @@ with sync_playwright() as playwright:
         assert user.locator('p').first.inner_text() == '第一行\n第二行'
         assert user.locator('p').first.evaluate('el => el.getBoundingClientRect().height') > 50
 
+        # A reply acquires data-seq only after its result arrives. The text
+        # baseline must not move when that happens or history/live turns drift.
+        baselines = page.evaluate('''() => {
+          const turn = document.querySelector('#chat .turn');
+          const probe = turn.cloneNode(true);
+          probe.removeAttribute('data-seq');
+          turn.after(probe);
+          const left = row => row.querySelector('.turn-body').getBoundingClientRect().left;
+          const result = {withSeq: left(turn), withoutSeq: left(probe)};
+          probe.remove();
+          return result;
+        }''')
+        assert abs(baselines['withSeq'] - baselines['withoutSeq']) < 0.1, baselines
+
         # Streaming must keep the same compact layout while text is arriving.
         history_html = area.inner_html()
         page.evaluate('''source => {

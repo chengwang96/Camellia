@@ -314,12 +314,44 @@ try:
         # Bulk import, model discovery and verification exercise real IPC against
         # the loopback provider, including masked saves and usage attribution.
         page.locator('[data-view=providers]').click()
+        # Multi-key quota summaries add up each key's remaining quota. A spent
+        # key must not hide capacity in the rest of the pool, and the meter's
+        # full scale is 100% per configured key.
+        pool_state=rpc('apiRouterGetState')['result']
+        pool=next(provider for provider in pool_state['providers'] if provider['type']=='commandcode')
         page.locator('#providers article.provider',has_text='Command Code GOAT').locator('button[data-select]').first.click()
         page.locator('#showImport').click()
         page.locator('#bulkKeys').fill('test-command-account\ntest-command-extra\ntest-command-extra')
         page.locator('#importKeys').click()
         page.locator('#bulkKeys').blur()
         wait_state(page, "state.providers.find(p => p.type === 'commandcode').keys.length === 2")
+        pooled=next(provider for provider in rpc('apiRouterGetState')['result']['providers'] if provider['type']=='commandcode')
+        page.locator('#backProviders').click()
+        pool_row=page.locator('#providers article.provider',has_text='Command Code GOAT')
+        page.evaluate('''({providerId, keys}) => window.testEmitInsights({ok:true, providers:{
+          [providerId]: {supported:true, label:'Command Code Credits', source:'client'}}, keys:{
+          [keys[0]]: {status:'ok', latest:{windows:[], balances:[{id:'CNY', label:'Available balance', value:800.84, currency:'CNY'}]}},
+          [keys[1]]: {status:'ok', latest:{windows:[], balances:[{id:'CNY', label:'Available balance', value:800.84, currency:'CNY'}]}}
+        }})''', {'providerId':pooled['id'], 'keys':[key['id'] for key in pooled['keys']]})
+        # Cash balances are pooled per currency; equal amounts on separate keys
+        # must both contribute instead of being deduplicated.
+        expect(pool_row.locator('.provider-quota strong')).to_have_text('¥1,601.68')
+        expect(pool_row.locator('.provider-quota small')).to_have_text('Total balance')
+        page.evaluate('''({providerId, keys}) => window.testEmitInsights({ok:true, providers:{
+          [providerId]: {supported:true, label:'Command Code Credits', source:'client'}}, keys:{
+          [keys[0]]: {status:'ok', latest:{windows:[{id:'weekly', label:'Weekly', usedPercent:25}], balances:[]}},
+          [keys[1]]: {status:'ok', latest:{windows:[{id:'weekly', label:'Weekly', usedPercent:55}], balances:[]}}
+        }})''', {'providerId':pooled['id'], 'keys':[key['id'] for key in pooled['keys']]})
+        expect(pool_row.locator('.provider-quota strong')).to_have_text('120% / 200% remaining')
+        expect(pool_row.locator('.provider-quota small')).to_have_text('Total remaining')
+        expect(pool_row.locator('.api-mini-meter')).to_have_count(0)
+        page.locator('[data-view=general]').click();page.locator('#language').select_option('zh-CN')
+        page.locator('[data-view=providers]').click()
+        expect(pool_row.locator('.provider-quota strong')).to_have_text('120% / 200%')
+        expect(pool_row.locator('.provider-quota small')).to_have_text('总余量')
+        page.locator('[data-view=general]').click();page.locator('#language').select_option('en')
+        page.locator('[data-view=providers]').click()
+        pool_row.locator('button[data-select]').first.click()
         expect(page.locator('.key-card')).to_have_count(2)
         fill(page,'[data-key="1"][data-field=name]','Backup account')
         page.locator('#discoverModels').click()
@@ -334,6 +366,22 @@ try:
         expect(page.locator('.key-card').nth(1)).to_contain_text('Model verified')
         state=rpc('apiRouterGetState')['result'];extra=next(p for p in state['providers'] if p['type']=='commandcode')['keys'][1]['id']
         assert state['usage'][extra]['requests']==0, 'Connection checks are not business usage'
+        # A failed validation is separate from the business-request failure
+        # counter, and both the status line and its HTTP detail follow the UI
+        # language without waiting for another router or insights update.
+        page.evaluate('''key => window.testEmitInsights({ok: true, providers: {}, keys: {
+          [key]: { verification: { ok: false, model: 'deepseek-flash-opencode',
+            at: '2026-12-09T02:08:00.000Z',
+            error: 'HTTP 400 · The provider cannot complete this query right now' } }
+        }})''', extra)
+        expect(page.locator('.key-card').nth(1)).to_contain_text('Last validated deepseek-flash-opencode')
+        expect(page.locator('.key-card').nth(1)).to_contain_text('HTTP 400 · The provider cannot complete this query right now')
+        page.locator('[data-view=general]').click();page.locator('#language').select_option('zh-CN')
+        page.locator('[data-view=providers]').click()
+        expect(page.locator('.key-card').nth(1)).to_contain_text('上次验证：deepseek-flash-opencode')
+        expect(page.locator('.key-card').nth(1)).to_contain_text('HTTP 400 · 供应商暂时无法完成此请求')
+        page.locator('[data-view=general]').click();page.locator('#language').select_option('en')
+        page.locator('[data-view=providers]').click()
         assert rpc('routerRequest','model-test')['result']['status']==200
         page.reload(wait_until='networkidle')
         page.locator('[data-view=usage]').click()

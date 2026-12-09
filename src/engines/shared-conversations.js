@@ -1203,8 +1203,8 @@ class SharedConversations {
   latestPreviewRows(c) {
     return this.historyRows(c, { mask: HISTORY_FLAGS.preview, reverse: true });
   }
-  remoteHistoryRows(c, before) {
-    return this.historyRows(c, { mask: HISTORY_FLAGS.remote, reverse: true, before });
+  remoteHistoryRows(c, before, after) {
+    return this.historyRows(c, { mask: HISTORY_FLAGS.remote, reverse: true, before, after });
   }
   // The files this conversation, or any earlier one, actually wrote. Camellia
   // already recorded both the paths and the words used around each turn, so the
@@ -3110,6 +3110,11 @@ class SharedConversations {
         if (c.segments[engine].bridgeFile && fs.existsSync(c.segments[engine].bridgeFile)) fs.unlinkSync(c.segments[engine].bridgeFile);
         delete c.segments[engine].bridgeFile; delete c.segments[engine].bridgeToSeq;
       }
+      // A successful provider turn disproves the smaller heuristic window that
+      // one or more failed recovery attempts may have learned. Provider-reported
+      // limits remain untouched; only the local backoff is released.
+      if (!a.internal && event.subtype === 'success' && !event.is_error)
+        this.relaxContextBudget(c, engine, a.settings || this.runSettings(a, engine, c));
       this.save(c);
       if (!a.internal && !c.interrupted) this.workspaces.promoteSession(c.id, [...this.items.values()]
         .sort((first, second) => second.updatedAt - first.updatedAt || first.id.localeCompare(second.id)).map(conversation => conversation.id));
@@ -4608,9 +4613,24 @@ class SharedConversations {
         if (!this.remoteQueue) throw new Error('Message queue unavailable');
         return { ...this.remoteQueue.remove(payload.sessionId, payload.queueId), state: 'accepted' };
       }
-      case 'message-queue-edit': {
+      case 'message-queue-edit':
+      case 'message-queue-edit-begin':
+      case 'message-queue-edit-save':
+      case 'message-queue-edit-cancel': {
         if (typeof payload?.sessionId !== 'string' || typeof payload.queueId !== 'string') throw new Error('Queued message ID required');
         if (!this.remoteQueue) throw new Error('Message queue unavailable');
+        if (action === 'message-queue-edit-begin' || payload.action === 'begin') {
+          return { ...this.remoteQueue.beginEdit(payload.sessionId, payload.queueId, payload.expectedText, {
+            source: 'desktop' }), state: 'accepted' };
+        }
+        if (action === 'message-queue-edit-cancel' || payload.action === 'cancel') {
+          return { ...this.remoteQueue.cancelEdit(payload.sessionId, payload.queueId, payload.editToken, {
+            source: 'desktop' }), state: 'accepted' };
+        }
+        if (action === 'message-queue-edit-save' || payload.action === 'save' || payload.editToken !== undefined) {
+          return { ...this.remoteQueue.saveEdit(payload.sessionId, payload.queueId, payload.prompt, payload.editToken, {
+            source: 'desktop' }), state: 'accepted' };
+        }
         return { ...(payload.prompt !== undefined || payload.expectedText !== undefined
           ? this.remoteQueue.edit(payload.sessionId, payload.queueId, payload.prompt, payload.expectedText)
           : this.remoteQueue.takeDesktop(payload.sessionId, payload.queueId)), state: 'accepted' };

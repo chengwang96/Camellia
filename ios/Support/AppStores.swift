@@ -140,6 +140,8 @@ enum AppStores {
     static let remoteListCache: RemoteListCache = {
         RemoteListCache(url: remoteCacheDirectory.appendingPathComponent("list.json"), keys: choice.keys)
     }()
+    static let remoteConversationCache = RemoteConversationCache(
+        directory: remoteCacheDirectory.appendingPathComponent("history", isDirectory: true), keys: choice.keys)
 
     static func nodeStore() -> NodeStateStore {
         keychainAnswers

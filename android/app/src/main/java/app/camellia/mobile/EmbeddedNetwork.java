@@ -71,7 +71,19 @@ public final class EmbeddedNetwork {
 
     public static void setNetworkListener(Runnable listener) { networkListener = listener; }
     public static boolean online() { return route == null || route.online(); }
+    static long routeRevision() { return route == null ? 0 : route.revision(); }
     public static boolean enabled() { return lifecycle != null && lifecycle.enabled(); }
+    /**
+     * Whether this installation has already registered an embedded node.
+     *
+     * <p>Read-only, so a fresh install is not made to look like it is starting
+     * an identity it does not have yet. The Android keystore record is the
+     * same one {@link #createNode()} hands to the bridge.
+     */
+    static boolean hasIdentity() {
+        return context != null
+            && context.getSharedPreferences("tailnet-private", Context.MODE_PRIVATE).contains("credential");
+    }
     public static CompletableFuture<Void> setEnabled(boolean value) { return lifecycle.setEnabled(value); }
     public static void foreground() {
         lifecycle.foreground();

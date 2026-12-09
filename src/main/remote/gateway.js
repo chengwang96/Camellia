@@ -2,7 +2,7 @@
 
 const http = require('node:http');
 const https = require('node:https');
-const { randomUUID, timingSafeEqual } = require('node:crypto');
+const { createHash, randomUUID, timingSafeEqual } = require('node:crypto');
 const { fail } = require('./access');
 const { isTailscaleIPv4 } = require('./tailscale');
 const { isPrivateIPv4 } = require('./lan');
@@ -377,13 +377,19 @@ class RemoteGateway {
       return;
     }
     const incremental = /\/events$/.test(url.pathname) && url.searchParams.get('incremental') === '1';
-    const conversationEvents = /^\/v1\/conversations\/[a-f0-9-]{36}\/events$/.test(url.pathname);
+    const conversationPath = /^\/v1\/conversations\/([a-f0-9-]{36})(\/events)?$/.exec(url.pathname);
+    const conversationEvents = Boolean(conversationPath?.[2]);
     const historyVersion = conversationEvents && incremental ? url.searchParams.get('historyVersion') : null;
     if (historyVersion !== null && (!/^[a-f0-9]{64}$/.test(historyVersion) || url.searchParams.getAll('historyVersion').length !== 1)) fail(400, 'Invalid history version');
     const liveDelta = conversationEvents && incremental && url.searchParams.get('delta') === 'live-v1';
     if (liveDelta && url.searchParams.getAll('delta').length !== 1) fail(400, 'Invalid live delta option');
+    const resume = url.searchParams.get('resume');
+    if (resume !== null && (!conversationPath || url.searchParams.getAll('resume').length !== 1 || url.searchParams.has('before')
+        || (conversationEvents ? !incremental || !/^(?:latest|[a-f0-9-]{36}\.\d{1,16})$/.test(resume) : resume !== 'latest')))
+      fail(400, 'Invalid history resume option');
     for (const key of url.searchParams.keys()) if (!['before', 'offset'].includes(key) && !(key === 'incremental' && incremental)
       && !(key === 'historyVersion' && historyVersion !== null) && !(key === 'delta' && liveDelta)
+      && !(key === 'resume' && resume !== null)
       && !(url.pathname === '/v1/conversations' && ['limit', 'query'].includes(key))) fail(400, 'Unsupported query parameter');
     if (url.pathname === '/v1/workbench' || url.pathname === '/v1/workbench/events') {
       if (url.search) fail(400, 'Unsupported workbench query');
@@ -398,12 +404,14 @@ class RemoteGateway {
       if (limit < 1 || limit > 1000 || query.length > 200) fail(400, 'Invalid list range or query');
       this.json(response, 200, withJsonReadSnapshot(() => ({ ...this.connectionInfo(device), ...this.reader.list(device, number(url.searchParams.get('offset'), 0), limit, query), ...this.discussionNavigation(device), ...this.stamp() })));
     } else if (url.pathname === '/v1/conversations/events') {
-      this.subscribe(response, device, null);
+      this.subscribe(response, device, null, 'conversations', incremental);
     } else {
-      const match = /^\/v1\/conversations\/([a-f0-9-]{36})(\/events)?$/.exec(url.pathname);
-      if (!match) fail(404, 'Endpoint not found');
-      if (match[2]) this.subscribe(response, device, match[1], 'conversations', incremental, historyVersion || undefined, liveDelta);
-      else this.json(response, 200, withJsonReadSnapshot(() => ({ ...this.reader.snapshot(device, match[1], number(url.searchParams.get('before'), undefined)), ...this.stamp() })));
+      if (!conversationPath) fail(404, 'Endpoint not found');
+      const id = conversationPath[1];
+      if (conversationEvents) this.subscribe(response, device, id, 'conversations', incremental, historyVersion || undefined, liveDelta, resume);
+      else this.json(response, 200, withJsonReadSnapshot(() => ({
+        ...this.reader.snapshot(device, id, number(url.searchParams.get('before'), undefined), undefined, resume), ...this.stamp(),
+      })));
     }
   }
   connectionInfo(device) {
@@ -420,7 +428,7 @@ class RemoteGateway {
     if (this.commands && this.reader.manager.stopBackgroundWork) capabilities.push('stop-background-work');
     if (this.reader.manager?.visualize) capabilities.push('visualizations');
     if (this.commands && fullControl && this.reader.manager.drivers?.codex?.resetCredits) capabilities.push('codex-reset-credits');
-    capabilities.push('list-query', 'workbench-summary');
+    capabilities.push('list-query', 'workbench-summary', 'history-resume');
     const transports = this.transportInfo?.() || null;
     return { protocol: 1, permission: device.permission, capabilities,
       ...(this.computerId ? { computerId: this.computerId } : {}),
@@ -508,10 +516,10 @@ class RemoteGateway {
     const snapshot = this.discussions.list(device);
     return { discussionGroups: snapshot.groups, discussionsNextOffset: snapshot.nextOffset, discussionVersion: snapshot.listVersion };
   }
-  streamSnapshot({ device, id, kind, incremental, historyVersion, listVersion }) {
-    return withJsonReadSnapshot(() => this.readStreamSnapshot({ device, id, kind, incremental, historyVersion, listVersion }));
+  streamSnapshot(stream) {
+    return withJsonReadSnapshot(() => this.readStreamSnapshot(stream));
   }
-  readStreamSnapshot({ device, id, kind, incremental, historyVersion, listVersion }) {
+  readStreamSnapshot({ device, id, kind, incremental, historyVersion, listVersion, resume }) {
     if (kind === 'workbench') {
       const workbench = this.reader.workbench(device);
       return workbench.listVersion === listVersion ? { listVersion } : { listVersion: workbench.listVersion, workbench };
@@ -521,7 +529,14 @@ class RemoteGateway {
       try { return this.discussions.snapshot(device, id); }
       catch (error) { if (error.status === 404) return { deleted: true, id }; throw error; }
     }
-    if (id) return this.reader.snapshot(device, id, undefined, incremental ? historyVersion : undefined);
+    if (id) return this.reader.snapshot(device, id, undefined, incremental ? historyVersion : undefined, resume);
+    if (incremental) {
+      // This subscription covers the first page. Search and expanded lists
+      // use the all-rows invalidation stream, whose scope predates pushed pages.
+      const conversationList = { ...this.connectionInfo(device), ...this.reader.list(device), ...this.discussionNavigation(device) };
+      const version = createHash('sha256').update(JSON.stringify(conversationList)).digest('hex');
+      return version === listVersion ? { listVersion: version } : { conversationList, listVersion: version };
+    }
     const snapshot = this.reader.listSnapshot(device), discussions = this.discussionNavigation(device);
     const version = snapshot.listVersion + (discussions.discussionVersion ? ':' + discussions.discussionVersion : '');
     if (version === listVersion) return { listVersion: version };
@@ -531,11 +546,11 @@ class RemoteGateway {
     const conversationList = { ...this.connectionInfo(device), ...this.reader.list(device), ...discussions };
     return { ...snapshot, conversationList, listVersion: version };
   }
-  subscribe(response, device, id, kind = 'conversations', incremental = false, historyVersion, liveDelta = false) {
+  subscribe(response, device, id, kind = 'conversations', incremental = false, historyVersion, liveDelta = false, resume) {
     if (this.streams.size >= 16 || [...this.streams].filter(stream => stream.device.id === device.id).length >= 4) fail(429, 'Too many event streams');
-    const snapshot = this.streamSnapshot({ device, id, kind, incremental, historyVersion });
+    const stream = { response, device, id, kind, incremental, historyVersion, resume, delta: liveDelta, lastSnapshot: null, dirty: false, blocked: false };
+    const snapshot = this.streamSnapshot(stream);
     response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-    const stream = { response, device, id, kind, incremental, delta: liveDelta, lastSnapshot: null, dirty: false, blocked: false };
     this.streams.add(stream);
     const ip = this.peerAddresses.get(device.id) || (this.transport ? null : response.socket?.remoteAddress) || null;
     let online = this.onlineDevices.get(device.id);
@@ -593,6 +608,7 @@ class RemoteGateway {
     if (!stream.id && stream.listVersion === snapshot.listVersion) return;
     stream.listVersion = snapshot.listVersion;
     if (snapshot.historyVersion) stream.historyVersion = snapshot.historyVersion;
+    if (snapshot.historyResume) stream.resume = snapshot.historyResume;
     const payload = { ...snapshot, ...this.stamp(),
       ...(snapshot.conversationList ? { conversationList: { ...snapshot.conversationList, ...this.stamp() } } : {}) };
     const frame = stream.delta ? snapshotDelta(stream.lastSnapshot, payload) : payload;
@@ -615,7 +631,7 @@ class RemoteGateway {
         if (!stream.dirty || stream.blocked) continue;
         stream.dirty = false;
         try {
-          const key = JSON.stringify([stream.device.id, stream.kind, stream.id, stream.incremental, stream.historyVersion, stream.listVersion]);
+          const key = JSON.stringify([stream.device.id, stream.kind, stream.id, stream.incremental, stream.historyVersion, stream.resume, stream.listVersion]);
           if (!snapshots.has(key)) snapshots.set(key, this.streamSnapshot(stream));
           this.writeSnapshot(stream, snapshots.get(key));
         }

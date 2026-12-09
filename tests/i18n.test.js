@@ -13,8 +13,24 @@ test('UI translations preserve values and fall back to English for unknown copy'
   assert.equal(translate('API access', 'zh-CN'), 'API 接入');
   assert.equal(translate('Manage keys', 'zh-CN'), '管理 Key');
   assert.equal(translate('Priority', 'zh-CN'), '优先级');
+  assert.equal(translate('Total balance', 'zh-CN'), '总余额');
   assert.equal(translate('All {0} keys available', 'zh-CN'), '全部 {0} 个 Key 可用');
   assert.equal(translate('{0} of {1} keys available', 'zh-CN'), '{1} 个 Key 中 {0} 个可用');
+  assert.equal(translate('{0} successful · Input {1} / Output {2} tokens · Failed {3}', 'zh-CN'), '成功 {0} 次 · 输入 {1} / 输出 {2} Token · 失败 {3} 次');
+  assert.equal(translate('Last validated {0}', 'zh-CN'), '上次验证：{0}');
+  assert.equal(translate('Cooldown until {0}', 'zh-CN'), '冷却至 {0}');
+  assert.equal(translate('Permission mode saved. Applies to the next message.', 'zh-CN'), '权限模式已保存，从下一条消息起生效。');
+  assert.equal(translate('Backed up', 'zh-CN'), '已备份');
+  assert.equal(translate('{0} days', 'zh-CN'), '{0} 天');
+  assert.equal(translate('{0} min', 'zh-CN'), '{0} 分钟');
+  assert.equal(translate('Resets {0}', 'zh-CN'), '重置时间：{0}');
+  assert.equal(translate('Validating {0}…', 'zh-CN'), '正在验证 {0}…');
+  assert.equal(translate('Validation succeeded for {0}. Select other models to validate them separately.', 'zh-CN'),
+    '已成功验证 {0}。其他模型请分别验证。');
+  assert.equal(translate('HTTP 400 · The provider cannot complete this query right now', 'zh-CN'),
+    'HTTP 400 · 供应商暂时无法完成此请求');
+  assert.equal(translate('HTTP 400 · 供应商暂时无法完成此请求', 'en'),
+    'HTTP 400 · The provider cannot complete this query right now');
   assert.equal(translate('gpt-5.4', 'zh-CN'), 'gpt-5.4');
   assert.equal(translate('constructor', 'zh-CN'), 'constructor');
   assert.equal(translate('Mobile access', 'zh-CN'), '手机访问');

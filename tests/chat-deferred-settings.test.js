@@ -102,6 +102,7 @@ test('quick switch saves a supported model and reasoning level in one update', a
     supportsAccounts: () => true, accountSubscription: () => false, googleSubscription: () => false,
     modelLabel: id => id, loadSettings: async () => {},
     window: { CamelliaModelLevels: { levelsFor: () => ['low', 'medium', 'high'] } } });
+  state.window.CamelliaI18n = { t: value => value };
   vm.runInContext(extract('  function persistModel(', '  function persistLevel('), state);
   await state.persistModel('account-model', 'high');
   assert.equal(saved.length, 1);
@@ -120,6 +121,7 @@ test('quick switch uses fetched routed levels and clears an unsupported effort f
       routeModelCatalog: { modelThinking: { 'glm-5.3': { values: ['low', 'high', 'max'], default: 'max' } } },
       supportsAccounts: () => false, accountSubscription: () => false, googleSubscription: () => false,
       modelLabel: id => id, window: { CamelliaModelLevels: modelLevels } });
+    state.window.CamelliaI18n = { t: value => value };
     vm.runInContext(extract('  function persistModel(', '  function persistLevel('), state);
     await state.persistModel('glm-5.3', 'max');
     assert.equal(saved[0].thinkingBudget, 'max');

@@ -441,7 +441,7 @@ private struct QueueCard: View {
                   message: Text(entry.error),
                   dismissButton: .default(Text("知道了")))
         }
-        .sheet(item: $editing) { entry in
+        .sheet(item: $editing, onDismiss: { model.cancelQueueEdit() }) { entry in
             QueueEditor(entry: entry)
         }
     }
@@ -461,14 +461,14 @@ private struct QueueCard: View {
                 .contentShape(Rectangle())
                 .onTapGesture { if !entry.error.isEmpty { reading = entry } }
                 HStack(spacing: 16) {
-                    Button { editing = entry } label: {
+                    Button { model.beginEditQueued(entry) { editing = entry } } label: {
                         Text(model.usesChinese ? "重新编辑" : "Edit").frame(minHeight: 44)
                     }
-                        .disabled(!canChangeQueue || entry.isStarting)
+                        .disabled(!canChangeQueue || entry.isStarting || entry.isEditing)
                     Button { model.steerQueued(entry) } label: {
                         Text(model.usesChinese ? "插队" : "Send now").frame(minHeight: 44)
                     }
-                        .disabled(!canChangeQueue || entry.isStarting || !model.canSteerQueued)
+                        .disabled(!canChangeQueue || entry.isStarting || entry.isEditing || !model.canSteerQueued)
                         .accessibilityLabel(model.usesChinese ? "插队到当前回复" : "Send as an instruction to the current reply")
                 }
                 .font(.caption.weight(.medium))
@@ -487,7 +487,7 @@ private struct QueueCard: View {
             .buttonStyle(.plain)
             // A message already being handed to the engine cannot be pulled
             // back; the desktop refuses it, so the button does not pretend.
-            .disabled(!canChangeQueue || entry.isStarting)
+            .disabled(!canChangeQueue || entry.isStarting || entry.isEditing)
             .accessibilityLabel(model.usesChinese
                 ? "移出队列：\(entry.text)" : "Remove from queue: \(entry.text)")
         }
@@ -503,6 +503,10 @@ private struct QueueCard: View {
         var text: String
         if entry.isStarting {
             text = model.usesChinese ? "正在发送" : "Sending"
+        } else if entry.isEditing {
+            text = entry.editingBy == "desktop"
+                ? (model.usesChinese ? "电脑上正在编辑" : "Editing on computer")
+                : (model.usesChinese ? "手机上正在编辑" : "Editing on phone")
         } else if entry.isFailed {
             text = model.usesChinese ? "发送失败 · 请检查后继续"
                  : "Failed · review before resuming"
@@ -553,7 +557,9 @@ private struct QueueEditor: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(model.usesChinese ? "保存" : "Save") {
-                        model.editQueued(entry, prompt: prompt) { dismiss() }
+                        model.editQueued(entry, prompt: prompt) {
+                            dismiss()
+                        }
                     }
                     .disabled(!model.canDrive || model.commandBusy || model.hasPendingDetailOperation
                         || ComposerText.androidTrim(prompt).isEmpty || prompt.utf16.count > 16_000)

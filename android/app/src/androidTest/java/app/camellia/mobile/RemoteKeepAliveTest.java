@@ -164,12 +164,12 @@ public class RemoteKeepAliveTest extends InstrumentationTestCase {
             prepareRemote();
             Object previous = field("api");
             long now = android.os.SystemClock.elapsedRealtime();
-            RemoteStreamHealth stale = new RemoteStreamHealth(now - 6_000);
-            stale.snapshot(now - 5_001);
+            RemoteStreamHealth stale = new RemoteStreamHealth(now - 16_000);
+            stale.snapshot(now - 15_001);
             assertTrue(stale.remaining(now) > 0);
             field("streamHealth", stale); useUnavailableClient();
             invoke("onPause"); invoke("onStop"); invoke("onStart");
-            assertNotSame("The five-second foreground grace must not wait for the idle timeout", previous, field("api"));
+            assertNotSame("The foreground grace must not wait for the idle timeout", previous, field("api"));
         });
     }
 
@@ -182,7 +182,7 @@ public class RemoteKeepAliveTest extends InstrumentationTestCase {
             var apply = MainActivity.class.getDeclaredMethod("applySnapshot", JSONObject.class); apply.setAccessible(true); apply.invoke(activity, snapshot);
             Object previous = field("api"), currentScroll = field("scroll"), currentMessages = field("messages");
             long now = android.os.SystemClock.elapsedRealtime();
-            RemoteStreamHealth stale = new RemoteStreamHealth(now - 6_000); stale.snapshot(now - 5_001);
+            RemoteStreamHealth stale = new RemoteStreamHealth(now - 16_000); stale.snapshot(now - 15_001);
             field("streamHealth", stale); useUnavailableClient();
             invoke("onPause"); invoke("onStop"); invoke("onStart");
             assertNotSame(previous, field("api"));
@@ -203,7 +203,7 @@ public class RemoteKeepAliveTest extends InstrumentationTestCase {
             invoke("clearHistory");
             assertTrue(((java.util.TreeMap<Long, JSONObject>) field("history")).isEmpty());
             long now = android.os.SystemClock.elapsedRealtime();
-            RemoteStreamHealth stale = new RemoteStreamHealth(now - 6_000); stale.snapshot(now - 5_001);
+            RemoteStreamHealth stale = new RemoteStreamHealth(now - 16_000); stale.snapshot(now - 15_001);
             field("streamHealth", stale); useUnavailableClient();
             invoke("onPause"); invoke("onStop"); invoke("onStart");
             var history = (java.util.TreeMap<Long, JSONObject>) field("history");
@@ -226,7 +226,7 @@ public class RemoteKeepAliveTest extends InstrumentationTestCase {
             prepareList();
             Object previous = field("api");
             if (retryPending) field("listRetryPending", true);
-            else field("listLastFrameAt", android.os.SystemClock.elapsedRealtime() - 5_001);
+            else field("listLastFrameAt", android.os.SystemClock.elapsedRealtime() - 15_001);
             useUnavailableClient();
             invoke("onPause"); invoke("onStop"); invoke("onStart");
             assertNotSame("A stale list must refresh immediately with a new client", previous, field("api"));

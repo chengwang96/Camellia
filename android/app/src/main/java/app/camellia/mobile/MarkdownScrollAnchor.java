@@ -16,7 +16,7 @@ final class MarkdownScrollAnchor implements StreamingMarkdownView.Listener {
     private ViewTreeObserver.OnPreDrawListener pending;
     MarkdownScrollAnchor(ScrollView scroll, BooleanSupplier current) {
         this.scroll = scroll; this.current = current;
-        threshold = Math.round(120 * scroll.getResources().getDisplayMetrics().density);
+        threshold = Math.round(ChatScrollView.FOLLOW_THRESHOLD_DP * scroll.getResources().getDisplayMetrics().density);
     }
     @Override public void before() {
         close();

@@ -236,6 +236,10 @@ const PROVIDERS = Object.freeze({
         [data-camellia-web-site-sidebar] { display: none !important; }
         [data-camellia-web-hidden] { display: none !important; }
         html[data-camellia-web-hide-site-sidebar]
+          #chat-route-main > div:first-child:not(:has(
+            #input-engine-container, #flow-chat-guidance-page, .tiptap.ProseMirror
+          )) { display: none !important; }
+        html[data-camellia-web-hide-site-sidebar]
           div:has(> nav[data-testid="chat_route_layout_leftside_nav"]) { display: none !important; }
         #chat-route-main { --content-max-width: var(--camellia-chat-content-width, 768px); }
         #flow-chat-guidance-page {

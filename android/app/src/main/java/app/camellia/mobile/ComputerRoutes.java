@@ -2,9 +2,10 @@ package app.camellia.mobile;
 
 import org.json.JSONException;
 import org.json.JSONObject;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 /**
  * Resolves a stored computer key to the transport that is currently usable.
@@ -27,32 +28,46 @@ final class ComputerRoutes {
         }
 
         boolean isLan() { return LAN.equals(transport); }
+        boolean sameConnection(Route other) {
+            return java.util.Objects.equals(url, other.url)
+                && fingerprint.equals(other.fingerprint) && transport.equals(other.transport);
+        }
     }
 
-    private static final Map<String, Route> ROUTES = new ConcurrentHashMap<>();
-    private static final Map<String, Choices> CHOICES = new ConcurrentHashMap<>();
+    private static final Map<String, Route> ROUTES = new HashMap<>();
+    private static final Map<String, Choices> CHOICES = new HashMap<>();
+    private static final Map<String, FailedLan> FAILED_LAN = new HashMap<>();
+    private static Consumer<String> fallbackListener;
+
+    private record FailedLan(Route route, String token) {}
 
     private static final class Choices {
-        final String key;
+        final String token;
         String lanUrl = "";
         String lanFingerprint = "";
         String tailscaleUrl = "";
 
-        Choices(String key) { this.key = key; }
+        Choices(String token) { this.token = token; }
     }
 
     private ComputerRoutes() {}
 
-    static void clear() { ROUTES.clear(); CHOICES.clear(); }
+    static synchronized void clear() { ROUTES.clear(); CHOICES.clear(); FAILED_LAN.clear(); }
 
-    static void put(String key, Route route) {
+    private static void put(String key, Route route) {
         if (key == null || key.isEmpty() || route == null || route.url == null || route.url.isEmpty()) return;
         ROUTES.put(key, route);
         ROUTES.put(route.url, route);
     }
 
-    static Route route(String stored) {
+    static synchronized Route route(String stored) {
         Route found = ROUTES.get(stored);
+        FailedLan failed = FAILED_LAN.get(stored);
+        Choices choices = CHOICES.get(stored);
+        if (found != null && failed != null && found.sameConnection(failed.route()) && choices != null
+                && choices.token.equals(failed.token()) && !choices.tailscaleUrl.isEmpty()) {
+            return new Route(choices.tailscaleUrl, "", TAILSCALE);
+        }
         if (found != null) return found;
         try {
             Endpoint endpoint = new Endpoint(stored);
@@ -62,9 +77,9 @@ final class ComputerRoutes {
         }
     }
 
-    static void configure(List<JSONObject> computers) {
-        clear();
-        if (computers == null) return;
+    static synchronized void configure(List<JSONObject> computers) {
+        ROUTES.clear(); CHOICES.clear();
+        if (computers == null) { FAILED_LAN.clear(); return; }
         for (JSONObject computer : computers) {
             if (computer == null) continue;
             String key = computer.optString("address");
@@ -73,7 +88,7 @@ final class ComputerRoutes {
             String lanFingerprint = computer.optString("lanFingerprint");
             String tailscale = tailscaleUrl(computer);
             String active = computer.optString("activeTransport");
-            Choices choices = new Choices(key);
+            Choices choices = new Choices(computer.optString("token"));
             choices.lanUrl = lan;
             choices.lanFingerprint = LanTls.validFingerprint(lanFingerprint) ? LanTls.normalize(lanFingerprint) : "";
             choices.tailscaleUrl = tailscale;
@@ -86,36 +101,56 @@ final class ComputerRoutes {
                 put(key, new Route(choices.lanUrl, choices.lanFingerprint, LAN));
             }
         }
+        FAILED_LAN.entrySet().removeIf(entry -> {
+            Choices choices = CHOICES.get(entry.getKey());
+            Route selected = ROUTES.get(entry.getKey());
+            FailedLan failed = entry.getValue();
+            return choices == null || !choices.token.equals(failed.token()) || selected == null
+                || !selected.sameConnection(failed.route()) || choices.tailscaleUrl.isEmpty();
+        });
     }
 
-    static void select(String key, String transport) {
+    static synchronized void setFallbackListener(Consumer<String> listener) { fallbackListener = listener; }
+
+    static synchronized void removeFallbackListener(Consumer<String> listener) {
+        if (fallbackListener == listener) fallbackListener = null;
+    }
+
+    static synchronized boolean canFallback(String key, Route attempted, String token) {
         Choices choices = CHOICES.get(key);
-        if (choices == null) return;
-        if (LAN.equals(transport) && !choices.lanUrl.isEmpty() && !choices.lanFingerprint.isEmpty()) {
-            put(key, new Route(choices.lanUrl, choices.lanFingerprint, LAN));
-        } else if (TAILSCALE.equals(transport) && !choices.tailscaleUrl.isEmpty()) {
-            put(key, new Route(choices.tailscaleUrl, "", TAILSCALE));
-        }
+        return attempted.isLan() && choices != null && token != null && !token.isEmpty()
+            && token.equals(choices.token) && !choices.tailscaleUrl.isEmpty()
+            && attempted.sameConnection(route(key));
     }
 
-    static boolean hasLan(String key) {
+    static boolean fallbackFromLan(String key, Route attempted, String token) {
+        Consumer<String> listener;
+        synchronized (ComputerRoutes.class) {
+            if (!canFallback(key, attempted, token)) return false;
+            FAILED_LAN.put(key, new FailedLan(attempted, token));
+            listener = fallbackListener;
+        }
+        if (listener != null) listener.accept(key);
+        return true;
+    }
+
+    static synchronized boolean hasLan(String key) {
         Choices choices = CHOICES.get(key);
         return choices != null && !choices.lanUrl.isEmpty() && !choices.lanFingerprint.isEmpty();
     }
 
-    static String lanUrl(String key) {
+    static synchronized String lanUrl(String key) {
         Choices choices = CHOICES.get(key);
         return choices == null ? "" : choices.lanUrl;
     }
 
-    static String lanFingerprint(String key) {
+    static synchronized String lanFingerprint(String key) {
         Choices choices = CHOICES.get(key);
         return choices == null ? "" : choices.lanFingerprint;
     }
 
-    static String activeTransport(String key) {
-        Route route = ROUTES.get(key);
-        return route == null ? "" : route.transport;
+    static synchronized String activeTransport(String key) {
+        return ROUTES.containsKey(key) ? route(key).transport : "";
     }
 
     static boolean prefersLan(JSONObject computer) {

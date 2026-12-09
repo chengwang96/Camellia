@@ -27,6 +27,20 @@ function toAnthropicContent(content) {
     return unsupported(b.type);
   });
 }
+// OpenAI Chat Completions requires tool content to be text. Image tool results
+// belong only in a following user message; never leak their part arrays here.
+function toolResultText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return content == null ? '' : JSON.stringify(content);
+  return content.map(part => {
+    if (typeof part === 'string') return part;
+    if (!part || typeof part !== 'object') return String(part ?? '');
+    if (['text', 'input_text', 'output_text'].includes(part.type)) return part.text || '';
+    if (['image', 'image_url', 'input_image'].includes(part.type)) return '[Image: attached]';
+    if (part.type === 'refusal') return part.refusal || '';
+    return JSON.stringify(part);
+  }).join('\n');
+}
 
 function anthropicToOpenAI(body) {
   const messages = [];
@@ -44,8 +58,8 @@ function anthropicToOpenAI(body) {
       for (const b of list(m.content)) {
         if (b.type === 'tool_result') {
           flush();
-          let content = toOpenAIContent(b.content || '');
-          if (b.is_error) content = typeof content === 'string' ? 'Tool error: ' + content : [{ type: 'text', text: 'Tool error:' }, ...content];
+          let content = toolResultText(b.content || '');
+          if (b.is_error) content = 'Tool error: ' + content;
           messages.push({ role: 'tool', tool_call_id: b.tool_use_id, content });
         } else pending.push(b);
       }
@@ -108,6 +122,7 @@ function convertRequest(body, from, to) {
   const result = structuredClone(body);
   if (to === 'openai') {
     for (const m of result.messages || []) if (m.role === 'developer') m.role = 'system';
+    for (const m of result.messages || []) if (m.role === 'tool') m.content = toolResultText(m.content);
     if (result.stream) result.stream_options = { ...result.stream_options, include_usage: true };
   }
   return result;

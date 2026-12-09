@@ -101,3 +101,25 @@ test('active output projections are shared until the run event sequence changes'
   assert.notEqual(next, first);
   assert.equal(next.text, 'Working more');
 });
+
+test('first-page subscribers skip identical pages and project each visible row once', async t => {
+  const h = createHarness(undefined, { runtimeLocator: () => null });
+  t.after(() => h.cleanup());
+  const manager = h.api.sharedConversations;
+  for (let i = 0; i < 101; i++) manager.create('codex', undefined, 'Conversation ' + i, h.root);
+  const reader = new RemoteReadModel(manager), gateway = new RemoteGateway({ reader });
+  const device = { id: 'phone', permission: 'control', workspaceIds: [], allWorkspaces: true };
+  const summary = reader.summary.bind(reader);
+  let builds = 0;
+  reader.summary = (...args) => { builds++; return summary(...args); };
+  const subscription = { device, kind: 'conversations', incremental: true };
+  const first = gateway.streamSnapshot(subscription);
+  assert.equal(builds, 100);
+  const visible = new Set(first.conversationList.conversations.map(row => row.id));
+  const outside = [...manager.items.values()].find(row => !visible.has(row.id));
+  outside.title = 'Changed beyond this page';
+  assert.deepEqual(gateway.streamSnapshot({ ...subscription, listVersion: first.listVersion }), { listVersion: first.listVersion });
+  const top = manager.items.get(first.conversationList.conversations[0].id);
+  top.title = 'Changed on screen';
+  assert.notEqual(gateway.streamSnapshot({ ...subscription, listVersion: first.listVersion }).listVersion, first.listVersion);
+});

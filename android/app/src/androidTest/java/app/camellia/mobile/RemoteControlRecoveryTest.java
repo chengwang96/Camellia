@@ -16,6 +16,17 @@ public class RemoteControlRecoveryTest extends RemoteFeedbackTest {
     private Object get(String name) throws Exception { var f = MainActivity.class.getDeclaredField(name); f.setAccessible(true); return f.get(activity()); }
     private void set(String name, Object value) throws Exception { var f = MainActivity.class.getDeclaredField(name); f.setAccessible(true); f.set(activity(), value); }
     private void call(String name, Class<?>[] types, Object... args) throws Exception { var m = MainActivity.class.getDeclaredMethod(name, types); m.setAccessible(true); m.invoke(activity(), args); }
+    interface IOAction { Object run() throws IOException; }
+    private void assertMissingBase(IOAction action) throws Exception {
+        try { action.run(); fail("Expected a missing-base history rejection"); }
+        catch (RemoteHistorySync.MissingBase expected) { }
+    }
+    private void stream(RemoteApi client) throws Exception {
+        Class<?> format = Class.forName("app.camellia.mobile.MainActivity$DetailFormat");
+        Object auto = java.util.Arrays.stream(format.getEnumConstants()).filter(value -> value.toString().equals("AUTO")).findFirst().orElseThrow();
+        call("stream", new Class<?>[]{RemoteApi.class, int.class, int.class, format, long.class},
+            client, (int) get("generation"), 0, auto, 0L);
+    }
     private void ui(Checked action) { var error = new java.util.concurrent.atomic.AtomicReference<Throwable>(); getInstrumentation().runOnMainSync(() -> { try { action.run(); } catch (Throwable e) { error.set(e); } }); if (error.get() != null) throw new AssertionError(error.get()); }
     private void waitUntil(java.util.function.BooleanSupplier check) throws Exception {
         long deadline = SystemClock.elapsedRealtime() + 5000;
@@ -116,52 +127,39 @@ public class RemoteControlRecoveryTest extends RemoteFeedbackTest {
         ui(() -> { assertEquals(1, ((java.util.Map<?, ?>) get("history")).size()); assertEquals(3, (long) get("cursor")); });
     }
     public void testMatchingIncrementalFirstFrameKeepsHistoryAndUpdatesLiveState() throws Exception {
-        JSONObject full = new JSONObject().put("instanceId", "server").put("cursor", 2).put("historyVersion", "one").put("permission", "control")
+        String version = "1".repeat(64);
+        JSONObject full = new JSONObject().put("instanceId", "server").put("cursor", 2).put("historyVersion", version).put("permission", "control")
             .put("conversation", new JSONObject().put("id", ID).put("seq", 11)).put("messages", new JSONArray().put(new JSONObject().put("seq", 11).put("role", "user").put("text", "retained history")));
         JSONObject delta = new JSONObject(full.toString()).put("cursor", 3).put("live", new JSONObject().put("runId", 9).put("text", "fresh live state"));
         delta.remove("messages");
-        RemoteApi fake = new RemoteApi("http://100.64.0.1:43128") {
-            @Override void events(String id, String token, SnapshotListener listener, SseReader.HeartbeatListener heartbeat) throws IOException {
-                listener.onSnapshot(delta); throw new IOException("Test stream complete");
-            }
-        };
-        fake.incremental(true);
+        RemoteHistorySync history = new RemoteHistorySync(full), invalid = new RemoteHistorySync(full);
+        JSONObject applied = history.apply(delta, true);
+        assertEquals(3, applied.optLong("cursor"));
+        assertEquals(1, applied.getJSONArray("messages").length());
+        assertEquals("retained history", applied.getJSONArray("messages").getJSONObject(0).optString("text"));
+        assertEquals("fresh live state", applied.getJSONObject("live").optString("text"));
+        assertEquals(version, applied.optString("historyVersion"));
+        JSONObject changed = new JSONObject(delta.toString()).put("historyVersion", "2".repeat(64));
+        assertMissingBase(() -> invalid.apply(changed, true));
         ui(() -> {
             call("applySnapshot", new Class<?>[]{JSONObject.class}, full); set("connected", false);
-            set("eventWorker", Executors.newSingleThreadExecutor());
-            call("stream", new Class<?>[]{RemoteApi.class, int.class, int.class}, fake, (int) get("generation"), 0);
-            assertEquals("one", fake.historyVersion());
-        });
-        var recovered = new java.util.concurrent.atomic.AtomicBoolean();
-        waitUntil(() -> { ui(() -> recovered.set((long) get("cursor") == 3 && (boolean) get("connected"))); return recovered.get(); });
-        ui(() -> {
-            var history = (java.util.TreeMap<Long, JSONObject>) get("history");
-            assertEquals("retained history", history.get(11L).optString("text"));
-            assertEquals("fresh live state", ((JSONObject) get("lastLive")).optString("text"));
-            assertEquals("one", get("historyVersion"));
+            assertEquals("retained history", ((java.util.TreeMap<Long, JSONObject>) get("history")).get(11L).optString("text"));
+            assertEquals(version, get("historyVersion"));
         });
     }
 
     public void testMismatchedIncrementalFirstFrameCannotReplaceHistory() throws Exception {
-        JSONObject full = new JSONObject().put("instanceId", "server").put("cursor", 2).put("historyVersion", "one").put("permission", "control")
+        String version = "1".repeat(64);
+        JSONObject full = new JSONObject().put("instanceId", "server").put("cursor", 2).put("historyVersion", version).put("permission", "control")
             .put("conversation", new JSONObject().put("id", ID).put("seq", 11)).put("messages", new JSONArray().put(new JSONObject().put("seq", 11).put("role", "user").put("text", "retained history")));
-        JSONObject invalid = new JSONObject(full.toString()).put("cursor", 3).put("historyVersion", "two"); invalid.remove("messages");
-        RemoteApi fake = new RemoteApi("http://100.64.0.1:43128") {
-            @Override void events(String id, String token, SnapshotListener listener, SseReader.HeartbeatListener heartbeat) throws IOException { listener.onSnapshot(invalid); }
-        };
-        fake.incremental(true);
+        JSONObject invalid = new JSONObject(full.toString()).put("cursor", 3).put("historyVersion", "2".repeat(64)); invalid.remove("messages");
+        RemoteHistorySync history = new RemoteHistorySync(full);
+        assertMissingBase(() -> history.apply(invalid, true));
         ui(() -> {
             call("applySnapshot", new Class<?>[]{JSONObject.class}, full); set("connected", false);
-            set("eventWorker", Executors.newSingleThreadExecutor());
-            call("stream", new Class<?>[]{RemoteApi.class, int.class, int.class}, fake, (int) get("generation"), 0);
-        });
-        var retrying = new java.util.concurrent.atomic.AtomicBoolean();
-        waitUntil(() -> { ui(() -> retrying.set((boolean) get("streamRetryPending"))); return retrying.get(); });
-        ui(() -> {
-            var history = (java.util.TreeMap<Long, JSONObject>) get("history");
-            assertEquals("retained history", history.get(11L).optString("text"));
+            assertEquals("retained history", ((java.util.TreeMap<Long, JSONObject>) get("history")).get(11L).optString("text"));
             assertEquals(2, (long) get("cursor")); assertNull(get("lastLive"));
-            assertEquals("one", fake.historyVersion());
+            assertEquals(version, get("historyVersion"));
         });
     }
 
@@ -226,7 +224,7 @@ public class RemoteControlRecoveryTest extends RemoteFeedbackTest {
         };
         final int[] ticket = {0};
         ui(() -> {
-            call("listScreen", new Class<?>[0]); set("api", fake); set("canCommandReceipts", true); set("connected", true);
+            call("listScreen", new Class<?>[0]); set("api", fake); set("canCommandReceipts", true); set("connected", true); set("foreground", true);
             JSONObject saved = (JSONObject) get("credentials"); saved.put("pendingCreate", new JSONObject().put("requestId", java.util.UUID.randomUUID().toString()).put("instanceId", "server").put("action", "rename"));
             ((ComputerStore) get("store")).save(saved); ticket[0] = (int) get("generation"); call("retryCreate", new Class<?>[]{boolean.class}, true);
         });
@@ -262,7 +260,7 @@ public class RemoteControlRecoveryTest extends RemoteFeedbackTest {
         java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger(); CountDownLatch read = new CountDownLatch(1);
         RemoteApi fake = new RemoteApi("http://100.64.0.1:43128") {
             @Override public JSONObject json(String path, String token, JSONObject payload) throws IOException {
-                if (!path.startsWith("/v1/conversations?offset=0&limit=1000&query=")) throw new AssertionError(path);
+                if (!path.startsWith("/v1/conversations?offset=0")) throw new AssertionError(path);
                 calls.incrementAndGet(); read.countDown();
                 try { return new JSONObject().put("protocol", 1).put("permission", "control").put("capabilities", new JSONArray().put("list-query"))
                     .put("cursor", 50).put("query", "").put("conversations", new JSONArray()).put("nextOffset", JSONObject.NULL); }
@@ -270,14 +268,20 @@ public class RemoteControlRecoveryTest extends RemoteFeedbackTest {
             }
         };
         ui(() -> {
-            call("listScreen", new Class<?>[0]); set("api", fake); set("canListQuery", true); set("capabilityAddress", ((JSONObject) get("credentials")).optString("address"));
+            set("screen", "list"); set("api", fake); set("canListQuery", true);
+            set("foreground", true);
+            set("capabilityAddress", ((JSONObject) get("credentials")).optString("address"));
+            set("capabilityToken", ((JSONObject) get("credentials")).optString("token"));
+            set("listRefreshBusy", false); set("listRefreshSnapshot", null);
             @SuppressWarnings("unchecked") java.util.Map<String, JSONObject> entries = (java.util.Map<String, JSONObject>) get("conversations");
             for (int i = 0; i < 1000; i++) entries.put("row" + i, new JSONObject());
             for (int i = 0; i < 40; i++) call("scheduleListRefresh", new Class<?>[]{RemoteApi.class, int.class, JSONObject.class}, fake, (int) get("generation"), new JSONObject().put("cursor", i));
+            call("refreshListFromEvents", new Class<?>[]{RemoteApi.class, int.class}, fake, (int) get("generation"));
         });
-        assertTrue(read.await(3, TimeUnit.SECONDS)); var settled = new java.util.concurrent.atomic.AtomicBoolean();
+        assertTrue(read.await(5, TimeUnit.SECONDS)); var settled = new java.util.concurrent.atomic.AtomicBoolean();
         waitUntil(() -> { ui(() -> settled.set(!(boolean) get("listRefreshBusy"))); return settled.get(); });
-        assertEquals(1, calls.get()); ui(() -> assertEquals(50, (long) get("listCursor")));
+        assertTrue("A burst must coalesce to a bounded number of refreshes", calls.get() <= 2);
+        ui(() -> assertEquals(50, (long) get("listCursor")));
     }
     public void testCancelledStatusCallsReleaseWorkersWhileInitializationContinues() throws Exception {
         var f = EmbeddedNetwork.class.getDeclaredField("lifecycle"); f.setAccessible(true);

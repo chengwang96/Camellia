@@ -47,6 +47,7 @@ public struct RemoteCapabilities: OptionSet, Sendable {
     public static let stopBackgroundWork = Self(rawValue: 1 << 15)
     public static let liveDeltas = Self(rawValue: 1 << 16)
     public static let conversationAttachments = Self(rawValue: 1 << 17)
+    public static let historyResume = Self(rawValue: 1 << 18)
 
     /// These actions additionally require `permission == "control"`.
     /// The gateway further restricts reset credits to full-device control.
@@ -61,6 +62,7 @@ public struct RemoteCapabilities: OptionSet, Sendable {
             case "command-receipts": value.insert(.commandReceipts)
             case "incremental-snapshots": value.insert(.incrementalSnapshots)
             case "live-deltas": value.insert(.liveDeltas)
+            case "history-resume": value.insert(.historyResume)
             case "stop-start": value.insert(.stopStart)
             case "list-query": value.insert(.listQuery)
             case "codex-reset-credits": value.insert(.codexResetCredits)
@@ -818,6 +820,8 @@ public struct RemoteQueueEntry: Sendable, Identifiable, Equatable {
     public let text: String
     public let state: String
     public let error: String
+    /// Which device is holding the edit lease, when the entry is `editing`.
+    public let editingBy: String
     /// How many files travel with this message.
     ///
     /// Only the count: the queue view names the files but the phone has nothing
@@ -831,10 +835,12 @@ public struct RemoteQueueEntry: Sendable, Identifiable, Equatable {
         text = json.text("text")
         state = json.text("state")
         error = json.text("error")
+        editingBy = json.text("editingBy")
         attachmentCount = json.objects("attachments").count
     }
 
     public var isStarting: Bool { state == "starting" }
+    public var isEditing: Bool { state == "editing" }
     public var isPaused: Bool { state == "paused" }
     public var isFailed: Bool { state == "failed" }
 }
@@ -918,6 +924,9 @@ public struct RemoteSnapshot: Sendable {
     /// malformed cursor must not silently close the earlier-history control.
     public let hasHistoryPage: Bool
     public let historyVersion: String?
+    public let historyReset: Bool
+    public let historyPage: JSONObject?
+    public let hasWorkbench: Bool
     public let messages: [RemoteMessage]
     public let live: RemoteLive?
     public let hasLive: Bool
@@ -971,6 +980,9 @@ public struct RemoteSnapshot: Sendable {
         hasHistoryPage = hasMessages && json.array("messages").allSatisfy { JSONObject($0) != nil }
             && (pagingCursor is NSNull || numericCursor)
         historyVersion = json.string("historyVersion")
+        historyReset = json.bool("historyReset")
+        historyPage = RemoteHistorySync.extract(json)
+        hasWorkbench = json.object("workbench") != nil
         messages = json.objects("messages").map(RemoteMessage.init)
         live = json.object("live").map(RemoteLive.init)
         hasLive = json.has("live")
@@ -1125,6 +1137,7 @@ public struct CommandResult: Sendable {
     public let resetPreview: RemoteCodexResetPreview?
     public let outcome: String
     public let warning: String
+    public let editToken: String
 
     public init(_ json: JSONObject) {
         ok = json.bool("ok")
@@ -1136,5 +1149,6 @@ public struct CommandResult: Sendable {
         resetPreview = json.object("resetPreview").map { RemoteCodexResetPreview($0) }
         outcome = json.text("outcome")
         warning = json.text("warning")
+        editToken = json.text("editToken")
     }
 }

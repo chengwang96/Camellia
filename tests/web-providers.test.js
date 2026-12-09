@@ -94,6 +94,14 @@ test('Doubao rows without an href resolve the official chat URL from their id', 
   assert.match(action, /cfg\.urlTemplate/);
 });
 
+test('Doubao hides its outer navigation column before the nav marker mounts', () => {
+  const css = PROVIDERS.doubao.layout.css;
+  assert.match(css, /html\[data-camellia-web-hide-site-sidebar\][\s\S]*#chat-route-main > div:first-child/);
+  const boot = fs.readFileSync(path.join(__dirname, '../src/main/web-view-preload.js'), 'utf8');
+  assert.match(boot, /#chat-route-main > div:first-child/);
+  assert.match(boot, /html:not\(\[data-camellia-web-site-sidebar-visible\]\)[\s\S]*#chat-route-main > div:first-child/);
+});
+
 test('web layout profiles reject executable or network-loading CSS', () => {
   const provider = PROVIDERS.kimi;
   assert.ok(normalizeProfile(provider, {

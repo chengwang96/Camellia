@@ -85,16 +85,21 @@
     const { year, month, day } = zonedParts(at, zone);
     return [year, month, day].map(value => String(value).padStart(2, '0')).join('-');
   }
+  function calendarWeekdays(event) {
+    if (Array.isArray(event.weekdays) && event.weekdays.length) return [...new Set(event.weekdays)];
+    return [new Date(Date.parse(event.day + 'T00:00:00Z')).getUTCDay()];
+  }
   function nextCalendarRun(event, after) {
     const anchor = Date.parse(event.day + 'T00:00:00Z');
     const start = zonedParts(after, event.timeZone);
     const cursor = anchor > localStamp(start) ? anchor - 2 * DAY : after;
+    const weekdays = calendarWeekdays(event);
     return nextZonedRun(event, cursor, date => {
       const stamp = localStamp({ ...date, hour: 0, minute: 0 });
       const day = new Date(stamp).toISOString().slice(0, 10);
       if (stamp < anchor || day === event.lastCompleted || day === event.lastDelivered) return false;
       if (event.repeat === 'once') return stamp === anchor;
-      if (event.repeat === 'weekly') return (stamp - anchor) % (7 * DAY) === 0;
+      if (event.repeat === 'weekly') return weekdays.includes(new Date(stamp).getUTCDay());
       if (event.repeat === 'monthly') {
         return date.day === Math.min(Number(event.day.slice(-2)), new Date(Date.UTC(date.year, date.month, 0)).getUTCDate());
       }
@@ -156,5 +161,6 @@
     const message = task.status === 'scheduled' ? waiting[task.waitingReason] : task.status === 'paused' ? paused[task.pauseReason] : null;
     return message?.[zh ? 1 : 0] || '';
   }
-  return { normalizeSchedule, nextTaskRun, scheduleLabel, taskNotice, nextCalendarRun, calendarDay, calendarDaysInRange, MAX_TASK_HOURS };
+  return { normalizeSchedule, nextTaskRun, scheduleLabel, taskNotice, nextCalendarRun, calendarDay, calendarWeekdays,
+    calendarDaysInRange, MAX_TASK_HOURS };
 });

@@ -13,7 +13,8 @@ const { AttachmentBatch, hasAttachmentReferences } = require('./attachment-batch
 const { codexReset } = require('./codex-reset');
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const QUEUE_ACTIONS = ['queue-remove', 'queue-resume', 'queue-edit', 'queue-steer'];
+const QUEUE_ACTIONS = ['queue-remove', 'queue-resume', 'queue-edit', 'queue-edit-begin', 'queue-edit-save',
+  'queue-edit-cancel', 'queue-steer'];
 // A phone learns about the found files from the conversation's own artifact
 // list, so the command reply carries no server filesystem paths: only the
 // names, kinds and sizes the client can show or count.
@@ -173,7 +174,9 @@ class RemoteCommands {
     if (action === 'approve') fields.push('input', 'optionId');
     if (action === 'send' && payload.queue !== undefined) fields.push('queue');
     if (QUEUE_ACTIONS.includes(action)) fields.splice(3, fields.length - 3, ...(action === 'queue-resume' ? [] : ['queueId']),
-      ...(action === 'queue-edit' ? ['prompt', 'expectedText'] : action === 'queue-steer' ? ['runId', 'goalId'] : []));
+      ...(action === 'queue-edit' ? ['prompt', 'expectedText', 'action'] : action === 'queue-edit-begin' ? ['expectedText']
+        : action === 'queue-edit-save' ? ['editToken', 'prompt']
+          : action === 'queue-edit-cancel' ? ['editToken'] : action === 'queue-steer' ? ['runId', 'goalId'] : []));
     if (action === 'stop-start') fields.splice(3, fields.length - 3, 'startId');
     if (action === 'stop-background-work') {
       fields.splice(3, fields.length - 3, 'tasks');
@@ -382,11 +385,34 @@ class RemoteCommands {
     }
     if (payload.action === 'queue-resume') return { ...this.queue.resume(id),
       ...this.queue.snapshot(id, { redactAttachments: true }), state: 'accepted' };
-    if (payload.action === 'queue-edit' || payload.action === 'queue-steer') {
+    if (payload.action === 'queue-edit') {
       if (typeof payload.queueId !== 'string') fail(400, 'Queued message ID required');
-      const result = payload.action === 'queue-edit'
-        ? this.queue.edit(id, payload.queueId, payload.prompt, payload.expectedText)
-        : await this.queue.steer(id, payload.queueId, payload.runId, payload.goalId);
+      const result = this.queue.edit(id, payload.queueId, payload.prompt, payload.expectedText);
+      return { ...result, ...this.queue.snapshot(id, { redactAttachments: true }), state: 'accepted' };
+    }
+    if (payload.action === 'queue-edit-begin') {
+      if (typeof payload.queueId !== 'string') fail(400, 'Queued message ID required');
+      const result = this.queue.beginEdit(id, payload.queueId, payload.expectedText, {
+        source: 'mobile', deviceId });
+      return { ...result, ...this.queue.snapshot(id, { redactAttachments: true }), state: 'accepted' };
+    }
+    if (payload.action === 'queue-edit-save') {
+      if (typeof payload.queueId !== 'string' || typeof payload.editToken !== 'string')
+        fail(400, 'Queued message edit token required');
+      const result = this.queue.saveEdit(id, payload.queueId, payload.prompt, payload.editToken, {
+        source: 'mobile', deviceId });
+      return { ...result, ...this.queue.snapshot(id, { redactAttachments: true }), state: 'accepted' };
+    }
+    if (payload.action === 'queue-edit-cancel') {
+      if (typeof payload.queueId !== 'string' || typeof payload.editToken !== 'string')
+        fail(400, 'Queued message edit token required');
+      const result = this.queue.cancelEdit(id, payload.queueId, payload.editToken, {
+        source: 'mobile', deviceId });
+      return { ...result, ...this.queue.snapshot(id, { redactAttachments: true }), state: 'accepted' };
+    }
+    if (payload.action === 'queue-steer') {
+      if (typeof payload.queueId !== 'string') fail(400, 'Queued message ID required');
+      const result = await this.queue.steer(id, payload.queueId, payload.runId, payload.goalId);
       return { ...result, ...this.queue.snapshot(id, { redactAttachments: true }), state: 'accepted' };
     }
     if (payload.action === 'send' || payload.action === 'resend') {

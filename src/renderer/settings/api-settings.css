@@ -927,6 +927,7 @@ dialog > button { display: block; margin: 20px 0 0 auto; }
 }
 @media (prefers-reduced-motion: reduce) {
   .archived-delete-activity progress::-webkit-progress-value, .key-disclosure svg, .settings-help-toggle::before { transition: none; }
+  .usage-details.is-targeted .usage-table-wrap { animation: none; border-color: var(--usage-accent); }
 }
 .storage-file code { overflow-wrap: anywhere; min-width: 0; }
 .storage-file span { flex-shrink: 0; }
@@ -1376,15 +1377,7 @@ dialog > button { display: block; margin: 20px 0 0 auto; }
   background: color-mix(in srgb, var(--subscription-tool-bg) 48%, var(--subscription-surface));
 }
 .subscription-card[data-subscription-role="current"] .subscription-reset {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-content: center;
-  align-items: center;
-  justify-content: start;
-  gap: 0 7px;
-}
-.subscription-card[data-subscription-role="current"] .subscription-reset svg {
-  grid-row: 1 / span 2;
+  gap: 7px;
 }
 .subscription-card[data-subscription-role="current"] .subscription-reset-label {
   color: var(--subscription-ink);
@@ -1392,8 +1385,18 @@ dialog > button { display: block; margin: 20px 0 0 auto; }
   line-height: 19px;
   font-weight: 650;
 }
-.subscription-card[data-subscription-role="current"] .subscription-reset-note {
+.subscription-reset-copy { display: flex; flex-direction: column; min-width: 0; }
+.subscription-card[data-subscription-role="current"] .subscription-reset-copy { gap: 1px; }
+.subscription-reset-note {
+  display: block;
+  overflow: hidden;
   margin: 0;
+  color: var(--subscription-muted);
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .subscription-card .subscription-meter + .subscription-meter { margin-top: 0; }
 .subscription-meter { --meter-color: var(--subscription-green); --meter-fill: light-dark(#18bf68, #61d7a4); min-width: 0; }
@@ -1464,13 +1467,6 @@ dialog > button { display: block; margin: 20px 0 0 auto; }
   white-space: nowrap;
 }
 .subscription-reset-label { min-width: 0; }
-.subscription-reset .subscription-reset-note {
-  display: block;
-  margin: 1px 0 0;
-  color: var(--subscription-muted);
-  font-size: 10px;
-  line-height: 15px;
-}
 .subscription-reset svg { width: 13px; height: 13px; flex: 0 0 13px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .subscription-reset:hover:not(:disabled) { color: var(--subscription-ink); background: transparent; }
 .subscription-reset:disabled { opacity: .4; }
@@ -2396,9 +2392,6 @@ dialog > button { display: block; margin: 20px 0 0 auto; }
 .provider-quota strong { color: var(--dsw-alias-label-primary); font-size: 14px; font-weight: 600; line-height: 1.35; font-variant-numeric: tabular-nums; }
 .provider-quota small { display: block; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.35; }
 .provider-quota.warn strong { color: var(--api-amber); }
-.api-mini-meter { width: 46px; height: 4px; overflow: hidden; border-radius: 4px; background: var(--dsw-alias-bg-muted); }
-.api-mini-meter i { display: block; height: 100%; border-radius: inherit; background: var(--api-blue); }
-.provider-quota.warn .api-mini-meter i { background: var(--api-amber); }
 .provider-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .api-page .provider-manage {
   display: inline-flex;
@@ -3159,16 +3152,47 @@ dialog > button { display: block; margin: 20px 0 0 auto; }
   flex: none;
   gap: 2px;
   height: 12px;
-  overflow: hidden;
+  overflow: visible;
   border-radius: 5px;
   background: var(--dsw-alias-bg-muted);
 }
-.usage-mix-bar span { display: block; height: 100%; }
+.usage-mix-bar button {
+  position: relative;
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  cursor: pointer;
+  transition: transform .16s var(--ds-ease-in-out), filter .16s var(--ds-ease-in-out);
+}
+.usage-mix-bar button:first-child { border-radius: 5px 0 0 5px; }
+.usage-mix-bar button:last-child { border-radius: 0 5px 5px 0; }
+.usage-mix-bar button:first-child:last-child { border-radius: 5px; }
+.usage-mix-bar button::before {
+  content: '';
+  position: absolute;
+  inset: -7px 0;
+}
+.usage-mix-bar button:hover {
+  z-index: 2;
+  transform: scale(1.04, 1.4);
+  filter: brightness(.92);
+}
+.usage-mix-bar button:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid var(--usage-ink);
+  outline-offset: -2px;
+}
+.usage-mix-bar button[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--usage-card); }
 .usage-mix-list {
   display: grid;
   flex: 1;
   align-content: start;
-  gap: 8px;
+  gap: 4px;
   margin-top: 14px;
 }
 .usage-mix-row {
@@ -3176,6 +3200,35 @@ dialog > button { display: block; margin: 20px 0 0 auto; }
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
+  width: calc(100% + 12px);
+  min-height: 22px;
+  margin: 0 -6px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: transform .16s var(--ds-ease-in-out), background-color .16s var(--ds-ease-in-out);
+}
+.usage-mix-row:hover {
+  z-index: 1;
+  transform: scale(1.01);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.usage-mix-row:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: -2px;
+}
+.usage-mix-row[aria-pressed="true"] {
+  background: var(--usage-accent-soft);
+}
+@media (prefers-reduced-motion: reduce) {
+  .usage-mix-bar button,
+  .usage-mix-row { transition: none; }
+  .usage-mix-bar button:hover,
+  .usage-mix-row:hover { transform: none; }
 }
 .usage-mix-name {
   display: flex;
@@ -3314,6 +3367,7 @@ dialog > button { display: block; margin: 20px 0 0 auto; }
   margin-top: 20px;
   padding-top: 18px;
   border-top: 1px solid var(--usage-border);
+  scroll-margin-top: 18px;
 }
 .usage-details-head {
   display: flex;
@@ -3365,6 +3419,19 @@ dialog > button { display: block; margin: 20px 0 0 auto; }
   border: 1px solid var(--usage-border);
   border-radius: 11px;
   background: var(--usage-card);
+}
+.usage-details.is-targeted .usage-table-wrap {
+  animation: usage-details-arrival 1.4s ease-out;
+}
+@keyframes usage-details-arrival {
+  0% {
+    border-color: var(--usage-accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--usage-accent) 18%, transparent);
+  }
+  100% {
+    border-color: var(--usage-border);
+    box-shadow: 0 0 0 0 transparent;
+  }
 }
 .usage-details-table {
   width: 100%;

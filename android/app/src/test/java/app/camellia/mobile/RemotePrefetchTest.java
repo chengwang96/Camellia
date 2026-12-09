@@ -36,6 +36,73 @@ public class RemotePrefetchTest {
         idle(cache); assertEquals(6, fake.calls.get());
     }
 
+    @Test public void unreadRowsOutsideTheViewportPrefetchOnlyWhenIdle() throws Exception {
+        Fake fake = fake(); RemotePrefetch cache = cache(fake, 150);
+        JSONArray unread = rows(50, 4);
+        java.util.Map<JSONObject, JSONArray> computers = new java.util.LinkedHashMap<>();
+        computers.put(owner("one"), unread);
+        cache.unread(computers);
+        assertEquals(0, fake.calls.get());
+        cache.interaction(); await(() -> fake.calls.get() == 4);
+        assertEquals(Arrays.asList(50, 51, 52, 53), fake.order);
+        assertEquals(4, map(cache, "unreadDesired").size());
+        assertEquals(4, map(cache, "entries").size());
+        assertNotNull(cache.get(owner("one"), id(50)));
+        assertNull(cache.get(owner("one"), id(1)));
+    }
+
+    @Test public void unreadCandidatesShareTheViewportRequestBudget() throws Exception {
+        Fake fake = fake(); RemotePrefetch cache = cache(fake, 0);
+        JSONArray visible = rows(1, 4);
+        cache.schedule(owner("one"), visible, new JSONArray());
+        java.util.Map<JSONObject, JSONArray> computers = new java.util.LinkedHashMap<>();
+        JSONArray unread = rows(50, 1);
+        computers.put(owner("one"), unread);
+        cache.unread(computers); idle(cache);
+        assertEquals(Arrays.asList(1, 2, 3, 4, 50), fake.order);
+        assertEquals(1, fake.peak.get());
+        assertEquals(4, map(cache, "desired").size());
+        assertEquals(1, map(cache, "unreadDesired").size());
+    }
+
+    @Test public void openingAnUnreadConversationCanUseTheIdlePreview() throws Exception {
+        Fake fake = fake(); RemotePrefetch cache = cache(fake, 0);
+        java.util.Map<JSONObject, JSONArray> computers = new java.util.LinkedHashMap<>();
+        computers.put(owner("one"), rows(60, 1));
+        cache.unread(computers); idle(cache);
+        JSONObject cached = cache.get(owner("one"), id(60));
+        assertNotNull(cached);
+        assertEquals("request-1", cached.getJSONArray("messages").getJSONObject(0).getString("text"));
+        cache.schedule(owner("one"), rows(60, 1), new JSONArray()); idle(cache);
+        assertEquals(1, fake.calls.get());
+    }
+
+    @Test public void anUnreadCandidateThatBecomesVisibleRunsImmediatelyOnce() throws Exception {
+        Fake fake = fake(); RemotePrefetch cache = cache(fake, 60_000);
+        java.util.Map<JSONObject, JSONArray> computers = new java.util.LinkedHashMap<>();
+        computers.put(owner("one"), rows(80, 1));
+        cache.unread(computers);
+        assertEquals(0, fake.calls.get());
+        cache.schedule(owner("one"), rows(80, 1), new JSONArray());
+        idle(cache); assertEquals(1, fake.calls.get());
+        for (int repeat = 0; repeat < 20; repeat++) cache.schedule(owner("one"), rows(80, 1), new JSONArray());
+        idle(cache); assertEquals(1, fake.calls.get());
+    }
+
+    @Test public void unreadCandidatesFollowTheirVersionAndDoNotReviveAfterCancel() throws Exception {
+        Fake fake = fake(); RemotePrefetch cache = cache(fake, 0);
+        JSONArray unread = rows(70, 1);
+        java.util.Map<JSONObject, JSONArray> computers = new java.util.LinkedHashMap<>();
+        computers.put(owner("one"), unread);
+        cache.unread(computers); idle(cache);
+        unread.getJSONObject(0).put("seq", 9);
+        cache.unread(computers); idle(cache);
+        assertEquals(Arrays.asList(70, 70), fake.order);
+        cache.cancel(); assertTrue(map(cache, "pending").isEmpty()); assertTrue(map(cache, "desired").isEmpty());
+        cache.unread(computers); idle(cache);
+        assertEquals(3, fake.calls.get());
+    }
+
     @Test public void viewportReplacementDropsOldQueueAndLateResponse() throws Exception {
         Fake fake = fake(); fake.block = true; RemotePrefetch cache = cache(fake, 0);
         cache.schedule(owner("one"), rows(1, 4), rows(5, 2)); assertTrue(fake.entered.await(5, TimeUnit.SECONDS));
@@ -101,6 +168,19 @@ public class RemotePrefetchTest {
         for (int repeat = 0; repeat < 100; repeat++) cache.schedule(owner("one"), visible, new JSONArray());
         idle(cache); assertEquals(2, fake.calls.get()); assertNull(cache.get(owner("one"), id(1))); assertNotNull(cache.get(owner("one"), id(2)));
         cache.cancel(); cache.schedule(owner("one"), rows(1, 1), new JSONArray()); idle(cache); assertEquals(3, fake.calls.get());
+    }
+
+    @Test public void activeRequestIsNotQueuedAgainByRepeatedViewportUpdates() throws Exception {
+        Fake fake = fake(); fake.block = true; RemotePrefetch cache = cache(fake, 0);
+        JSONArray visible = rows(1, 2);
+        cache.schedule(owner("one"), visible, new JSONArray()); assertTrue(fake.entered.await(5, TimeUnit.SECONDS));
+        for (int repeat = 0; repeat < 50; repeat++) cache.schedule(owner("one"), visible, new JSONArray());
+        Object active = field(cache, "activeItem");
+        String activeKey = (String) field(active, "key");
+        assertFalse("The active conversation must not sit in the pending queue",
+            map(cache, "pending").containsKey(activeKey));
+        fake.release.countDown(); idle(cache);
+        assertEquals(2, fake.calls.get()); assertNotNull(cache.get(owner("one"), id(1))); assertNotNull(cache.get(owner("one"), id(2)));
     }
 
     @Test public void cacheIsDetachedAndContainsNoControlState() throws Exception {

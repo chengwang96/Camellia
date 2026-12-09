@@ -194,6 +194,24 @@ test('a confirmed small provider window still allows its normal halving backoff'
   assert.equal(manager.contextPressure(conversation, 'kimi', settings).cap, 16384);
 });
 
+test('a successful turn releases a heuristic recovery backoff', async context => {
+  const harness = fixture(context, { modelContextWindow: () => 1000000 });
+  const manager = harness.manager, conversation = manager.create('codex');
+  manager.append(conversation, { role: 'user', text: 'Continue' });
+  const settings = manager.settings('codex', conversation.id);
+  const budget = manager.routeContextBudget('codex', settings);
+  const key = manager.contextBudgetKey('codex', settings, budget, conversation);
+  conversation.contextBudgets = { [key]:
+    { cap: 15564, source: 'backoff', at: Date.now() } };
+  manager.save(conversation);
+  assert.ok(manager.contextPressure(conversation, 'codex', settings).cap > 15564);
+  const run = await manager.send('codex', { sessionId: conversation.id, prompt: 'Finish' });
+  harness.finish('codex', 'success', 'Done');
+  await run.done;
+  assert.equal(key in conversation.contextBudgets, false);
+  assert.ok(manager.contextPressure(conversation, 'codex', settings).cap > 500000);
+});
+
 test('context snapshots work for every supported engine', async t => {
   const h = fixture(t);
   for (const engine of ENGINES) {

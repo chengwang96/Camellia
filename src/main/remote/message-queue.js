@@ -4,7 +4,8 @@ const { randomUUID } = require('node:crypto');
 const { readJson, writeJson } = require('../../shared/json-store');
 const { fail } = require('./access');
 
-const QUEUE_STATES = new Set(['queued', 'starting', 'paused', 'failed']);
+const QUEUE_STATES = new Set(['queued', 'editing', 'starting', 'paused', 'failed']);
+const EDIT_LEASE_MS = 10 * 60_000;
 const compareEntries = (first, second) =>
   (Number(first.order) || 0) - (Number(second.order) || 0)
   || (Number(first.at) || 0) - (Number(second.at) || 0)
@@ -20,6 +21,7 @@ class RemoteMessageQueue {
     const saved = readJson(file, []);
     this.entries = Array.isArray(saved) ? saved : [];
     this.starting = new Set();
+    this.editTimers = new Map();
     this.scheduled = new Set();
     this.closed = false;
     this.revision = Date.now();
@@ -30,8 +32,14 @@ class RemoteMessageQueue {
       .sort(compareEntries);
     for (const entry of this.entries) {
       this.order = Math.max(this.order, entry.order);
-      entry.state = 'paused';
-      entry.error = 'Computer restarted. Review and resume the queue.';
+      if (entry.state === 'editing') {
+        delete entry.editToken;
+        entry.state = 'paused';
+        entry.error = 'Editing was interrupted. Review the message before resuming.';
+      } else {
+        entry.state = 'paused';
+        entry.error = 'Computer restarted. Review and resume the queue.';
+      }
     }
     this.save();
   }
@@ -82,6 +90,10 @@ class RemoteMessageQueue {
           at: entry.at,
           order: entry.order,
           ...(entry.error ? { error: entry.error } : {}),
+          ...(entry.state === 'editing' ? {
+            editingBy: entry.editingBy === 'desktop' ? 'desktop' : 'mobile',
+            editExpiresAt: entry.editExpiresAt,
+          } : {}),
           ...(desktop && !redactAttachments ? {
             displayText: payload.displayText ?? payload.text ?? '',
             attachments: (payload.attachments || []).map(file => ({ ...file })),
@@ -140,6 +152,7 @@ class RemoteMessageQueue {
   remove(id, queueId, { source } = {}) {
     const entry = this.entries.find(entry => entry.conversationId === id && entry.id === queueId);
     if (!entry || source && entry.source !== source) fail(409, 'Queued message changed; refresh before removing it');
+    if (entry.state === 'editing') fail(409, 'This message is being edited');
     if (entry.state === 'starting') fail(409, 'This message is already starting');
     const index = this.entries.indexOf(entry);
     this.entries.splice(index, 1);
@@ -160,6 +173,7 @@ class RemoteMessageQueue {
       || typeof expectedText !== 'string'
       || (entry.payload.displayText ?? entry.payload.text ?? entry.payload.prompt ?? '') !== expectedText)
       fail(409, 'Queued message changed; refresh before editing it');
+    if (entry.state === 'editing') fail(409, 'This message is being edited');
     if (entry.state === 'starting') fail(409, 'This message is already starting');
     if (typeof text !== 'string' || !text.trim() || text.length > 16_000) fail(400, 'Enter a message of at most 16000 characters');
     const previous = entry.payload;
@@ -176,9 +190,122 @@ class RemoteMessageQueue {
     return { ok: true, ...this.snapshot(id) };
   }
 
+  // Opening an editor takes a lease on this exact queue entry. While it is
+  // held the ordered queue cannot pass this message, so a turn finishing in
+  // the middle of an edit cannot send the old text.
+  beginEdit(id, queueId, expectedText, { source, deviceId } = {}) {
+    const entry = this.entries.find(entry => entry.conversationId === id && entry.id === queueId);
+    if (!entry || source && entry.source !== source
+      || typeof expectedText !== 'string'
+      || (entry.payload.displayText ?? entry.payload.text ?? entry.payload.prompt ?? '') !== expectedText)
+      fail(409, 'Queued message changed; refresh before editing it');
+    if (entry.state === 'starting') fail(409, 'This message is already starting');
+    if (entry.state === 'editing') {
+      // A retry of the same request is idempotent. Give the caller the same
+      // lease instead of making it impossible to recover after a lost reply.
+      if (entry.editingBy === source && entry.editingDeviceId === deviceId && entry.editToken)
+        return { ok: true, editToken: entry.editToken, ...this.snapshot(id) };
+      fail(409, 'This message is being edited on another device');
+    }
+    // Paused and failed entries remain editable: taking the lease only
+    // prevents the ordered queue from passing them. Their state is restored
+    // after the edit so resuming the queue still acts deliberately.
+    const editToken = randomUUID();
+    const editExpiresAt = Date.now() + EDIT_LEASE_MS;
+    entry.editPriorState = ['paused', 'failed'].includes(entry.state) ? entry.state : 'queued';
+    entry.state = 'editing';
+    entry.editToken = editToken;
+    entry.editingBy = source === 'desktop' ? 'desktop' : 'mobile';
+    entry.editingDeviceId = deviceId;
+    entry.editExpiresAt = editExpiresAt;
+    delete entry.error;
+    try { this.changed(id); }
+    catch (error) {
+      entry.state = ['paused', 'failed'].includes(entry.editPriorState) ? entry.editPriorState : 'queued';
+      delete entry.editToken; delete entry.editingBy; delete entry.editingDeviceId; delete entry.editExpiresAt;
+      delete entry.editPriorState;
+      throw error;
+    }
+    this.editTimers.set(entry.id, setTimeout(() => this.expireEdit(id, entry.id, editToken), EDIT_LEASE_MS));
+    return { ok: true, editToken, ...this.snapshot(id) };
+  }
+
+  saveEdit(id, queueId, text, editToken, { source, deviceId } = {}) {
+    const entry = this.entries.find(entry => entry.conversationId === id && entry.id === queueId);
+    if (!entry || source && entry.source !== source) fail(409, 'Queued message changed; refresh before editing it');
+    if (entry.state === 'starting') fail(409, 'This message is already starting');
+    if (entry.state !== 'editing' || !editToken || entry.editToken !== editToken
+      || entry.editingBy !== source || entry.editingDeviceId !== deviceId)
+      fail(409, 'This edit is no longer active; reopen the message before saving');
+    if (typeof text !== 'string' || !text.trim() || text.length > 16_000) fail(400, 'Enter a message of at most 16000 characters');
+    const previous = entry.payload;
+    const prompt = String(previous.prompt || '');
+    const original = String(previous.text ?? previous.displayText ?? previous.prompt ?? '');
+    const boundary = original.length || prompt.indexOf('\n\n');
+    const suffix = boundary >= 0 ? prompt.slice(boundary) : '';
+    entry.payload = { ...previous, prompt: text.trim() + suffix, displayText: text.trim(),
+      ...(entry.source === 'desktop' ? { text: text.trim() } : {}) };
+    const previousState = entry.editPriorState || 'queued';
+    entry.state = previousState;
+    delete entry.editToken; delete entry.editingBy; delete entry.editingDeviceId; delete entry.editExpiresAt;
+    delete entry.editPriorState;
+    delete entry.error;
+    try { this.changed(id); }
+    catch (error) {
+      entry.payload = previous;
+      entry.state = 'editing'; entry.editToken = editToken;
+      entry.editingBy = source; entry.editingDeviceId = deviceId;
+      entry.editPriorState = previousState;
+      throw error;
+    }
+    this.clearEditTimer(entry.id);
+    // Releasing the lease must immediately make the head eligible again.
+    // Otherwise a drain that started while the editor held it would return
+    // without scheduling a replacement.
+    if (entry.state === 'queued') setImmediate(() => { this.schedule(id); });
+    return { ok: true, ...this.snapshot(id) };
+  }
+
+  cancelEdit(id, queueId, editToken, { source, deviceId } = {}) {
+    const entry = this.entries.find(entry => entry.conversationId === id && entry.id === queueId);
+    if (!entry || source && entry.source !== source) fail(409, 'Queued message changed; refresh before editing it');
+    if (entry.state !== 'editing' || !editToken || entry.editToken !== editToken
+      || entry.editingBy !== source || entry.editingDeviceId !== deviceId) return { ok: true, ...this.snapshot(id) };
+    const priorState = entry.editPriorState || 'queued';
+    entry.state = priorState;
+    delete entry.editToken; delete entry.editingBy; delete entry.editingDeviceId; delete entry.editExpiresAt;
+    delete entry.editPriorState;
+    this.clearEditTimer(entry.id);
+    this.changed(id);
+    if (priorState === 'queued') setImmediate(() => { this.schedule(id); });
+    return { ok: true, ...this.snapshot(id) };
+  }
+
+  clearEditTimer(queueId) {
+    const timer = this.editTimers.get(queueId);
+    if (timer) clearTimeout(timer);
+    this.editTimers.delete(queueId);
+  }
+
+  // An abandoned editor must not leave an unsent message blocking the queue
+  // forever. Expiry pauses it for review instead of silently sending the old
+  // text, which is the same rule used for a failed handoff.
+  expireEdit(id, queueId, editToken) {
+    this.clearEditTimer(queueId);
+    if (this.closed) return;
+    const entry = this.entries.find(entry => entry.conversationId === id && entry.id === queueId);
+    if (!entry || entry.state !== 'editing' || entry.editToken !== editToken) return;
+    entry.state = 'paused';
+    entry.error = 'Editing timed out. Review the message before resuming the queue.';
+    delete entry.editToken; delete entry.editingBy; delete entry.editingDeviceId; delete entry.editExpiresAt;
+    delete entry.editPriorState;
+    this.changed(id);
+  }
+
   takeDesktop(id, queueId) {
     const entry = this.entries.find(entry => entry.conversationId === id && entry.id === queueId && entry.source === 'desktop');
     if (!entry) fail(409, 'Queued message changed; refresh before editing it');
+    if (entry.state === 'editing') fail(409, 'This message is being edited');
     if (entry.state === 'starting') fail(409, 'This message is already starting');
     const index = this.entries.indexOf(entry);
     this.entries.splice(index, 1);
@@ -210,6 +337,7 @@ class RemoteMessageQueue {
     if (this.closed) fail(409, 'Camellia is closing');
     const entry = this.entries.find(entry => entry.conversationId === id && entry.id === queueId);
     if (!entry || source && entry.source !== source) fail(409, 'Queued message changed; refresh before sending it');
+    if (entry.state === 'editing') fail(409, 'This message is being edited');
     if (entry.state === 'starting' || this.starting.has(id)) fail(409, 'A queued message is already starting');
     const conversation = this.authorizeEntry(entry, id);
     const active = this.manager.active.get(id);
@@ -253,7 +381,7 @@ class RemoteMessageQueue {
   resume(id, { source } = {}) {
     const entries = this.entries.filter(entry => entry.conversationId === id && (!source || entry.source === source));
     for (const entry of entries) if (entry.source === 'mobile') this.authorizeEntry(entry, id);
-    for (const entry of entries) if (entry.state !== 'starting') {
+    for (const entry of entries) if (!['starting', 'editing'].includes(entry.state)) {
       entry.state = 'queued';
       delete entry.error;
     }
@@ -270,6 +398,16 @@ class RemoteMessageQueue {
       entry.error = reason;
       changed = true;
     }
+    for (const entry of this.entries) {
+      if (entry.conversationId !== id || entry.state !== 'editing') continue;
+      if (source && entry.editingBy !== source) continue;
+      this.clearEditTimer(entry.id);
+      entry.state = 'paused';
+      entry.error = reason;
+      delete entry.editToken; delete entry.editingBy; delete entry.editingDeviceId; delete entry.editExpiresAt;
+      delete entry.editPriorState;
+      changed = true;
+    }
     if (changed) this.changed(id);
   }
 
@@ -277,9 +415,19 @@ class RemoteMessageQueue {
     if (this.closed) return;
     const affected = new Set();
     for (const entry of this.entries) if (entry.source === 'mobile' && (!deviceId || entry.deviceId === deviceId)
-      && entry.state !== 'starting') {
+      && entry.state === 'editing') this.clearEditTimer(entry.id);
+    for (const entry of this.entries) if (entry.source === 'mobile' && (!deviceId || entry.deviceId === deviceId)
+      && !['starting', 'editing'].includes(entry.state)) {
       entry.state = 'paused';
       entry.error = 'Remote access changed. Review the queue before resuming.';
+      affected.add(entry.conversationId);
+    }
+    for (const entry of this.entries) if (entry.source === 'mobile' && (!deviceId || entry.deviceId === deviceId)
+      && entry.state === 'editing') {
+      entry.state = 'paused';
+      entry.error = 'Remote access changed. Review the queue before resuming.';
+      delete entry.editToken; delete entry.editingBy; delete entry.editingDeviceId; delete entry.editExpiresAt;
+      delete entry.editPriorState;
       affected.add(entry.conversationId);
     }
     for (const id of affected) this.changed(id);

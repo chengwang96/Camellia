@@ -8,6 +8,7 @@ Start with the [English README](../README.md) or [Simplified Chinese README](../
 | --- | --- |
 | [Configuration](configuration.md) | Providers, accounts, same-model routing, settings, usage, and data locations. |
 | [Android](../android/README.md) | Native app, local chat, remote pairing, attachments, build, and tests. |
+| [HarmonyOS](harmonyos.md) | Native ArkTS Android-parity mobile app plan for HarmonyOS 7 and Pura X View. |
 | [Desktop remote access](remote-access.md) | Embedded Tailnet, device approval, protocol, security, and discussion controls. |
 | [Conversation control](conversation-tools.md) | Child conversations and device-wide read-only history tools. |
 | [Conversation work panel](conversation-work-panel.md) | Desktop subtasks/artifacts, mobile child pages, active forks, and engine limits. |

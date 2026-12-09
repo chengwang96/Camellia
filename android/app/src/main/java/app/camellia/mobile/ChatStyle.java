@@ -109,6 +109,8 @@ final class ChatStyle {
 
     int floatingBarEdge() { return palette.separator; }
 
+    int cardFill() { return palette.card; }
+
     ColorStateList enabledColors(int enabled, int disabled) {
         return new ColorStateList(new int[][] {{-android.R.attr.state_enabled}, {}}, new int[] {disabled, enabled});
     }

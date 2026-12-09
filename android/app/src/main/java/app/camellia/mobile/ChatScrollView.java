@@ -3,10 +3,13 @@ package app.camellia.mobile;
 import android.content.Context;
 import android.os.SystemClock;
 import android.view.MotionEvent;
+import android.view.View;
 import android.widget.ScrollView;
 
 /** Keeps an already bottom-aligned conversation there when media changes size. */
 class ChatScrollView extends ScrollView {
+    static final int FOLLOW_THRESHOLD_DP = 120;
+
     private boolean followBottomOnLayout;
     private boolean followingOutput = true;
     private boolean positioning;
@@ -14,6 +17,8 @@ class ChatScrollView extends ScrollView {
     private float touchY;
     private long interactionRevision;
     private Runnable onReading;
+    private java.util.function.Consumer<Boolean> onOverflowChanged;
+    private Boolean overflowVisible;
     private final Runnable finishUserScroll = new Runnable() {
         @Override public void run() {
             if (touching) return;
@@ -37,10 +42,23 @@ class ChatScrollView extends ScrollView {
     boolean isFollowingOutput() { return followBottomOnLayout && followingOutput; }
     long interactionRevision() { return interactionRevision; }
     void setOnReading(Runnable action) { onReading = action; }
+    void setOnOverflowChanged(java.util.function.Consumer<Boolean> listener) {
+        onOverflowChanged = listener;
+        overflowVisible = null;
+        notifyOverflowChanged();
+    }
+    void clearOnOverflowChanged() { onOverflowChanged = null; overflowVisible = null; }
     void followOutput() { followingOutput = true; interactionRevision++; }
     void readHistory() {
         followingOutput = false; interactionRevision++;
         if (onReading != null) onReading.run();
+    }
+    void jumpToLatest() {
+        followOutput();
+        View content = getChildAt(0);
+        if (content == null) return;
+        int target = Math.max(0, content.getHeight() + getPaddingTop() + getPaddingBottom() - getHeight());
+        scrollTo(0, target);
     }
 
     /** Apply a disclosure and its scroll destination before the next paint. */
@@ -117,6 +135,7 @@ class ChatScrollView extends ScrollView {
         lastScroll = SystemClock.uptimeMillis();
         if (userScrolling) { removeCallbacks(finishUserScroll); postDelayed(finishUserScroll, SCROLL_IDLE_MS); }
         if (idleAction != null) runIdleAction();
+        notifyOverflowChanged();
     }
 
     @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
@@ -124,6 +143,7 @@ class ChatScrollView extends ScrollView {
         // Elevated cards must stay inside the scrolling viewport, even when
         // the surrounding page allows shadows outside its children.
         setClipBounds(new android.graphics.Rect(0, 0, width, height));
+        notifyOverflowChanged();
     }
 
     @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
@@ -139,6 +159,18 @@ class ChatScrollView extends ScrollView {
         if (following) scrollTo(0, previousBottom);
         else if (followBottomOnLayout && !followingOutput) scrollTo(0, previousY);
         positioning = false;
+        notifyOverflowChanged();
+    }
+
+    private void notifyOverflowChanged() {
+        if (onOverflowChanged == null || !isAttachedToWindow()) return;
+        View content = getChildAt(0);
+        int distance = content == null ? 0
+            : content.getHeight() + getPaddingTop() + getPaddingBottom() - getScrollY() - getHeight();
+        boolean visible = distance >= Math.round(FOLLOW_THRESHOLD_DP * getResources().getDisplayMetrics().density);
+        if (overflowVisible != null && overflowVisible == visible) return;
+        overflowVisible = visible;
+        onOverflowChanged.accept(visible);
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {

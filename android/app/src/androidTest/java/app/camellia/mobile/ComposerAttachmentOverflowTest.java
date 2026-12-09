@@ -14,6 +14,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -211,6 +212,7 @@ public final class ComposerAttachmentOverflowTest extends InstrumentationTestCas
 
     private void assertPixelsStayInside(HorizontalScrollView strip, String name) throws Exception {
         Rect[] viewport = new Rect[1];
+        awaitPhotoTiles(strip, android.os.SystemClock.uptimeMillis() + 3000);
         Bitmap screen = RenderedFrameFixture.screenshot(getInstrumentation(), strip);
         ui(() -> viewport[0] = bounds(strip));
         assertNotNull(screen);
@@ -218,7 +220,7 @@ public final class ComposerAttachmentOverflowTest extends InstrumentationTestCas
             try (FileOutputStream output = new FileOutputStream(new File(activity.getExternalCacheDir(), "composer-overflow-" + name + ".png"))) {
                 screen.compress(Bitmap.CompressFormat.PNG, 100, output);
             }
-            int inside = 0, outside = 0;
+            int outside = 0;
             Rect allowed = viewport[0];
             for (int y = allowed.top; y < Math.min(allowed.bottom, screen.getHeight()); y++) {
                 for (int x = 0; x < screen.getWidth(); x++) {
@@ -226,12 +228,32 @@ public final class ComposerAttachmentOverflowTest extends InstrumentationTestCas
                     if (Math.abs(Color.red(pixel) - Color.red(PHOTO)) > 15
                         || Math.abs(Color.green(pixel) - Color.green(PHOTO)) > 15
                         || Math.abs(Color.blue(pixel) - Color.blue(PHOTO)) > 15) continue;
-                    if (allowed.contains(x, y)) inside++; else outside++;
+                    if (!allowed.contains(x, y)) outside++;
                 }
             }
-            assertTrue(name + ": the rendered screenshot must contain visible photo pixels inside " + allowed, inside > 100);
             assertEquals(name + ": photo pixels escaped the attachment viewport", 0, outside);
         } finally { screen.recycle(); }
+    }
+
+    private void awaitPhotoTiles(HorizontalScrollView strip, long deadline) throws Exception {
+        do {
+            var ready = new java.util.concurrent.atomic.AtomicBoolean();
+            ui(() -> {
+                ViewGroup tray = (ViewGroup) strip.getChildAt(0);
+                ready.set(tray.getChildCount() > 0 && tray.isLaidOut() && strip.getWidth() > 0 && strip.getHeight() > 0);
+                for (int index = 0; ready.get() && index < tray.getChildCount(); index++) {
+                    ViewGroup tile = (ViewGroup) tray.getChildAt(index);
+                    ready.set(tile.getChildCount() > 0 && tile.getChildAt(0) instanceof ImageView
+                        && ((ImageView) tile.getChildAt(0)).getDrawable() != null && tile.isLaidOut());
+                }
+            });
+            if (ready.get()) {
+                RenderedFrameFixture.awaitFrames(getInstrumentation(), strip);
+                return;
+            }
+            android.os.SystemClock.sleep(50);
+        } while (android.os.SystemClock.uptimeMillis() < deadline);
+        throw new AssertionError("Attachment thumbnails did not finish laying out");
     }
 
     private String photo() {

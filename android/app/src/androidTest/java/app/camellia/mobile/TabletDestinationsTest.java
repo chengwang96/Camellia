@@ -292,7 +292,7 @@ public class TabletDestinationsTest extends InstrumentationTestCase {
     public void testSessionsKeepRealListInTheMasterPane() throws Exception {
         if (!wide()) return;
         ui(() -> invoke("listScreen"));
-        assertNotNull("Master/detail shell", find("tabletSessionListSplit")); assertNotNull("Real conversation filters", find("conversationFilters"));
+        assertNotNull("Master/detail shell", find("tabletSessionListSplit")); assertNull("No status filter bar", find("conversationFilters"));
         assertNotNull(find("remoteComputerPicker")); capture("native-session-list");
     }
 

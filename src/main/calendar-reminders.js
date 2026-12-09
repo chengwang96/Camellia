@@ -5,6 +5,14 @@ const fs = require('node:fs');
 const { readJson, writeJson } = require('../shared/json-store');
 const { normalizeSchedule, calendarDay, nextCalendarRun } = require('../shared/task-schedule');
 
+function normalizeWeekdays(value) {
+  if (value == null) return null;
+  if (!Array.isArray(value) || !value.length || value.length > 7
+      || value.some(entry => !Number.isInteger(entry) || entry < 0 || entry > 6))
+    throw new Error('Choose one or more weekdays');
+  return [...new Set(value)].sort((a, b) => a - b);
+}
+
 class CalendarReminders {
   constructor({ file, notify, change, report, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout,
     watch = false, watchInterval = 750, watchFile = fs.watchFile, unwatchFile = fs.unwatchFile }) {
@@ -121,14 +129,25 @@ class CalendarReminders {
       const stamp = /^\d{4}-\d{2}-\d{2}$/.test(day ?? '') ? Date.parse(day + 'T00:00:00Z') : NaN;
       if (!Number.isFinite(stamp) || new Date(stamp).toISOString().slice(0, 10) !== day) throw new Error('Invalid reminder date');
       const schedule = normalizeSchedule({ scheduleType: 'daily', dailyTime: value.time, timeZone: value.timeZone });
-      if (previous?.day === day && previous.repeat === repeat && previous.time === schedule.time && previous.timeZone === schedule.timeZone) {
+      const weekdays = repeat === 'weekly' ? normalizeWeekdays(value.weekdays) : null;
+      const sameWeekdays = (previous?.weekdays || null)?.join() === (weekdays || null)?.join();
+      if (previous?.day === day && previous.repeat === repeat && previous.time === schedule.time && previous.timeZone === schedule.timeZone
+          && sameWeekdays) {
         item = { ...previous, text };
       } else {
         const ownerSessionId = sessionId ?? previous?.sessionId ?? null;
+        // A weekly selection may not include the first date's weekday. Use
+        // that date's next selected weekday as the anchor, so conversion from
+        // an already-delivered one-time reminder can still schedule forward.
         item = { id: previous?.id ?? randomUUID(), status: previous?.status ?? 'scheduled',
           text, day, repeat, time: schedule.time, timeZone: schedule.timeZone,
           completedDays: previous?.completedDays ?? [], lastCompleted: previous?.lastCompleted,
+          ...(weekdays ? { weekdays } : {}),
           ...(ownerSessionId ? { sessionId: ownerSessionId } : {}) };
+        // A delivered occurrence cannot seed the next repeat. Keeping the
+        // pending day would make nextCalendarRun discard its only target.
+        if (previous?.pendingDay) delete item.pendingDay;
+        if (previous?.lastDelivered) delete item.lastDelivered;
         item.nextAt = nextCalendarRun(item, this.now());
       }
     } else {

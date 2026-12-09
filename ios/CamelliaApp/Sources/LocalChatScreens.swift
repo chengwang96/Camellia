@@ -702,6 +702,8 @@ struct LocalChatDetailView: View {
     /// answer streams. Android asks the same question with
     /// `content.bottom - viewport.bottom < dp(120)`.
     @State private var follow = ScrollFollowTracker()
+    @State private var showsJumpToLatest = false
+    @State private var latestButtonY: CGFloat?
     @State private var processDisclosures = ProcessDisclosureStore()
     @State private var showingModelPicker = false
     @State private var showingAttachments = false
@@ -718,21 +720,7 @@ struct LocalChatDetailView: View {
             ScrollViewReader { proxy in
                 GeometryReader { viewport in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 14) {
-                            if model.messages.isEmpty {
-                                LocalChatEmptyConversationView()
-                                    .frame(minHeight: max(260, viewport.size.height - 24))
-                                    .id("local-empty")
-                            }
-                            ForEach(model.messages) { message in
-                                LocalChatMessageRow(
-                                    message: message,
-                                    editable: isLastUser(message),
-                                    onEdit: { model.beginEdit(message.id) })
-                                    .environment(\.processIdentity, "local:\(conversation.id):\(message.id)")
-                                    .id(message.id)
-                            }
-                        }
+                        transcriptContent(viewport: viewport.size)
                         .padding(.horizontal, PageGutter.horizontal)
                         .padding(.vertical, 12)
                         .chatContentTailPadding()
@@ -759,14 +747,33 @@ struct LocalChatDetailView: View {
                         guard follow.shouldFollow else { return }
                         proxy.scrollTo(bottomId, anchor: .bottom)
                     }
+                    .overlay {
+                        GeometryReader { geometry in
+                            if showsJumpToLatest, let latestButtonY {
+                                JumpToLatestPlacement(composerTop: latestButtonY,
+                                                      pageHeight: geometry.size.height) {
+                                    follow.following()
+                                    DispatchQueue.main.async {
+                                        withAnimation { proxy.scrollTo(bottomId, anchor: .bottom) }
+                                    }
+                                }
+                            }
+                        }
+                        .allowsHitTesting(showsJumpToLatest)
+                    }
                 }
             }
+            .trackingJumpToLatestVisibility($showsJumpToLatest)
             .chatDock {
                 VStack(spacing: 0) {
                     LocalChatComposer(
                         onAttach: { showingAttachments = true },
                         onTools: { showingTools = true },
                         onModelPicker: { showingModelPicker = true })
+                        .background(GeometryReader { geometry in
+                            Color.clear.preference(key: LocalComposerTopKey.self,
+                                                   value: geometry.frame(in: .named("local-chat-detail")).minY)
+                        })
                     if let summary = model.contextSummary {
                         StatusLine(text: summary, tone: .muted)
                             .padding(.horizontal, PageGutter.horizontal)
@@ -784,6 +791,7 @@ struct LocalChatDetailView: View {
         .coordinateSpace(name: "local-chat-detail")
         .onPreferenceChange(LocalComposerHeightKey.self) { composerHeight = $0 }
         .onPreferenceChange(LocalModelAnchorKey.self) { modelAnchorTop = $0 }
+        .onPreferenceChange(LocalComposerTopKey.self) { latestButtonY = $0 }
         .overlay {
             GeometryReader { geometry in
                 if showingModelPicker || showingAttachments || showingTools {
@@ -930,6 +938,24 @@ struct LocalChatDetailView: View {
     private func isLastUser(_ message: LocalChatMessage) -> Bool {
         guard message.isUser, !model.running else { return false }
         return model.messages.last(where: { $0.isUser })?.id == message.id
+    }
+
+    private func transcriptContent(viewport: CGSize) -> some View {
+        LazyVStack(alignment: .leading, spacing: 14) {
+            if model.messages.isEmpty {
+                LocalChatEmptyConversationView()
+                    .frame(minHeight: max(260, viewport.height - 24))
+                    .id("local-empty")
+            }
+            ForEach(model.messages) { message in
+                LocalChatMessageRow(
+                    message: message,
+                    editable: isLastUser(message),
+                    onEdit: { model.beginEdit(message.id) })
+                    .environment(\.processIdentity, "local:\(conversation.id):\(message.id)")
+                    .id(message.id)
+            }
+        }
     }
 }
 
@@ -1529,6 +1555,11 @@ private struct LocalComposerHeightKey: PreferenceKey {
 }
 
 private struct LocalModelAnchorKey: PreferenceKey {
+    static var defaultValue: CGFloat? = nil
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = nextValue() }
+}
+
+private struct LocalComposerTopKey: PreferenceKey {
     static var defaultValue: CGFloat? = nil
     static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = nextValue() }
 }

@@ -101,4 +101,30 @@ public class RemoteConversationSyncTest {
             assertEquals(2, clients.get());
         }
     }
+
+    @Test public void returningToTheSameHostWakesAListStreamInBackoff() throws Exception {
+        FakeApi first = new FakeApi(false), second = new FakeApi(false);
+        first.failOnOpen = true;
+        AtomicInteger clients = new AtomicInteger();
+        var retry = RemoteConversationSync.class.getDeclaredField("pendingRetry");
+        retry.setAccessible(true);
+        try (RemoteConversationSync sync = new RemoteConversationSync(address ->
+                clients.getAndIncrement() == 0 ? first : second)) {
+            sync.start(ADDRESS, TOKEN, page -> {});
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (true) {
+                synchronized (sync) {
+                    if (retry.get(sync) != null) {
+                        assertEquals(1, clients.get());
+                        sync.start(ADDRESS, TOKEN, page -> {});
+                        assertEquals("Foreground recovery opens a fresh client immediately", 2, clients.get());
+                        break;
+                    }
+                }
+                assertTrue("Failed stream must schedule a retry", System.nanoTime() < deadline);
+                Thread.sleep(5);
+            }
+            assertTrue(second.opened.await(2, TimeUnit.SECONDS));
+        }
+    }
 }

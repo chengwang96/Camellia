@@ -150,7 +150,7 @@ test('Android aggregate requires the package and all shards, including on failur
   assert.equal(jobs.build.if, 'always()');
   assert.deepEqual(jobs.build.needs, ['package', 'ui']);
   assert.equal(jobs.ui.needs, 'package');
-  assert.deepEqual(jobs.ui.strategy.matrix.shard, [1, 2, 3]);
+  assert.deepEqual(jobs.ui.strategy.matrix.shard, [1, 2, 3, 4]);
   assert.equal(jobs.ui.strategy['fail-fast'], false);
   assert.equal(jobs.ui.steps.find(step => step.name === 'Install host test dependencies').if, 'matrix.shard == 1');
   const run = jobs.ui.steps.find(step => step.name === 'Android UI and gateway integration');

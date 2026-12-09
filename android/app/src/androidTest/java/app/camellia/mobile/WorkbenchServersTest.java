@@ -56,6 +56,19 @@ public class WorkbenchServersTest extends InstrumentationTestCase {
         return new JSONObject().put("id", id).put("title", title).put("activity", state).put("engine", "codex")
             .put("modelName", "GPT-6.1-Sol").put("updatedAt", at).put("lastReplyAt", 0).put("replyReadAt", 0);
     }
+    /**
+     * A transcript the Home prefetcher may fetch for an unread row. It carries
+     * no control state, matching what the real prefetch cache keeps.
+     */
+    private JSONObject prefetched(String id) throws java.io.IOException {
+        try {
+            return new JSONObject().put("conversation", new JSONObject().put("id", id).put("title", "Recent")
+                    .put("activity", "idle").put("updatedAt", System.currentTimeMillis()))
+                .put("messages", new JSONArray().put(new JSONObject().put("role", "assistant")
+                    .put("text", "Preview").put("seq", 1)))
+                .put("historyVersion", "v").put("instanceId", "home-prefetch").put("cursor", 1);
+        } catch (org.json.JSONException error) { throw new java.io.IOException(error); }
+    }
     private void seed(JSONObject computer, JSONObject... rows) {
         JSONArray values = new JSONArray(); for (JSONObject row : rows) values.put(row);
         cache.put(computer, values, -1, new JSONArray(), false);
@@ -270,7 +283,11 @@ public class WorkbenchServersTest extends InstrumentationTestCase {
                     } catch (InterruptedException error) { Thread.currentThread().interrupt(); }
                     catch (org.json.JSONException error) { throw new java.io.IOException(error); }
                 }
-                @Override public JSONObject json(String path, String token, JSONObject payload) { throw new AssertionError("Home must not load transcripts"); }
+                @Override public JSONObject json(String path, String token, JSONObject payload) throws java.io.IOException {
+                    if (!path.matches("/v1/conversations/[a-f0-9-]{36}"))
+                        throw new AssertionError("Home may prefetch a conversation body but must not fetch other JSON");
+                    return prefetched(path.substring(path.lastIndexOf('/') + 1));
+                }
                 @Override public void cancel() { /* The fixture releases the list stream below. */ }
             });
             field("foreground", true); invoke("refreshHomeConversations");
@@ -322,7 +339,11 @@ public class WorkbenchServersTest extends InstrumentationTestCase {
                     } catch (InterruptedException error) { Thread.currentThread().interrupt(); }
                     catch (Exception error) { throw new java.io.IOException(error); }
                 }
-                @Override public JSONObject json(String path, String token, JSONObject payload) { throw new AssertionError("Home must not fetch transcripts or full lists"); }
+                @Override public JSONObject json(String path, String token, JSONObject payload) throws java.io.IOException {
+                    if (!path.matches("/v1/conversations/[a-f0-9-]{36}"))
+                        throw new AssertionError("Home may prefetch a conversation body but must not fetch lists");
+                    return prefetched(path.substring(path.lastIndexOf('/') + 1));
+                }
                 @Override public void cancel() { (address.equals(hp.optString("address")) ? slowClosed : fastClosed).countDown(); }
             });
             field("foreground", true); invoke("refreshHomeConversations");

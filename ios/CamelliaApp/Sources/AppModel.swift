@@ -213,6 +213,9 @@ final class AppModel: ObservableObject {
     @Published var nodeState = ""
     @Published var loginURL: URL?
     @Published var remoteEntryState: RemoteEntryGate = .connecting
+    @Published var startupStage: StartupStage = .preparing
+    @Published private(set) var startupAnimationPending = false
+    private var startupIdentityKnown = false
     private var entryGate = EntryGateTracker(now: ProcessInfo.processInfo.systemUptime)
     private var entryDeadline: DispatchWorkItem?
     private var entryDeadlineRevision = 0
@@ -295,6 +298,10 @@ final class AppModel: ObservableObject {
     /// The list each computer last sent, so a launch draws it before the tunnel
     /// has answered.
     private let listCache = AppStores.remoteListCache
+    private let historyCache = AppStores.remoteConversationCache
+    private var latestHistoryPage: JSONObject?
+    private var persistedHistoryPage = false
+    private var listHeadOnly = false
     /// Snapshots fetched ahead of a tap, so opening a recent conversation is
     /// instant rather than a blank screen and a spinner.
     private let prefetch = RemotePrefetch()
@@ -322,6 +329,8 @@ final class AppModel: ObservableObject {
     /// Whether the app is on screen. A conversation nobody is looking at has
     /// not been read, so the cursor is not moved while backgrounded.
     private var foregrounded = true
+    private var nodeWatchTask: Task<Void, Never>?
+    private var resumeWhenNodeReady = true
 
     struct Notice: Identifiable, Equatable {
         enum Kind: Equatable { case standard, rejectedSend, transportUnconfirmed }
@@ -489,6 +498,11 @@ final class AppModel: ObservableObject {
     func boot() {
         restartRemoteEntry()
         EmbeddedNetwork.shared.makeStore = { AppStores.nodeStore() }
+        startupIdentityKnown = AppStores.hasExistingNodeIdentity()
+        startupStage = StartupStage(hasIdentity: startupIdentityKnown,
+                                    embedded: EmbeddedNetwork.shared.isEnabled,
+                                    online: EmbeddedNetwork.shared.isOnline,
+                                    node: .notStarted, failed: false)
         // An existing node keeps the Tailscale name it registered before the
         // follow option existed. New installs follow the phone from day one.
         if !UserDefaults.standard.bool(forKey: "deviceNameFollowInitialized") {
@@ -509,13 +523,18 @@ final class AppModel: ObservableObject {
         // screen that says the desktop has no conversations when the truth is
         // that nobody has asked it yet.
         loadCachedList()
+        startupAnimationPending = EmbeddedNetwork.shared.isEnabled && hasPairedComputer
         // Nothing can be reached before the tunnel is up, pairing included, so
         // the node is watched from launch rather than asked for lazily on the
         // first request. If a computer is already paired the list is marked as
         // loading straight away, because the first fetch cannot start until the
         // node reports Running.
         if current?.isPaired == true { listLoading = true }
-        Task { await watchNode() }
+        restartNodeWatch()
+    }
+
+    func finishStartupAnimation() {
+        if startupAnimationPending { startupAnimationPending = false }
     }
 
     /// Subscribes to the tunnel being rebuilt, which is when a stream has to be
@@ -534,7 +553,7 @@ final class AppModel: ObservableObject {
         EmbeddedNetwork.shared.foreground()
         watchNetwork()
         restartRemoteEntry()
-        refreshNode()
+        restartNodeWatch()
         // Coming back to the front is the one moment the screen is known to be
         // suspect: iOS tears the tunnel's sockets down while the app is
         // suspended, so whatever is on screen may be minutes old and the stream
@@ -542,12 +561,14 @@ final class AppModel: ObservableObject {
         // current screen here for the same reason.
         resumeTick += 1
         if preferences.deviceNameSyncPending { publishDeviceName(preferences.deviceName) }
-        resume()
-        startConversationSync()
+        resumeRemoteStreams()
     }
 
     func background() {
         foregrounded = false
+        nodeWatchTask?.cancel()
+        nodeWatchTask = nil
+        if openId != nil { transcript.suspend() }
         stopConversationSync()
         // A command may have reached the desktop even if iOS suspends before
         // its answer. Keep the persisted request id, but do not leave a
@@ -582,12 +603,32 @@ final class AppModel: ObservableObject {
     /// now would fail on the way out; the reconnect happens on the next route
     /// change, which is what the going-online event is.
     private func networkRouteChanged() {
+        guard foregrounded else { return }
         stopConversationSync()
+        if openId != nil { transcript.suspend() }
+        startupStage = StartupStage(hasIdentity: startupIdentityKnown,
+                                    embedded: EmbeddedNetwork.shared.isEnabled,
+                                    online: EmbeddedNetwork.shared.isOnline,
+                                    node: nodeStatus, failed: false)
         restartRemoteEntry()
-        refreshNode()
+        restartNodeWatch()
         objectWillChange.send()
-        guard foregrounded, EmbeddedNetwork.shared.isOnline else { return }
+        guard EmbeddedNetwork.shared.isOnline else {
+            listPoll?.cancel()
+            session?.invalidate()
+            return
+        }
         resumeTick += 1
+        resumeRemoteStreams()
+    }
+
+    private func resumeRemoteStreams() {
+        guard foregrounded, EmbeddedNetwork.shared.isOnline,
+              nodeRunning || !EmbeddedNetwork.shared.isEnabled else {
+            resumeWhenNodeReady = true
+            return
+        }
+        resumeWhenNodeReady = false
         resume()
         startConversationSync()
     }
@@ -595,46 +636,39 @@ final class AppModel: ObservableObject {
     /// Reopens whatever subscription the open screen depends on.
     ///
     /// Opening a conversation replaces the list stream with the conversation's
-    /// own, so the two cases are exclusive and the open one is the one to
-    /// rebuild. Both paths refetch as well as re-subscribe, so anything that
-    /// happened while the phone was away is drawn rather than left to the next
-    /// event to reveal.
+    /// own. The replacement subscription supplies the first current snapshot.
     private func resume() {
-        guard remoteScreenActive, foregrounded, current?.isPaired == true,
-              session != nil, !commandBusy else { return }
+        guard remoteScreenActive, foregrounded, current?.isPaired == true else { return }
+        guard session != nil else { connect(); return }
         if let id = openId {
-            open(id)
+            open(id, reconnecting: true)
             return
         }
         startListStream()
-        refreshList()
+    }
+
+    private func restartNodeWatch() {
+        nodeWatchTask?.cancel()
+        nodeWatchTask = Task { await watchNode() }
     }
 
     /// Follows the node's own state and connects once it can carry traffic.
     private func watchNode() async {
-        var wasRunning = false
         while !Task.isCancelled {
             let revision = nodeProbeRevision
             nodeProbeSerial += 1
             let serial = nodeProbeSerial
             let observation = await readNode()
+            guard !Task.isCancelled else { return }
             guard revision == nodeProbeRevision, serial >= appliedNodeProbeSerial else {
-                wasRunning = false
                 continue
             }
             appliedNodeProbeSerial = serial
             acceptNode(observation)
-            let running = NodeState(raw: observation.state).isRunning
-            // Only on the edge: a node that stays up must not have its session
-            // torn down and rebuilt every time this loop comes round.
-            if running, !wasRunning, current?.isPaired == true {
-                connect()
-            }
-            wasRunning = running
             // A node that is waiting on a sign-in changes the moment the person
             // finishes it, so it is polled closely; one that is up only needs
             // checking for a drop.
-            try? await Task.sleep(nanoseconds: running ? 10_000_000_000 : 2_000_000_000)
+            try? await Task.sleep(nanoseconds: nodeRunning ? 10_000_000_000 : 2_000_000_000)
         }
     }
 
@@ -665,8 +699,14 @@ final class AppModel: ObservableObject {
     }
 
     private func acceptNode(_ observation: NodeObservation) {
+        let wasRunning = nodeRunning
         nodeState = observation.state
         loginURL = observation.loginURL
+        startupStage = StartupStage(hasIdentity: startupIdentityKnown,
+                                    embedded: EmbeddedNetwork.shared.isEnabled,
+                                    online: EmbeddedNetwork.shared.isOnline,
+                                    node: NodeState(raw: observation.state),
+                                    failed: observation.failed)
         let old = remoteEntryState
         remoteEntryState = entryGate.observe(
             now: ProcessInfo.processInfo.systemUptime,
@@ -678,6 +718,10 @@ final class AppModel: ObservableObject {
         if remoteEntryState != old {
             if remoteEntryState == .connecting { armEntryDeadline() }
             else { cancelEntryDeadline() }
+        }
+        // A foreground or route probe can be the first to see the node ready.
+        if nodeRunning && (resumeWhenNodeReady || (!wasRunning && EmbeddedNetwork.shared.isEnabled)) {
+            resumeRemoteStreams()
         }
     }
 
@@ -715,12 +759,21 @@ final class AppModel: ObservableObject {
         remoteEntryState == .ready
     }
 
+    /// Whether Home has a computer that could need the embedded node.
+    var hasPairedComputer: Bool {
+        current?.isPaired == true || computers.contains { $0.isPaired }
+    }
+
     /// Whether Tailscale still needs the person to sign this device in.
     var needsLogin: Bool { nodeStatus.awaitsSignIn }
 
     func networkModeChanged() {
         nodeState = ""
         loginURL = nil
+        startupStage = StartupStage(hasIdentity: startupIdentityKnown,
+                                    embedded: EmbeddedNetwork.shared.isEnabled,
+                                    online: EmbeddedNetwork.shared.isOnline,
+                                    node: .notStarted, failed: false)
         restartRemoteEntry()
         refreshNode()
         if EmbeddedNetwork.shared.isOnline, current?.isPaired == true {
@@ -819,17 +872,18 @@ final class AppModel: ObservableObject {
 
     /// Checks every paired computer at once, four at a time.
     ///
-    /// Mirrors Android's `refreshComputers`: every row goes to "checking"
-    /// immediately so the list settles as a whole rather than one row at a
-    /// time. A successful status probe also fetches the first list page into
-    /// the sealed cache, as Android does on the computers screen. A `401` is taken as the desktop
-    /// having revoked this device — which is the one answer that has to throw
-    /// the caches away, because the titles sealed under that token are for a
-    /// pairing that no longer exists.
+    /// A first visit has no answer to show, so every row starts as "checking".
+    /// Returning to the screen keeps the last result visible while one quiet
+    /// refresh confirms it; pull-to-refresh asks for the explicit checking
+    /// state. A successful status probe also fetches the first list page into
+    /// the sealed cache, as Android does on the computers screen. A `401` is
+    /// taken as the desktop having revoked this device — which is the one
+    /// answer that has to throw the caches away, because the titles sealed
+    /// under that token are for a pairing that no longer exists.
     ///
     /// Nothing is reported through `notice`: a computer that is simply asleep is
     /// the normal case for this screen, and it already says so on its own row.
-    func refreshComputers() async {
+    func refreshComputers(showChecking: Bool = false) async {
         guard !checkingComputers else { return }
         // Presence of a token, not its shape: Android probes any computer that
         // has one and lets the desktop answer, which is the only authority on
@@ -842,7 +896,13 @@ final class AppModel: ObservableObject {
         let ticket = computerGeneration
         computerPreloadQueue.cancelAllOperations()
         checkingComputers = true
-        for computer in targets { computerStates[computer.address] = ComputerStatus.checking }
+        if showChecking {
+            for computer in targets { computerStates[computer.address] = ComputerStatus.checking }
+        } else {
+            for computer in targets where computerStates[computer.address] == nil {
+                computerStates[computer.address] = ComputerStatus.checking
+            }
+        }
 
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             var remaining = targets.count
@@ -1003,6 +1063,7 @@ final class AppModel: ObservableObject {
             }
             guard revoked else { adopt(updated); return }
             listCache.remove(address: address, token: token)
+            historyCache.remove(address: address, token: token)
             prefetch.forgetComputer(address: address, token: token)
             if let endpoint = try? Endpoint(address) {
                 prefetchPlan.remove(.init(address: address, token: token, endpoint: endpoint))
@@ -1039,13 +1100,17 @@ final class AppModel: ObservableObject {
         if let token = session.computer.token {
             if status == 403 || openId == nil {
                 prefetch.forgetComputer(address: session.computer.address, token: token)
+                historyCache.remove(address: session.computer.address, token: token)
             } else if let id = openId {
                 prefetch.forget(address: session.computer.address, token: token, id: id)
+                historyCache.remove(address: session.computer.address, token: token, id: id)
             }
         }
         guard let id = openId else { return false }
         let restored = status == 404 && releasePendingForUnavailableConversation(id)
         transcript.hideMessagesAfterAccessFailure()
+        latestHistoryPage = nil
+        persistedHistoryPage = false
         detailAccessFailure = DetailAccessFailure(status: status, detail: error.detail,
                                                   restoredDraft: restored)
         publish()
@@ -1072,6 +1137,7 @@ final class AppModel: ObservableObject {
         }
         streamState = state
         if case .unsupported = state, openId == nil {
+            refreshList(preservingVisibleCount: true)
             scheduleListPoll(session)
         } else {
             listPoll?.cancel()
@@ -1087,7 +1153,7 @@ final class AppModel: ObservableObject {
             guard let self, self.foregrounded, self.session === session,
                   self.openId == nil else { return }
             guard case .unsupported = self.streamState else { return }
-            self.refreshList()
+            self.refreshList(preservingVisibleCount: true)
         }
         listPoll = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: work)
@@ -1127,6 +1193,8 @@ final class AppModel: ObservableObject {
         locationConsent = nil
 
         transcript.reset()
+        latestHistoryPage = nil
+        persistedHistoryPage = false
         conversations = []
         workspaces = []
         streamState = .idle
@@ -1235,6 +1303,7 @@ final class AppModel: ObservableObject {
             }
             if let token = removed?.token {
                 listCache.remove(address: address, token: token)
+                historyCache.remove(address: address, token: token)
                 prefetch.forgetComputer(address: address, token: token)
                 if let endpoint = removed?.endpoint {
                     prefetchPlan.remove(.init(address: address, token: token, endpoint: endpoint))
@@ -1353,14 +1422,13 @@ final class AppModel: ObservableObject {
         if let id = openId {
             open(id)
         } else {
-            // The cached list is drawn first and the live fetch replaces it, so
+            // The cached list is drawn first and the stream replaces it, so
             // a launch shows the conversations immediately instead of a spinner
             // for the length of a tunnel round trip. `boot()` has usually
             // already drawn it; this is the reconnect case, where it only fills
             // a screen that is still empty.
             loadCachedList(onlyIfEmpty: true)
             startListStream()
-            refreshList()
         }
     }
 
@@ -1399,7 +1467,9 @@ final class AppModel: ObservableObject {
         listLoadingMore = false
         deferredListRefresh = false
         pendingListEvent = nil
-        session.watchList(onEvent: { [weak self, weak session] snapshot, maySkipUnchanged, finish in
+        listHeadOnly = !isSearching && conversations.count <= 100
+        listLoading = conversations.isEmpty
+        session.watchList(headOnly: listHeadOnly, onEvent: { [weak self, weak session] snapshot, maySkipUnchanged, finish in
             guard let self, let session, self.session === session, self.remoteScreenActive,
                   self.openId == nil else {
                 finish(.failure(CancellationError()))
@@ -1423,7 +1493,9 @@ final class AppModel: ObservableObject {
 
     private func applyListEvent(_ event: PendingListEvent) {
         if listCursor >= 0, event.instance == listInstanceId,
-           event.cursor < listCursor || event.maySkipUnchanged && event.cursor == listCursor {
+           event.cursor < listCursor || event.maySkipUnchanged && event.cursor == listCursor
+            && serverListQuery == RemoteListQuery(query: search).query && event.page?.access == nil {
+            listLoading = false
             event.finish(.success(()))
         } else if let page = event.page,
                   page.coversVisibleList(count: conversations.count, searching: isSearching) {
@@ -1495,9 +1567,8 @@ final class AppModel: ObservableObject {
                 self.access = page.access
                 self.availableEngines = page.availableEngines
                 self.listInstanceId = page.instanceId
-                // Android records the event cursor after a successful event-
-                // driven refetch; ordinary fetches use the page's own cursor.
-                self.listCursor = event?.cursor ?? page.cursor
+                // A response can already include events newer than its trigger.
+                self.listCursor = event?.instance == page.instanceId ? max(event?.cursor ?? -1, page.cursor) : page.cursor
                 self.includeUnassigned = page.includeUnassigned
                 self.loadCollapsed()
                 self.saveCachedList()
@@ -1575,6 +1646,10 @@ final class AppModel: ObservableObject {
                 self.nextListOffset = page.nextOffset
                 self.listError = nil
                 self.saveCachedList()
+                if self.listHeadOnly && self.conversations.count > 100 {
+                    self.startListStream()
+                    return
+                }
             case .failure(let error):
                 if self.handleAuthenticatedFailure(error, session: session) { return }
                 if let http = error as? RemoteHttpError,
@@ -1589,6 +1664,16 @@ final class AppModel: ObservableObject {
 
     func searchChanged() {
         searchWork?.cancel()
+        if listHeadOnly && isSearching, case .connected = streamState, listFetchId == nil {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.isSearching else { return }
+                if self.listFetchId == nil { self.startListStream() }
+                else { self.deferredListRefresh = true }
+            }
+            searchWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+            return
+        }
         if access.capabilities.contains(.listQuery) {
             guard serverListQuery != RemoteListQuery(query: search).query else { return }
             let work = DispatchWorkItem { [weak self] in self?.refreshList() }
@@ -1605,6 +1690,10 @@ final class AppModel: ObservableObject {
     }
 
     private func finishListFetch() {
+        if listHeadOnly && isSearching, case .connected = streamState {
+            startListStream()
+            return
+        }
         if deferredListRefresh {
             deferredListRefresh = false
             refreshList(preservingVisibleCount: true)
@@ -1707,6 +1796,8 @@ final class AppModel: ObservableObject {
         let ticket = prefetchGeneration
         let abort = RemoteRequestCancellation()
         prefetchAbort = abort
+        let compact = current?.address == work.owner.address && current?.token == work.owner.token
+            && access.capabilities.contains(.historyResume)
         prefetchWorkQueue.addOperation { [self] in
             let result: Result<PrefetchResponse, Error> = Result {
                 let api = try RemoteApi(endpoint: work.owner.endpoint, token: work.owner.token)
@@ -1714,7 +1805,7 @@ final class AppModel: ObservableObject {
                 defer { abort.clear() }
                 switch work.target {
                 case .snapshot(let row):
-                    return .snapshot(try api.conversation(id: row.id))
+                    return .snapshot(try api.prefetchConversation(id: row.id, compact: compact))
                 case .page(let offset):
                     let body = try api.json("/v1/conversations?offset=\(offset)")
                     guard body.raw["conversations"] is [Any] else { throw RemoteApiError.invalidJSON }
@@ -1773,6 +1864,7 @@ final class AppModel: ObservableObject {
         for id in ids {
             prefetchPlan.removeSnapshot(id, for: owner)
             prefetch.forget(address: computer.address, token: token, id: id)
+            historyCache.remove(address: computer.address, token: token, id: id)
         }
     }
 
@@ -1840,11 +1932,15 @@ final class AppModel: ObservableObject {
 
     // MARK: - Conversation
 
-    func open(_ id: String) {
+    func open(_ id: String) { open(id, reconnecting: false) }
+
+    private func open(_ id: String, reconnecting: Bool) {
         let identity = detailIdentity(for: id)
         let sameDetail = identity != nil && identity == activeDetailIdentity && openId == id
-        if sameDetail, commandBusy { return }
-        if commandBusy { abandonActiveCommand() }
+        if commandBusy, !(sameDetail && reconnecting) {
+            if sameDetail { return }
+            abandonActiveCommand()
+        }
         cancelPrefetch()
         listPoll?.cancel()
         listFetchId = nil
@@ -1873,6 +1969,8 @@ final class AppModel: ObservableObject {
             transcript.suspend()
         } else {
             transcript.reset()
+            latestHistoryPage = nil
+            persistedHistoryPage = false
             artifacts = []
             artifactsError = nil
             artifactsLoading = false
@@ -1880,20 +1978,25 @@ final class AppModel: ObservableObject {
             artifactsNext = -1
             // A prefetched snapshot draws instantly, but it is not evidence
             // that the computer is still connected or still grants control.
-            if let computer = current, computer.isPaired, let token = computer.token,
-               let cached = prefetch.cached(address: computer.address, token: token, id: id) {
-                transcript.showPrefetched(cached)
+            if let computer = current, computer.isPaired, let token = computer.token {
+                let cached = prefetch.cached(address: computer.address, token: token, id: id)
+                    ?? historyCache.load(address: computer.address, token: token, id: id).map(RemoteSnapshot.init)
+                if let cached {
+                    latestHistoryPage = cached.historyPage
+                    transcript.showPrefetched(cached)
+                }
             }
         }
         publish()
         guard let session else { return }
-        // Every detail subscription starts with a full current snapshot. A
-        // simultaneous GET would download and render the same history twice.
+        let resumeHistory = access.capabilities.contains(.historyResume) || listCursor < 0
         session.watch(conversationId: id, incremental: access.capabilities.contains(.incrementalSnapshots),
-                      delta: access.capabilities.contains(.liveDeltas),
+                      delta: access.capabilities.contains(.liveDeltas), resume: resumeHistory, cached: latestHistoryPage,
                       onSnapshot: { [weak self] snapshot in
             guard let self else { return }
+            let reconnect = !self.transcript.connected
             guard self.transcript.apply(snapshot) else { return }
+            if reconnect { self.startConversationSync() }
             if snapshot.hasMessages {
                 self.detailAccessFailure = nil
                 self.syncRead(snapshot)
@@ -1918,20 +2021,26 @@ final class AppModel: ObservableObject {
             stopConversationSync()
             return
         }
-        let identity = computer.address + "\n" + token
+        let workbench = !remoteScreenActive
+        let identity = computer.address + "\n" + token + (workbench ? "\nhome" : "")
         if conversationSync != nil, conversationSyncIdentity == identity { return }
         stopConversationSync()
+        // Give a new detail connection the link until its first snapshot.
+        guard workbench || transcript.connected else { return }
         do {
             let sync = try RemoteSession(computer: computer,
                 transport: RemoteApi(endpoint: endpoint, token: token))
             conversationSync = sync
             conversationSyncIdentity = identity
-            sync.watchList(onEvent: { [weak self, weak sync] snapshot, _, finish in
+            sync.watchList(headOnly: true, workbench: workbench, onEvent: { [weak self, weak sync] snapshot, _, finish in
                 guard let self, let sync, self.conversationSync === sync else {
                     finish(.failure(CancellationError()))
                     return
                 }
-                if let page = snapshot.conversationList {
+                if snapshot.hasWorkbench {
+                    self.computerStates[computer.address] = ComputerStatus.connected
+                    finish(.success(()))
+                } else if let page = snapshot.conversationList {
                     self.applyConversationSync(page, computer: computer, token: token)
                     finish(.success(()))
                 } else {
@@ -1952,7 +2061,23 @@ final class AppModel: ObservableObject {
                         }
                     }
                 }
-            }, onState: { _ in })
+            }, onState: { [weak self, weak sync] state in
+                guard let self, let sync, self.conversationSync === sync else { return }
+                if case .failed(let error?) = state {
+                    _ = self.handleAuthenticatedFailure(error, session: sync)
+                }
+                if case .unsupported = state, workbench {
+                    sync.status { [weak self, weak sync] result in
+                        guard let self, let sync, self.conversationSync === sync else { return }
+                        switch result {
+                        case .success:
+                            self.computerStates[computer.address] = ComputerStatus.connected
+                        case .failure(let error):
+                            _ = self.handleAuthenticatedFailure(error, session: sync)
+                        }
+                    }
+                }
+            })
         } catch {
             // No user-facing controls or notices belong to this subscription.
             stopConversationSync()
@@ -1960,16 +2085,25 @@ final class AppModel: ObservableObject {
     }
 
     private func applyConversationSync(_ page: RemoteListPage, computer: PairedComputer, token: String) {
-        listCache.save(address: computer.address, token: token,
-            conversations: page.conversations, nextOffset: page.nextOffset,
-            workspaces: page.workspaces, includeUnassigned: page.includeUnassigned)
+        if let currentAccess = page.access { access = currentAccess }
+        let cached = listCache.load(address: computer.address, token: token)
+        if page.coversVisibleList(count: cached?.conversations.count ?? 0, searching: false) {
+            listCache.save(address: computer.address, token: token,
+                conversations: page.conversations, nextOffset: page.nextOffset,
+                workspaces: page.workspaces, includeUnassigned: page.includeUnassigned)
+        }
         if !isSearching {
-            conversations = page.conversations
             workspaces = page.workspaces
-            nextListOffset = page.nextOffset
             includeUnassigned = page.includeUnassigned
-            listInstanceId = page.instanceId
-            listCursor = page.cursor
+            if page.coversVisibleList(count: conversations.count, searching: false) {
+                conversations = page.conversations
+                nextListOffset = page.nextOffset
+                listInstanceId = page.instanceId
+                listCursor = page.cursor
+            } else {
+                let fresh = Dictionary(page.conversations.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+                conversations = conversations.map { fresh[$0.id] ?? $0 }
+            }
         }
     }
 
@@ -2028,7 +2162,16 @@ final class AppModel: ObservableObject {
     /// stale behind the freshness window.
     private func remember(_ snapshot: RemoteSnapshot) {
         guard let computer = current, computer.isPaired, let token = computer.token,
-              let endpoint = computer.endpoint else { return }
+              let endpoint = computer.endpoint, let id = snapshot.conversation?.id else { return }
+        if let page = snapshot.historyPage {
+            let previous = latestHistoryPage
+            latestHistoryPage = page
+            if !persistedHistoryPage || previous == nil || page.string("historyVersion") != previous?.string("historyVersion")
+                || page.string("historyResume") != previous?.string("historyResume") {
+                historyCache.save(page, address: computer.address, token: token, id: id)
+                persistedHistoryPage = true
+            }
+        }
         prefetch.store(address: computer.address, token: token, snapshot: snapshot)
         if !detailPrefetchStarted, openId == snapshot.conversation?.id {
             detailPrefetchStarted = true
@@ -2087,7 +2230,6 @@ final class AppModel: ObservableObject {
         // Back to the list, which means watching the list again: opening the
         // conversation replaced this stream with the conversation's own.
         startListStream()
-        refreshList()
     }
 
     /// Releases the visible command spinner without dropping the journaled
@@ -2117,6 +2259,7 @@ final class AppModel: ObservableObject {
               let session, let id = openId,
               let before = transcript.nextBefore else { return }
         let instance = transcript.instanceId
+        let historyEpoch = transcript.historyEpoch
         loadingOlder = true
         historyStatus = usesChinese ? "正在加载更早消息…" : "Loading earlier messages…"
         publish()
@@ -2127,7 +2270,8 @@ final class AppModel: ObservableObject {
             switch result {
             case .success(let page):
                 let previous = self.transcript.cachedSequences
-                if self.transcript.mergeOlder(page, instanceId: instance) {
+                if self.transcript.historyEpoch == historyEpoch,
+                   self.transcript.mergeOlder(page, instanceId: instance) {
                     self.olderTick += 1
                     let retained = self.transcript.cachedSequences
                     let added = page.messages.filter { !previous.contains($0.seq)
@@ -3623,18 +3767,69 @@ final class AppModel: ObservableObject {
         ], outcome: { [weak self] in self?.report($0) })
     }
 
+    /// Takes the desktop's edit lease before showing the editor.
+    ///
+    /// Without this, a reply finishing while the sheet is open could consume
+    /// the entry and make Save fail after the old text had already started.
+    @Published var queueEditToken: String?
+    @Published private(set) var queueEditId: String?
+    @Published private(set) var queueEditConversation: String?
+
+    func beginEditQueued(_ entry: RemoteQueueEntry, opened: @escaping () -> Void) {
+        guard canDrive, !commandBusy, !hasPendingDetailOperation, !entry.isStarting, !entry.isEditing,
+              queueEditToken == nil,
+              transcript.queue.contains(where: { $0.id == entry.id && !$0.isStarting && !$0.isEditing }),
+              let session, let id = openId else { return }
+        deliver(session: session, action: "queue-edit-begin", conversationId: id, payload: [
+            "instanceId": transcript.instanceId, "queueId": entry.id, "expectedText": entry.text,
+        ], outcome: { [weak self] result in
+            guard let self else { return }
+            if case .accepted(let value) = result, !value.editToken.isEmpty {
+                let token = value.editToken
+                self.queueEditToken = token
+                self.queueEditId = entry.id
+                self.queueEditConversation = id
+                opened()
+            } else {
+                self.report(result)
+            }
+        })
+    }
+
     func editQueued(_ entry: RemoteQueueEntry, prompt: String, accepted: @escaping () -> Void) {
         guard canDrive, !commandBusy, !hasPendingDetailOperation,
               !entry.isStarting, !ComposerText.androidTrim(prompt).isEmpty, prompt.utf16.count <= 16_000,
-              transcript.queue.contains(where: { $0.id == entry.id && !$0.isStarting }),
+              let token = queueEditToken, queueEditId == entry.id, queueEditConversation == openId,
               let session, let id = openId else { return }
-        deliver(session: session, action: "queue-edit", conversationId: id, payload: [
+        deliver(session: session, action: "queue-edit-save", conversationId: id, payload: [
             "instanceId": transcript.instanceId, "queueId": entry.id,
-            "expectedText": entry.text, "prompt": prompt,
+            "editToken": token, "prompt": prompt,
         ], outcome: { [weak self] result in
-            if case .accepted = result { accepted() }
+            if case .accepted = result {
+                self?.clearQueueEdit()
+                accepted()
+            }
             self?.report(result)
         })
+    }
+
+    func cancelQueueEdit() {
+        guard let token = queueEditToken, let queueId = queueEditId,
+              let conversation = queueEditConversation, let session,
+              conversation == openId else {
+            clearQueueEdit()
+            return
+        }
+        clearQueueEdit()
+        deliver(session: session, action: "queue-edit-cancel", conversationId: conversation, payload: [
+            "instanceId": transcript.instanceId, "queueId": queueId, "editToken": token,
+        ], outcome: { _ in })
+    }
+
+    func clearQueueEdit() {
+        queueEditToken = nil
+        queueEditId = nil
+        queueEditConversation = nil
     }
 
     var canSteerQueued: Bool { transcript.live != nil || !transcript.queueSteeringGoalId.isEmpty }

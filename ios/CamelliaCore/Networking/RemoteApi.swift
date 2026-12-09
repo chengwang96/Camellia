@@ -75,6 +75,14 @@ public final class RemoteApi {
         return RemoteSnapshot(try json(path))
     }
 
+    func prefetchConversation(id: String, compact: Bool) throws -> RemoteSnapshot {
+        if compact {
+            do { return RemoteSnapshot(try json("/v1/conversations/" + id + "?resume=latest")) }
+            catch let error as Failure where error.status == 400 { /* Older desktop. */ }
+        }
+        return try conversation(id: id)
+    }
+
     @discardableResult
     public func command(_ action: String, conversationId: String? = nil, payload: [String: Any] = [:]) throws -> CommandResult {
         var body = payload

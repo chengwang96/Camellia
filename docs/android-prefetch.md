@@ -1,12 +1,14 @@
 # Android conversation prefetch
 
-Conversation-body prefetch is limited to the currently selected computer and the conversation list viewport. The computer-selection screen requests status only. Selecting a computer continues to display its persisted list cache and refresh its first list page through the regular list request.
+Conversation-body prefetch is limited to the currently selected computer on the conversation list, plus unread conversations visible from Home. The computer-selection screen requests status only. Selecting a computer continues to display its persisted list cache and refresh its first list page through the regular list request.
 
 ## Selection and scheduling
 
 After list layout or scrolling, MainActivity coalesces viewport updates within 50 ms. Conversation cards are recorded in their actual vertical display order, including workspace grouping, pinned order and search filtering. Binary searches locate the visible range in O(log n) geometry checks. Collapsed groups have no registered cards. At most four visible conversations are eligible immediately; at most two cards within the next screen below the viewport are eligible after two seconds without interaction.
 
-Every viewport update replaces the previous selection. The worker retains at most six desired candidates, six pending candidates and one active request. Queue items contain address, token, conversation ID and version strings rather than whole credential or row JSON graphs. Unchanged candidates reuse their in-flight request. Replacing a candidate cancels its old request, and a late result cannot publish even after returning to the same conversation. The worker waits for the active request to finish before starting another.
+Unread conversations that are below the viewport are added to a separate small candidate set rather than a new request lane. At most four unread conversations are kept, and a conversation already covered by the viewport request is not downloaded twice. On Home, unread rows from all paired computers are merged into the same bounded set, so an unread reply on another computer can be ready before it is tapped. These candidates use the same two-second idle gate and single active request as nearby cards. Leaving the list, changing computers, opening a chat or changing the network resets them with the rest of the prefetch state.
+
+Every viewport update replaces the previous selection. The worker retains at most six viewport candidates, four unread-only candidates, ten pending candidates and one active request. Queue items contain address, token, conversation ID and version strings rather than whole credential or row JSON graphs. Unchanged candidates reuse their in-flight request. Replacing a candidate cancels its old request, and a late result cannot publish even after returning to the same conversation. The worker waits for the active request to finish before starting another.
 
 There are no prefetch list-page requests or recursive pagination. “Load more” and user-requested search continue through the existing list-loading flow. Opening a conversation, switching computer, leaving the Activity or stopping the network clears the prefetch selection. A chat's first snapshot does not restart background downloads for other conversations.
 

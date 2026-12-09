@@ -9,14 +9,19 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 
-/** One visible computer, a bounded viewport selection, and memory-only conversation previews. */
+/**
+ * One visible computer, a bounded viewport selection, explicit unread
+ * candidates, and memory-only conversation previews.
+ */
 final class RemotePrefetch {
-    static final int VISIBLE_LIMIT = 4, NEARBY_LIMIT = 2, ENTRY_COUNT = 8;
+    static final int VISIBLE_LIMIT = 4, NEARBY_LIMIT = 2, UNREAD_LIMIT = 4, ENTRY_COUNT = 8;
     static final int RESPONSE_LIMIT = 4 * 1024 * 1024, ENTRY_LIMIT = 4 * 1024 * 1024;
+    private static final long FRESH_MS = 60_000;
     private final long budget;
     private final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1);
     private final LinkedHashMap<String, Entry> entries = new LinkedHashMap<>(8, .75f, true);
-    private final LinkedHashMap<String, Pending> desired = new LinkedHashMap<>(), pending = new LinkedHashMap<>();
+    private final LinkedHashMap<String, Pending> desired = new LinkedHashMap<>(), unreadDesired = new LinkedHashMap<>(), pending = new LinkedHashMap<>();
+    private final java.util.Set<String> compactOwners = new java.util.HashSet<>();
     private final Function<String, RemoteApi> clients;
     private final LongSupplier clock;
     private final long idleDelay;
@@ -26,6 +31,11 @@ final class RemotePrefetch {
     private Pending activeItem;
     private boolean cancelling;
 
+    synchronized void historyResume(JSONObject computer, boolean enabled) {
+        if (enabled) compactOwners.add(owner(computer));
+        else compactOwners.remove(owner(computer));
+    }
+
     private static final class Pending {
         final String address, token, id, version, key;
         boolean immediate, attempted;
@@ -34,6 +44,7 @@ final class RemotePrefetch {
             key = address + "/" + token + "/" + id;
         }
     }
+
     private static final class Entry {
         final String json, version;
         final long at, bytes;
@@ -85,6 +96,7 @@ final class RemotePrefetch {
         try {
             JSONObject value = new JSONObject().put("conversation", row).put("messages", messages)
                 .put("historyVersion", snapshot.optString("historyVersion"));
+            if (!RemoteHistorySync.checkpoint(snapshot).isEmpty()) value.put("historyResume", snapshot.getString("historyResume"));
             if (snapshot.has("instanceId")) value.put("instanceId", snapshot.opt("instanceId"));
             if (snapshot.has("cursor")) value.put("cursor", snapshot.opt("cursor"));
             if (snapshot.has("nextBefore")) value.put("nextBefore", snapshot.opt("nextBefore"));
@@ -99,14 +111,20 @@ final class RemotePrefetch {
         Entry previous = entries.remove(key); if (previous != null) size -= previous.bytes;
         if (entry == null) return;
         entries.put(key, entry); size += entry.bytes;
+        // A successful preview is no longer a pending attempt; a later row
+        // version replaces the selection and may legitimately fetch again.
+        Pending done = desired.get(key); if (done != null) done.attempted = false;
+        done = unreadDesired.get(key); if (done != null) done.attempted = false;
         while (entries.size() > ENTRY_COUNT || size > budget) {
             var iterator = entries.entrySet().iterator(); size -= iterator.next().getValue().bytes; iterator.remove();
         }
     }
 
     synchronized void remove(JSONObject computer, String id) {
+        if (id == null) compactOwners.remove(owner(computer));
         String prefix = owner(computer), key = id == null ? null : prefix + id;
         desired.keySet().removeIf(value -> key == null ? value.startsWith(prefix) : value.equals(key));
+        unreadDesired.keySet().removeIf(value -> key == null ? value.startsWith(prefix) : value.equals(key));
         pending.keySet().removeIf(value -> key == null ? value.startsWith(prefix) : value.equals(key));
         var iterator = entries.entrySet().iterator();
         while (iterator.hasNext()) {
@@ -123,7 +141,7 @@ final class RemotePrefetch {
         var previous = new LinkedHashMap<>(desired); desired.clear(); pending.clear();
         include(computer, visible, VISIBLE_LIMIT, true, previous);
         include(computer, nearby, NEARBY_LIMIT, false, previous);
-        for (Pending item : desired.values()) if (!item.attempted && !fresh(item) && item != activeItem) pending.put(item.key, item);
+        rebuildPending();
         cancelUnwanted(); resetTimer(); pump();
     }
 
@@ -135,19 +153,83 @@ final class RemotePrefetch {
             if (!id.matches("[a-f0-9-]{36}")) continue;
             String address = computer.optString("address"), token = computer.optString("token"), key = owner(computer) + id;
             if (desired.containsKey(key)) continue;
-            String version = version(row); Pending item = previous.get(key);
-            if (item == null || !item.version.equals(version)) item = new Pending(address, token, id, version);
+            String version = version(row); Pending item = previous.get(key), unread = unreadDesired.get(key);
+            if (item == null || !item.version.equals(version)) item = unread != null && unread.version.equals(version)
+                ? unread : new Pending(address, token, id, version);
             else {
                 Entry cached = entries.get(key);
-                if (cached != null && clock.getAsLong() - cached.at >= 60_000) item.attempted = false;
+                if (cached != null && clock.getAsLong() - cached.at >= FRESH_MS) item.attempted = false;
             }
             item.immediate = immediate; desired.put(key, item);
+            unreadDesired.remove(key);
         }
     }
 
     private boolean fresh(Pending item) {
         Entry entry = entries.get(item.key);
-        return entry != null && entry.version.equals(item.version) && clock.getAsLong() - entry.at < 60_000;
+        return entry != null && entry.version.equals(item.version) && clock.getAsLong() - entry.at < FRESH_MS;
+    }
+
+    /**
+     * Replaces the unread-only candidates, which may be outside the current
+     * viewport or belong to another computer shown on Home. Visible rows stay
+     * immediate; unread-only work runs after the same idle delay as nearby
+     * rows and never starts a second request.
+     */
+    synchronized void unread(java.util.Map<JSONObject, JSONArray> computers) {
+        if (worker.isShutdown()) return;
+        var previous = new LinkedHashMap<>(unreadDesired); unreadDesired.clear();
+        int limit = UNREAD_LIMIT;
+        for (java.util.Map.Entry<JSONObject, JSONArray> entry : computers.entrySet()) {
+            JSONObject computer = entry.getKey();
+            if (!computer.has("token")) { cancel(); return; }
+            limit = includeUnread(computer, entry.getValue(), limit, previous);
+            if (limit <= 0) break;
+        }
+        rebuildPending(); cancelUnwanted(); pump();
+    }
+
+    private int includeUnread(JSONObject computer, JSONArray rows, int limit, LinkedHashMap<String, Pending> previous) {
+        String address = computer.optString("address"), token = computer.optString("token");
+        for (int index = 0; index < rows.length() && limit > 0; index++) {
+            JSONObject row = rows.optJSONObject(index);
+            if (row == null) continue;
+            String id = row.optString("id");
+            if (!id.matches("[a-f0-9-]{36}")) continue;
+            String key = owner(computer) + id, itemVersion = version(row);
+            Pending viewport = desired.get(key);
+            if (viewport != null) {
+                if (!viewport.version.equals(itemVersion)) desired.put(key, new Pending(address, token, id, itemVersion));
+                limit--;
+                continue;
+            }
+            Pending item = previous.get(key);
+            if (item == null || !item.version.equals(itemVersion)) item = new Pending(address, token, id, itemVersion);
+            else {
+                Entry cached = entries.get(key);
+                if (cached != null && clock.getAsLong() - cached.at >= FRESH_MS) item.attempted = false;
+            }
+            unreadDesired.put(key, item); limit--;
+        }
+        return limit;
+    }
+
+    private void rebuildPending() {
+        pending.clear();
+        // The active request already spent this selection; it is not queued again
+        // just because a later viewport notification still contains it.
+        for (Pending item : desired.values())
+            if (item.immediate && wanted(item) && !spent(item) && !fresh(item) && item != activeItem) pending.put(item.key, item);
+        for (Pending item : unreadDesired.values())
+            if (!spent(item) && !fresh(item) && item != activeItem) pending.put(item.key, item);
+        for (Pending item : desired.values())
+            if (!item.immediate && wanted(item) && !spent(item) && !fresh(item) && item != activeItem) pending.put(item.key, item);
+    }
+
+    private boolean spent(Pending item) { return item.attempted && item != activeItem; }
+
+    private boolean wanted(Pending item) {
+        return item != null && (desired.get(item.key) == item || unreadDesired.get(item.key) == item);
     }
 
     synchronized void interaction() { lastInteraction = clock.getAsLong(); resetTimer(); pump(); }
@@ -156,7 +238,7 @@ final class RemotePrefetch {
         if (scheduled != null) { scheduled.cancel(false); scheduled = null; }
     }
     private void cancelUnwanted() {
-        if (active != null && desired.get(activeItem.key) != activeItem && !cancelling) {
+        if (active != null && !wanted(activeItem) && !cancelling) {
             cancelling = true;
             RemoteApi previous = active; new Thread(previous::cancel, "camellia-prefetch-cancel").start();
         }
@@ -171,6 +253,7 @@ final class RemotePrefetch {
 
     private void fetchNext(long token) {
         Pending selected; RemoteApi client; long ticket;
+        boolean compact;
         synchronized (this) {
             if (token != scheduleToken || worker.isShutdown()) return;
             scheduled = null;
@@ -181,21 +264,29 @@ final class RemotePrefetch {
                 selected = pending.values().iterator().next();
             }
             pending.remove(selected.key);
-            if (fresh(selected)) { pump(); return; }
+            if (!wanted(selected) || fresh(selected)) { pump(); return; }
             client = clients.apply(selected.address); active = client; activeItem = selected; cancelling = false;
             selected.attempted = true; ticket = generation;
+            compact = compactOwners.contains(owner(identity(selected)));
         }
         try {
-            JSONObject snapshot = client.json("/v1/conversations/" + selected.id, selected.token, null, RESPONSE_LIMIT);
+            String path = "/v1/conversations/" + selected.id;
+            JSONObject snapshot;
+            try { snapshot = client.json(path + (compact ? "?resume=latest" : ""), selected.token, null, RESPONSE_LIMIT); }
+            catch (RemoteApi.Failure error) {
+                if (!compact || error.status != 400) throw error;
+                historyResume(identity(selected), false);
+                snapshot = client.json(path, selected.token, null, RESPONSE_LIMIT);
+            }
             JSONObject row = snapshot.optJSONObject("conversation");
             if (row == null || !selected.id.equals(row.optString("id"))) return;
             Entry entry = freeze(selected.key, snapshot);
             synchronized (this) {
-                if (ticket == generation && desired.get(selected.key) == selected) install(selected.key, entry);
+                if (ticket == generation && wanted(selected)) install(selected.key, entry);
             }
         } catch (java.io.IOException error) {
             synchronized (this) {
-                if (ticket == generation && desired.get(selected.key) == selected) {
+                if (ticket == generation && wanted(selected)) {
                     int status = error instanceof RemoteApi.Failure ? ((RemoteApi.Failure) error).status : 0;
                     if (status == 404) remove(identity(selected), selected.id);
                     else if (status == 401 || status == 403) remove(identity(selected), null);
@@ -212,7 +303,7 @@ final class RemotePrefetch {
         catch (org.json.JSONException error) { throw new IllegalStateException(error); }
     }
     synchronized void cancel() {
-        generation++; desired.clear(); pending.clear(); resetTimer(); cancelUnwanted();
+        generation++; desired.clear(); unreadDesired.clear(); pending.clear(); resetTimer(); cancelUnwanted();
     }
     synchronized void close() { cancel(); entries.clear(); size = 0; worker.shutdownNow(); }
 }

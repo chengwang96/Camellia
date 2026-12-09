@@ -119,4 +119,39 @@ public class ComputerRoutesTest {
         ComputerRoutes.configure(List.of(computer));
         assertEquals(tail, ComputerRoutes.route(lan).url);
     }
+
+    @Test public void failureSwitchesOnlyThePairedHostUntilItsLanRouteIsDiscoveredAgain() throws Exception {
+        String address = "http://100.80.1.2:43127", lan = "https://192.168.1.8:43127";
+        String lanOnlyAddress = "https://192.168.1.9:43127", token = "x".repeat(43);
+        JSONObject dual = new JSONObject().put("address", address).put("token", token).put("computerId", "desk")
+            .put("lanAddress", lan).put("lanFingerprint", FP).put("activeTransport", ComputerRoutes.LAN);
+        JSONObject local = new JSONObject().put("address", lanOnlyAddress).put("token", token)
+            .put("lanAddress", lanOnlyAddress).put("lanFingerprint", FP).put("activeTransport", ComputerRoutes.LAN);
+        var discovery = new LanDiscovery.Service("desk", "desk", "Desktop", lan, FP, false);
+        var switched = new java.util.ArrayList<String>();
+        java.util.function.Consumer<String> listener = switched::add;
+        try {
+            ComputerRoutes.configure(List.of(dual, local));
+            ComputerRoutes.setFallbackListener(listener);
+            ComputerRoutes.Route attempted = ComputerRoutes.route(address);
+            assertFalse(ComputerRoutes.fallbackFromLan(address, attempted, "y".repeat(43)));
+            assertFalse(ComputerRoutes.fallbackFromLan(lanOnlyAddress, ComputerRoutes.route(lanOnlyAddress), token));
+            assertTrue(ComputerRoutes.fallbackFromLan(address, attempted, token));
+            assertFalse(ComputerRoutes.fallbackFromLan(address, attempted, token));
+            assertEquals(List.of(address), switched);
+            assertEquals(address, ComputerRoutes.route(address).url);
+            assertEquals(lanOnlyAddress, ComputerRoutes.route(lanOnlyAddress).url);
+            assertFalse(ComputerRoutes.updateDiscoveredRoute(dual, discovery));
+            ComputerRoutes.configure(List.of(dual, local));
+            assertEquals("The unchanged LAN advertisement must not undo the fallback", address, ComputerRoutes.route(address).url);
+            assertTrue(ComputerRoutes.updateDiscoveredRoute(dual, null));
+            ComputerRoutes.configure(List.of(dual, local));
+            assertTrue(ComputerRoutes.updateDiscoveredRoute(dual, discovery));
+            ComputerRoutes.configure(List.of(dual, local));
+            assertTrue(attempted.sameConnection(ComputerRoutes.route(address)));
+        } finally {
+            ComputerRoutes.removeFallbackListener(listener);
+            ComputerRoutes.clear();
+        }
+    }
 }

@@ -1,6 +1,9 @@
 package app.camellia.mobile;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.drawable.RippleDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -23,6 +26,14 @@ final class RemoteAttachmentTray {
     static View create(Context context, ChatStyle style, JSONArray files, long seq,
                        String address, String token, String conversation, boolean chinese,
                        java.util.function.Function<String, RemoteApi> clients) {
+        return create(context, style, files, seq, address, token, conversation, chinese, clients,
+            RemoteAttachmentDocuments.opener(context));
+    }
+
+    static View create(Context context, ChatStyle style, JSONArray files, long seq,
+                       String address, String token, String conversation, boolean chinese,
+                       java.util.function.Function<String, RemoteApi> clients,
+                       RemoteAttachmentDocuments.Opener opener) {
         if (files == null || files.length() == 0) return null;
         LinearLayout tray = new LinearLayout(context);
         tray.setOrientation(LinearLayout.VERTICAL);
@@ -38,7 +49,8 @@ final class RemoteAttachmentTray {
                 images.addView(image(context, style, file, index, seq, address, token, conversation, clients),
                     new LinearLayout.LayoutParams(dp(context, 88), dp(context, 88)));
             } else {
-                documents.addView(document(context, style, name, chinese),
+                documents.addView(document(context, style, name, file.optString("data"), index, seq, address, token, conversation,
+                        file.optLong("size", -1), chinese, clients, opener),
                     new LinearLayout.LayoutParams(-2, dp(context, 48)));
             }
         }
@@ -58,12 +70,18 @@ final class RemoteAttachmentTray {
         return tile;
     }
 
-    private static View document(Context context, ChatStyle style, String name, boolean chinese) {
+    private static View document(Context context, ChatStyle style, String name, String reference, int index, long seq,
+                                 String address, String token, String conversation, long size, boolean chinese,
+                                 java.util.function.Function<String, RemoteApi> clients,
+                                 RemoteAttachmentDocuments.Opener opener) {
         LinearLayout chip = new LinearLayout(context);
         chip.setGravity(Gravity.CENTER_VERTICAL);
         chip.setPadding(dp(context, 10), 0, dp(context, 12), 0);
-        chip.setBackground(style.capsule(style.surface));
+        chip.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_PAGE),
+            style.capsule(style.surface), style.capsule(Color.WHITE)));
         chip.setTag("remoteAttachmentDocument");
+        chip.setClickable(true);
+        chip.setFocusable(true);
         ImageView icon = new ImageView(context);
         icon.setImageDrawable(new LineIcon("file", style.ink));
         chip.addView(icon, new LinearLayout.LayoutParams(dp(context, 22), dp(context, 22)));
@@ -76,7 +94,18 @@ final class RemoteAttachmentTray {
         label.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         label.setPadding(dp(context, 8), 0, 0, 0);
         chip.addView(label);
-        chip.setContentDescription((chinese ? "附件 " : "Attachment ") + name);
+        ImageView open = new ImageView(context);
+        open.setImageDrawable(new LineIcon("open-file", style.muted));
+        open.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams openParams = new LinearLayout.LayoutParams(dp(context, 16), dp(context, 16));
+        openParams.setMarginStart(dp(context, 8));
+        chip.addView(open, openParams);
+        chip.setContentDescription((chinese ? "打开附件 " : "Open attachment ") + name);
+        chip.setOnClickListener(view -> {
+            if (AttachmentStore.isReference(reference))
+                RemoteAttachmentDocuments.openLocal(context, name, reference, chinese);
+            else opener.open(name, index, seq, address, token, conversation, size, clients, chinese);
+        });
         return chip;
     }
 

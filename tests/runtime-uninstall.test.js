@@ -62,7 +62,7 @@ test('managed uninstall preserves runtime manifests, other engines, conversation
   for (const name of ['package.json', 'package-lock.json']) put(path.join(f.distribution, 'runtimes/kimi', name), '{}');
   const reinstaller = createRuntimeManager({ root: f.distribution, installRoot: f.installed, node: process.execPath, npm: 'fixture', discoverLocal: false,
     runCommand: async (_exe, args) => kimi(args[args.indexOf('--prefix') + 1]) });
-  assert.equal((await reinstaller.ensure('kimi')).source, 'Installed by Camellia');
+  assert.equal((await reinstaller.ensure('kimi', 'api', { explicitInstall: true })).source, 'Installed by Camellia');
 });
 
 test('Grok discovers and removes the isolated GROK_HOME binary with its npm package', async t => {
@@ -75,6 +75,54 @@ test('Grok discovers and removes the isolated GROK_HOME binary with its npm pack
   assert.equal(fs.existsSync(entry), false);
   assert.equal(fs.existsSync(path.join(dir, 'node_modules')), false);
   assert.equal(fs.existsSync(manifest), true);
+});
+
+test('a second Grok copy stays inactive across restarts until an explicit download succeeds', async t => {
+  const f = fixture(t), dir = path.join(f.installed, 'runtimes/grok'), bundled = path.join(f.distribution, 'runtimes/grok');
+  const primary = grok(dir), secondary = grok(bundled);
+  for (const name of ['package.json', 'package-lock.json']) put(path.join(bundled, name), '{}');
+  const updatesFor = manager => createRuntimeUpdates({ manager, engines: ENGINES,
+    createConnection: () => ({ fetch: async () => ({ ok: true, json: async () => ({ version: '1.0.71' }) }), close: async () => {} }) });
+  const before = updatesFor(f.manager);
+  assert.equal((await before.check()).find(row => row.id === 'grok').updateAvailable, true);
+  await before.uninstall('grok', f.manager.uninstallPlan('grok', 'subscription'));
+  assert.equal(fs.existsSync(primary), false);
+  assert.equal(fs.existsSync(secondary), true);
+  assert.equal(before.state().find(row => row.id === 'grok').status, 'missing');
+
+  let attempts = 0;
+  const reopened = createRuntimeManager({ root: f.distribution, installRoot: f.installed,
+    node: process.execPath, npm: 'fixture', discoverLocal: false, runCommand: async (_exe, args) => {
+      if (++attempts === 1) throw new Error('download failed');
+      grok(args[args.indexOf('--prefix') + 1]);
+    } });
+  assert.equal(reopened.locate('grok', 'api'), null);
+  assert.equal(await reopened.locateAsync('grok', 'subscription'), null);
+  assert.equal((await reopened.stateAsync()).find(row => row.id === 'grok').status, 'missing');
+  assert.equal((await updatesFor(reopened).check()).find(row => row.id === 'grok').updateAvailable, false);
+  await assert.rejects(reopened.ensure('grok'), /Download this engine/);
+  assert.equal(attempts, 0);
+
+  const install = { explicitInstall: true };
+  await assert.rejects(reopened.ensure('grok', 'subscription', install), /download failed/);
+  assert.equal(reopened.locate('grok'), null);
+  const download = reopened.ensure('grok', 'api', install);
+  assert.strictEqual(reopened.ensure('grok', 'subscription', install), download);
+  assert.equal((await download).file, primary);
+  assert.equal((await reopened.ensure('grok', 'subscription')).file, primary);
+  assert.equal(attempts, 2);
+});
+
+test('choosing automatic detection after removal can select a remaining runtime', async t => {
+  const f = fixture(t);
+  const primary = kimi(path.join(f.installed, 'runtimes/kimi'));
+  const secondary = kimi(path.join(f.distribution, 'runtimes/kimi'));
+  assert.equal(f.manager.locate('kimi').file, primary);
+  await f.manager.uninstall('kimi', f.manager.uninstallPlan('kimi'));
+  assert.equal(await f.manager.locateAsync('kimi'), null);
+  const rows = await f.manager.setPath('kimi', '');
+  assert.equal(rows.find(row => row.id === 'kimi').file, secondary);
+  assert.equal(f.manager.locate('kimi').file, secondary);
 });
 
 test('external npm uninstall removes only the selected package and clears only its runtime override', async t => {
@@ -123,8 +171,13 @@ test('Antigravity SDK and subscription CLI uninstall independently and retain th
   const sdk = put(path.join(dir, 'packages/google/antigravity/__init__.py'));
   const cli = put(path.join(dir, 'cli', process.platform === 'win32' ? 'agy.exe' : 'agy'), 'fixture');
   put(path.join(dir, 'cli/installed.json'), { version: '1.0.0' });
+  const backupCli = put(path.join(f.distribution, path.relative(f.installed, cli)), 'fixture');
+  put(path.join(path.dirname(backupCli), 'installed.json'), { version: '1.0.0' });
   await f.manager.uninstall('antigravity', f.manager.uninstallPlan('antigravity', 'subscription'));
   assert.equal(fs.existsSync(cli), false); assert.equal(fs.existsSync(sdk), true); assert.equal(fs.existsSync(python), true);
+  assert.equal(f.manager.locate('antigravity', 'subscription'), null);
+  assert.equal(f.manager.locate('antigravity', 'api').file, python);
+  assert.equal(fs.existsSync(backupCli), true);
   await f.manager.uninstall('antigravity', f.manager.uninstallPlan('antigravity', 'api'));
   assert.equal(fs.existsSync(sdk), false); assert.equal(fs.existsSync(python), true);
   assert.equal(f.manager.locate('antigravity', 'api'), null);
@@ -178,6 +231,9 @@ test('desktop uninstall requires a fresh preview token, blocks active sessions, 
   const result = await h.call('runtime-uninstall', { engine: 'kimi', token: preview.token });
   assert.equal(result.ok, true, result.error); assert.equal(fs.existsSync(entry), false); assert.equal(fs.existsSync(account), true);
   assert.equal((await h.call('runtime-uninstall', { engine: 'kimi', token: preview.token })).ok, false);
+  const state = await h.call('runtime-state');
+  assert.equal(state.engines.find(row => row.id === 'kimi').status, 'missing');
+  await assert.rejects(h.api.sharedConversations.prepare('kimi', { connection: 'subscription' }), /Download this engine/);
   assert.ok(h.events.some(event => event.channel === 'dsh:runtime-state' && event.data.some(row => row.id === 'kimi' && row.file !== entry && !row.uninstalling)));
 });
 

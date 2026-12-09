@@ -10,6 +10,13 @@ const BOOT_CSS = `
   html:not([data-camellia-web-site-sidebar-visible]) .dc04ec1d,
   html:not([data-camellia-web-site-sidebar-visible]) ._4cbcd96,
   html:not([data-camellia-web-site-sidebar-visible]) .sidebar-slot,
+  /* Doubao mounts its navigation inside an outer column before the nav marker
+     exists. Hide a first column that is not the chat surface itself so its
+     divider cannot paint and then disappear while the application boots. */
+  html:not([data-camellia-web-site-sidebar-visible])
+    #chat-route-main > div:first-child:not(:has(
+      #input-engine-container, #flow-chat-guidance-page, .tiptap.ProseMirror
+    )),
   html:not([data-camellia-web-site-sidebar-visible])
     div:has(> nav[data-testid="chat_route_layout_leftside_nav"]) {
     display: none !important;

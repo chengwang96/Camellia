@@ -60,11 +60,13 @@ let config, live, presets = [], insight = { providers: {}, keys: {} }, selected 
 let apiTab = 'connect', apiStatusRefreshing = false;
 const expandedKeys = new Set();
 let insightsLoaded = false, insightsPending = null, insightsRevision = 0;
-let balanceKey = null, usageData = [], usageSource = 'all';
+let balanceKey = null, usageData = [], usageSource = 'all', usageDetailsResetTimer = null;
+let currentPreferences = null;
 let catalog = [], catalogSelected = new Set(), catalogProvider = null;
 let statusTimer;
 function status(text, error = false) {
   const toast = $('statusToast');
+  if (text) text = window.CamelliaI18n?.t?.(text) || text;
   $('status').textContent = text; $('status').className = error ? 'error' : '';
   clearTimeout(statusTimer);
   toast.hidden = !text;
@@ -230,39 +232,57 @@ function providerQuotaSummary(provider) {
     };
   }
   const windows = snapshots.flatMap(snapshot => snapshot.latest?.windows || []);
-  const balances = [...new Map(snapshots.flatMap(snapshot => snapshot.latest?.balances || [])
-    .map(balance => [`${balance.id || ''}|${balance.currency || ''}|${balance.value}`, balance])).values()];
+  const balances = snapshots.flatMap(snapshot => snapshot.latest?.balances || []);
   const remainingValues = windows.map(remaining).filter(value => value !== null);
   const needsAttention = snapshots.some(snapshot => snapshot.error || snapshot.exhausted)
     || remainingValues.some(value => value <= 0);
   if (remainingValues.length) {
-    const lowest = Math.min(...remainingValues);
+    // A quota window belongs to one key. Sum the lowest remaining window per
+    // key, so a fully spent key does not erase the capacity still available in
+    // the rest of the pool. The meter uses the same pool total, with a full
+    // scale of 100% per key.
+    const keyTotals = snapshots.map(snapshot => {
+      const values = (snapshot.latest?.windows || []).map(remaining).filter(value => value !== null);
+      return values.length ? Math.min(...values) : null;
+    }).filter(value => value !== null);
+    const total = keyTotals.reduce((sum, value) => sum + value, 0);
+    const multiKey = (provider.keys || []).length > 1;
+    const capacity = Math.max(100, (provider.keys || []).length * 100);
     return {
-      value: t('{0}% remaining').replace('{0}', fmt(lowest)),
-      label: (provider.keys || []).length > 1 ? t('Lowest quota') : t('Quota'),
-      state: needsAttention || lowest < 20 ? 'warn' : 'good', percent: lowest,
+      value: multiKey
+        ? t('{0}% / {1}% remaining').replace('{0}', fmt(total)).replace('{1}', fmt(capacity))
+        : t('{0}% remaining').replace('{0}', fmt(total)),
+      label: multiKey ? t('Total remaining') : t('Quota'),
+      state: needsAttention || total / capacity * 100 < 20 ? 'warn' : 'good', percent: total / capacity * 100,
     };
   }
   if (balances.length) {
     const positive = balances.filter(balance => Number(balance.value) > 0);
-    const currencies = [...new Set(positive.map(balance => balance.currency || balance.id || ''))];
-    const detail = compactBalanceSummary(balances);
+    const totals = new Map();
+    for (const balance of positive) {
+      const currency = balance.currency || balance.id || '';
+      const total = totals.get(currency);
+      if (total) total.value += Number(balance.value);
+      else totals.set(currency, { id: currency, label: balance.label, value: Number(balance.value), currency });
+    }
+    const totalBalances = [...totals.values()];
+    const detail = compactBalanceSummary(totalBalances.length ? totalBalances : balances);
+    const multi = (provider.keys || []).length > 1 || positive.length > 1;
     if (!positive.length) {
       return {
         value: t('No available balance'), label: t('Balance'),
         state: 'warn', percent: null, title: detail,
       };
     }
-    if (currencies.length > 1) {
+    if (totalBalances.length > 1) {
       return {
-        value: t('Multiple currencies'), label: t('Balance'),
+        value: t('Multiple currencies'), label: multi ? t('Total balance') : t('Balance'),
         state: needsAttention ? 'warn' : 'good', percent: null, title: detail,
       };
     }
-    const highest = [...positive].sort((a, b) => (Number(b.value) || 0) - (Number(a.value) || 0))[0];
     return {
-      value: money(highest),
-      label: (provider.keys || []).length > 1 || positive.length > 1 ? t('Highest balance') : t('Balance'),
+      value: money(totalBalances[0]),
+      label: multi ? t('Total balance') : t('Balance'),
       state: needsAttention ? 'warn' : 'good', percent: null, title: detail,
     };
   }
@@ -425,9 +445,7 @@ function renderProviders() {
         <span class="provider-health ${availability.cls}">${esc(availability.text)}</span>
       </div>
       <div class="provider-quota ${quota.state}"${quota.title ? ` title="${esc(quota.title)}"` : ''}>
-        <div class="provider-quota-value"><strong>${esc(quota.value)}</strong>
-          ${quota.percent === null ? '' : `<span class="api-mini-meter" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, quota.percent))}%"></i></span>`}
-        </div>
+        <div class="provider-quota-value"><strong>${esc(quota.value)}</strong></div>
         ${quota.label ? `<small>${esc(quota.label)}</small>` : ''}
       </div>
       <div class="provider-actions">
@@ -508,7 +526,8 @@ function renderEditor() {
       const entry = { id: uid(), key, name: '', enabled: true };
       expandedKeys.add(entry.id); p.keys.push(entry);
     }
-    $('bulkKeys').value = ''; $('keyImport').hidden = true; edited(true); renderKeys(); status(`Added ${keys.length} keys.`);
+    $('bulkKeys').value = ''; $('keyImport').hidden = true; edited(true); renderKeys();
+    status(window.CamelliaI18n.t('Added {0} keys.').replace('{0}', fmt(keys.length)));
   };
   $('addModel').onclick = () => { p.models.push({ id: '', upstream: '', protocol: 'auto' }); edited(); renderModels(); };
   $('mapModels').onclick = () => { $('modelAdvanced').open = true; $('modelRows').querySelector('[data-field="id"]')?.focus(); };
@@ -520,7 +539,7 @@ function renderKeys() {
   const p = current(); if (!p) return;
   $('keyCount').textContent = p.keys.length || '';
   if (p.type === 'qclaw') {
-    $('keyRows').innerHTML = p.keys.map(key => `<div class="key-card qclaw-card expanded" data-key-card="${key.id}"><div class="key-actions"><span data-i18n data-badge="${key.id}"></span><button data-verify="${key.id}" data-i18n>Validate</button><button data-key-usage="${key.id}" data-i18n>Usage</button><button data-reset-key="${key.id}" data-i18n>Reset</button></div><div class="key-note" data-i18n data-note="${key.id}"></div></div>`).join('') || '<p class="hint key-list-empty" data-i18n>QClaw gateway was not found. Start QClaw and try again; no API key is required.</p>';
+    $('keyRows').innerHTML = p.keys.map(key => `<div class="key-card qclaw-card expanded" data-key-card="${key.id}"><div class="key-actions"><span data-i18n data-badge="${key.id}"></span><button data-verify="${key.id}" data-i18n>Validate</button><button data-key-usage="${key.id}" data-i18n>Usage</button><button data-reset-key="${key.id}" data-i18n>Reset</button></div><div class="key-note" data-note="${key.id}"></div></div>`).join('') || '<p class="hint key-list-empty" data-i18n>QClaw gateway was not found. Start QClaw and try again; no API key is required.</p>';
     updateKeyStats();
     return;
   }
@@ -528,7 +547,7 @@ function renderKeys() {
     const open = expandedKeys.has(k.id) || !k.maskedKey;
     if (open) expandedKeys.add(k.id); else expandedKeys.delete(k.id);
     const detailsId = `key-details-${k.id}`;
-    return `<article class="key-card${open ? ' expanded' : ''}" data-key-card="${k.id}"><div class="key-row"><input type="checkbox" data-key="${i}" data-field="enabled" ${k.enabled ? 'checked' : ''} aria-label="Enable key ${i+1}" data-i18n-attrs="aria-label"><span class="key-order" aria-hidden="true">${String(i + 1).padStart(2, '0')}</span><input class="key-name" data-key="${i}" data-field="name" value="${esc(k.name)}" placeholder="Key ${i+1}" aria-label="Key label ${i+1}" data-i18n-attrs="aria-label placeholder"><input type="password" data-key="${i}" data-field="key" value="${esc(k.key || '')}" placeholder="${esc(k.maskedKey ? k.maskedKey + " · " + window.CamelliaI18n.t("Leave blank to keep") : "Paste API key")}" aria-label="API Key ${i+1}" autocomplete="new-password" spellcheck="false" data-i18n-attrs="aria-label placeholder"><span data-i18n data-badge="${k.id}"></span><button type="button" class="key-disclosure" data-toggle-key="${k.id}" aria-expanded="${open}" aria-controls="${detailsId}" aria-label="Key details" title="Usage and actions" data-i18n-attrs="aria-label title"><span data-i18n>Details</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button></div><div class="key-details" id="${detailsId}" ${open ? '' : 'hidden'}><div class="key-actions"><div class="key-action-group"><button data-verify="${k.id}" data-i18n>Validate</button><button data-key-usage="${k.id}" data-i18n>Usage</button><button data-key-balance="${k.id}" data-i18n>Balance</button></div><div class="key-action-group key-action-secondary"><button data-up-key="${i}" aria-label="Move key up ${i+1}" ${i ? '' : 'disabled'} data-i18n-attrs="aria-label">↑</button><button data-down-key="${i}" aria-label="Move key down ${i+1}" ${i === p.keys.length-1 ? 'disabled' : ''} data-i18n-attrs="aria-label">↓</button><button data-reset-key="${k.id}" data-i18n>Reset</button><button data-remove-key="${i}" aria-label="Remove key ${i+1}" data-i18n-attrs="aria-label">×</button></div></div><div class="key-note" data-i18n data-note="${k.id}"></div></div></article>`;
+    return `<article class="key-card${open ? ' expanded' : ''}" data-key-card="${k.id}"><div class="key-row"><input type="checkbox" data-key="${i}" data-field="enabled" ${k.enabled ? 'checked' : ''} aria-label="Enable key ${i+1}" data-i18n-attrs="aria-label"><span class="key-order" aria-hidden="true">${String(i + 1).padStart(2, '0')}</span><input class="key-name" data-key="${i}" data-field="name" value="${esc(k.name)}" placeholder="Key ${i+1}" aria-label="Key label ${i+1}" data-i18n-attrs="aria-label placeholder"><input type="password" data-key="${i}" data-field="key" value="${esc(k.key || '')}" placeholder="${esc(k.maskedKey ? k.maskedKey + " · " + window.CamelliaI18n.t("Leave blank to keep") : "Paste API key")}" aria-label="API Key ${i+1}" autocomplete="new-password" spellcheck="false" data-i18n-attrs="aria-label placeholder"><span data-i18n data-badge="${k.id}"></span><button type="button" class="key-disclosure" data-toggle-key="${k.id}" aria-expanded="${open}" aria-controls="${detailsId}" aria-label="Key details" title="Usage and actions" data-i18n-attrs="aria-label title"><span data-i18n>Details</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button></div><div class="key-details" id="${detailsId}" ${open ? '' : 'hidden'}><div class="key-actions"><div class="key-action-group"><button data-verify="${k.id}" data-i18n>Validate</button><button data-key-usage="${k.id}" data-i18n>Usage</button><button data-key-balance="${k.id}" data-i18n>Balance</button></div><div class="key-action-group key-action-secondary"><button data-up-key="${i}" aria-label="Move key up ${i+1}" ${i ? '' : 'disabled'} data-i18n-attrs="aria-label">↑</button><button data-down-key="${i}" aria-label="Move key down ${i+1}" ${i === p.keys.length-1 ? 'disabled' : ''} data-i18n-attrs="aria-label">↓</button><button data-reset-key="${k.id}" data-i18n>Reset</button><button data-remove-key="${i}" aria-label="Remove key ${i+1}" data-i18n-attrs="aria-label">×</button></div></div><div class="key-note" data-note="${k.id}"></div></div></article>`;
   }).join('') || "<p class=\"hint key-list-empty\" data-i18n>Add a key to connect this provider.</p>";
   updateKeyStats();
 }
@@ -540,7 +559,7 @@ function updateKeyStats() {
     const [text, cls] = keyBadge(k), u = live.usage?.[k.id] || {}, v = insight.keys[k.id]?.verification;
     badge.className = `badge ${cls}`; badge.textContent = text;
     const cooldown = Object.entries(u.models || {}).filter(([,s]) => s.until > Date.now())
-      .map(([m, s]) => `${m} cooldown until ${when(s.until)}${s.kind ? ' · ' + failureLabel(s) : ''}`).join('; ');
+      .map(([m, s]) => `${m} · ${t('Cooldown until {0}').replace('{0}', when(s.until))}${s.kind ? ' · ' + failureLabel(s) : ''}`).join('; ');
     // Reported quota comes from the router, which reads it for every provider
     // with an account API, and is what keeps an exhausted key out of rotation.
     const quota = live.quota?.[k.id];
@@ -552,7 +571,12 @@ function updateKeyStats() {
       + (quota?.stale ? ` · ${t('Quota reading expired')}` : '')
       + (live.quotaCheck?.enabled === false && quota ? ` · ${t('Automatic quota checks disabled')}` : '')
       + (quota?.error ? ` · ${t('Quota check failed')}: ${quota.error}` : '');
-    note.textContent = `${fmt(u.requests)} successful · Input ${fmt(u.inputTokens)} / Output ${fmt(u.outputTokens)} tokens · Failed ${fmt(u.failures)}` + (v ? ` · Last validated ${v.model} ${when(v.at)}${v.error ? ' · ' + v.error : ''}` : '') + (cooldown ? ' · ' + cooldown : '') + (u.lastError ? ' · ' + failureLabel(u.lastError) : '') + quotaNote;
+    const usage = t('{0} successful · Input {1} / Output {2} tokens · Failed {3}')
+      .replace('{0}', fmt(u.requests)).replace('{1}', fmt(u.inputTokens))
+      .replace('{2}', fmt(u.outputTokens)).replace('{3}', fmt(u.failures));
+    const validation = v ? ' · ' + t('Last validated {0}').replace('{0}', `${v.model} ${when(v.at)}`)
+      + (v.error ? ' · ' + t(v.error) : '') : '';
+    note.textContent = usage + validation + (cooldown ? ' · ' + cooldown : '') + (u.lastError ? ' · ' + failureLabel(u.lastError) : '') + quotaNote;
   }
 }
 function routeKeySummary(id) {
@@ -669,37 +693,41 @@ const usagePercent = (value, total) => total > 0 ? value / total * 100 : 0;
 const usageSourceLabel = source => window.CamelliaI18n.t(source === 'all' ? 'All sources' : source === 'subscription' ? 'Subscription usage' : 'API usage');
 function localDay(date) { return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`; }
 function usageRows() {
-  const result = [], timeline = new Map(), range = $('usageRange').value, selectedModel = $('usageModel').value;
+  const result = [], timeline = new Map(), range = $('usageRange').value;
+  const selectedProvider = $('usageProvider').value;
+  const selectedModel = $('usageModel').value;
   const now = new Date(), today = localDay(now);
   const earliest = range === 'month' ? new Date(now.getFullYear(), now.getMonth(), 1) : new Date(now);
   if (range !== 'month') earliest.setDate(earliest.getDate() - (range === 'all' ? 89 : Number(range)-1));
   const min = localDay(earliest);
   for (const p of usageSources()) {
     if (usageSource !== 'all' && p.source !== usageSource) continue;
-    if ($('usageProvider').value && $('usageProvider').value !== p.id) continue;
     for (const [i,k] of p.keys.entries()) {
-      if ($('usageKey').value && $('usageKey').value !== k.id) continue;
+      const providerMatch = !selectedProvider || selectedProvider === p.id;
+      const keyMatch = !$('usageKey').value || $('usageKey').value === k.id;
       const usage = k.usage || live.usage?.[k.id] || {}, totals = {};
       if (range === 'all') {
-        for (const [model, stats] of Object.entries(usage.byModel || {})) if (!selectedModel || model === selectedModel) totals[model] = { ...blankStats(), ...stats };
-        if (!selectedModel) {
-          const assigned = Object.values(usage.byModel || {}).reduce(addStats, blankStats());
-          const old = Object.fromEntries(statsFields.map(field => [field, Math.max(0, (usage[field] || 0) - assigned[field])]));
-          if (Object.values(old).some(Boolean)) totals["Legacy totals (not grouped by model)"] = old;
-        }
+        for (const [model, stats] of Object.entries(usage.byModel || {})) totals[model] = { ...blankStats(), ...stats };
+        const assigned = Object.values(usage.byModel || {}).reduce(addStats, blankStats());
+        const old = Object.fromEntries(statsFields.map(field => [field, Math.max(0, (usage[field] || 0) - assigned[field])]));
+        if (Object.values(old).some(Boolean)) totals["Legacy totals (not grouped by model)"] = old;
       } else {
         for (const [day, models] of Object.entries(usage.daily || {})) {
           if (day < min || day > today) continue;
           for (const [model, stats] of Object.entries(models)) {
-            if (selectedModel && model !== selectedModel) continue;
             totals[model] ||= blankStats();
             addStats(totals[model], stats);
-            if (!timeline.has(day)) timeline.set(day, blankStats());
-            addStats(timeline.get(day), stats);
+            if (providerMatch && keyMatch && (!selectedModel || model === selectedModel)) {
+              if (!timeline.has(day)) timeline.set(day, blankStats());
+              addStats(timeline.get(day), stats);
+            }
           }
         }
       }
-      for (const [model, stats] of Object.entries(totals)) result.push({ model, provider: p.name, source: p.source, key: keyName(k,i), keyId: k.id, ...stats });
+      for (const [model, stats] of Object.entries(totals)) {
+        const row = { model, provider: p.name, providerId: p.id, source: p.source, key: keyName(k,i), keyId: k.id, ...stats };
+        if (providerMatch && keyMatch && (!selectedModel || model === selectedModel)) result.push(row);
+      }
     }
   }
   result.sort((a, b) => usageTokens(b) - usageTokens(a) || a.model.localeCompare(b.model) || a.key.localeCompare(b.key));
@@ -843,8 +871,8 @@ function renderUsageChart(rows, timeline, sum) {
     for (const row of rows) {
       const value = metric === 'calls' ? usageCalls(row) : usageTokens(row);
       if (!value) continue;
-      const key = `${row.model}\u0000${row.provider}`;
-      const item = groups.get(key) || { label: `${row.model} · ${row.provider}`, value: 0 };
+      const key = `${row.model}\u0000${row.providerId}`;
+      const item = groups.get(key) || { label: `${row.model} · ${row.provider}`, model: row.model, providerId: row.providerId, value: 0 };
       item.value += value;
       groups.set(key, item);
     }
@@ -857,8 +885,20 @@ function renderUsageChart(rows, timeline, sum) {
       const total = items.reduce((sum, item) => sum + item.value, 0);
       const visible = items.slice(0, 5);
       const other = items.slice(5).reduce((sum, item) => sum + item.value, 0);
-      if (other) visible.push({ label: t('Other'), value: other });
-      chart.innerHTML = `<div class="usage-mix"><div class="usage-mix-bar">${visible.map((item, index) => `<span class="seg-${index}" style="width:${usagePercent(item.value, total)}%"></span>`).join('')}</div><div class="usage-mix-list">${visible.map((item, index) => `<div class="usage-mix-row"><div class="usage-mix-name"><i class="seg-${index}"></i><span>${esc(item.label)}</span></div><div class="usage-mix-value">${esc(compact(item.value))} ${metric === 'calls' ? esc(t('calls')) : 'Token'} · ${esc(fmt(usagePercent(item.value, total)))}%</div></div>`).join('')}</div></div>`;
+      if (other) visible.push({ label: t('Other'), value: other, other: true });
+      const mixAttributes = item => {
+        const valueLabel = `${compact(item.value)} ${metric === 'calls' ? t('calls') : 'Token'} · ${fmt(usagePercent(item.value, total))}%`;
+        if (item.other) {
+          const label = `${t('View all details')} · ${valueLabel}`;
+          return `data-usage-mix-other aria-label="${esc(label)}" title="${esc(t('View all details'))}"`;
+        }
+        const selected = $('usageProvider').value === item.providerId && $('usageModel').value === item.model;
+        const action = selected
+          ? t('Clear this filter: {0}').replace('{0}', item.label)
+          : t('Filter by model and provider: {0}').replace('{0}', item.label);
+        return `data-usage-mix-model="${esc(item.model)}" data-usage-mix-provider="${esc(item.providerId)}" aria-pressed="${selected}" aria-label="${esc(`${action} · ${valueLabel}`)}" title="${esc(action)}"`;
+      };
+      chart.innerHTML = `<div class="usage-mix"><div class="usage-mix-bar" role="group" aria-label="${esc(t('By model'))}">${visible.map((item, index) => `<button type="button" class="usage-mix-segment seg-${index}" ${mixAttributes(item)} style="width:${usagePercent(item.value, total)}%"></button>`).join('')}</div><div class="usage-mix-list">${visible.map((item, index) => `<button type="button" class="usage-mix-row" ${mixAttributes(item)}><span class="usage-mix-name"><i class="seg-${index}"></i><span>${esc(item.label)}</span></span><span class="usage-mix-value">${esc(compact(item.value))} ${metric === 'calls' ? esc(t('calls')) : 'Token'} · ${esc(fmt(usagePercent(item.value, total)))}%</span></button>`).join('')}</div></div>`;
     }
   } else {
     title.textContent = t(metric === 'calls' ? 'Call trend' : 'Token trend');
@@ -958,8 +998,28 @@ function renderUsage() {
   renderUsageSummary(rows, sum);
   renderUsageCost(rows);
   renderUsageDestinations(rows, sum);
-  renderUsageChart(rows, timeline, sum);
+  renderUsageChart(usageData, timeline, sum);
   renderUsageTable(rows);
+}
+function revealUsageDetails() {
+  const details = $('usageDetails'), target = $('usageDetailsTitle');
+  const scroller = details.closest('.scroll-content');
+  const bounds = details.getBoundingClientRect();
+  const head = scroller?.getBoundingClientRect();
+  // The table can already sit entirely inside a tall window. Scrolling then
+  // has no distance to travel, so move focus and flash the table as feedback.
+  if (scroller && head && bounds.top - head.top < head.height) {
+    scroller.scrollTo({ top: scroller.scrollTop + bounds.top - head.top - 18, behavior: 'smooth' });
+  } else {
+    details.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  details.classList.remove('is-targeted');
+  void details.offsetWidth;
+  details.classList.add('is-targeted');
+  clearTimeout(usageDetailsResetTimer);
+  usageDetailsResetTimer = setTimeout(() => details.classList.remove('is-targeted'), 1600);
+  target.setAttribute('tabindex', '-1');
+  target.focus({ preventScroll: true });
 }
 function money(balance) { return `${balance.currency === 'CNY' ? '¥' : balance.currency === 'USD' ? '$' : ''}${fmt(balance.value)}${balance.currency === 'credits' ? ' Credits' : !['CNY','USD'].includes(balance.currency) ? ' ' + balance.currency : ''}`; }
 function remaining(window) { return typeof window.usedPercent === 'number' && Number.isFinite(window.usedPercent) ? Math.max(0, 100 - window.usedPercent) : null; }
@@ -1155,7 +1215,8 @@ $('editor').onchange = e => {
       const cap = model.maxContext || 2000000, clamped = Math.min(cap, Math.max(4096, value));
       if (clamped !== value) {
         el.value = clamped; model.contextWindow = clamped; edited();
-        status(value > cap ? `Context window capped at the model's maximum (${cap})` : "Context window must be an integer between 4096 and 2000000", true);
+        status(value > cap ? window.CamelliaI18n.t("Context window capped at the model's maximum ({0})").replace('{0}', String(cap))
+          : window.CamelliaI18n.t('Context window must be an integer between 4096 and 2000000'), true);
       }
     }
   }
@@ -1196,19 +1257,19 @@ $('editor').onclick = async e => {
       const model = $('verifyModel').value; if (!model) throw new Error("Add and select a model first");
       const key = p.keys.find(k => k.enabled !== false && (k.key || k.maskedKey));
       if (!key && p.type !== 'qclaw') throw new Error("Add a key to validate with first");
-      button.disabled = true; status(`Validating ${model}…`);
+      button.disabled = true; status(window.CamelliaI18n.t('Validating {0}…').replace('{0}', model));
       const result = await api.providerVerify({ providerId: p.id, keyId: key?.id, model });
       if (result.state) applyProviderInsights(result.state);
       updateKeyStats(); if (!result.ok) throw new Error(result.error);
-      status(`Validation succeeded for ${model}. Select other models to validate them separately.`);
+      status(window.CamelliaI18n.t('Validation succeeded for {0}. Select other models to validate them separately.').replace('{0}', model));
     }
     if (d.verify) {
       await assertClean(); const model = $('verifyModel').value; if (!model) throw new Error("Add and select a model first");
-      button.disabled = true; status(`Validating ${model}…`);
+      button.disabled = true; status(window.CamelliaI18n.t('Validating {0}…').replace('{0}', model));
       const result = await api.providerVerify({ providerId: p.id, keyId: d.verify, model });
       if (result.state) applyProviderInsights(result.state);
       updateKeyStats(); if (!result.ok) throw new Error(result.error);
-      status(`Validation succeeded for ${model}. Select other models to validate them separately.`);
+      status(window.CamelliaI18n.t('Validation succeeded for {0}. Select other models to validate them separately.').replace('{0}', model));
     }
     if (d.rotate || d.resetModel || d.resetKey) {
       await assertClean();
@@ -1279,7 +1340,7 @@ $('usageRange').onchange = () => {
 };
 $('usageMetric').onchange = () => renderUsage();
 $('usageSearch').addEventListener('input', applyUsageSearch);
-$('usageViewAll').onclick = () => $('usageDetails').scrollIntoView({ behavior: 'smooth', block: 'start' });
+$('usageViewAll').onclick = revealUsageDetails;
 $('usageMoreFilters').onclick = () => {
   const open = $('usageMoreFilters').getAttribute('aria-expanded') !== 'true';
   setUsageMoreFiltersOpen(open);
@@ -1309,6 +1370,25 @@ $('usageDestinations').onclick = event => {
   renderUsage();
   [...document.querySelectorAll('#usageDestinations [data-usage-model]')]
     .find(button => button.dataset.usageModel === model)?.focus({ preventScroll: true });
+};
+$('usageChart').onclick = event => {
+  const target = event.target.closest('[data-usage-mix-model], [data-usage-mix-other]');
+  if (!target) return;
+  if (target.hasAttribute('data-usage-mix-other')) {
+    revealUsageDetails();
+    return;
+  }
+  const model = target.dataset.usageMixModel, providerId = target.dataset.usageMixProvider;
+  const selected = $('usageModel').value === model && $('usageProvider').value === providerId;
+  $('usageModel').value = selected ? '' : model;
+  $('usageProvider').value = selected ? '' : providerId;
+  $('usageKey').value = '';
+  fillUsageFilters();
+  if (!selected) $('usageModel').value = model;
+  renderUsage();
+  [...document.querySelectorAll('#usageChart .usage-mix-row')]
+    .find(row => row.dataset.usageMixModel === model && row.dataset.usageMixProvider === providerId)
+    ?.focus({ preventScroll: true });
 };
 $('subscriptionPricesRefresh').onclick = async () => {
   $('subscriptionPricesRefresh').disabled = true;
@@ -1349,6 +1429,7 @@ $('verboseLogging').addEventListener('change', async () => {
   try {
     const result = await api.workbenchSaveSettings({ verboseLogging: enabled });
     if (!result.ok) throw new Error(result.error);
+    currentPreferences = { ...(currentPreferences || {}), verboseLogging: enabled };
     renderVerboseLogging(enabled);
     status('Preferences saved');
   } catch (error) {
@@ -2338,6 +2419,7 @@ async function refreshPreferences() {
   try {
     const preferences = await api.workbenchSettings();
     if (!preferences.ok) throw new Error(preferences.error);
+    currentPreferences = preferences;
     $('language').value = preferences.language || 'en';
     if (['7', '30', '90', 'month', 'all'].includes(preferences.usageRange)) $('usageRange').value = preferences.usageRange;
     $('theme').value = preferences.theme; syncThemeChoices(); $('autoRefreshBalances').checked = preferences.autoRefreshBalances; $('closeToTray').checked = !!preferences.closeToTray;
@@ -2816,11 +2898,14 @@ window.addEventListener('camellia:language', () => {
   renderPageHeader();
   renderShortcuts();
   renderNetworkSettings();
+  if (currentPreferences) renderVerboseLogging(currentPreferences.verboseLogging === true,
+    $('verboseLoggingStatus').classList.contains('error'));
   if (networkTesting || lastConnectivityResult) renderConnectivity();
   if (dataDirectory && !dataMigrationBusy) renderDataDirectory(dataDirectory);
   if (!dataMigrationBusy) renderPluginCacheMaintenance(pluginCacheState);
   if (!live) return;
   showLive();
+  updateKeyStats();
   if (!current()) renderProviders();
   if (view === 'usage') { fillUsageFilters(); renderUsage(); }
   if (view === 'providers') { renderBalances(); if (current()) renderKeys(); }

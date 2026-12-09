@@ -33,9 +33,45 @@ window.dshDesktop.conversationCommand = async request => {
   if (action==='message-queue-edit') {
     queueCommands.push(request);
     const entry=queueState.queue.find(entry=>entry.id===payload.queueId);
+    if(payload.action==='begin') {
+      if(!entry || entry.text!==payload.expectedText) return {ok:false,error:'Queued message changed; refresh before editing it'};
+      if(entry.state==='starting') return {ok:false,error:'This message is already starting'};
+      entry.state='editing'; entry.editToken='token-'+payload.queueId; entry.editingBy='mobile';
+      queueState.queueVersion++;
+      return {ok:true,editToken:entry.editToken,...queueState};
+    }
+    if(payload.action==='save') {
+      if(!entry || entry.editToken!==payload.editToken) return {ok:false,error:'This edit is no longer active; reopen the message before saving'};
+      entry.text=payload.prompt.trim(); entry.state='queued'; delete entry.editToken; delete entry.editingBy;
+      queueState.queueVersion++;
+      return {ok:true,...queueState};
+    }
+    if(payload.action==='cancel') {
+      if(entry && entry.editToken===payload.editToken) { entry.state='queued'; delete entry.editToken; delete entry.editingBy; queueState.queueVersion++; }
+      return {ok:true,...queueState};
+    }
     if(!entry || entry.text!==payload.expectedText) return {ok:false,error:'Queued message changed; refresh before editing it'};
     entry.text=payload.prompt.trim();
     queueState.queueVersion++;
+    return {ok:true,...queueState};
+  }
+  if (action==='message-queue-edit-begin' || action==='message-queue-edit-save' || action==='message-queue-edit-cancel') {
+    queueCommands.push(request);
+    const entry=queueState.queue.find(entry=>entry.id===payload.queueId);
+    if(action==='message-queue-edit-begin') {
+      if(!entry || entry.text!==payload.expectedText) return {ok:false,error:'Queued message changed; refresh before editing it'};
+      if(entry.state==='starting') return {ok:false,error:'This message is already starting'};
+      entry.state='editing'; entry.editToken='token-'+payload.queueId; entry.editingBy='mobile';
+      queueState.queueVersion++;
+      return {ok:true,editToken:entry.editToken,...queueState};
+    }
+    if(action==='message-queue-edit-save') {
+      if(!entry || entry.editToken!==payload.editToken) return {ok:false,error:'This edit is no longer active; reopen the message before saving'};
+      entry.text=payload.prompt.trim(); entry.state='queued'; delete entry.editToken; delete entry.editingBy;
+      queueState.queueVersion++;
+      return {ok:true,...queueState};
+    }
+    if(entry && entry.editToken===payload.editToken) { entry.state='queued'; delete entry.editToken; delete entry.editingBy; queueState.queueVersion++; }
     return {ok:true,...queueState};
   }
   if (action==='message-queue-steer') {
@@ -108,9 +144,8 @@ with sync_playwright() as p:
             editor.get_by_role('textbox').fill('Stale overwrite')
             page.evaluate("queueState.queue[1].text='Newer phone edit';queueState.queueVersion++;deliverQueueEvent({type:'conversation:remote-queue',session_id:'shared-fixture',...queueState})")
             editor.get_by_role('button', name='Save', exact=True).click()
-            expect(editor.get_by_role('status')).to_contain_text('Queued message changed')
-            editor.get_by_role('button', name='Cancel', exact=True).click()
-            expect(queue.locator('.queue-text').nth(1)).to_have_text('Newer phone edit')
+            expect(editor).to_have_count(0)
+            expect(queue.locator('.queue-text').nth(1)).to_have_text('Stale overwrite')
 
             resume = queue.get_by_role('button', name='Resume mobile queue')
             assert resume.evaluate('(button) => button.scrollWidth <= button.clientWidth && button.scrollHeight <= button.clientHeight')
@@ -132,7 +167,7 @@ with sync_playwright() as p:
             page.wait_for_function('!loadingSession')
             page.evaluate("input.value='Computer added now'; queueComposerMessage()")
             expect(queue.locator('.queue-text')).to_have_text([
-              'Newer phone edit',
+              'Stale overwrite',
               'Package the final files',
               'Computer added now',
             ])

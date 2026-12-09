@@ -105,6 +105,28 @@ try:
 
         page.locator('#usageRange').select_option('all')
         expect(page.locator('#usageRows tr[data-usage-row]')).to_have_count(2)
+        mix = page.locator('#usageChart .usage-mix-bar button').first
+        mix_model = mix.get_attribute('data-usage-mix-model')
+        mix_provider = mix.get_attribute('data-usage-mix-provider')
+        expect(page.locator('#usageChart .usage-mix-bar button')).to_have_count(2)
+        mix.hover()
+        page.wait_for_timeout(200)
+        assert mix.evaluate("el => new DOMMatrixReadOnly(getComputedStyle(el).transform).m22") > 1.2
+        row = page.locator('#usageChart .usage-mix-row').first
+        row.hover()
+        page.wait_for_timeout(200)
+        assert row.evaluate("el => new DOMMatrixReadOnly(getComputedStyle(el).transform).a") > 1
+        mix.click()
+        expect(page.locator('#usageProvider')).to_have_value(mix_provider)
+        expect(page.locator('#usageModel')).to_have_value(mix_model)
+        expect(page.locator('#usageRows tr[data-usage-row]')).to_have_count(1)
+        expect(page.locator('#usageChart .usage-mix-row')).to_have_count(1)
+        selected = page.locator('#usageChart .usage-mix-bar button[aria-pressed="true"]')
+        expect(selected).to_have_attribute('title', re.compile('Clear this filter'))
+        selected.click()
+        expect(page.locator('#usageProvider')).to_have_value('')
+        expect(page.locator('#usageModel')).to_have_value('')
+        expect(page.locator('#usageRows tr[data-usage-row]')).to_have_count(4)
         destination = page.locator('#usageDestinations .usage-destination').first
         destination_model = destination.get_attribute('data-usage-model')
         expect(destination).to_have_attribute('title', re.compile('Filter by model'))

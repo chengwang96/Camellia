@@ -54,3 +54,40 @@ test('an exact unqualified tool name takes precedence over namespace fallback', 
   assert.equal(converter.response.output[0].name, 'exec_command');
   assert.equal(converter.response.output[0].namespace, undefined);
 });
+
+test('Responses image tool results become strings for Chat Completions', () => {
+  const { body } = responsesToChat({ model: 'deepseek-flash-opencode', input: [
+    { type: 'function_call', call_id: 'view-1', name: 'view_image', arguments: '{"path":"band_top.png"}' },
+    { type: 'function_call_output', call_id: 'view-1', output: [
+      { type: 'input_text', text: 'Read band_top.png' },
+      { type: 'input_image', image_url: 'data:image/png;base64,AAAA', detail: 'high' },
+    ] },
+  ] });
+  const tool = body.messages.find(message => message.role === 'tool');
+  assert.equal(typeof tool.content, 'string');
+  assert.equal(tool.content, 'Read band_top.png\n[Image: attached]');
+});
+
+test('Responses text arrays collapse to a single tool content string', () => {
+  const { body } = responsesToChat({ model: 'deepseek-flash-opencode', input: [
+    { type: 'function_call', call_id: 'shell-1', name: 'exec_command', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'shell-1', output: [
+      { type: 'input_text', text: 'Wall time: 0.1 seconds' },
+      { type: 'input_text', text: 'Output:\nok' },
+    ] },
+  ] });
+  const tool = body.messages.find(message => message.role === 'tool');
+  assert.equal(typeof tool.content, 'string');
+  assert.equal(tool.content, 'Wall time: 0.1 seconds\nOutput:\nok');
+});
+
+test('malformed or structured tool outputs still produce a string', () => {
+  for (const output of [undefined, null, { type: 'input_text', text: 'x' }, [{ type: 'unknown' }, null, 'raw']]) {
+    const { body } = responsesToChat({ model: 'deepseek-flash-opencode', input: [
+      { type: 'function_call', call_id: 'odd-1', name: 'odd', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'odd-1', output },
+    ] });
+    const tool = body.messages.find(message => message.role === 'tool');
+    assert.equal(typeof tool.content, 'string', JSON.stringify(output));
+  }
+});

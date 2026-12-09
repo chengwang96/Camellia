@@ -176,6 +176,7 @@ final class RemoteConversationCache {
             .put("conversation", conversation).put("messages", messages).put("historyVersion", source.optString("historyVersion"))
             .put("instanceId", source.optString("instanceId")).put("cursor", source.optLong("cursor", -1))
             .put("savedAt", System.currentTimeMillis());
+        if (!RemoteHistorySync.checkpoint(source).isEmpty()) value.put("historyResume", source.getString("historyResume"));
         if (source.has("nextBefore")) value.put("nextBefore", source.opt("nextBefore"));
         long bytes = value.toString().getBytes(StandardCharsets.UTF_8).length;
         if (bytes > ENTRY_BYTES) return new Frozen(null, bytes);

@@ -244,6 +244,16 @@ with sync_playwright() as playwright:
     page.locator('#tasksCalendar form button[type=submit]').click()
     expect(page.locator('#tasksCalendar .calendar-card')).to_have_count(1)
     assert page.evaluate("calendarCalls.find(call=>call.action==='create').payload.sessionId") == 'task-conversation'
+    page.locator('#tasksCalendar .calendar-card').get_by_role('button', name='编辑任务', exact=True).click()
+    page.locator('#tasksCalendar select').select_option('weekly')
+    weekday_tiles = page.locator('#tasksCalendar .calendar-weekday-choice')
+    expect(weekday_tiles).to_have_count(7)
+    for day in [1, 3, 5]:
+        page.locator(f'#tasksCalendar .calendar-weekday-choice input[value="{day}"]').check()
+    page.locator('#tasksCalendar form button[type=submit]').click()
+    page.wait_for_function("""calendarCalls.some(call => call.action === 'update'
+      && JSON.stringify(call.payload.weekdays) === '[1,3,5]')""")
+    expect(page.locator('#tasksCalendar .calendar-card')).to_contain_text('每周 · 周一、周三、周五')
     page.locator('#tasksClose').click()
     expect(page.locator('#tasksToggle')).to_be_visible()
     page.locator('[data-sid="other-conversation"]').click()

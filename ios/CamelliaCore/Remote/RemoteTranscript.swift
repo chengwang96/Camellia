@@ -77,6 +77,8 @@ public final class RemoteTranscript {
 
     public private(set) var instanceId = ""
     public private(set) var cursor: Int64 = -1
+    /// An earlier-page request can cross a history rewrite on the same desktop.
+    public private(set) var historyEpoch = 0
     public private(set) var nextBefore: Int64?
 
     public var hasOlder: Bool { nextBefore != nil }
@@ -138,10 +140,7 @@ public final class RemoteTranscript {
         if server != instanceId {
             // A different instance means the desktop restarted or moved: cached
             // rows belong to a session that no longer exists.
-            history.removeAll()
             subagents = []
-            historyDetached = false
-            nextBefore = nil
             queueVersion = -1
             queueSteeringGoalId = ""
             queue = []
@@ -151,6 +150,12 @@ public final class RemoteTranscript {
             automation = nil
             showsGoal = false
             goalVisibility.reset()
+        }
+        if server != instanceId || snapshot.historyReset && snapshot.hasMessages {
+            historyEpoch += 1
+            history.removeAll()
+            nextBefore = nil
+            historyDetached = false
         }
         instanceId = server
         cursor = next
@@ -196,6 +201,7 @@ public final class RemoteTranscript {
     }
 
     public func reset() {
+        historyEpoch += 1
         history.removeAll()
         historyDetached = false
         instanceId = ""
@@ -240,6 +246,7 @@ public final class RemoteTranscript {
     /// Withdraw controls and cached child/queue content until a fresh authorized
     /// snapshot arrives; a refused one-shot request can precede stream closure.
     public func hideMessagesAfterAccessFailure() {
+        historyEpoch += 1
         history.removeAll()
         subagents = []
         historyDetached = false

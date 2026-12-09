@@ -1076,7 +1076,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     return persistSettings({ model, ...(connection ? { connection } : {}),
       ...(selectedLevel ? { thinkingBudget: selectedLevel }
         : !googleSubscription() ? { thinkingBudget: '' } : {}) },
-      (levelChanged ? "Model and reasoning level changed: " : "Model changed: ") + modelLabel(model, targetConnection) + " (applies to the next message)")
+      window.CamelliaI18n.t(levelChanged ? 'Model and reasoning level changed: {0} (applies to the next message)'
+        : 'Model changed: {0} (applies to the next message)').replace('{0}', modelLabel(model, targetConnection)))
       .then(() => { if (connection) void loadSettings(); });
   }
   function persistLevel(level) {
@@ -1452,7 +1453,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       if (!local && message.state && (source === 'mobile' || message.state !== 'queued')) {
         const state = document.createElement('span');
         state.className = 'queue-index';
-        state.textContent = t(message.state === 'starting' ? 'Sending…' : message.state === 'queued' ? 'Queued' : 'Paused');
+        state.textContent = t(message.state === 'editing' ? 'Editing…' : message.state === 'starting' ? 'Sending…'
+          : message.state === 'queued' ? 'Queued' : 'Paused');
         row.append(state);
       }
 
@@ -1463,7 +1465,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       edit.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m14 5 5 5M4 20l5-1L20 8a2.8 2.8 0 0 0-4-4L5 15z"/></svg>';
       edit.disabled = sending || drainingQueue || loadingSession || switchingEngine || Boolean(editingMessage)
         || Boolean(pendingConversationSend()) || goalUI.isDraft() || handoffSessions.has(context.sessionId)
-        || message.state === 'starting';
+        || ['starting', 'editing'].includes(message.state);
       edit.addEventListener('click', () => {
         if (local) editQueuedMessage(message);
         else void editUnifiedQueuedMessage(message);
@@ -1473,12 +1475,12 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       steer.title = window.CamelliaI18n.t('Send instruction now');
       steer.setAttribute('aria-label', steer.title);
       steer.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 4h16M12 20V9m-5 5 5-5 5 5"/></svg>';
-      steer.disabled = !canSteerQueuedMessage() || message.state === 'starting';
+      steer.disabled = !canSteerQueuedMessage() || ['starting', 'editing'].includes(message.state);
       steer.addEventListener('click', () => void steerQueuedMessage(message, { local }));
       const remove = document.createElement('button');
       remove.type = 'button'; remove.className = 'queue-remove'; remove.title = t('Remove from queue');
       remove.setAttribute('aria-label', remove.title); remove.textContent = '✕';
-      remove.disabled = sending || drainingQueue || message.state === 'starting';
+      remove.disabled = sending || drainingQueue || ['starting', 'editing'].includes(message.state);
       remove.addEventListener('click', () => {
         if (local) {
           const localIndex = messageQueue.indexOf(message);
@@ -1551,11 +1553,24 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
 
   async function editUnifiedQueuedMessage(message) {
     if (sending || drainingQueue || loadingSession || switchingEngine || editingMessage || pendingConversationSend() || goalUI.isDraft()
-        || handoffSessions.has(context.sessionId) || message.state === 'starting') return false;
+        || handoffSessions.has(context.sessionId) || ['starting', 'editing'].includes(message.state)) return false;
     if (document.querySelector('.queue-editor[open]')) return false;
     const sessionId = context.sessionId, openSeq = sessionOpenSeq;
     const expectedText = message.text || '';
     const t = window.CamelliaI18n.t;
+    let editToken = '';
+    try {
+      const begun = await chatApi.messageQueueEditBegin({ sessionId, queueId: message.id, expectedText });
+      if (!begun?.ok) {
+        if (context.sessionId === sessionId) setStatus(begun?.error || t('Could not edit the queued message'));
+        return false;
+      }
+      editToken = begun.editToken;
+      if (context.sessionId === sessionId && sessionOpenSeq === openSeq) applyRemoteQueue(begun);
+    } catch (error) {
+      if (context.sessionId === sessionId) setStatus(error.message || t('Could not edit the queued message'));
+      return false;
+    }
     const dialog = document.createElement('dialog');
     dialog.className = 'question-dialog queue-editor';
     dialog.setAttribute('aria-labelledby', 'queueEditorTitle');
@@ -1582,16 +1597,25 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     const validate = () => { save.disabled = !editor.value.trim() || editor.value.length > 16000; };
     editor.addEventListener('input', validate); validate();
     actions.append(cancel, save); form.append(title, detail, files, editor, status, actions); dialog.append(form);
-    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      void chatApi.messageQueueEditCancel({ sessionId, queueId: message.id, editToken })
+        .then(result => { if (result?.ok && context.sessionId === sessionId) applyRemoteQueue(result); })
+        .catch(() => {});
+    };
+    dialog.addEventListener('close', () => { release(); dialog.remove(); }, { once: true });
     form.onsubmit = async event => {
       event.preventDefault();
       if (save.disabled) return;
       if (context.sessionId !== sessionId || sessionOpenSeq !== openSeq) { dialog.close(); return; }
       save.disabled = true; editor.disabled = true;
       try {
-        const result = await chatApi.messageQueueEdit({ sessionId, queueId: message.id,
-          prompt: editor.value, expectedText });
+        const result = await chatApi.messageQueueEditSave({ sessionId, queueId: message.id,
+          prompt: editor.value, editToken });
         if (!result?.ok) throw new Error(result?.error || t('Could not edit the queued message'));
+        released = true;
         if (context.sessionId === sessionId && sessionOpenSeq === openSeq) applyRemoteQueue(result);
         dialog.close();
       } catch (error) {
@@ -5727,7 +5751,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         setDraft(false);
         if (result.sessionId !== context.sessionId) await openHistorySession(result.sessionId);
         else await openHistorySession(context.sessionId);
-        setStatus(result.count ? result.count + ' file' + (result.count === 1 ? '' : 's') + ' found'
+        setStatus(result.count ? window.CamelliaI18n.t(result.count === 1 ? '{0} file found' : '{0} files found').replace('{0}', String(result.count))
           : query ? 'No matching files' : 'No files from earlier conversations yet');
         return true;
       } catch (error) { setStatus(error.message); return false; }

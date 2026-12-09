@@ -174,8 +174,8 @@ public class DialogRotationTest extends InstrumentationTestCase {
             set("conversationId", "queue-rotation"); invoke("detailScreen"); set("instance", "fixture");
             set("connected", true); set("controlAllowed", true);
             EditText composer = activity.getWindow().getDecorView().findViewWithTag("remoteComposer"); composer.setText("Background draft"); composer.requestFocus();
-            var open = MainActivity.class.getDeclaredMethod("showQueueEditor", String.class, String.class, String.class); open.setAccessible(true);
-            open.invoke(activity, "queued-entry", "old", "queue draft");
+            var open = MainActivity.class.getDeclaredMethod("showQueueEditor", String.class, String.class, String.class, String.class); open.setAccessible(true);
+            open.invoke(activity, "queued-entry", "old", "queue draft", "edit-lease");
             dialog = (AlertDialog) DialogWindows.focused(activity);
         });
         verifyForm("remoteQueueEditor");

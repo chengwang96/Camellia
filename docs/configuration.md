@@ -271,7 +271,7 @@ Balances refresh automatically every 15 minutes by default; **General → Refres
 
 **General → Keep refreshing Google quota in the background** is a per-engine exception. The official Antigravity CLI runs its own Google sign-in when a background quota probe cannot read the stored credential in time, which can open a browser page while the login is still valid. Turning this off leaves every other provider refreshing on the normal cadence while the Google quota updates only from **Subscription accounts → Refresh quota** or an explicit account check.
 
-Balance observations are retained locally for 30 days, starting when observations are collected. They do not reconstruct earlier history. Multiple keys may share an account, so balances are not summed across cards. Cash, credits, and percentages retain their own units. Failed refreshes preserve the last successful value and its timestamp.
+Balance observations are retained locally for 30 days, starting when observations are collected. They do not reconstruct earlier history. The provider list sums cash balances by currency across keys; quotas remain per account. If several keys use the same account, its balance may be counted more than once. Cash, credits, and percentages retain their own units. Failed refreshes preserve the last successful value and its timestamp.
 
 ## Workspaces and sessions
 

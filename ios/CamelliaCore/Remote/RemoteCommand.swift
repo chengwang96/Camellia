@@ -35,6 +35,49 @@ public enum RemoteEntryGate: String, Sendable, Equatable {
     }
 }
 
+/// The A launch page's stages.
+///
+/// A fresh install has no node identity, so its first moment is preparation,
+/// not a connection attempt. External mode never starts an embedded node and
+/// therefore has nothing to wait for. The page stays open through sign-in, so
+/// that is a terminal explanation rather than another spinner step.
+public enum StartupStage: String, Sendable, Equatable {
+    case preparing
+    case starting
+    case signIn
+    case offline
+    case ready
+    case failed
+
+    public init(hasIdentity: Bool, embedded: Bool, online: Bool,
+                node: NodeState, failed: Bool) {
+        if !embedded { self = .ready; return }
+        if !online { self = .offline; return }
+        if failed { self = .failed; return }
+        if node.isRunning { self = .ready; return }
+        if node.awaitsSignIn { self = .signIn; return }
+        self = hasIdentity ? .starting : .preparing
+    }
+
+    public var waiting: Bool {
+        switch self {
+        case .preparing, .starting, .offline: return true
+        default: return false
+        }
+    }
+
+    public func label(chinese: Bool) -> String {
+        switch self {
+        case .preparing: return chinese ? "准备网络组件" : "Preparing the network component"
+        case .starting: return chinese ? "启动内置网络" : "Starting the embedded network"
+        case .signIn: return chinese ? "等待登录" : "Waiting for sign-in"
+        case .offline: return chinese ? "等待网络连接" : "Waiting for a network connection"
+        case .ready: return ""
+        case .failed: return chinese ? "网络启动失败" : "The network did not start"
+        }
+    }
+}
+
 /// Drives `RemoteEntryGate` from node probes. The clock is supplied by the
 /// caller so the thirty-second rule is testable without waiting for a tunnel.
 public struct EntryGateTracker {

@@ -364,34 +364,36 @@ final class RemoteSession {
     func watch(conversationId: String?,
                incremental: Bool = false,
                delta: Bool = false,
+               resume: Bool = false,
+               cached: JSONObject? = nil,
                onSnapshot: @escaping (RemoteSnapshot) -> Void,
                onState: @escaping (RemoteStreamState) -> Void) {
         watch(conversationId: conversationId, onSnapshot: onSnapshot,
-              onState: onState, onListEvent: nil, incremental: incremental, delta: delta)
+              onState: onState, onListEvent: nil, incremental: incremental, delta: delta, resume: resume, cached: cached)
     }
 
     /// A list event completes after its pushed page is applied, or after a
     /// fallback/range request succeeds. The receipt preserves retry ordering
     /// without putting the blocking stream on the one-shot request queue.
-    func watchList(onEvent: @escaping (RemoteSnapshot, Bool, @escaping (Result<Void, Error>) -> Void) -> Void,
+    func watchList(headOnly: Bool = false, workbench: Bool = false,
+                   onEvent: @escaping (RemoteSnapshot, Bool, @escaping (Result<Void, Error>) -> Void) -> Void,
                    onState: @escaping (RemoteStreamState) -> Void) {
         watch(conversationId: nil, onSnapshot: { _ in },
-              onState: onState, onListEvent: onEvent)
+               onState: onState, onListEvent: onEvent, headOnly: headOnly, workbench: workbench)
     }
 
     private func watch(conversationId: String?,
                        onSnapshot: @escaping (RemoteSnapshot) -> Void,
                        onState: @escaping (RemoteStreamState) -> Void,
                        onListEvent: ((RemoteSnapshot, Bool, @escaping (Result<Void, Error>) -> Void) -> Void)?,
-                       incremental: Bool = false, delta: Bool = false) {
+                       incremental: Bool = false, delta: Bool = false,
+                       resume: Bool = false, cached: JSONObject? = nil,
+                       headOnly: Bool = false, workbench: Bool = false) {
         invalidate()
         lock.lock()
         watching = true
         let ticket = generation
         lock.unlock()
-        let path = conversationId.map {
-            "/v1/conversations/\($0)/events" + (incremental ? "?incremental=1" + (delta ? "&delta=live-v1" : "") : "")
-        } ?? "/v1/conversations/events"
         // Its own queue, never the one-shot queue: this block does not return
         // until the person leaves the screen.
         streamQueue.async { [weak self] in
@@ -407,12 +409,28 @@ final class RemoteSession {
             }
             defer { coalescer?.cancel(); self.disown(coalescer) }
             var backoff = RemoteBackoff()
+            var history = RemoteHistorySync(page: cached)
+            var canResume = resume, canIncrement = incremental, listHeadOnly = headOnly, watchWorkbench = workbench
             while self.isWatching(ticket) {
                 var received = false
                 var announced = false
                 var streamOpened = false
                 var failure: Error?
                 do {
+                    let path: String
+                    if let id = conversationId {
+                        var query = ""
+                        if canResume || canIncrement {
+                            query = "?incremental=1"
+                            if delta || canResume { query += "&delta=live-v1" }
+                            if let version = history.version { query += "&historyVersion=\(version)" }
+                            if canResume { query += "&resume=\(history.checkpoint ?? "latest")" }
+                        }
+                        path = "/v1/conversations/\(id)/events" + query
+                    } else {
+                        path = watchWorkbench ? "/v1/workbench/events"
+                            : "/v1/conversations/events" + (listHeadOnly ? "?incremental=1" : "")
+                    }
                     var snapshotBase: JSONObject?
                     let handle = try self.transport.stream(path)
                     guard self.adopt(handle, ticket: ticket) else { handle.cancel(); return }
@@ -424,8 +442,13 @@ final class RemoteSession {
                                 throw SessionError.invalidSnapshot
                             }
                             let merged = try RemoteDelta.merge(previous: snapshotBase, patch: body)
+                            if let conversationId, merged.object("conversation")?.text("id") != conversationId {
+                                received = true
+                                continue
+                            }
                             snapshotBase = merged
-                            let snapshot = RemoteSnapshot(merged)
+                            let normalized = try conversationId.map { _ in try history.apply(merged, first: !announced) } ?? merged
+                            let snapshot = RemoteSnapshot(normalized)
                             let firstEvent = !streamOpened
                             if conversationId == nil { streamOpened = true }
                             if let onListEvent {
@@ -450,8 +473,6 @@ final class RemoteSession {
                                 continue
                             }
                             received = true
-                            if let conversationId,
-                               snapshot.conversation?.id != conversationId { continue }
                             // Android marks the connection usable while
                             // applying a snapshot, not before it. Deliver the
                             // snapshot first so controls see its permission.
@@ -484,6 +505,19 @@ final class RemoteSession {
                 // The HTTP status, whatever produced it: this layer must not
                 // know about `RemoteApi`, which needs the tunnel framework.
                 let status = (failure as? RemoteHttpError)?.status
+                if failure is RemoteHistorySync.MissingBase, history.page != nil {
+                    history.page = nil
+                    continue
+                }
+                if status == 400 && !received {
+                    if canResume { canResume = false; continue }
+                    if canIncrement { canIncrement = false; continue }
+                    if listHeadOnly { listHeadOnly = false; continue }
+                }
+                if status == 404, watchWorkbench, !streamOpened {
+                    watchWorkbench = false
+                    continue
+                }
                 if status == 404, conversationId == nil, !streamOpened {
                     DispatchQueue.main.async {
                         if self.isWatching(ticket) { onState(.unsupported) }

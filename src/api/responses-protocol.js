@@ -25,6 +25,21 @@ function responsesToChat(body) {
     if (part.type === 'refusal') return { type: 'text', text: part.refusal };
     throw new Error('Unsupported Responses content: ' + part.type);
   });
+  // Chat Completions tool messages carry a string, not content parts. Codex
+  // records image reads such as view_image as input_image arrays; keep a text
+  // trace and never forward the array as tool.content.
+  const toolContent = value => {
+    if (typeof value === 'string') return value;
+    if (!Array.isArray(value)) return value == null ? '' : JSON.stringify(value);
+    return value.map(part => {
+      if (typeof part === 'string') return part;
+      if (!part || typeof part !== 'object') return String(part ?? '');
+      if (['input_text', 'output_text', 'text'].includes(part.type)) return part.text || '';
+      if (part.type === 'input_image') return `[Image: ${part.image_url ? 'attached' : 'unavailable'}]`;
+      if (part.type === 'refusal') return part.refusal || '';
+      return JSON.stringify(part);
+    }).join('\n');
+  };
   const input = typeof body.input === 'string' ? [{ role: 'user', content: body.input }] : body.input || [];
   let reasoning = '';
   const assistant = () => {
@@ -43,7 +58,7 @@ function responsesToChat(body) {
       (assistant().tool_calls ||= []).push({ id: item.call_id, type: 'function',
         function: { name, arguments: item.type === 'custom_tool_call' ? JSON.stringify({ input: item.input }) : item.arguments } });
     } else if (['function_call_output', 'custom_tool_call_output'].includes(item.type)) {
-      messages.push({ role: 'tool', tool_call_id: item.call_id, content: content(item.output) });
+      messages.push({ role: 'tool', tool_call_id: item.call_id, content: toolContent(item.output) });
     } else if (item.role === 'assistant') assistant().content = content(item.content);
     else if (item.role) { reasoning = ''; messages.push({ role: item.role, content: content(item.content) }); }
     else throw new Error('Unsupported Responses input: ' + item.type);

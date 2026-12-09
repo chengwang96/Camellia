@@ -376,7 +376,12 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     for (const quota of window.cascadeSubscriptionQuota(quotaWindows)) {
       const row = document.createElement('div'), label = document.createElement('p'), progress = document.createElement('progress');
       const remaining = Math.max(0, Math.min(100, 100 - quota.usedPercent));
-      label.dataset.i18n = ''; label.textContent = quota.quotaGroup + ' · ' + (quota.windowDurationMins >= 1440 ? Math.round(quota.windowDurationMins / 1440) + ' days' : quota.windowDurationMins + ' min') + ' · ' + remaining + '% remaining' + (quota.resetsAt ? ' · Resets ' + new Date(quota.resetsAt * 1000).toLocaleString() : '');
+      const duration = quota.windowDurationMins >= 1440
+        ? t('{0} days').replace('{0}', String(Math.round(quota.windowDurationMins / 1440)))
+        : t('{0} min').replace('{0}', String(quota.windowDurationMins));
+      label.textContent = quota.quotaGroup + ' · ' + duration + ' · '
+        + t('{0}% remaining').replace('{0}', String(remaining))
+        + (quota.resetsAt ? ' · ' + t('Resets {0}').replace('{0}', new Date(quota.resetsAt * 1000).toLocaleString(window.CamelliaI18n.locale)) : '');
       progress.max = 100; progress.value = remaining; progress.setAttribute('aria-label', label.textContent);
       row.append(label, progress); $('codexQuotas').append(row);
     }
@@ -457,7 +462,7 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
   function render() {
     const state = current(); if (!state) return;
     $('engineLoading').hidden = true; $('engineContent').hidden = false;
-    $('enginePaths').innerHTML = state.files.map(file => `<p><code>${esc(file.path)}</code>${file.backup ? " · Backed up" : ''}</p>`).join('');
+    $('enginePaths').innerHTML = state.files.map(file => `<p><code>${esc(file.path)}</code>${file.backup ? ' · ' + esc(t('Backed up')) : ''}</p>`).join('');
     $('dshNative').hidden = engine !== 'dsh';
     const appScope = state.scope === 'app';
     renderConnection();
@@ -565,7 +570,7 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     const preview = await api.runtimeReinstallPreview({ engine: id, ...(mode ? { mode } : {}) });
     if (!preview.ok) throw new Error(preview.error);
     const dialog = $('runtimeReinstallDialog');
-    $('runtimeReinstallTitle').textContent = `Reinstall ${preview.name}`;
+    $('runtimeReinstallTitle').textContent = t('Reinstall {0}').replace('{0}', preview.name);
     $('runtimeReinstallOriginal').textContent = preview.file;
     $('runtimeReinstallDestination').textContent = preview.destination;
     dialog.returnValue = '';
@@ -845,7 +850,7 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
       if (!result.ok) throw new Error(result.error);
       drafts.set(savingEngine, { ...result, common: {}, dirty: false });
       if (engine === savingEngine) render();
-      status(savingEngine === 'grok' ? 'Grok Build settings saved. Applies to the next message.' : savingEngine === 'codex' ? 'Codex settings saved in Camellia. Applies to the next message.' : savingEngine === 'antigravity' ? "Antigravity settings saved. Applies to the next message." : "Global settings saved. Original files were backed up on first overwrite.");
+      status(t(savingEngine === 'grok' ? 'Grok Build settings saved. Applies to the next message.' : savingEngine === 'codex' ? 'Codex settings saved in Camellia. Applies to the next message.' : savingEngine === 'antigravity' ? 'Antigravity settings saved. Applies to the next message.' : 'Global settings saved. Original files were backed up on first overwrite.'));
       if (savingEngine === 'dsh') void nativePanel(true);
     } catch (e) { status(e.message, true); $('saveEngine').disabled = false; }
     finally { $('engineContent').inert = false; }

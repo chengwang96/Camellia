@@ -283,7 +283,9 @@ test('Feishu queue edit picker accepts the next plain message as the new text', 
   fixture.channel.maps.set('oc_12345678', conversation.id);
   fixture.manager.remoteQueue = { view: () => [{ id: 'q1', text: 'old', state: 'waiting' }],
     entries: [{ id: 'q1', text: 'old', state: 'waiting', conversationId: conversation.id }],
-    edit: (id, entryId, text, previous) => ({ ok: true }) };
+    beginEdit: () => ({ ok: true, editToken: 'lease' }),
+    saveEdit: () => ({ ok: true }),
+    cancelEdit: () => ({ ok: true }) };
   const cards = [];
   fixture.channel.sendCard = async (chatId, card) => { cards.push(card); return { data: { message_id: 'om_q' } }; };
   await fixture.channel.dispatch({ chatId: 'oc_12345678', senderOpenId: 'ou_12345678', text: '编辑排队消息' });
@@ -1361,7 +1363,9 @@ test('Feishu queue view, remove and edit use the latest numbered list', async co
       { id: 'q2', conversationId: conversation.id, source: 'desktop', state: 'queued', text: 'second' }],
     view: id => fixture.manager.remoteQueue.entries.filter(entry => entry.conversationId === id),
     remove: (id, queueId) => { calls.push(['remove', queueId]); return { ok: true }; },
-    edit: (id, queueId, text, expected) => { calls.push(['edit', queueId, text, expected]); return { ok: true }; },
+    beginEdit: (id, queueId, expected) => { calls.push(['begin', queueId, expected]); return { ok: true, editToken: 'lease' }; },
+    saveEdit: (id, queueId, text) => { calls.push(['save', queueId, text]); return { ok: true }; },
+    cancelEdit: () => ({ ok: true }),
     pause: id => { calls.push(['pause', id]); },
     resume: id => { calls.push(['resume', id]); },
   };
@@ -1371,11 +1375,12 @@ test('Feishu queue view, remove and edit use the latest numbered list', async co
   await fixture.channel.dispatch({ chatId: 'oc_12345678', senderOpenId: 'ou_12345678', text: '/queue-remove 2' });
   assert.deepEqual(calls[0], ['remove', 'q2']);
   await fixture.channel.dispatch({ chatId: 'oc_12345678', senderOpenId: 'ou_12345678', text: '/queue-edit 1 revised' });
-  assert.deepEqual(calls[1], ['edit', 'q1', 'revised', 'first']);
+  assert.deepEqual(calls[1], ['begin', 'q1', 'first']);
+  assert.deepEqual(calls[2], ['save', 'q1', 'revised']);
   await fixture.channel.dispatch({ chatId: 'oc_12345678', senderOpenId: 'ou_12345678', text: '/queue-pause' });
-  assert.equal(calls[2][0], 'pause');
+  assert.equal(calls[3][0], 'pause');
   await fixture.channel.dispatch({ chatId: 'oc_12345678', senderOpenId: 'ou_12345678', text: '/queue-resume' });
-  assert.equal(calls[3][0], 'resume');
+  assert.equal(calls[4][0], 'resume');
 });
 
 test('Feishu ignores every group message even from the bound user', async context => {

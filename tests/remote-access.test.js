@@ -460,6 +460,120 @@ test('mobile queue edits preserve position, attachments and pause state, reject 
   runs.finish(); await flushQueue();
 });
 
+test('an open queue editor holds the head entry through turn completion and only then sends the saved text', async context => {
+  const { manager, commands, gateway, access, pair, visible } = fixture(context);
+  const device = access.authenticate(pair().token), runs = queuedRuns(manager, visible.id);
+  await manager.send('codex', { sessionId: visible.id, prompt: 'Current task' });
+  const execute = (action, extra = {}) => commands.execute(device, visible.id, {
+    requestId: require('node:crypto').randomUUID(), instanceId: gateway.instanceId, action, ...extra,
+  }, gateway.instanceId);
+  const first = await execute('send', { queue: true, prompt: 'Old queued text', expectedSeq: visible.seq });
+  const second = await execute('send', { queue: true, prompt: 'Following text', expectedSeq: visible.seq });
+  const begun = await execute('queue-edit-begin', { queueId: first.queueId, expectedText: 'Old queued text' });
+  assert.equal(begun.ok, true, begun.error);
+  assert.equal(begun.queue[0].state, 'editing');
+  assert.ok(begun.editToken);
+
+  // The running turn finishes while the editor is still open. The queue must
+  // stop at the leased head instead of sending either the old or later text.
+  runs.finish(); await flushQueue();
+  assert.equal(runs.sent.length, 1);
+  assert.deepEqual(commands.queue.view(visible.id).map(entry => [entry.id, entry.state]),
+    [[first.queueId, 'editing'], [second.queueId, 'queued']]);
+  assert.equal((await execute('queue-edit', {
+    queueId: first.queueId, expectedText: 'Old queued text', prompt: 'Legacy overwrite',
+  })).ok, false);
+  assert.equal((await execute('queue-remove', { queueId: first.queueId })).ok, false);
+
+  const saved = await execute('queue-edit-save', {
+    queueId: first.queueId, editToken: begun.editToken, prompt: 'Safely revised text',
+  });
+  assert.equal(saved.ok, true, saved.error);
+  await flushQueue();
+  assert.deepEqual(saved.queue.map(entry => [entry.text, entry.state]),
+    [['Safely revised text', 'queued'], ['Following text', 'queued']]);
+  assert.equal(runs.sent.length, 2);
+  assert.match(runs.sent[1].prompt, /Safely revised text/);
+  runs.finish(); await flushQueue();
+  assert.equal(runs.sent.length, 3);
+  assert.match(runs.sent[2].prompt, /Following text/);
+  runs.finish(); await flushQueue();
+});
+
+test('queue edit leases reject stale tokens, release on cancel, and pause when abandoned', async context => {
+  const { manager, commands, gateway, access, pair, visible } = fixture(context);
+  const device = access.authenticate(pair().token), runs = queuedRuns(manager, visible.id);
+  await manager.send('codex', { sessionId: visible.id, prompt: 'Current task' });
+  const execute = (action, extra = {}) => commands.execute(device, visible.id, {
+    requestId: require('node:crypto').randomUUID(), instanceId: gateway.instanceId, action, ...extra,
+  }, gateway.instanceId);
+  const queued = await execute('send', { queue: true, prompt: 'Keep me', expectedSeq: visible.seq });
+  const begun = await execute('queue-edit-begin', { queueId: queued.queueId, expectedText: 'Keep me' });
+  assert.equal(begun.ok, true, begun.error);
+  assert.equal((await execute('queue-edit-save', {
+    queueId: queued.queueId, editToken: 'not-the-token', prompt: 'Wrong token',
+  })).ok, false);
+  assert.equal(commands.queue.view(visible.id)[0].text, 'Keep me');
+  const cancelled = await execute('queue-edit-cancel', { queueId: queued.queueId, editToken: begun.editToken });
+  assert.equal(cancelled.ok, true, cancelled.error);
+  await flushQueue();
+  assert.equal(cancelled.queue[0].state, 'queued');
+  runs.finish(); await flushQueue();
+  assert.match(runs.sent[1].prompt, /Keep me/);
+  runs.finish(); await flushQueue();
+
+  const next = await execute('send', { queue: true, prompt: 'Review after timeout', expectedSeq: visible.seq });
+  const lease = await execute('queue-edit-begin', { queueId: next.queueId, expectedText: 'Review after timeout' });
+  await manager.send('codex', { sessionId: visible.id, prompt: 'Another current task' });
+  commands.queue.expireEdit(visible.id, next.queueId, lease.editToken);
+  assert.deepEqual(commands.queue.view(visible.id).map(entry => [entry.text, entry.state]),
+    [['Review after timeout', 'paused']]);
+  runs.finish(); await flushQueue();
+  assert.equal(runs.sent.length, 3);
+});
+
+test('desktop queue edits take a lease before the editor opens and release it on cancel', async context => {
+  const { manager, gateway, visible } = fixture(context), runs = queuedRuns(manager, visible.id);
+  await manager.send('codex', { sessionId: visible.id, prompt: 'Current task' });
+  const queued = await manager.command('codex', 'message-queue-add', {
+    sessionId: visible.id, text: 'Desktop lease', displayText: 'Desktop lease', prompt: 'Desktop lease',
+  });
+  const begun = await manager.command('codex', 'message-queue-edit', {
+    sessionId: visible.id, queueId: queued.queueId, action: 'begin', expectedText: 'Desktop lease',
+  });
+  assert.equal(begun.ok, true, begun.error);
+  assert.ok(begun.editToken);
+  assert.equal(begun.queue[0].state, 'editing');
+  runs.finish(); await flushQueue();
+  assert.equal(runs.sent.length, 1);
+  const cancelled = await manager.command('codex', 'message-queue-edit', {
+    sessionId: visible.id, queueId: queued.queueId, action: 'cancel', editToken: begun.editToken,
+  });
+  assert.equal(cancelled.ok, true, cancelled.error);
+  await flushQueue();
+  assert.equal(runs.sent.length, 2);
+  assert.match(runs.sent[1].prompt, /Desktop lease/);
+  runs.finish(); await flushQueue();
+});
+
+test('revoking a device releases its edit lease so the queue can be reviewed', async context => {
+  const { manager, commands, gateway, access, pair, visible } = fixture(context);
+  const credential = pair(), device = access.authenticate(credential.token), runs = queuedRuns(manager, visible.id);
+  await manager.send('codex', { sessionId: visible.id, prompt: 'Current task' });
+  const execute = (action, extra = {}) => commands.execute(device, visible.id, {
+    requestId: require('node:crypto').randomUUID(), instanceId: gateway.instanceId, action, ...extra,
+  }, gateway.instanceId);
+  const queued = await execute('send', { queue: true, prompt: 'Lease me', expectedSeq: visible.seq });
+  const begun = await execute('queue-edit-begin', { queueId: queued.queueId, expectedText: 'Lease me' });
+  assert.equal(begun.ok, true, begun.error);
+  access.revoke(device.id);
+  const reviewed = commands.queue.view(visible.id);
+  assert.deepEqual(reviewed.map(entry => [entry.text, entry.state]), [['Lease me', 'paused']]);
+  assert.equal(reviewed[0].editToken, undefined);
+  runs.finish(); await flushQueue();
+  assert.equal(runs.sent.length, 1);
+});
+
 test('mobile queue steering sends only the selected entry once and serializes concurrent edits, removals and turn completion', async context => {
   const { manager, commands, gateway, access, pair, visible } = fixture(context);
   const device = access.authenticate(pair().token), runs = queuedRuns(manager, visible.id);
@@ -3427,6 +3541,66 @@ test('incremental SSE resumes with a metadata-only first frame and continues aft
   staleVersion.close();
   const invalid = await request(gateway, `/v1/conversations/${visible.id}/events?incremental=1&historyVersion=invalid`, { token: credential.token });
   assert.equal(invalid.status, 400);
+});
+
+test('history checkpoints send bounded latest pages and append missing rows across reconnects', { timeout: 10000 }, async context => {
+  const { gateway, manager, reader, access, visible, pair } = fixture(context);
+  const { token } = pair();
+  await gateway.start('127.0.0.1', 0);
+  manager.appendAll(visible, Array.from({ length: 90 }, (_, index) => ({
+    role: index % 2 ? 'assistant' : 'user', text: index + ':' + '\u5171'.repeat(4500),
+  })));
+  const path = '/v1/conversations/' + visible.id;
+  const latest = await request(gateway, path + '?resume=latest', { token });
+  const baseline = await request(gateway, path, { token });
+  const coldBytes = Buffer.byteLength(JSON.stringify(latest.body));
+  assert.equal(latest.status, 200);
+  assert.ok(coldBytes < 100 * 1024 && latest.body.nextBefore > 0);
+  assert.ok(Buffer.byteLength(JSON.stringify(baseline.body)) > 1024 * 1024);
+
+  const modern = '?incremental=1&delta=live-v1&resume=';
+  const unchanged = await stream(gateway, visible.id, token, {}, modern + latest.body.historyResume
+    + '&historyVersion=' + latest.body.historyVersion);
+  context.after(() => unchanged.close());
+  assert.equal((await unchanged.next()).messages, undefined);
+  unchanged.close();
+
+  manager.append(visible, { role: 'assistant', text: 'A short reply after disconnect' });
+  const resumed = await stream(gateway, visible.id, token, {}, modern + latest.body.historyResume);
+  context.after(() => resumed.close());
+  const catchup = await resumed.next();
+  assert.equal(catchup.historyAppendFrom, latest.body.historyResume);
+  assert.deepEqual(catchup.messages.map(row => row.text), ['A short reply after disconnect']);
+  assert.equal(catchup.nextBefore, undefined, 'the phone keeps the existing older-history cursor');
+  const catchupBytes = Buffer.byteLength(JSON.stringify(catchup));
+  assert.ok(catchupBytes < 4 * 1024);
+
+  manager.append(visible, { role: 'user', text: 'One more message' });
+  gateway.publish({ type: 'conversation:transcript', session_id: visible.id });
+  const liveAppend = await resumed.next();
+  assert.equal(liveAppend.historyAppendFrom, catchup.historyResume);
+  assert.deepEqual(liveAppend.messages.map(row => row.text), ['One more message']);
+
+  manager.historyStore.replace(visible.id, [{ seq: visible.seq, at: Date.now(), role: 'user', text: 'Edited text' }]);
+  gateway.publish({ type: 'conversation:transcript', session_id: visible.id });
+  const replaced = await resumed.next();
+  assert.equal(replaced.historyAppendFrom, null);
+  assert.equal(replaced.historyReset, true);
+  assert.deepEqual(replaced.messages.map(row => row.text), ['Edited text']);
+  resumed.close();
+
+  const checkpoint = reader.snapshot(access.authenticate(token), visible.id, undefined, undefined, 'latest').historyResume;
+  manager.appendAll(visible, Array.from({ length: 40 }, (_, index) => ({ role: 'assistant', text: 'New ' + index })));
+  const gap = await stream(gateway, visible.id, token, {}, modern + checkpoint);
+  context.after(() => gap.close());
+  const replacement = await gap.next();
+  assert.equal(replacement.historyReset, true);
+  assert.equal(replacement.historyAppendFrom, undefined);
+  assert.equal(replacement.messages.length, 32);
+  assert.equal(replacement.messages.at(-1).text, 'New 39');
+  assert.ok(replacement.nextBefore > 0);
+  assert.equal((await request(gateway, path + '?resume=latest&before=2', { token })).status, 400);
+  context.diagnostic(`Full page ${Buffer.byteLength(JSON.stringify(baseline.body))} bytes, cold latest page ${coldBytes} bytes, append ${catchupBytes} bytes`);
 });
 
 test('live delta streams are negotiated and preserve a complete legacy format', { timeout: 8000 }, async context => {

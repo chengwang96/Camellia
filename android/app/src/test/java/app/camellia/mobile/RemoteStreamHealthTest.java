@@ -53,4 +53,35 @@ public class RemoteStreamHealthTest {
         assertEquals(0, health.remaining(9_000));
         assertEquals(30_000, new RemoteStreamHealth(1_000).remaining(1_000));
     }
+
+    @Test public void slowFramesExtendRecoveryWhileDataArrives() throws Exception {
+        var health = new RemoteStreamHealth(0, RemoteStreamHealth.RECOVERY_INITIAL_TIMEOUT_MS);
+        var chunks = java.util.List.of(": heartbeat\n\n", "event: snapshot\ndata: {\"messages\":[", "{}]}\n\n").iterator();
+        long[] now = {0};
+        var source = new java.io.Reader() {
+            @Override public int read(char[] chars, int offset, int length) {
+                if (!chunks.hasNext()) return -1;
+                String chunk = chunks.next();
+                now[0] += 4_000;
+                if (now[0] > 8_000) assertTrue("A partially received snapshot is still in flight", health.remaining(now[0]) > 0);
+                chunk.getChars(0, chunk.length(), chars, offset);
+                return chunk.length();
+            }
+            @Override public void close() {}
+        };
+        SseReader.read(source, data -> health.snapshot(now[0]), () -> health.heartbeat(now[0]), () -> health.progress(now[0]));
+        assertTrue(health.synced());
+        assertEquals(0, health.remaining(now[0] + RemoteStreamHealth.IDLE_TIMEOUT_MS));
+        var stalled = new RemoteStreamHealth(0, RemoteStreamHealth.RECOVERY_INITIAL_TIMEOUT_MS);
+        stalled.progress(7_000);
+        assertEquals(0, stalled.remaining(15_000));
+        stalled.progress(119_999);
+        assertEquals(0, stalled.remaining(120_000));
+
+        var active = new RemoteStreamHealth(0);
+        active.snapshot(1_000);
+        active.progress(20_000);
+        assertTrue("Foreground recovery can reuse a stream currently delivering a frame", active.fresh(21_000, 15_000));
+        assertFalse(active.fresh(36_000, 15_000));
+    }
 }

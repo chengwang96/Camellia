@@ -71,6 +71,32 @@ public class RemotePrefetchViewportTest extends InstrumentationTestCase {
         ui(() -> assertTrue(RemotePrefetchTest.map(cache, "desired").size() <= 6));
     }
 
+    public void testOffscreenUnreadRowsAreQueuedWithoutExtraViewportSlots() throws Exception {
+        JSONArray rows = RemotePrefetchTest.rows(1, 100);
+        long now = System.currentTimeMillis();
+        for (int index = 90; index < 100; index++)
+            rows.getJSONObject(index).put("lastReplyAt", now).put("replyReadAt", 0);
+        show(rows); update();
+        RemotePrefetchTest.await(() -> {
+            AtomicReference<Boolean> queued = new AtomicReference<>();
+            ui(() -> queued.set(!RemotePrefetchTest.map(cache, "unreadDesired").isEmpty()));
+            return queued.get();
+        });
+        ui(() -> {
+            assertTrue("Visible rows keep their four immediate slots",
+                RemotePrefetchTest.map(cache, "desired").size() <= RemotePrefetch.VISIBLE_LIMIT);
+            assertFalse("Unread rows below the viewport are still candidates",
+                RemotePrefetchTest.map(cache, "unreadDesired").isEmpty());
+            for (Object item : RemotePrefetchTest.map(cache, "unreadDesired").values()) {
+                String id = (String) RemotePrefetchTest.field(item, "id");
+                View card = ((View) get("content")).findViewWithTag("conversation:" + id);
+                assertNotNull(card);
+                Rect bounds = new Rect(); assertFalse(card.getGlobalVisibleRect(bounds));
+            }
+        });
+        assertTrue(requests.size() <= RemotePrefetch.VISIBLE_LIMIT);
+    }
+
     public void testCollapsedAndFilteredRowsAreExcluded() throws Exception {
         JSONArray rows = RemotePrefetchTest.rows(1, 50);
         for (int index = 0; index < rows.length(); index++) rows.getJSONObject(index).put("title", "Hidden " + index).put("workspaceId", "hidden");

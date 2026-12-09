@@ -919,6 +919,10 @@ do {
     checkEqual(transcript.queue.first?.source, "mobile", "legacy entries retain mobile ownership")
     let desktopEntry = RemoteQueueEntry(JSONObject(dictionary: ["id": "desktop", "source": "desktop", "text": "From computer"]))
     checkEqual(desktopEntry.source, "desktop", "mixed queue entries retain computer ownership")
+    let editLease = CommandResult(JSONObject(dictionary: ["ok": true, "state": "accepted", "editToken": "lease-1"]))
+    checkEqual(editLease.editToken, "lease-1", "queue edit leases retain their token")
+    let editingEntry = RemoteQueueEntry(JSONObject(dictionary: ["id": "leased", "source": "desktop", "text": "Editing now", "state": "editing"]))
+    checkEqual(editingEntry.isEditing, true, "an entry held by an editor is distinguishable from sending")
     checkEqual(transcript.queueVersion, 10, "the queue revision is kept")
 
     // A snapshot from a desktop that has not caught up must not restore entries
@@ -2438,6 +2442,34 @@ do {
     checkEqual(signInGate.observe(now: 241, online: true, embedded: true,
                                   node: .starting, hasLoginURL: false, failed: false),
                .connecting, "closing in-app sign-in gets a fresh connection window")
+
+    // A new phone has no identity to connect with; calling that "connecting"
+    // overpromises, and external mode has no embedded node at all.
+    checkEqual(StartupStage(hasIdentity: false, embedded: true, online: true,
+                            node: .notStarted, failed: false), .preparing,
+               "a fresh install prepares before it connects")
+    checkEqual(StartupStage(hasIdentity: true, embedded: true, online: true,
+                            node: .notStarted, failed: false), .starting,
+               "an existing identity starts its node")
+    checkEqual(StartupStage(hasIdentity: true, embedded: true, online: true,
+                            node: .running, failed: false), .ready,
+               "the node settles launch before any desktop response")
+    checkEqual(StartupStage(hasIdentity: false, embedded: false, online: true,
+                            node: .notStarted, failed: false), .ready,
+               "external mode has nothing to wait for")
+    checkEqual(StartupStage(hasIdentity: true, embedded: true, online: false,
+                            node: .notStarted, failed: false), .offline,
+               "no phone route is explained as offline")
+    checkEqual(StartupStage(hasIdentity: true, embedded: true, online: true,
+                            node: .notStarted, failed: true), .failed,
+               "a failed start is terminal, not another spinner")
+    checkEqual(StartupStage(hasIdentity: true, embedded: true, online: true,
+                            node: .needsLogin, failed: false), .signIn,
+               "sign-in is named rather than hidden behind connecting")
+    checkEqual(StartupStage(hasIdentity: false, embedded: true, online: true,
+                            node: .notStarted, failed: false).label(chinese: false),
+               "Preparing the network component",
+               "the launch label is localized")
 }
 
 // MARK: - What the device may do
@@ -7126,6 +7158,74 @@ do {
         check(true, "a mismatched live delta must force a fresh snapshot")
     }
     check(RemoteCapabilities(["live-deltas"]).contains(.liveDeltas), "the live delta capability is decoded")
+}
+
+do {
+    let id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    let version = String(repeating: "b", count: 64)
+    let generation = "cccccccc-cccc-4ccc-8ccc-cccccccccccc."
+    let page = JSONObject(dictionary: ["conversation": ["id": id], "historyVersion": version,
+                                       "historyResume": generation + "3", "nextBefore": 3,
+                                       "messages": [["role": "user", "seq": 3, "text": "Earlier"]]])
+    var sync = RemoteHistorySync(page: page)
+    let exact = JSONObject(dictionary: ["conversation": ["id": id], "historyVersion": version,
+                                        "historyResume": generation + "3", "permission": "read"])
+    let restored = try! sync.apply(exact, first: true)
+    checkEqual(restored.objects("messages").count, 1, "matched metadata restores the complete cached page")
+    checkEqual(restored.text("permission"), "read", "cached history cannot restore control permission")
+    let append = JSONObject(dictionary: ["conversation": ["id": id], "historyAppendFrom": generation + "3",
+                                         "historyResume": generation + "4",
+                                         "messages": [["role": "assistant", "seq": 4, "text": "Later"]]])
+    let merged = RemoteSnapshot(try! sync.apply(append, first: false))
+    checkEqual(merged.messages.map(\.seq), [3, 4], "append-only history retains each row once")
+    checkEqual(merged.nextBefore, 3, "append-only history retains the older-page cursor")
+    check((try? sync.apply(append, first: false)) == nil, "append with an earlier checkpoint is rejected")
+    let transcript = RemoteTranscript()
+    transcript.apply(RemoteSnapshot(restored))
+    let epoch = transcript.historyEpoch
+    transcript.apply(merged)
+    checkEqual(transcript.historyEpoch, epoch, "appends preserve any earlier page still loading")
+    let replacement = JSONObject(dictionary: ["conversation": ["id": id], "historyReset": true,
+                                               "messages": [["role": "user", "seq": 9, "text": "Rewritten"]]])
+    transcript.apply(RemoteSnapshot(try! sync.apply(replacement, first: false)))
+    checkEqual(transcript.messages.map(\.id), [9], "a replacement drops superseded cached rows")
+    check(transcript.historyEpoch != epoch, "a rewrite invalidates an in-flight earlier page")
+
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("camellia-history-cache-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let cache = RemoteConversationCache(directory: directory.appendingPathComponent("history"),
+        keys: FileSecretKeyStore(url: directory.appendingPathComponent("cache.key")))
+    let address = "http://100.80.1.2:43127"
+    cache.save(page, address: address, token: "authorized", id: id)
+    let cached = cache.load(address: address, token: "authorized", id: id)
+    checkEqual(cached?.text("historyResume"), generation + "3", "the encrypted cache restores the checkpoint")
+    check(cache.load(address: address, token: "other-token", id: id) == nil,
+          "a different pairing cannot use the cached transcript")
+    cache.remove(address: address, token: "authorized")
+    check(cache.load(address: address, token: "authorized", id: id) == nil,
+          "removing a pairing clears its encrypted history")
+
+    let endpoint = try! Endpoint(address)
+    check(endpoint.isAllowed(path: "/v1/conversations/\(id)/events?incremental=1&delta=live-v1&historyVersion=\(version)&resume=\(generation)4"),
+          "the endpoint permits the negotiated history checkpoint")
+    check(RemoteCapabilities(["history-resume"]).contains(.historyResume), "history resume is advertised")
+    check(!RemoteCapabilities(["history-resume"]).contains(.conversationAttachments), "history resume owns a distinct capability bit")
+}
+
+do {
+    let desktop = FakeDesktop()
+    desktop.failNextStream(RefusedHTTP(status: 400))
+    desktop.streamBody = "event: snapshot\ndata: {\"conversation\":{\"id\":\"\(uuid)\"},\"permission\":\"read\"}\n\n"
+    let session = try RemoteSession(computer: paired, transport: desktop)
+    var delivered = false
+    session.watch(conversationId: uuid, incremental: true, resume: true, onSnapshot: { snapshot in
+        delivered = snapshot.permission == .read
+    }, onState: { _ in })
+    check(await pump(seconds: 2) { delivered }, "a legacy host can refuse resume and still open an incremental stream")
+    checkEqual(desktop.lastStream?.path, "/v1/conversations/\(uuid)/events?incremental=1",
+               "legacy fallback uses only the negotiated incremental option")
+    session.invalidate()
 }
 
 if failures.isEmpty {

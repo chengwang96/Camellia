@@ -74,12 +74,25 @@ try:
         page.expose_function('testRpc', rpc); page.add_init_script(bridge)
         page.goto((repo/'src/renderer/settings/api-settings.html').as_uri()+'?page=subscriptions', wait_until='networkidle')
         cards = page.locator('#codexAccountList')
+        current_reset = cards.locator('[data-card-id=default] [data-card-action=reset]')
         backup = cards.locator('[data-card-id=account-1]')
         reset = backup.locator('[data-card-action=reset]')
         dialog = page.locator('#codexResetDialog')
         confirm = page.locator('#confirmCodexReset'); cancel = page.locator('#cancelCodexReset')
         retry_query = page.locator('#retryCodexReset')
+        expected_expiry = page.evaluate("""() => {
+          const credits = mockAccounts[0].rateLimitResetCredits.credits.filter(credit =>
+            credit.status === 'available' && credit.resetType === 'codexRateLimits' && credit.expiresAt);
+          const earliest = Math.min(...credits.map(credit => credit.expiresAt));
+          return new Date(earliest * 1000).toLocaleString(document.documentElement.lang || undefined,
+            {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'});
+        }""")
+        expect(current_reset.locator('.subscription-reset-label')).to_have_text('Reset credits · 3')
+        expect(current_reset.locator('.subscription-reset-note')).to_have_text(f'Earliest expiry: {expected_expiry}')
+        expect(current_reset).to_have_attribute('title', f'3 reset credits available · Earliest expiry: {expected_expiry}')
         expect(reset).to_have_text('Reset credits · 2')
+        expect(reset).to_have_attribute('title', f'2 reset credits available · Earliest expiry: {expected_expiry}')
+        expect(reset.locator('.subscription-reset-note')).to_have_count(0)
         expect(cards.locator('[data-card-id=account-2] [data-card-action=reset]')).to_be_disabled()
         expect(page.locator('#kimiAccountList [data-card-action=reset], #googleAccountList [data-card-action=reset]')).to_have_count(0)
 
@@ -157,6 +170,7 @@ try:
         confirm.click(); expect(dialog).not_to_be_visible()
         expect(page.locator('#status')).to_have_text('There is no eligible usage to reset.')
         expect(reset).to_have_text('Reset credits · 1')
+        expect(reset.locator('.subscription-reset-note')).to_have_count(0)
 
         # Canceling a pending read cannot replace another account's dialog.
         page.evaluate('window.holdResetPreview=true')
@@ -172,15 +186,37 @@ try:
         output = repo/'dist/ui-preview'; output.mkdir(parents=True, exist_ok=True)
         for language in ['en', 'zh-CN']:
             page.evaluate('value=>CamelliaI18n.setLanguage(value)', language)
+            if language == 'zh-CN':
+                expect(current_reset.locator('.subscription-reset-label')).to_have_text('重置卡 · 3')
+                chinese_expiry = page.evaluate("""() => {
+                  const credits = mockAccounts[0].rateLimitResetCredits.credits.filter(credit =>
+                    credit.status === 'available' && credit.resetType === 'codexRateLimits' && credit.expiresAt);
+                  const earliest = Math.min(...credits.map(credit => credit.expiresAt));
+                  return new Date(earliest * 1000).toLocaleString(document.documentElement.lang || undefined,
+                    {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'});
+                }""")
+                expect(current_reset.locator('.subscription-reset-note')).to_have_text(f'最近到期：{chinese_expiry}')
+                expect(current_reset).to_have_attribute('title', f'还有 3 张重置卡可用 · 最近到期：{chinese_expiry}')
             for theme in ['light', 'dark']:
                 page.evaluate('value=>document.documentElement.dataset.theme=value', theme)
                 for width in [1180, 700, 390, 320]:
                     page.set_viewport_size({'width': width, 'height': 950})
+                    assert current_reset.evaluate("""button => {
+                      const bounds = button.getBoundingClientRect();
+                      const note = button.querySelector('.subscription-reset-note');
+                      if (!note) return true;
+                      const noteBounds = note.getBoundingClientRect();
+                      return button.scrollWidth <= button.clientWidth
+                        && noteBounds.left >= bounds.left - 1 && noteBounds.right <= bounds.right + 1
+                        && noteBounds.top >= bounds.top - 1 && noteBounds.bottom <= bounds.bottom + 1;
+                    }""")
                     cards.locator('[data-card-id=default] [data-card-action=reset]').click()
                     expect(confirm).to_be_enabled(); assert_layout(dialog)
                     if language == 'zh-CN':
                         expect(page.locator('.codex-reset-credit-status')).to_have_text(['本次使用', '可用'])
                     if language == 'zh-CN' and width == 1180:
+                        if theme == 'light':
+                            cards.locator('[data-card-id=default]').screenshot(path=str(output/'subscription-reset-credit-expiry.png'))
                         dialog.screenshot(path=str(output/f'codex-reset-{theme}.png'))
                     cancel.click()
                     page.evaluate("window.failResetPreview='Codex request timed out: account/rateLimits/read'")

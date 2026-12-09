@@ -18,7 +18,8 @@ let chatAvatar = engineAvatar(harnessId);
 const chatApi = Object.fromEntries(['Send', 'Steer', 'Cancel', 'GetSettings', 'SaveSettings', 'ControlRespond', 'Find',
   'ListSessions', 'LoadSession', 'CreateDraftSession', 'ForkSession', 'RenameSession', 'ArchiveSession', 'DeleteSession', 'MetaOp',
   'GoalGet', 'GoalStart', 'GoalPause', 'GoalResume', 'GoalComplete', 'GoalClear', 'VisualizeGet',
-  'MessageQueueAdd', 'MessageQueueEdit', 'MessageQueueSteer'].map(action => [
+  'MessageQueueAdd', 'MessageQueueEdit', 'MessageQueueEditBegin', 'MessageQueueEditSave',
+  'MessageQueueEditCancel', 'MessageQueueSteer'].map(action => [
   action[0].toLowerCase() + action.slice(1), (payload, engine = harnessId) =>
     window.dshDesktop.conversationCommand({ engine, action: action.replace(/[A-Z]/g, (c, i) => (i ? '-' : '') + c.toLowerCase()), payload }),
 ]));

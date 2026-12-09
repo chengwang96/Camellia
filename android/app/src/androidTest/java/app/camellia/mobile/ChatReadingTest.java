@@ -14,6 +14,7 @@ public class ChatReadingTest extends InstrumentationTestCase {
     private LinearLayout content;
     private ExecutionProcessView process;
     private JSONArray entries;
+    private boolean latestVisible;
 
     private void ui(Runnable action) {
         var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
@@ -42,6 +43,7 @@ public class ChatReadingTest extends InstrumentationTestCase {
             try {
                 ChatStyle style = new ChatStyle(activity);
                 scroll = new ChatScrollView(activity); scroll.setFillViewport(true); scroll.setFollowBottomOnLayout(true);
+                scroll.setOnOverflowChanged(visible -> latestVisible = visible);
                 content = new LinearLayout(activity); content.setOrientation(LinearLayout.VERTICAL); scroll.addView(content);
                 View before = new View(activity); content.addView(before, new LinearLayout.LayoutParams(-1, style.dp(1200)));
                 entries = new JSONArray();
@@ -86,6 +88,20 @@ public class ChatReadingTest extends InstrumentationTestCase {
         });
         settle();
         ui(() -> assertTrue(scroll.isFollowingOutput()));
+    }
+
+    public void testJumpToLatestControlFollowsDistanceFromEnd() throws Exception {
+        ui(() -> {
+            scroll.scrollTo(0, 0);
+            assertTrue("Reading from the top offers a way back", latestVisible);
+            scroll.jumpToLatest();
+        });
+        settle();
+        ui(() -> {
+            assertFalse("At the end there is nothing to return to", latestVisible);
+            assertTrue("Jumping restores follow for the next reply", scroll.isFollowingOutput());
+            assertFalse(scroll.canScrollVertically(1));
+        });
     }
 
     public void testExpandedProcessKeepsFirstRecordAcrossUpdatesAndCompletion() throws Exception {

@@ -101,11 +101,12 @@ final class SettingsStyle {
 
     void sheetPanel(LinearLayout panel) {
         panel.setOrientation(LinearLayout.VERTICAL);
-        sheetSurface(panel);
+        panel.setBackground(sheetBackground());
+        panel.setPadding(dp(18), dp(14), dp(18), dp(18));
         View handle = new View(context); handle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         GradientDrawable gripShape = new GradientDrawable(); gripShape.setColor(divider); gripShape.setCornerRadius(dp(Palette.RADIUS_GRIP)); handle.setBackground(gripShape);
         LinearLayout.LayoutParams grip = new LinearLayout.LayoutParams(dp(36), dp(4));
-        grip.gravity = Gravity.CENTER_HORIZONTAL; grip.bottomMargin = dp(16); panel.addView(handle, grip);
+        grip.gravity = Gravity.CENTER_HORIZONTAL; grip.bottomMargin = dp(13); panel.addView(handle, grip);
     }
 
     void sheetWindow(android.view.Window window, View panel) {
@@ -203,6 +204,13 @@ final class SettingsStyle {
             overview.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.AT_MOST),
                 View.MeasureSpec.makeMeasureSpec(limit, View.MeasureSpec.AT_MOST));
             contentHeight = Math.min(limit, overview.getMeasuredHeight());
+        }
+        View questions = panel.findViewWithTag("workQuestionView");
+        if (questions != null && questions.getVisibility() == View.VISIBLE) {
+            // The question view owns a flexible answer body. Requesting the
+            // actual tall-sheet height keeps that body from inheriting the
+            // overview's shorter measurement and collapsing under the footer.
+            contentHeight = tallContentSheetHeight(available);
         }
         int target = ratio <= 0f
             ? Math.max(dp(160), contentHeight) : tallContentSheetHeight(available);

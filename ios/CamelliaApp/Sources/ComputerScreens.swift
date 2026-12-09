@@ -90,11 +90,10 @@ struct ComputersView: View {
             .simultaneousGesture(DragGesture(minimumDistance: 8)
                 .onChanged { _ in model.userInteracted() })
             .settingsPage(title: "远程控制", onBack: close)
-            // Checking on entry is what Android's `computersScreen` does with its
-            // own `refreshComputers`, and pulling re-runs it — the one thing that
-            // makes a list of pairings worth showing on a single screen.
+            // Entering refreshes in the background; an explicit pull shows the
+            // checking state instead of hiding the last known answer.
             .task { await model.refreshComputers() }
-            .refreshable { await model.refreshComputers() }
+            .refreshable { await model.refreshComputers(showChecking: true) }
             // Returning to the front is when the last answer went stale; Android
             // re-runs the check from `onStart` and the network listener.
             .onChange(of: model.resumeTick) { _ in Task { await model.refreshComputers() } }

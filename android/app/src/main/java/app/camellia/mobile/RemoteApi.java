@@ -14,6 +14,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import javax.net.ssl.HttpsURLConnection;
 
 public class RemoteApi {
+    private static final int LAN_CONNECT_TIMEOUT_MS = 3_000;
+    private static final long LAN_FIRST_FRAME_TIMEOUT_MS = 4_000;
     static String failureMessage(Exception error, boolean chinese) {
         if (error instanceof Failure) {
             int code = ((Failure) error).status;
@@ -46,11 +48,17 @@ public class RemoteApi {
     private final Endpoint endpoint;
     private final String fingerprint;
     private final android.content.Context context;
+    private final String routeKey;
+    private final ComputerRoutes.Route route;
+    private final long networkRevision;
     private final Set<HttpURLConnection> connections = ConcurrentHashMap.newKeySet();
     private volatile boolean cancelled;
     private volatile boolean incremental;
     private volatile boolean liveDelta;
     private volatile String historyVersion = "";
+    private String historyResume = "";
+    private Runnable streamProgress;
+    private boolean listHeadOnly;
     void incremental(boolean enabled) { incremental = enabled; }
     boolean incremental() { return incremental; }
     void liveDelta(boolean enabled) { liveDelta = enabled; }
@@ -64,14 +72,16 @@ public class RemoteApi {
     public RemoteApi(android.content.Context context, String address) { this(context, address, null); }
     public RemoteApi(android.content.Context context, String address, String explicitFingerprint) {
         this.context = context == null ? null : context.getApplicationContext();
-        ComputerRoutes.Route route = ComputerRoutes.route(address);
-        if ((explicitFingerprint == null || explicitFingerprint.isEmpty()) && route.fingerprint.isEmpty()
-                && route.isLan() && this.context != null) {
+        routeKey = explicitFingerprint == null || explicitFingerprint.isEmpty() ? address : null;
+        networkRevision = this.context == null ? -1 : EmbeddedNetwork.routeRevision();
+        ComputerRoutes.Route selectedRoute = ComputerRoutes.route(address);
+        if (routeKey != null && selectedRoute.fingerprint.isEmpty() && selectedRoute.isLan() && this.context != null) {
             try {
                 ComputerRoutes.configure(new ComputerStore(new CredentialStore(this.context)).all());
-                route = ComputerRoutes.route(address);
+                selectedRoute = ComputerRoutes.route(address);
             } catch (Exception ignored) { /* The caller will receive the clear fingerprint error below. */ }
         }
+        route = selectedRoute;
         endpoint = new Endpoint(route.url);
         String selected = explicitFingerprint == null || explicitFingerprint.isEmpty() ? route.fingerprint : explicitFingerprint;
         fingerprint = endpoint.isLan() ? LanTls.normalize(selected) : "";
@@ -81,6 +91,9 @@ public class RemoteApi {
         this.context = context == null ? null : context.getApplicationContext();
         endpoint = explicitEndpoint;
         fingerprint = endpoint.isLan() ? LanTls.normalize(explicitFingerprint) : "";
+        routeKey = null;
+        route = new ComputerRoutes.Route(endpoint.origin(), fingerprint, endpoint.isLan() ? ComputerRoutes.LAN : ComputerRoutes.TAILSCALE);
+        networkRevision = this.context == null ? -1 : EmbeddedNetwork.routeRevision();
     }
 
     static RemoteApi explicit(android.content.Context context, String url) {
@@ -89,6 +102,30 @@ public class RemoteApi {
 
     static RemoteApi explicit(android.content.Context context, String url, String fingerprint) {
         return new RemoteApi(context, new Endpoint(url), fingerprint);
+    }
+
+    boolean onCurrentNetwork() { return networkRevision < 0 || networkRevision == EmbeddedNetwork.routeRevision(); }
+
+    boolean usesRoute(ComputerRoutes.Route selected) { return route.sameConnection(selected); }
+
+    private boolean canFallbackLan(String token) {
+        return routeKey != null && ComputerRoutes.canFallback(routeKey, route, token);
+    }
+
+    long firstFrameTimeout(String token, long timeout) {
+        return canFallbackLan(token) ? Math.min(timeout, LAN_FIRST_FRAME_TIMEOUT_MS) : timeout;
+    }
+
+    boolean fallbackLan(String token) {
+        return context != null && routeKey != null && !cancelled && !Thread.currentThread().isInterrupted()
+            && EmbeddedNetwork.online() && onCurrentNetwork() && ComputerRoutes.fallbackFromLan(routeKey, route, token);
+    }
+
+    private void reportLanFailure(String token, IOException error) {
+        if (error instanceof java.net.SocketException || error instanceof java.net.SocketTimeoutException
+                || error instanceof javax.net.ssl.SSLException || error instanceof java.io.EOFException) {
+            fallbackLan(token);
+        }
     }
 
     private HttpURLConnection open(String path, String token) throws IOException {
@@ -100,7 +137,7 @@ public class RemoteApi {
             secure.setHostnameVerifier((host, session) -> true);
         }
         connection.setInstanceFollowRedirects(false);
-        connection.setConnectTimeout(10_000);
+        connection.setConnectTimeout(canFallbackLan(token) ? LAN_CONNECT_TIMEOUT_MS : 10_000);
         connection.setReadTimeout(25_000);
         connection.setUseCaches(false);
         connection.setRequestProperty("Accept", "application/json");
@@ -245,6 +282,9 @@ public class RemoteApi {
             try (InputStream input = connection.getInputStream()) {
                 return readJson(input, responseLimit, () -> cancelled);
             }
+        } catch (IOException error) {
+            reportLanFailure(token, error);
+            throw error;
         } finally { release(connection); }
         }
     }
@@ -301,16 +341,36 @@ public class RemoteApi {
 
     void events(String id, String token, SnapshotListener listener, SseReader.HeartbeatListener heartbeat) throws IOException {
         String version = historyVersion;
-        String query = incremental ? "?incremental=1" + (liveDelta ? "&delta=live-v1" : "") + (version.isEmpty() ? "" : "&historyVersion=" + version) : "";
+        String query = incremental ? "?incremental=1" + (liveDelta ? "&delta=live-v1" : "")
+            + (version.isEmpty() ? "" : "&historyVersion=" + version) + (historyResume.isEmpty() ? "" : "&resume=" + historyResume) : "";
         eventsAt("/v1/conversations/" + id + "/events" + query, token, listener, heartbeat);
     }
+
+    void historyResume(String value) { historyResume = value; }
+    boolean resumesHistory() { return !historyResume.isEmpty(); }
+    void streamProgress(Runnable listener) { streamProgress = listener; }
+    void listHeadOnly(boolean enabled) { listHeadOnly = enabled; }
 
     public void listEvents(String token, SnapshotListener listener) throws IOException {
         eventsAt("/v1/conversations/events", token, listener);
     }
 
     public void listEvents(String token, SnapshotListener listener, SseReader.HeartbeatListener heartbeat) throws IOException {
-        eventsAt("/v1/conversations/events", token, listener, heartbeat);
+        String path = "/v1/conversations/events";
+        if (listHeadOnly) {
+            boolean[] received = { false };
+            try {
+                eventsAt(path + "?incremental=1", token, value -> {
+                    received[0] = true;
+                    listener.onSnapshot(value);
+                }, heartbeat);
+                return;
+            } catch (Failure error) {
+                if (received[0] || error.status != 400) throw error;
+                listHeadOnly = false;
+            }
+        }
+        eventsAt(path, token, listener, heartbeat);
     }
 
     void workbenchEvents(String token, SnapshotListener listener, SseReader.HeartbeatListener heartbeat) throws IOException {
@@ -335,15 +395,19 @@ public class RemoteApi {
             if (!String.valueOf(connection.getContentType()).toLowerCase(java.util.Locale.ROOT).startsWith("text/event-stream")) throw new IOException("Unexpected event stream");
             try (var reader = new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8)) {
                 final JSONObject[] previous = { null };
-            SseReader.read(reader, data -> {
+                SseReader.read(reader, data -> {
                     if (cancelled) throw new IOException("Cancelled");
                     try { previous[0] = RemoteDelta.merge(previous[0], new JSONObject(data)); listener.onSnapshot(previous[0]); }
                     catch (JSONException error) { throw new IOException("Invalid snapshot", error); }
                 }, heartbeat == null ? null : () -> {
                     if (cancelled) throw new IOException("Cancelled");
                     heartbeat.onHeartbeat();
-                });
+                }, streamProgress);
             }
+            fallbackLan(token);
+        } catch (IOException error) {
+            reportLanFailure(token, error);
+            throw error;
         } finally { release(connection); }
     }
 
@@ -466,7 +530,7 @@ public class RemoteApi {
             }, heartbeat == null ? null : () -> {
                 if (cancelled) throw new IOException("Cancelled");
                 heartbeat.onHeartbeat();
-            });
+            }, streamProgress);
         } finally { release(response); }
     }
 }

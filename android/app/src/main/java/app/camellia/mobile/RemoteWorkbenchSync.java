@@ -79,9 +79,14 @@ final class RemoteWorkbenchSync implements AutoCloseable {
         for (String key : new ArrayList<>(hosts.keySet())) if (!desired.containsKey(key)) hosts.remove(key).close();
         for (var entry : desired.entrySet()) {
             Host host = hosts.get(entry.getKey());
-            if (host != null && !force) { host.computer = entry.getValue(); continue; }
+            ComputerRoutes.Route route = ComputerRoutes.route(entry.getValue().optString("address"));
+            if (host != null && !force && host.route.sameConnection(route)) {
+                host.computer = entry.getValue();
+                continue;
+            }
             // A manual refresh keeps recently verified cards stable while replacing the stream.
-            boolean fresh = host != null && host.state == State.LIVE && now() - host.contact < idleMs;
+            boolean fresh = host != null && host.route.sameConnection(route)
+                && host.state == State.LIVE && now() - host.contact < idleMs;
             if (host != null) host.close();
             host = new Host(entry.getValue());
             if (fresh) host.state = State.LIVE;
@@ -92,6 +97,17 @@ final class RemoteWorkbenchSync implements AutoCloseable {
     synchronized State state(JSONObject computer) {
         Host host = hosts.get(identity(computer));
         return host == null ? State.STALE : host.state;
+    }
+
+    /** Every requested host has produced a workbench snapshot. */
+    synchronized boolean live(List<JSONObject> computers) {
+        boolean found = false;
+        for (JSONObject computer : computers) {
+            if (!computer.has("token")) continue;
+            found = true;
+            if (state(computer) != State.LIVE) return false;
+        }
+        return found;
     }
 
     synchronized boolean current(Update update) { return hosts.get(identity(update.computer)) == update.source; }
@@ -105,6 +121,7 @@ final class RemoteWorkbenchSync implements AutoCloseable {
     private final class Host {
         JSONObject computer;
         final String key;
+        final ComputerRoutes.Route route;
         ScheduledExecutorService worker = executor("camellia-home-host");
         RemoteApi client;
         ScheduledFuture<?> deadline;
@@ -112,9 +129,14 @@ final class RemoteWorkbenchSync implements AutoCloseable {
         int mode, failures; // summary stream, legacy list stream, legacy polling
         int recentRows = -1;
         long contact, started;
-        boolean received, disposed;
+        RemoteStreamHealth health;
+        boolean disposed;
 
-        Host(JSONObject computer) { this.computer = computer; key = identity(computer); }
+        Host(JSONObject computer) {
+            this.computer = computer;
+            key = identity(computer);
+            route = ComputerRoutes.route(computer.optString("address"));
+        }
         boolean valid(RemoteApi api) { return !disposed && hosts.get(key) == this && client == api; }
         void emit(JSONObject page) { if (listener != null) listener.accept(new Update(computer, page, state, this)); }
         void schedule(long delay) { if (!disposed) worker.schedule(this::watch, delay, TimeUnit.MILLISECONDS); }
@@ -139,8 +161,12 @@ final class RemoteWorkbenchSync implements AutoCloseable {
                     schedule(Math.min(120_000, retryMs << Math.min(failures++, 7)));
                     return;
                 }
-                client = api; contact = started = now(); received = false;
-                deadline = deadlines.scheduleAtFixedRate(() -> inspect(api), openingMs, Math.min(openingMs, idleMs), TimeUnit.MILLISECONDS);
+                client = api; contact = started = now();
+                long window = api.firstFrameTimeout(computer.optString("token"), openingMs);
+                RemoteStreamHealth stream = new RemoteStreamHealth(started, window, idleMs);
+                health = stream;
+                api.streamProgress(() -> stream.progress(now()));
+                deadline = deadlines.schedule(() -> inspect(api), window, TimeUnit.MILLISECONDS);
             }
             Exception failure = null;
             try {
@@ -174,20 +200,26 @@ final class RemoteWorkbenchSync implements AutoCloseable {
         }
         void heartbeat(RemoteApi api) {
             synchronized (RemoteWorkbenchSync.this) {
-                if (valid(api) && received) contact = now();
+                if (valid(api) && health.synced()) { contact = now(); health.heartbeat(contact); }
             }
         }
         void accept(RemoteApi api, JSONObject page) throws IOException {
             if (page.optJSONArray("conversations") == null) throw new IOException("Invalid workbench summary");
             synchronized (RemoteWorkbenchSync.this) {
                 if (!valid(api)) return;
-                received = true; contact = now(); failures = 0; state = State.LIVE;
+                contact = now(); health.snapshot(contact); failures = 0; state = State.LIVE;
                 emit(page);
             }
         }
         void inspect(RemoteApi api) {
             synchronized (RemoteWorkbenchSync.this) {
-                if (!valid(api) || now() - (received ? contact : started) < (received ? idleMs : openingMs)) return;
+                if (!valid(api)) return;
+                long remaining = health.remaining(now());
+                if (remaining > 0) {
+                    deadline = deadlines.schedule(() -> inspect(api), remaining, TimeUnit.MILLISECONDS);
+                    return;
+                }
+                api.fallbackLan(computer.optString("token"));
             }
             finish(api, new java.net.SocketTimeoutException("Workbench sync timed out"));
         }
