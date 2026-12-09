@@ -7,6 +7,7 @@ const {
 } = require('../shared/web-providers.js');
 const { extractionScript, sessionActionScript } = require('../shared/web-layout-runtime.js');
 const { readJson, writeJson } = require('../shared/json-store.js');
+const { attachContentsDiagnostics } = require('./window-diagnostics');
 
 const EXTRACT_INTERVAL_MS = 2500;
 // A provider is revealed as a browser page, not as a completed screenshot:
@@ -384,6 +385,7 @@ function createWebSurfaceManager({
     window.contentView.addChildView(view);
     attachWindowGuards(window, state);
     const contents = view.webContents;
+    attachContentsDiagnostics(contents, { label: `web-${state.provider.id}`, log });
     try {
       const productToken = String(app.getName() || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       contents.setUserAgent(contents.getUserAgent()

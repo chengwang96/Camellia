@@ -9,7 +9,8 @@ const vm = require('node:vm');
 const { removeTree } = require('./test-fs.cjs');
 const { createVisualizeStore, MAX_STORED_BYTES, MAX_STATE_BYTES,
   MAX_CARDS_PER_CONVERSATION } = require('../src/engines/visualize-store');
-const { embedWorkspaceImages, embedWorkspaceVideos, embedWorkspaceData } = require('../src/engines/visualize-assets');
+const { embedWorkspaceImages, embedWorkspaceVideos, embedWorkspaceData, workspaceImageDataUrl } =
+  require('../src/engines/visualize-assets');
 
 test('visualize store persists cards and rejects unsafe document shapes', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-visualize-'));
@@ -61,6 +62,21 @@ test('visualize workspace images are embedded only from the conversation workspa
   assert.throws(() => embedWorkspaceImages('<img data-viz-src="../outside.png">', root), /inside|not found/i);
   assert.throws(() => embedWorkspaceImages('<img data-viz-src="note.txt">', root), /Unsupported|match its extension/i);
   assert.throws(() => embedWorkspaceImages('<img data-viz-src="https://example.com/a.png">', root), /workspace path/);
+});
+
+test('a card can resolve an image path assembled in JavaScript from the workspace', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-visualize-runtime-image-'));
+  t.after(() => removeTree(root));
+  fs.mkdirSync(path.join(root, 'shots'));
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  fs.writeFileSync(path.join(root, 'shots', 'card.jpg'), Buffer.concat([
+    Buffer.from([0xff, 0xd8, 0xff]), png,
+  ]));
+  const image = workspaceImageDataUrl(root, 'shots/card.jpg');
+  assert.match(image.dataUrl, /^data:image\/jpeg;base64,/);
+  assert.equal(image.path, 'shots/card.jpg');
+  assert.throws(() => workspaceImageDataUrl(root, '../outside.jpg'), /inside|not found/i);
+  assert.throws(() => workspaceImageDataUrl(root, 'shots/card.jpg?cache=1'), /not found/i);
 });
 
 test('visualize patches keep replacement dollar sequences literal', t => {
@@ -318,4 +334,23 @@ test('visualize document exposes persistent state and structured actions', () =>
   assert.match(networkHtml, /media-src[^;]*https:\/\/media\.example\.com/);
   assert.match(networkHtml, /networkAllowed=true/);
   assert.match(networkHtml, /camellia-visualize-network-request/);
+});
+
+test('visualize document resolves relative image src values through the host bridge', () => {
+  const window = {};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/renderer/chat/visualize-card.js'), 'utf8'),
+    { window, JSON, String, Number, Math, console, TextEncoder });
+  const documentHtml = window.CamelliaVisualize.documentFor(
+    { cardId: 'legacy-card', style: 'paper' },
+    '<img src="09_网站方案/_card/cardV2_0.jpg" alt="Legacy preview"><script>img.src=ROOT+f;</script>',
+    'light', {},
+  );
+  assert.match(documentHtml, /camellia-visualize-local-image/);
+  assert.match(documentHtml, /HTMLImageElement\.prototype/);
+  assert.match(documentHtml, /img\[src\]/);
+  assert.match(documentHtml, /<img src="09_网站方案\/_card\/cardV2_0\.jpg"/);
+  // JS-created images use the src setter, while parsed HTML images are found
+  // by the insertion watcher. Both paths must call the host bridge.
+  assert.match(documentHtml, /resolveRelativeImages\(document\)/);
+  assert.match(documentHtml, /new MutationObserver/);
 });

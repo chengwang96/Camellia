@@ -245,6 +245,15 @@ The original workspace file is not copied into the project. The card remains
 readable after the source file changes because the image is embedded in the
 card when it is created or updated.
 
+A saved fragment may also construct a relative image URL in JavaScript (for
+example `img.src = ROOT + file`), which the static `data-viz-src` pass cannot
+rewrite. The sandboxed card sends that path over the card message channel; the
+host resolves it against the same conversation workspace and returns a bounded
+data URL. Only image extensions are accepted, path traversal is rejected, and
+remote image URLs still require the card's approved HTTPS origins. The same
+bridge serves card revision previews, with the revision dialog passing the
+card's session and id to the host.
+
 ## Short workspace videos
 
 Cards may embed short local videos with:

@@ -66,6 +66,8 @@ const { attachImageContextMenu } = require('./image-context-menu');
 const { attachLinkContextMenu } = require('./link-context-menu');
 const { createDesktopContextMenu } = require('./desktop-context-menu');
 const { attachExternalNavigation } = require('./external-navigation');
+const { attachContentsDiagnostics, conciseUrl } = require('./window-diagnostics');
+const { workspaceImageDataUrl } = require('../engines/visualize-assets');
 const { describePreview, describePreviewAsync, savePreviewText } = require('./file-preview');
 const { isDocx } = require('./docx-edit');
 const gitService = require('./git-service').createGitService();
@@ -244,7 +246,7 @@ function installCrashHandlers() {
   // A renderer or utility process dying leaves a blank window or a stuck action
   // with no trace in the main log, so record which process went and why.
   app.on('render-process-gone', (_event, contents, details) => {
-    const url = (() => { try { return contents?.getURL?.() || ''; } catch { return ''; } })();
+    const url = (() => { try { return conciseUrl(contents?.getURL?.() || ''); } catch { return ''; } })();
     log(`render process gone: reason=${details?.reason} exitCode=${details?.exitCode} url=${url}`);
   });
   app.on('child-process-gone', (_event, details) => {
@@ -1515,7 +1517,7 @@ sharedConversations = new SharedConversations({ dir: path.join(app.getPath('user
   },
   prepare: async (engine, settings) => {
     assertRuntimeAvailable(engine);
-    if (engine !== 'dsh' || !loadConfig().dshBin) await runtimes().ensure(engine, settings?.connection);
+    if (engine !== 'dsh' || !configuredDshBin()) await runtimes().ensure(engine, settings?.connection);
   },
   onEvent: event => {
     if (event.type === 'conversation:deleted') {
@@ -1594,13 +1596,20 @@ function firstExisting(paths) {
   return paths.find((p) => p && fs.existsSync(p)) || null;
 }
 
+function configuredDshBin() {
+  const file = loadConfig().dshBin;
+  return file && !runtimes().isUninstalled('dsh') ? file : '';
+}
+
 function dshBinCandidates() {
-  const custom = loadConfig().runtimePaths?.dsh;
-  if (custom?.file) return [runtimes().locate('dsh').file];
-  const explicit = loadConfig().dshBin;
+  const manager = runtimes();
+  if (manager.isUninstalled('dsh')) return [];
+  const config = loadConfig();
+  if (config.runtimePaths?.dsh?.file) return [manager.locate('dsh').file];
+  const explicit = config.dshBin;
   const out = [];
   if (explicit) out.push(explicit);
-  const managed = runtimes().locate('dsh');
+  const managed = manager.locate('dsh');
   if (managed) out.push(managed.file);
 
   const scopes = [
@@ -1659,7 +1668,7 @@ function stopBackend() { backend.stop(); }
 
 async function startBackend() {
   const config = loadConfig();
-  if (!config.dshBin) await runtimes().ensure('dsh');
+  if (!configuredDshBin()) await runtimes().ensure('dsh');
   const runtime = detectRuntime();
   if (!runtime.nodeExe) throw new Error('Node.js was not found. Install Node.js or set nodeExe in desktop-config.json.');
   if (!runtime.dshBin) throw new Error('The dsh harness was not found. Install @deepseek-ai/dsh or set dshBin in desktop-config.json.');
@@ -1767,7 +1776,7 @@ function hideNativeSettingsView() {
 }
 
 async function dshRuntimeAvailable() {
-  const configured = loadConfig().dshBin;
+  const configured = configuredDshBin();
   if (configured && fs.existsSync(configured)) return true;
   try { return Boolean(await runtimes().locateAsync('dsh')); }
   catch { return false; }
@@ -1915,6 +1924,7 @@ function openSettingsWindow(target = {}) {
     });
     opening.window = settingsWindow; settingsOpening = null;
     const settingsContents = settingsWindow.webContents;
+    attachContentsDiagnostics(settingsContents, { label: 'settings', log });
     attachExternalNavigation(settingsContents, {
       openExternal: url => shell.openExternal(url), onError: error => log(`External link: ${error.message}`),
     });
@@ -1926,7 +1936,7 @@ function openSettingsWindow(target = {}) {
     // drop the window and let the backdrop clear with it.
     settingsContents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
       if (!isMainFrame) return;
-      log(`Settings load failed: ${description} (${code}) ${url}`);
+      log(`Settings load failed: ${description} (${code}) ${conciseUrl(url)}`);
       if (!closingWindow.isDestroyed()) closingWindow.destroy();
     });
     settingsContents.on('render-process-gone', (_event, details) => {
@@ -2051,6 +2061,7 @@ function createMainWindow() {
       nodeIntegration: false,
     },
   });
+  attachContentsDiagnostics(mainWindow.webContents, { label: 'main', log });
 
   desktopZoom().attach(mainWindow.webContents);
   windowChrome.attach(mainWindow);
@@ -2172,6 +2183,7 @@ if (!gotSingleInstanceLock) {
         // zoom step finer so its density matches the surrounding settings panel.
         nativeSettingsView = new WebContentsView({ webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true,
           zoomFactor: desktopZoom().factorAt(-1), nodeIntegration: false, additionalArguments: ['--workbench-settings'] } });
+        attachContentsDiagnostics(nativeSettingsView.webContents, { label: 'settings-native', log });
         desktopZoom().attach(nativeSettingsView.webContents, -1);
         settingsWindow.contentView.addChildView(nativeSettingsView);
         nativeSettingsView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -2314,7 +2326,10 @@ if (!gotSingleInstanceLock) {
       else await antigravity.shutdown();
       return { ok: true, engines, python: runtimes().pythonState(), restartDeferred: deferred };
     },
-    'runtime-ensure': async ({ engine, mode }) => { assertRuntimeAvailable(engine); return { ok: true, runtime: await runtimes().ensure(engine, mode) }; },
+    'runtime-ensure': async ({ engine, mode }) => {
+      assertRuntimeAvailable(engine);
+      return { ok: true, runtime: await runtimes().ensure(engine, mode, { explicitInstall: true }) };
+    },
     'runtime-check-updates': async () => ({ ok: true, engines: await runtimeUpdates().check() }),
     'app-update-check': () => appUpdates().check(),
     'app-update-install': async () => {
@@ -3056,6 +3071,14 @@ if (!gotSingleInstanceLock) {
       return { ok: true };
     } catch (error) { return { ok: false, error: error.message }; }
   });
+  ipcMain.handle('dsh:visualize-local-image', (_event, payload) => {
+    try {
+      const conversation = sharedConversations.get(payload?.sessionId);
+      sharedConversations.visualize.get(payload.sessionId, payload?.cardId);
+      const image = workspaceImageDataUrl(conversation.cwd, payload?.path);
+      return { ok: true, ...image };
+    } catch (error) { return { ok: false, error: error.message }; }
+  });
   ipcMain.handle('dsh:visualize-network', (_event, payload) => {
     try {
       sharedConversations.get(payload?.sessionId);
@@ -3207,7 +3230,8 @@ if (!gotSingleInstanceLock) {
   const migrationHome = os.homedir();
   const migrationEngines = () => Object.fromEntries(Object.keys(ENGINES).map(engine => [engine,
     Object.fromEntries(['api', 'subscription'].map(mode => {
-      try { return [mode, Boolean(engine === 'dsh' && loadConfig().dshBin && fs.existsSync(loadConfig().dshBin)
+      const configured = engine === 'dsh' && configuredDshBin();
+      try { return [mode, Boolean(configured && fs.existsSync(configured)
         || runtimes().locate(engine, mode))]; }
       catch { return [mode, false]; }
     }))]));
@@ -3768,7 +3792,7 @@ if (!gotSingleInstanceLock) {
     try {
       const config = loadConfig();
       const nodeExe = (payload && payload.nodeExe) ? payload.nodeExe : (config.nodeExe || detectNode());
-      const dshBin = (payload && payload.dshBin) ? payload.dshBin : (config.dshBin || detectDshBin());
+      const dshBin = (payload && payload.dshBin) ? payload.dshBin : (configuredDshBin() || detectDshBin());
       if (!nodeExe || !fs.existsSync(nodeExe)) {
         return { ok: false, error: `Node.js not found: ${nodeExe || "(Empty)"}` };
       }
@@ -4044,7 +4068,10 @@ if (!gotSingleInstanceLock) {
       return { ok: true };
     }
     try {
-      if (prepareRuntime && !['home', 'discussions'].includes(next) && !(next === 'dsh' && loadConfig().dshBin)) await runtimes().ensure(next, conversationId ? sharedConversations.settings(next, conversationId).connection : undefined);
+      if (prepareRuntime && Object.hasOwn(ENGINES, next) && !(next === 'dsh' && configuredDshBin())) {
+        const connection = conversationId ? sharedConversations.settings(next, conversationId).connection : undefined;
+        await runtimes().ensure(next, connection, { explicitInstall: currentMode === 'home' });
+      }
     } catch (error) {
       if (error.code === 'DOWNLOAD_CANCELLED') return { ok: true, canceled: true };
       log(`runtime preparation failed: ${error.message}`);
@@ -4060,7 +4087,6 @@ if (!gotSingleInstanceLock) {
     if (contents && (!await closeFilePreviewEditors(contents) || request !== modeRequest)) return { ok: true, canceled: true };
     if (!['home', 'discussions'].includes(next)) saveConfig({ mode: next });
     currentMode = next;
-    log(`switch mode → ${next}`);
     // Update window title and menu according to mode
     if (mainWindow && !mainWindow.isDestroyed()) {
       const engineName = next === 'claude' ? APP_NAME_CLAUDE : ENGINES[next]?.name;
@@ -4075,13 +4101,15 @@ if (!gotSingleInstanceLock) {
     try {
       if (mainWindow && !mainWindow.isDestroyed()) {
         if (currentMode !== next) return;
+        log(`page navigation start: mode=${next}`);
         const discussionEngine = Object.hasOwn(ENGINES, loadConfig().mode) ? loadConfig().mode : 'claude';
         await mainWindow.loadFile(path.join(RENDERER_ROOT, next === 'home' ? 'home/home.html' : 'chat/workbench.html'),
           next === 'home' ? undefined : { query: next === 'discussions' ? { harness: discussionEngine, discussion: '1', ...navigation }
             : { harness: next, ...(conversationId ? { conversation: conversationId } : {}), ...navigation } });
+        log(`page navigation finished: mode=${next}`);
       }
     } catch (err) {
-      log(`switch mode failed: ${err && err.stack || err}`);
+      log(`page navigation failed: mode=${next} ${err && err.stack || err}`);
       if (['claude', 'codex', 'kimi', 'antigravity', 'grok'].includes(next)) openSettingsWindow({ page: 'engines', engine: next });
       if (next === 'dsh' && currentMode === 'dsh' && mainWindow && !mainWindow.isDestroyed()) {
         await mainWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(errorHtml(err)));

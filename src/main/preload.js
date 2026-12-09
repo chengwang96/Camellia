@@ -134,6 +134,7 @@ contextBridge.exposeInMainWorld('dshDesktop', {
   visualizeRevert: payload => ipcRenderer.invoke('dsh:visualize-revert', payload),
   visualizeExport: payload => ipcRenderer.invoke('dsh:visualize-export', payload),
   visualizeCopy: payload => ipcRenderer.invoke('dsh:visualize-copy', payload),
+  visualizeLocalImage: payload => ipcRenderer.invoke('dsh:visualize-local-image', payload),
   visualizeNetwork: payload => ipcRenderer.invoke('dsh:visualize-network', payload),
   visualizeNetworkFetch: payload => ipcRenderer.invoke('dsh:visualize-network-fetch', payload),
   conversationSwitch: payload => ipcRenderer.invoke('dsh:conversation-switch', payload),

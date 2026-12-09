@@ -4,8 +4,10 @@
 // TLS handshake chatter. A background web preload can retry an unreachable
 // host every few seconds and flood the terminal with identical lines. The
 // desktop records the underlying failure itself and the web view shows its own
-// error state, so no diagnostic is lost. Set CAMELLIA_DEV_VERBOSE=1 to see the
-// raw lines again.
+// error state, so no diagnostic is lost. Rejected blink widget messages are
+// also collapsed into one counted line per burst; they do not crash the window
+// and would otherwise dominate the terminal. Set CAMELLIA_DEV_VERBOSE=1 to see
+// the raw lines again.
 const { spawn } = require('node:child_process');
 const electron = require('electron');
 const { StringDecoder } = require('node:string_decoder');
@@ -14,9 +16,15 @@ const { prepareDevelopmentExecutable } = require('./prepare-dev-executable.cjs')
 // ERR_CONNECTION_CLOSED (-100) and ERR_CONNECTION_RESET (-101) during a TLS
 // handshake. Other net_error values are different faults and stay visible.
 const CHROMIUM_TLS_RETRY = /^\[[^\]]*:ERROR:net\\socket\\ssl_client_socket_impl\.cc:\d+\] handshake failed; returned -1, SSL error code \d+, net_error -(?:100|101)$/;
+const BLINK_WIDGET_REJECTION = /^\[[^\]]*:ERROR:mojo\\public\\cpp\\bindings\\lib\\interface_endpoint_client\.cc:\d+\] Message (\d+) rejected by interface blink\.mojom\.(WidgetHost|Widget)$/;
 
 function isChromiumTlsRetry(line) {
   return CHROMIUM_TLS_RETRY.test(line.endsWith('\r') ? line.slice(0, -1) : line);
+}
+
+function blinkWidgetRejection(line) {
+  const match = BLINK_WIDGET_REJECTION.exec(line);
+  return match ? `blink.${match[2]}#${match[1]}` : null;
 }
 
 function filterStream(input, output, { verbose = false, endOutput = false } = {}) {
@@ -26,8 +34,32 @@ function filterStream(input, output, { verbose = false, endOutput = false } = {}
   }
   const decoder = new StringDecoder('utf8');
   let buffer = '';
+  let burst = null;
+  let flushTimer = null;
+  const flushBurst = () => {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+    if (!burst) return;
+    const kinds = [...burst.kinds].sort().join(', ');
+    const count = burst.count > 1 ? ` \u00d7${burst.count}` : '';
+    output.write(`[chromium] ignored stale window message${count}: ${kinds} (normal while a page or window is closing)\n`);
+    burst = null;
+  };
   const forward = line => {
-    if (line !== '' && !isChromiumTlsRetry(line)) output.write(line + '\n');
+    if (line === '') return;
+    if (isChromiumTlsRetry(line)) return;
+    const kind = blinkWidgetRejection(line);
+    if (kind) {
+      if (!burst) burst = { kinds: new Set(), count: 0 };
+      burst.kinds.add(kind);
+      burst.count++;
+      clearTimeout(flushTimer);
+      flushTimer = setTimeout(flushBurst, 250);
+      flushTimer.unref?.();
+      return;
+    }
+    flushBurst();
+    output.write(line + '\n');
   };
   const onData = chunk => {
     buffer += decoder.write(chunk);
@@ -45,11 +77,13 @@ function filterStream(input, output, { verbose = false, endOutput = false } = {}
     buffer += decoder.end();
     if (buffer) forward(buffer);
     buffer = '';
+    flushBurst();
     if (endOutput) output.end();
   };
   input.on('data', onData);
   input.on('end', onEnd);
   return () => {
+    clearTimeout(flushTimer);
     input.off('data', onData);
     input.off('end', onEnd);
   };
@@ -96,4 +130,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { filterStream, isChromiumTlsRetry };
+module.exports = { filterStream, isChromiumTlsRetry, blinkWidgetRejection };

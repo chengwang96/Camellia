@@ -103,6 +103,20 @@ function workspaceFile(cwd, value) {
   return workspacePath(cwd, value, { kind: 'image', maxBytes: MAX_IMAGE_BYTES });
 }
 
+// A card may build an image URL at runtime (`img.src = ROOT + file`). The
+// static embed pass above cannot see that path, so expose the same bounded
+// workspace lookup to the sandboxed card as a single data URL. Only images,
+// only inside the conversation workspace, and only up to the normal embed cap.
+function workspaceImageDataUrl(cwd, value) {
+  const file = workspaceFile(cwd, value);
+  const extension = path.extname(file.path).toLowerCase();
+  const bytes = fs.readFileSync(file.path);
+  if (bytes.length !== file.size) throw new Error('Workspace image changed while it was read: ' + file.relative);
+  const mime = sniffMime(bytes, extension);
+  return { dataUrl: 'data:' + mime + ';base64,' + bytes.toString('base64'),
+    path: file.relative, bytes: bytes.length, mime };
+}
+
 function workspaceVideoFile(cwd, value) {
   return workspacePath(cwd, value, { kind: 'video', maxBytes: MAX_VIDEO_BYTES });
 }
@@ -234,6 +248,7 @@ module.exports = {
   embedWorkspaceImages,
   embedWorkspaceVideos,
   embedWorkspaceData,
+  workspaceImageDataUrl,
   MAX_IMAGE_BYTES,
   MAX_TOTAL_BYTES,
   MAX_IMAGES,

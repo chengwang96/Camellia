@@ -168,7 +168,7 @@
       'var stateValue=' + scriptJson(normalizeState(state) || {}) + ';' +
       'var networkOrigins=' + scriptJson(Array.isArray(card.networkOrigins) ? card.networkOrigins : []) + ';' +
       'var networkAllowed=' + (card.networkApproved === true ? 'true' : 'false') + ';' +
-      'var networkRequests={},networkSequence=0;' +
+      'var networkRequests={},networkSequence=0,localImageRequests={};' +
       'var activated=false,dataCache=null,presenting=false,dismissPresentationClick=false;' +
       'var MAX_STATE_BYTES=' + MAX_STATE_BYTES + ',MAX_ACTION_BYTES=' + MAX_ACTION_BYTES + ';' +
       'function byteLength(text){try{return new TextEncoder().encode(String(text)).length;}catch(_){return String(text).length*2;}}' +
@@ -203,6 +203,39 @@
       'var requestId=cardId+":"+(++networkSequence)+":"+Date.now();networkRequests[requestId]={resolve:resolve,reject:reject};' +
       'post({type:"camellia-visualize-network-request",requestId:requestId,url:target.href,method:method});' +
       'setTimeout(function(){if(networkRequests[requestId]){delete networkRequests[requestId];reject(new Error("Network request timed out"));}},12000);});}' +
+      // A card may construct a relative image URL in JavaScript. Resolve it
+      // through the host's workspace lookup instead of letting Chromium turn
+      // it into a file:// request against the renderer directory.
+      'function localImage(url){if(!/^[^\\0-\\x1f\\x7f]{1,4096}$/.test(String(url)))return Promise.reject(new Error("Invalid workspace image path"));return new Promise(function(resolve,reject){' +
+      'var requestId=cardId+":"+(++networkSequence)+":"+Date.now();localImageRequests[requestId]={resolve:resolve,reject:reject};' +
+      'post({type:"camellia-visualize-local-image",requestId:requestId,path:String(url)});' +
+      'setTimeout(function(){if(localImageRequests[requestId]){delete localImageRequests[requestId];reject(new Error("Workspace image timed out"));}},15000);});}' +
+      'function remoteImageAllowed(url){var target;try{target=new URL(String(url));}catch(_){return false;}' +
+      'if(target.protocol==="http:"||target.protocol==="https:")return networkAllowed&&networkOrigins.indexOf(target.origin)>=0;' +
+      'return target.protocol==="blob:";}' +
+      'var nativeImageSource=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,"src");' +
+      'function relativeImageSource(image){var source=String(image.getAttribute("src")||"");' +
+      'if(!source||/^(?:[a-z]+:|\\/\\/|data:|blob:|#)/i.test(source))return "";return source;}' +
+      'function resolveRelativeImages(root){if(!root||!root.querySelectorAll)return;' +
+      'var images=root.matches&&root.matches("img[src]")?[root]:Array.from(root.querySelectorAll("img[src]"));' +
+      'for(var index=0;index<images.length;index++){var image=images[index];if(image.__camelliaLocalImage)continue;' +
+      'var source=relativeImageSource(image);if(!source)continue;image.__camelliaLocalImage=true;' +
+      'image.removeAttribute("src");localImage(source).then(function(result){nativeImageSource.set.call(image,result.dataUrl);},function(){image.dispatchEvent(new Event("error"));});}}' +
+      'if(nativeImageSource&&nativeImageSource.set&&nativeImageSource.get){Object.defineProperty(HTMLImageElement.prototype,"src",{configurable:true,enumerable:nativeImageSource.enumerable,' +
+      'get:function(){return nativeImageSource.get.call(this);},' +
+      'set:function(value){var source=String(value||"");' +
+      'if(/^(?:https?:|blob:)/i.test(source)){if(!remoteImageAllowed(source))return;nativeImageSource.set.call(this,source);return;}' +
+      'if(!/^(?:[a-z]+:|\\/\\/|data:|blob:|#)/i.test(source)){' +
+      'var image=this;if(image.__camelliaLocalImage)return;image.__camelliaLocalImage=true;' +
+      'localImage(source).then(function(result){nativeImageSource.set.call(image,result.dataUrl);},function(error){image.dispatchEvent(new Event("error"));});return;}' +
+      'nativeImageSource.set.call(this,value);}});}' +
+      // innerHTML does not invoke the src setter. Mark parsed relative images
+      // and resolve them once they are inserted; also sweep after ready for
+      // images created by card scripts before their first layout.
+      'if(window.MutationObserver){new MutationObserver(function(records){for(var index=0;index<records.length;index++){' +
+      'for(var added of records[index].addedNodes){if(added.nodeType===1)resolveRelativeImages(added);}}})' +
+      '.observe(document.documentElement,{childList:true,subtree:true});}' +
+      'document.addEventListener("error",function(event){if(event.target&&event.target.tagName==="IMG"&&relativeImageSource(event.target)){event.target.__camelliaLocalImage=false;resolveRelativeImages(event.target);}},true);' +
       'function activate(){activated=true;}' +
       'document.addEventListener("pointerdown",activate,true);document.addEventListener("keydown",activate,true);' +
       'document.addEventListener("contextmenu",function(event){if(!presenting)return;dismissPresentationClick=true;event.preventDefault();post({type:"camellia-visualize-present-menu",x:event.clientX,y:event.clientY});},true);' +
@@ -218,7 +251,9 @@
       'if(event.data.type==="camellia-visualize-refit"){size();return;}' +
       'if(event.data.type==="camellia-visualize-present-command"){dismissPresentationClick=false;if(presenting&&["previous","next"].indexOf(event.data.command)>=0)window.dispatchEvent(new CustomEvent("camellia:presentation-command",{detail:{command:event.data.command}}));return;}' +
       'if(event.data.type==="camellia-visualize-network-response"){var pending=networkRequests[event.data.requestId];if(!pending)return;delete networkRequests[event.data.requestId];' +
-      'if(event.data.ok===true)pending.resolve(String(event.data.text||""));else pending.reject(new Error(String(event.data.error||"Network request failed")));}});' +
+      'if(event.data.ok===true)pending.resolve(String(event.data.text||""));else pending.reject(new Error(String(event.data.error||"Network request failed")));return;}' +
+      'if(event.data.type==="camellia-visualize-local-image-response"){var local=localImageRequests[event.data.requestId];if(!local)return;delete localImageRequests[event.data.requestId];' +
+      'if(event.data.ok===true)local.resolve({dataUrl:String(event.data.dataUrl||"")});else local.reject(new Error(String(event.data.error||"Workspace image unavailable")));}});' +
       'window.camelliaVisualize={version:2,' +
       'presentation:{clickToAdvance:true},' +
       'state:{get:function(){return clone(stateValue);},' +
@@ -234,7 +269,7 @@
       'var payload=input.payload===undefined?null:input.payload;var encoded=JSON.stringify(payload);' +
       'if(!type||!label||typeof encoded!=="string"||byteLength(encoded)>MAX_ACTION_BYTES)return false;' +
       'post({type:"camellia-visualize-action",action:{type:type,label:label,payload:JSON.parse(encoded)}});return true;}};' +
-      'window.__camelliaVisualizeBridge={ready:function(){dataCache=null;scanData();var slides=!!document.querySelector("[data-viz-presentation=slides]");if(slides)document.documentElement.setAttribute("data-viz-presentation","slides");' +
+      'window.__camelliaVisualizeBridge={ready:function(){dataCache=null;scanData();resolveRelativeImages(document);var slides=!!document.querySelector("[data-viz-presentation=slides]");if(slides)document.documentElement.setAttribute("data-viz-presentation","slides");' +
       'post({type:"camellia-visualize-ready",slides:slides,legacyRatio:legacy&&(slides||legacyFixedLayout())});size();' +
       'if(window.ResizeObserver){var root=document.querySelector(".viz-theme");var observer=new ResizeObserver(size);' +
       'if(legacy){observer.observe(document.documentElement);}else{var observeChildren=function(){observer.disconnect();observer.observe(root);for(var child of root.children)observer.observe(child);};observeChildren();new MutationObserver(observeChildren).observe(root,{childList:true});}}' +
@@ -268,6 +303,25 @@
       '</div><script>window.__camelliaVisualizeBridge&&window.__camelliaVisualizeBridge.ready();</script></body></html>';
   }
 
+  async function respondToLocalImageRequest(frame, sessionId, cardId, data) {
+    const requestId = String(data.requestId || '').slice(0, 160);
+    if (!requestId || !window.dshDesktop.visualizeLocalImage) return;
+    let result;
+    try {
+      result = await window.dshDesktop.visualizeLocalImage({
+        sessionId, cardId, path: String(data.path || ''),
+      });
+    } catch (error) {
+      result = { ok: false, error: error.message || 'Workspace image unavailable' };
+    }
+    frame?.contentWindow?.postMessage({
+      cardId,
+      type: 'camellia-visualize-local-image-response',
+      requestId,
+      ...result,
+    }, '*');
+  }
+
   async function previewRevision(card, sessionId) {
     const title = (card.title || tr('Untitled card')) + ' · v' + card.revision;
     const dialog = document.createElement('dialog');
@@ -299,6 +353,14 @@
       frame.referrerPolicy = 'no-referrer';
       frame.srcdoc = frameDocument({ ...snapshot, networkApproved: false }, snapshot.html);
       content.replaceChildren(frame);
+      const onPreviewMessage = event => {
+        if (!frame.contentWindow || event.source !== frame.contentWindow || !event.data
+          || event.data.cardId !== card.cardId) return;
+        if (event.data.type === 'camellia-visualize-local-image')
+          void respondToLocalImageRequest(frame, sessionId, card.cardId, event.data);
+      };
+      window.addEventListener('message', onPreviewMessage);
+      dialog.addEventListener('close', () => window.removeEventListener('message', onPreviewMessage), { once: true });
     } catch {
       if (!dialog.open) return;
       status.className = 'visualize-error';
@@ -886,6 +948,8 @@
         if (action) onAction({ ...action, cardId: currentCard.cardId, title: currentCard.title });
       } else if (event.data.type === 'camellia-visualize-network-request') {
         void handleNetworkRequest(event.data);
+      } else if (event.data.type === 'camellia-visualize-local-image') {
+        void respondToLocalImageRequest(frame, sessionId, currentCard.cardId, event.data);
       } else if (event.data.type === 'camellia-visualize-ready') {
         slideDeck = event.data.slides === true;
         legacyRatio = currentCard.layoutVersion !== 2 && event.data.legacyRatio === true;

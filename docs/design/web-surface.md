@@ -57,6 +57,10 @@ back into Camellia history.
   Camellia does not replace it with a full-pane loading placeholder. The
   boot-time preload CSS still suppresses the provider sidebar from its first
   frame, and browser error pages reveal immediately.
+- Doubao mounts its navigation inside an outer column before the stable `nav`
+  marker exists. The boot CSS hides that outer column as well as the marker,
+  so its divider cannot paint for one frame and then disappear during login or
+  a conversation switch.
 - Extraction temporarily lays out the provider sidebar without painting it,
   then keeps only links with real visible boxes. Deleted conversations that the
   provider leaves behind as hidden DOM nodes are not retained in the Camellia
@@ -89,6 +93,12 @@ back into Camellia history.
 - Each provider uses a dedicated persistent Chromium partition:
   `persist:camellia-web-deepseek`, `persist:camellia-web-kimi` or
   `persist:camellia-web-doubao`.
+- Main, Settings and provider WebContents log navigation, load failure,
+  renderer exit, unresponsive state and warning/error console messages to the
+  desktop log with a surface label. URLs retain their path for diagnosis but
+  omit query strings, fragments and credentials. In development, Chromium's
+  repeated `blink.mojom.Widget`/`WidgetHost` stale-message lines collapse into one
+  counted terminal line per burst; `npm run dev:verbose` retains every raw line.
 - The embedded pages have no Node integration, no Camellia preload bridge and
   no shared renderer session.
 - Login, QR codes, cookies and site storage remain inside the provider

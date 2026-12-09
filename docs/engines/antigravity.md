@@ -15,7 +15,7 @@ selected connection on demand, without requiring a global CLI or Python install.
 The download prompt uses the device's saved connection preferences.
 
 - SDK: `google-antigravity==0.1.24`; dependencies pinned in `requirements.lock`.
-- CLI: the initial 1.5.24 download URLs and SHA-512 checksums are pinned in
+- CLI: the initial 1.5.27 download URLs and SHA-512 checksums are pinned in
   `runtime.json`. **Check for updates** queries Google's platform release manifest;
   **Update** verifies the checksum, version and transport before replacing the
   executable, retaining the previous version for recovery. Unattended native
@@ -24,7 +24,7 @@ The download prompt uses the device's saved connection preferences.
   complete SHA-512; slow connections no longer hit the former fixed 10-minute
   download deadline.
   1.5.21 and 1.5.23 remain blocked because they intermittently fail ACP
-  cancellation in the Windows compatibility smoke; 1.5.24 passes the repeated
+  cancellation in the Windows compatibility smoke; 1.5.27 passes the repeated
   cancellation, resume, image and interactive-permission checks.
 - Interpreter and installer: pinned in `runtime.json`. The uv wheel is fetched
   from PyPI and checked against its SHA-256 before extraction.

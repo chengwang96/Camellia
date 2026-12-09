@@ -3,10 +3,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { PassThrough } = require('node:stream');
-const { filterStream, isChromiumTlsRetry } = require('../scripts/dev.js');
+const { filterStream, isChromiumTlsRetry, blinkWidgetRejection } = require('../scripts/dev.js');
 
 const noise = (code = 100) =>
   `[314300:1125/035542.931:ERROR:net\\socket\\ssl_client_socket_impl.cc:962] handshake failed; returned -1, SSL error code 1, net_error -${code}`;
+const rejected = (message, interfaceName = 'WidgetHost') =>
+  `[255516:1207/205717.686:ERROR:mojo\\public\\cpp\\bindings\\lib\\interface_endpoint_client.cc:748] Message ${message} rejected by interface blink.mojom.${interfaceName}`;
 
 test('Chromium TLS handshake retries are recognised as noise', () => {
   assert.equal(isChromiumTlsRetry(noise()), true);
@@ -17,6 +19,13 @@ test('Chromium TLS handshake retries are recognised as noise', () => {
   assert.equal(isChromiumTlsRetry('[314300:1125/035542.931:ERROR:net\\socket\\ssl_client_socket_impl.cc:962] handshake failed; returned -1, SSL error code 1.3, net_error -100'), false);
   assert.equal(isChromiumTlsRetry('before ERROR:net\\socket\\ssl_client_socket_impl.cc:962] handshake failed; returned -1, SSL error code 1, net_error -100'), false);
   assert.equal(isChromiumTlsRetry('Some ordinary startup line'), false);
+});
+
+test('blink widget rejections are identified without matching unrelated Mojo errors', () => {
+  assert.equal(blinkWidgetRejection(rejected(6)), 'blink.WidgetHost#6');
+  assert.equal(blinkWidgetRejection(rejected(2, 'Widget')), 'blink.Widget#2');
+  assert.equal(blinkWidgetRejection('[1:1/1:1:ERROR:mojo\\public\\cpp\\bindings\\lib\\interface_endpoint_client.cc:1] Message 6 rejected by interface blink.mojom.FrameWidget'), null);
+  assert.equal(blinkWidgetRejection('Some ordinary startup line'), null);
 });
 
 test('filtering drops only noise and keeps unrelated output in order', async () => {
@@ -35,6 +44,42 @@ test('filtering drops only noise and keeps unrelated output in order', async () 
   await new Promise(resolve => output.on('end', resolve));
 
   assert.equal(text, 'starting\ndeepseek load failed: ERR_CONNECTION_CLOSED\nready\n');
+});
+
+test('a burst of stale widget messages becomes one counted line at its original position', async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let text = '';
+  output.setEncoding('utf8');
+  output.on('data', chunk => { text += chunk; });
+  filterStream(input, output, { endOutput: true });
+
+  input.write('before\n');
+  input.write(rejected(6) + '\n' + rejected(7) + '\n');
+  input.write('after\n');
+  input.write(rejected(2, 'Widget') + '\n');
+  input.end('ready\n');
+  await new Promise(resolve => output.on('end', resolve));
+
+  assert.equal(text, 'before\n'
+    + '[chromium] ignored stale window message ×2: blink.WidgetHost#6, blink.WidgetHost#7 (normal while a page or window is closing)\n'
+    + 'after\n'
+    + '[chromium] ignored stale window message: blink.Widget#2 (normal while a page or window is closing)\n'
+    + 'ready\n');
+});
+
+test('a burst is flushed when the stream ends without a following line', async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let text = '';
+  output.setEncoding('utf8');
+  output.on('data', chunk => { text += chunk; });
+  filterStream(input, output, { endOutput: true });
+
+  input.end(rejected(6) + '\n' + rejected(7) + '\n');
+  await new Promise(resolve => output.on('end', resolve));
+
+  assert.equal(text, '[chromium] ignored stale window message ×2: blink.WidgetHost#6, blink.WidgetHost#7 (normal while a page or window is closing)\n');
 });
 
 test('a chunk containing several lines and a partial line is preserved', async () => {
