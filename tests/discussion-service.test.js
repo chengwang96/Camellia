@@ -1115,10 +1115,24 @@ test('a committed send with a lost IPC acknowledgement is not submitted twice', 
   await h.service.call('send', payload);
   for (let i = 0; i < 12 && h.service.active; i++) await tick();
   const state = h.service.manager.get(group.id);
-  if (state.deliveries.length !== 1) console.log('DEBUG deliveries', JSON.stringify(state.deliveries.map(d => ({ id: d.id, requestId: d.requestId, status: d.status, retryOf: d.retryOf }))));
   assert.equal(state.requests.filter(r => r.id === 'send-once').length, 1);
   assert.equal(state.deliveries.length, 1);
   assert.equal(state.messages.filter(message => message.requestId === 'send-once' && message.role === 'user').length, 1);
+  assert.equal(h.calls.length, 1);
+  await h.service.shutdown();
+});
+test('reusing a send request ID with different text is rejected before execution', async t => {
+  const h = setup(t), group = await createMembers(h.service, 1), member = group.participants[0];
+  const first = { id: group.id, requestId: 'same-id', text: 'Original', participantIds: [member.id] };
+  await h.service.call('send', first);
+  for (let i = 0; i < 12 && h.service.active; i++) await tick();
+  const before = h.service.manager.get(group.id);
+  assert.equal(h.calls.length, 1);
+  await assert.rejects(h.service.call('send', { ...first, text: 'Different' }), /Request ID reused with different input/);
+  const after = h.service.manager.get(group.id);
+  assert.equal(after.requests.filter(r => r.id === 'same-id').length, 1);
+  assert.equal(after.deliveries.length, before.deliveries.length);
+  assert.equal(after.messages.filter(message => message.requestId === 'same-id' && message.role === 'user').length, 1);
   assert.equal(h.calls.length, 1);
   await h.service.shutdown();
 });

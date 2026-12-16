@@ -45,7 +45,12 @@ class DiscussionScheduler {
   enqueue(id, input, { pump = true } = {}) {
     const state = this.manager.get(id);
     const existing = state.requests.find(request => request.id === input.requestId);
-    if (existing) return existing;
+    // Let DiscussionManager compare the full fingerprint. Returning any
+    // existing request here would silently accept a reused ID with new text.
+    if (existing) {
+      const request = this.manager.enqueue(id, input);
+      return request;
+    }
     for (const participantId of input.participantIds || []) {
       const participant = state.participants.find(p => p.id === participantId);
       if (this.suspended(participant)) throw new Error('Discussion connection is suspended');
