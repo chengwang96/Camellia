@@ -44,11 +44,11 @@ class DiscussionScheduler {
   }
   enqueue(id, input, { pump = true } = {}) {
     const state = this.manager.get(id);
-    if (!state.requests.some(request => request.id === input.requestId)) {
-      for (const participantId of input.participantIds || []) {
-        const participant = state.participants.find(p => p.id === participantId);
-        if (this.suspended(participant)) throw new Error('Discussion connection is suspended');
-      }
+    const existing = state.requests.find(request => request.id === input.requestId);
+    if (existing) return existing;
+    for (const participantId of input.participantIds || []) {
+      const participant = state.participants.find(p => p.id === participantId);
+      if (this.suspended(participant)) throw new Error('Discussion connection is suspended');
     }
     const request = this.manager.enqueue(id, input);
     if (pump) this.pump(id);

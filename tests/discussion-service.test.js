@@ -798,6 +798,10 @@ test('restart recovery, stop lock and same-group reuse settle in one service', a
   assert.equal(recovered.group.stopping, false);
   assert.equal(restarted.manager.isStopping(group.id), false);
   assert.deepEqual(proofs, [delivery.id]);
+  restarted.manager.beginStopAll(group.id);
+  const repeated = await restarted.call('recover-activity', { id: group.id, participantId: member.id });
+  assert.equal(repeated.group.stopping, false);
+  assert.equal(restarted.manager.isStopping(group.id), false);
   await restarted.call('retry', { id: group.id, deliveryId: delivery.id, actionId: 'retry-after-recovery' });
   for (let i = 0; i < 20 && restarted.active; i++) await tick();
   const retry = restarted.manager.get(group.id).deliveries.find(row => row.retryOf === delivery.id);
@@ -1095,21 +1099,26 @@ test('an older client cannot skip a serial member that still needs native recove
 });
 test('a committed send with a lost IPC acknowledgement is not submitted twice', async t => {
   const h = setup(t), group = await createMembers(h.service, 1), member = group.participants[0];
-  const calls = [];
   h.service.onEvent = () => {};
-  const storage = new Map();
   const original = h.service.call.bind(h.service);
+  let failAcknowledgement = true;
   h.service.call = async (action, payload) => {
     const result = await original(action, payload);
-    if (action === 'send') { calls.push(payload.requestId); throw new Error('lost acknowledgement'); }
+    if (action === 'send' && failAcknowledgement) {
+      failAcknowledgement = false;
+      throw new Error('lost acknowledgement');
+    }
     return result;
   };
-  await assert.rejects(h.service.call('send', { id: group.id, requestId: 'send-once', text: 'Question',
-    participantIds: [member.id] }), /lost acknowledgement/);
+  const payload = { id: group.id, requestId: 'send-once', text: 'Question', participantIds: [member.id] };
+  await assert.rejects(h.service.call('send', payload), /lost acknowledgement/);
+  await h.service.call('send', payload);
   for (let i = 0; i < 12 && h.service.active; i++) await tick();
   const state = h.service.manager.get(group.id);
+  if (state.deliveries.length !== 1) console.log('DEBUG deliveries', JSON.stringify(state.deliveries.map(d => ({ id: d.id, requestId: d.requestId, status: d.status, retryOf: d.retryOf }))));
   assert.equal(state.requests.filter(r => r.id === 'send-once').length, 1);
   assert.equal(state.deliveries.length, 1);
-  assert.equal(calls.length, 1);
+  assert.equal(state.messages.filter(message => message.requestId === 'send-once' && message.role === 'user').length, 1);
+  assert.equal(h.calls.length, 1);
   await h.service.shutdown();
 });

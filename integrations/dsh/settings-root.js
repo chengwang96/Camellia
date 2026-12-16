@@ -1,7 +1,7 @@
 /* Workbench settings shell, using DeepSeek Harness's public settings slots.
  * The registered sections, stores and controls remain provided by DSH plugins.
  * Compatible with @deepseek-ai/dsh-client-ui-settings-general 0.1.5-rc.2,
- * 0.2.0-rc.2, 0.2.1-rc.2, 0.2.2-rc.1 and 0.2.2-rc.5.
+ * 0.2.0-rc.2, 0.2.1-rc.2, 0.2.2-rc.1, 0.2.2-rc.5, 0.3.0-rc.2 and 0.3.0-rc.3.
  */
 'use strict';
 const React = require('react');
@@ -19,7 +19,15 @@ const generalTopics = {
   shortcuts: 'input', 'composer-enter': 'input', 'link-opening': 'input',
   'session-log-deepseek': 'diagnostics', 'current-version': 'application-version',
 };
-function EmbeddedGeneral({ renderSlot, useGeneralItems }) {
+function EmbeddedGeneral({ renderSlot, renderFactorySlot, useGroups, useGeneralItems }) {
+  if (useGroups) {
+    const groups = useGroups(s => s);
+    return h('div', { className: 'workbench-native-general' }, ...groups.map(group =>
+      h('section', { key: group.id, className: 'workbench-native-group', 'data-native-settings-group': group.id },
+        h('h3', { className: 'workbench-native-general-title' }, group.label),
+        h('div', { className: 'workbench-native-group-card' },
+          renderSlot('settings.general.group', renderFactorySlot ? { renderFactorySlot } : {}, { only: group.id })))));
+  }
   const entries = useGeneralItems(s => s);
   const groups = new Map();
   for (const entry of entries) {
@@ -33,7 +41,7 @@ function EmbeddedGeneral({ renderSlot, useGeneralItems }) {
       ...items.map(item => h('div', { key: item.id, className: 'workbench-native-general-item', 'data-native-field': item.id },
         renderSlot('settings.general.item', {}, { only: item.id }))))));
 }
-function EmbeddedSettings({ useSections, renderSlot }) {
+function EmbeddedSettings({ useSections, renderSlot, renderFactorySlot }) {
   const rows = useSections(s => s).filter(row => row.id !== 'models');
   const [selected, select] = React.useState('general');
   const [language, setLanguage] = React.useState('en');
@@ -58,7 +66,19 @@ function EmbeddedSettings({ useSections, renderSlot }) {
       .workbench-native-general-group {margin:0;padding:0;border:0}
       .workbench-native-general-group:not(:has(.workbench-native-general-item > [data-slot] > :not([hidden]):not(:empty))) {display:none}
       .workbench-native-general-group:has(.workbench-native-general-item > [data-slot] > :not([hidden]):not(:empty)) ~ .workbench-native-general-group:has(.workbench-native-general-item > [data-slot] > :not([hidden]):not(:empty)) {margin-top:22px;padding-top:22px;border-top:1px solid var(--dsw-alias-border-l2,#eceef1)}
+      .workbench-native-general-card {display:block;min-width:0}
+      .workbench-native-general-card > [data-slot] {display:block;min-width:0}
+      .workbench-native-general-card > [data-slot] > * {min-width:0;width:100%}
+      .workbench-native-group {display:block;margin:0;padding:0;border:0}
+      .workbench-native-group + .workbench-native-group {margin-top:22px;padding-top:22px;border-top:1px solid var(--dsw-alias-border-l2,#eceef1)}
+      .workbench-native-group-card {display:block;min-width:0}
+      .workbench-native-group-card > [data-slot] {display:block;min-width:0}
+      .workbench-native-group-card > [data-slot] > * {min-width:0;width:100%}
       .workbench-native-general-item > [data-slot] > * {border-bottom:0}
+      .workbench-native-general-card [data-slot="settings.general.group.display.item"],
+      .workbench-native-general-card [data-slot="settings.general.group.display.item"] [data-slot],
+      .workbench-native-general-card [data-slot="settings.general.group.display.item"] > *,
+      .workbench-native-general-card [data-slot="settings.general.group.display.item"] > * > * {display:block;min-width:0;width:100%}
       .workbench-native-general-item:first-child > [data-slot] > * {padding-top:0}
       .workbench-native-general-item:last-child > [data-slot] > * {padding-bottom:0}
       .workbench-native-settings button:focus-visible {outline:2px solid #749bd4;outline-offset:2px}
@@ -67,7 +87,9 @@ function EmbeddedSettings({ useSections, renderSlot }) {
     h('nav', { className: 'workbench-native-nav', 'aria-label': "DSH settings categories" },
       ...rows.map(row => h('button', { key: row.id, 'aria-current': row.id === active ? 'true' : 'false', onClick: () => select(row.id) }, row.label)),
       h('button', { onClick: () => openWorkbench('providers') }, language === 'zh-CN' ? '供应商与 Key ↗' : 'Providers & Keys ↗')),
-    h('div', { className: 'workbench-native-content' }, active && renderSlot('settings.section', { close: () => {} }, { only: active }))), document.body);
+    h('div', { className: 'workbench-native-content' }, active && renderFactorySlot
+      ? renderFactorySlot('settings.section.view', { id: active, close: () => {} })
+      : renderSlot('settings.section', { close: () => {} }, { only: active }))), document.body);
 }
 module.exports = function WorkbenchSettingsRoot(props) {
   if (embedded) return h(EmbeddedSettings, props);

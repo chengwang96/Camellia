@@ -18,9 +18,9 @@ The local implementation now includes:
 
 The native crash-injection, macOS host and physical-device checks remain R3/R6 release gates. Android builds and emulator behavior are verified below, but they are not substitutes for those gates.
 
-The Windows Node discussion set passes 397 of 405 tests, with 0 failures and 8 Unix-only skips. The real Electron admission-stop, event-order, Retry, verification, scroll and rich UI suites pass. The production smoke passes real Windows Job cancellation, drain, managed-credential cleanup and native-pool release. Native crash injection, macOS host execution and physical Android interaction still need the R3/R6 matrix below.
+The Windows Node discussion set passes 398 of 406 tests, with 0 failures and 8 Unix-only skips. The real Electron admission-stop and event-order regressions use the Electron preload, IPC and event channel; the Retry, verification, scroll and rich UI suites also pass. The production smoke passes real Windows Job cancellation, drain, managed-credential cleanup and native-pool release. Runtime pin verification passes for Claude 2.1.348, Codex 0.178.0, DSH 0.3.0-rc.3, Kimi 2.10.1, Grok 1.0.112 and Antigravity CLI 1.5.32. Native crash injection, macOS host execution and physical Android interaction still need the R3/R6 matrix below.
 
-The Android debug and instrumentation APKs build successfully. On this host the emulator became unstable before a complete recovery-class run: five recovery methods passed individually, while the rate-limit method reported `Process crashed` even with an otherwise idle test process. After a cold restart the AVD became offline and did not complete boot, so no further device result is claimed. The earlier complete Android result is historical evidence, not a result reproduced in this audit pass. These results are local fixtures on Windows; they do not establish a macOS or physical-device release.
+The Android debug and instrumentation APKs build successfully. After the emulator returned from cold boot, the complete `RemoteDiscussionRecoveryTest` class passed all 25 tests in one run (`OK (25 tests)`), including the rate-limit receipt poll, recovery controls and history paging cases. These results are local emulator fixtures on Windows; they do not establish a physical-device release.
 
 ### Audit item coverage
 
@@ -33,14 +33,14 @@ Each row maps one audit finding to its focused regression. The full Windows disc
 | 03 Stop settlement | In-memory and durable Stop state settle together; repeat recovery finishes cleanup | `restart recovery, stop lock and same-group reuse settle in one service` |
 | 04 Prelaunch crash | Saved pre-launch state is derived instead of waiting for a nonexistent launch log | `restart during prelaunch preparation can finish Stop all and retry without native recovery`; saved-input isolation test |
 | 05 v1 compatibility | Recovery classification is derived from existing fields | `interrupted recovery records remain readable by the released v1 validator` |
-| 06 Lost acknowledgement | Send/retry/skip intents reconcile by request identity and preserve drafts | `a committed send with a lost IPC acknowledgement is not submitted twice`; Retry Electron suite |
+| 06 Lost acknowledgement | Send/retry/skip intents reconcile by request identity and preserve drafts | `a committed send with a lost IPC acknowledgement is not submitted twice`, which resubmits the same request and requires one user message, one delivery and one adapter execution; Retry Electron suite |
 | 07 Serial verification | Failed successors become retryable instead of permanent waits | `a serial successor that fails verification becomes a retryable failure instead of a permanent wait` |
 | 08 Shared verification | Cancellation is per waiter and no replacement starts after drain | `verification cancellation during a shared check starts no replacement after the last waiter leaves`; cross-group test |
 | 09 Revoked admission | Authorization is rechecked before verification and durable actions | `a revoked retry does not start a verification before the final authorization check`; idempotent retry/skip tests |
 | 10 Recovery action guard | Transactional skip guard keeps the exact recovery entry visible | `an older client cannot skip a serial member that still needs native recovery`; Android recovery controls test |
-| 11 Event ordering | Text and snapshot refreshes use separate clocks; terminal deltas and older snapshots are rejected | `tests/discussion-event-order-ui.py` |
+| 11 Event ordering | Text and snapshot refreshes use separate clocks; terminal deltas and older snapshots are rejected | `tests/discussion-event-order-ui.py`, real Electron event delivery |
 | 12 Android recovery page | Recovery controls survive history paging and local caching | `a restarted native interruption stays in the remote control page after history paging`; Android recovery-history test |
-| 13 Stop during admission | Pending admission is visible and cancellable from the real Stop button | `tests/discussion-admission-stop-ui.py`; catalog-admission service test |
+| 13 Stop during admission | Pending admission is visible and cancellable from the real Stop button | `tests/discussion-admission-stop-ui.py`, real Electron preload/IPC; catalog-admission service test |
 | 14 Long serial view | Indexed, linear snapshot classification | `tests/remote-discussions.test.js` compact-history controls tests |
 
 ## Release decision

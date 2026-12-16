@@ -748,7 +748,8 @@ $('composer').onsubmit = async event => {
   const requestId = unchanged ? prior.requestId : crypto.randomUUID();
   saveIntent(id, { action: 'send', requestId, text, participantIds, mode: $('replyMode').value,
     attachments: sentAttachments.map(file => file.id) });
-  pendingSends.add(id); sendErrors.delete(id); resizeComposer(); clearNotice();
+  rememberDraft(true);
+  pendingSends.add(id); sendErrors.delete(id); resizeComposer(); renderMembers(); clearNotice();
   try { const result = await call('send', { id, requestId, text, participantIds, mode: $('replyMode').value, attachments: sentAttachments });
     // An intent must be cleared only after the matching public message exists.
     // A rejected or mismatched host result is not proof that nothing committed.
@@ -770,9 +771,19 @@ $('composer').onsubmit = async event => {
     // A committed request with a lost reply is reconciled on the next load;
     // an uncommitted one keeps the same ID for a deliberate resend.
     if (requestKey(group, requestId) && group?.id === id) clearIntent(id);
-    if (group?.id === id) error(err);
+    if (group?.id === id) {
+      // Stop can cancel admission before the host commits anything. Keep the
+      // source text and attachments visible for the user's next decision.
+      if (!requestKey(group, requestId) && !$('message').value && readDraft(id)?.text === text) {
+        const draft = readDraft(id);
+        $('message').value = draft.text;
+        attachments = draft.attachments || [];
+        selected = new Set(draft.selected || []);
+      }
+      error(err);
+    }
   }
-  finally { pendingSends.delete(id); resizeComposer(); }
+  finally { pendingSends.delete(id); resizeComposer(); renderMembers(); }
 };
 $('message').addEventListener('input', () => { resizeComposer(); rememberDraft(); });
 window.addEventListener('beforeunload', () => rememberDraft(true));

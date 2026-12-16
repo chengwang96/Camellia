@@ -1,66 +1,118 @@
-"""Exercise terminal-answer and same-revision snapshot ordering in the real renderer."""
+"""Verify terminal-answer and snapshot ordering through real Electron event delivery."""
+import json
+import os
+import socket
+import subprocess
+import time
+import urllib.request
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
 repo = Path(__file__).resolve().parents[1]
-bridge = r"""(() => {
-  const ready = {available:true};
-  const member = {id:'member-one',name:'Reviewer',engine:'codex',connection:'subscription',model:'test-model',capability:{...ready}};
-  const request = {id:'request-one',text:'Question',mode:'parallel',deliveryIds:['delivery-one']};
-  const group = {id:'group-one',title:'Event order UI',revision:4,eventSeq:4,
-    participants:[member],messages:[{id:'user-one',role:'user',requestId:'request-one',text:'Question'}],
-    requests:[request],deliveries:[{id:'delivery-one',participantId:'member-one',requestId:'request-one',
-      status:'completed',partialText:'',reason:null}]};
-  window.calls=[]; let emit=()=>{}; window.latestGroup=group;
-  window.dshDesktop={
-    workbenchSettings:async()=>({ok:true,language:'en',chatContentWidth:'standard'}),
-    onLanguageChanged:()=>()=>{},onChatContentWidthChanged:()=>()=>{},onDiscussionEvent:fn=>{emit=fn;return()=>{};},
-    switchMode:async()=>({ok:true}),
-    discussion:async(action,payload)=>{
-      window.calls.push(action);
-      if(action==='list')return {ok:true,groups:[{id:group.id,title:group.title,members:1}]};
-      if(action==='load')return {ok:true,group:window.latestGroup};
-      if(action==='catalog')return {ok:true,bindings:[]};
-      return {ok:false,error:'Unexpected fixture action: '+action};
-    },
-  };
-  window.emitDiscussion=event=>emit({discussionId:group.id,...event});
-  window.publishStatus=()=>{window.latestGroup={...group,messages:[...group.messages,{id:'assistant-one',role:'assistant',
-    speakerId:'member-one',speakerName:'Reviewer',text:'Final answer',deliveryId:'delivery-one',requestId:'request-one'}],
-    deliveries:[{...group.deliveries[0],status:'completed',partialText:''}]};emit({discussionId:group.id,type:'phase',eventSeq:5,summary:null});};
-  window.publishStaleSnapshot=()=>{window.latestGroup={...group,revision:4,eventSeq:3,deliveries:[{...group.deliveries[0],status:'completed'}]};
-    emit({discussionId:group.id,type:'phase',eventSeq:5,summary:null});};
-  window.staleEventCount=0;
-  window.trackStale=()=>{emit({discussionId:group.id,type:'phase',eventSeq:5,summary:null});};
-})();"""
 
-with sync_playwright() as p:
-    browser = p.chromium.launch(headless=True)
-    page = browser.new_page(viewport={'width':1200,'height':900})
-    errors = []
-    page.on('pageerror', lambda error: errors.append(str(error)))
-    page.add_init_script(bridge)
-    page.goto((repo / 'src/renderer/discussions/discussions.html').as_uri(), wait_until='networkidle')
-    expect(page.locator('#groupTitle')).to_have_text('Event order UI')
-    baseline = page.evaluate("calls.filter(x=>x==='load').length")
 
-    page.evaluate("emitDiscussion({type:'answer',deliveryId:'delivery-one',text:'STALE PARTIAL',eventSeq:6})")
-    expect(page.locator('#messages')).not_to_contain_text('STALE PARTIAL')
-    assert page.evaluate("calls.filter(x=>x==='load').length") == baseline
+def port():
+    with socket.socket() as connection:
+        connection.bind(('127.0.0.1', 0))
+        return connection.getsockname()[1]
 
-    page.evaluate('publishStatus()')
-    expect(page.locator('#messages')).to_contain_text('Final answer')
-    assert page.evaluate("calls.filter(x=>x==='load').length") == baseline + 1
-    page.evaluate("emitDiscussion({type:'answer',deliveryId:'delivery-one',text:'LATE PARTIAL',eventSeq:7})")
-    page.wait_for_timeout(120)
-    expect(page.locator('#messages')).not_to_contain_text('LATE PARTIAL')
-    assert page.evaluate("calls.filter(x=>x==='load').length") == baseline + 1
 
-    page.evaluate('publishStaleSnapshot()')
-    page.wait_for_timeout(120)
-    expect(page.locator('#messages')).to_contain_text('Final answer')
-    expect(page.locator('#messages')).not_to_contain_text('STALE PARTIAL')
+def emit(control, payload):
+    request = urllib.request.Request(f'http://127.0.0.1:{control}/event', method='POST',
+                                     data=json.dumps(payload).encode('utf8'), headers={'content-type': 'application/json'})
+    return urllib.request.urlopen(request, timeout=5).read()
 
-    assert not errors, errors
-    browser.close()
-print('PASS: terminal answers ignore late deltas and same-revision older snapshots cannot erase newer state. Synthetic backend only.')
+
+temporary = (repo / '.tmp/discussion-event-order-last').resolve()
+if temporary.exists():
+    import shutil
+    shutil.rmtree(temporary, ignore_errors=True)
+temporary.mkdir(parents=True)
+root = temporary
+(root / 'app').mkdir()
+(root / 'home').mkdir()
+(root / 'app/desktop-config.json').write_text(json.dumps({'port': 0, 'autoRefreshBalances': False, 'language': 'en'}), encoding='utf8')
+debug, control = port(), port()
+environment = {**os.environ, 'DISCUSSION_UI_TEST_ROOT': str(root), 'DISCUSSION_UI_NAVIGATION': '1', 'DISCUSSION_UI_EVENT_ORDER': '1',
+               'DISCUSSION_UI_CONTROL_PORT': str(control), 'DSH_HOME': str(root / 'dsh'),
+               'HOME': str(root / 'home'), 'USERPROFILE': str(root / 'home'),
+               'KIMI_CODE_HOME': str(root / 'home/.kimi-code')}
+environment.pop('ELECTRON_RUN_AS_NODE', None)
+errors = []
+seed = r"""
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { DiscussionManager } = require('./src/engines/discussions/manager');
+const root = process.env.DISCUSSION_UI_TEST_ROOT;
+const manager = new DiscussionManager({ dir: path.join(root, 'app/discussions') });
+const group = manager.create({ title: 'Event order', cwd: path.join(root, 'work') });
+const member = manager.addMember(group.id, { name: 'Reviewer', engine: 'codex', connection: 'subscription',
+  model: 'fixture-model', accountRef: 'fixture-account', contextWindow: 32000 });
+const request = manager.enqueue(group.id, { requestId: 'event-order', text: 'Question', participantIds: [member.id] });
+const delivery = manager.prepare(group.id, request.deliveryIds[0]);
+manager.saveInput(group.id, delivery.id, delivery.generation, { prompt: 'Synthetic input', inputThroughSeq: delivery.inputThroughSeq });
+manager.start(group.id, delivery.id, delivery.generation, randomUUID());
+manager.complete(group.id, delivery.id, delivery.generation, 'Final answer', { ...delivery, deliveryId: delivery.id, stopped: true, released: true });
+manager.store.close();
+process.stdout.write(JSON.stringify(group.id));
+"""
+group_id = json.loads(subprocess.run(['node', '-e', seed], cwd=repo, env=environment, check=True, capture_output=True, text=True).stdout)
+with open(root / 'electron.log', 'w', encoding='utf8') as output:
+    process = subprocess.Popen([str(repo / 'node_modules/electron/dist/electron.exe'),
+                                str(repo / 'tests/discussion-ui-driver.cjs'), f'--remote-debugging-port={debug}'],
+                               cwd=repo, env=environment, stdout=output, stderr=output,
+                               creationflags=subprocess.CREATE_NO_WINDOW)
+    try:
+        deadline = time.monotonic() + 50
+        while True:
+            if process.poll() is not None or time.monotonic() >= deadline:
+                raise AssertionError((root / 'electron.log').read_text(encoding='utf8'))
+            try:
+                urllib.request.urlopen(f'http://127.0.0.1:{debug}/json/version', timeout=.5)
+                break
+            except OSError:
+                time.sleep(.15)
+        with sync_playwright() as p:
+            browser = p.chromium.connect_over_cdp(f'http://127.0.0.1:{debug}')
+            context = browser.contexts[0]
+            page = context.pages[0] if context.pages else context.wait_for_event('page', timeout=30000)
+            page.on('pageerror', lambda error: errors.append(str(error)))
+            page.set_viewport_size({'width': 1280, 'height': 900})
+            expect(page.locator('#openDiscussions')).to_be_visible(timeout=30000)
+            page.locator('#openDiscussions').click()
+            expect(page.locator('#groupTitle')).to_have_text('Event order')
+
+            # Use one committed completion, then exercise renderer ordering.
+            sent = page.evaluate("window.dshDesktop.discussion('load', { id: %r })" % group_id)
+            assert sent['ok']
+            delivery = sent['group']['deliveries'][0]
+            seq = sent['group'].get('eventSeq', 0)
+
+            emit(control, {'discussionId': group_id, 'type': 'answer', 'deliveryId': delivery['id'],
+                            'text': 'STALE PARTIAL', 'eventSeq': seq + 1})
+            expect(page.locator('#messages')).not_to_contain_text('STALE PARTIAL')
+
+            emit(control, {'discussionId': group_id, 'type': 'answer', 'deliveryId': delivery['id'],
+                            'text': 'LATE PARTIAL', 'eventSeq': seq + 2})
+            page.wait_for_timeout(150)
+            expect(page.locator('#messages')).not_to_contain_text('LATE PARTIAL')
+            expect(page.locator('#messages')).not_to_contain_text('STALE PARTIAL')
+            stale = dict(sent['group'])
+            stale['eventSeq'] = max(0, seq - 1)
+            stale['deliveries'] = [{**delivery, 'status': 'completed', 'partialText': ''}]
+            (root / 'stale-load.json').write_text(json.dumps(stale), encoding='utf8')
+            emit(control, {'discussionId': group_id, 'type': 'phase', 'eventSeq': seq + 3, 'summary': None})
+            page.wait_for_timeout(150)
+            expect(page.locator('#messages')).to_contain_text('Final answer')
+            expect(page.locator('#messages')).not_to_contain_text('LATE PARTIAL')
+            assert not (root / 'stale-load.json').exists(), 'The stale snapshot was not exercised by a real load'
+            assert not errors, errors
+            browser.close()
+    finally:
+        try:
+            urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{control}/quit', method='POST'), timeout=3)
+            process.wait(timeout=15)
+        except Exception:
+            process.kill()
+            process.wait(timeout=5)
+print('PASS: real Electron event delivery keeps terminal attempts free of late text deltas. Synthetic service only.')

@@ -2,8 +2,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const patchClientPerformance = require('./client-performance.cjs');
-const settingsVersions = ['0.1.5-rc.2', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.2-rc.1', '0.2.2-rc.5'];
-const modernVersions = ['0.2.0-rc.2', '0.2.1-rc.2', '0.2.2-rc.1', '0.2.2-rc.5'];
+const settingsVersions = ['0.1.5-rc.2', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.2-rc.1', '0.2.2-rc.5', '0.3.0-rc.2', '0.3.0-rc.3'];
+const modernVersions = ['0.2.0-rc.2', '0.2.1-rc.2', '0.2.2-rc.1', '0.2.2-rc.5', '0.3.0-rc.2', '0.3.0-rc.3'];
+const groupedVersions = ['0.3.0-rc.2', '0.3.0-rc.3'];
 
 function replaceOnce(source, pattern, replacement, message) {
   if (typeof pattern === 'string') {
@@ -20,6 +21,7 @@ module.exports = function patchDsh(runtimeDir) {
   const version = JSON.parse(fs.readFileSync(path.join(plugin, 'package.json'))).version;
   if (!settingsVersions.includes(version)) throw new Error(`The DSH settings integration does not support ${version}. Use the runtime version pinned by this project.`);
   const modern = modernVersions.includes(version);
+  const grouped = groupedVersions.includes(version);
   const file = path.join(plugin, 'lib/client.js');
   const original = file + '.workbench-original';
   if (!fs.existsSync(original)) fs.copyFileSync(file, original);
@@ -28,7 +30,7 @@ module.exports = function patchDsh(runtimeDir) {
   const injection = `\nconst WorkbenchSettingsRoot = (() => { const module = { exports: {} };\n${component}\nreturn module.exports; })();\n`;
   // Subscribe to the public slot ledger so additional plugin controls retain
   // their own stores, handlers and ordering, including after a plugin reload.
-  const generalItems = `inject: (() => {
+  const generalItemsHook = `(() => {
       let version = -1, entries = [];
       return () => ({ hooks: { generalItems: {
         getSnapshot: () => {
@@ -41,14 +43,29 @@ module.exports = function patchDsh(runtimeDir) {
         },
         subscribe: listener => ctx.slots.subscribe("settings.general.item", listener)
       } } });
-    })(),`;
+    })()`;
+  const generalItems = `inject: ${generalItemsHook},`;
   const register = /},\s*SettingsRoot\);/;
   const marker = /exports\.SettingsDocumentStore\s*=\s*SettingsDocumentStore;/;
-  const generalComponent = /function GeneralSection\(\{\s*renderSlot\s*\}\)\s*\{/;
+  const generalComponent = grouped
+    ? /function GeneralSection\(\{\s*renderSlot\s*,\s*useGroups\s*,\s*t\s*\}\)\s*\{/
+    : /function GeneralSection\(\{\s*renderSlot\s*\}\)\s*\{/;
   const generalRegistration = /ctx\.slots\.register\(\{\s*name:\s*[`"']settings\.section[`"']\s*,\s*id:\s*[`"']general[`"']\s*,/;
   let patched = replaceOnce(source, register, '},WorkbenchSettingsRoot);', 'The DSH settings extension entry point changed');
-  patched = replaceOnce(patched, generalComponent, `function GeneralSection({renderSlot,useGeneralItems}){if(window.dshDesktop?.settingsEmbedded===true||window.name==='workbench-settings'||new URLSearchParams(location.search).has('workbench-settings')){return require('react').createElement(WorkbenchSettingsRoot.General,{renderSlot,useGeneralItems});}`, 'The DSH General settings entry point changed');
-  patched = replaceOnce(patched, generalRegistration, match => match + '\n' + generalItems, 'The DSH General settings registration changed');
+  patched = replaceOnce(patched, generalComponent, grouped
+    ? `function GeneralSection({renderSlot,renderFactorySlot,useGroups,t,useGeneralItems}){if(window.dshDesktop?.settingsEmbedded===true||window.name==='workbench-settings'||new URLSearchParams(location.search).has('workbench-settings')){return require('react').createElement(WorkbenchSettingsRoot.General,{renderSlot,renderFactorySlot,useGroups,t,useGeneralItems});}`
+    : `function GeneralSection({renderSlot,useGeneralItems}){if(window.dshDesktop?.settingsEmbedded===true||window.name==='workbench-settings'||new URLSearchParams(location.search).has('workbench-settings')){return require('react').createElement(WorkbenchSettingsRoot.General,{renderSlot,useGeneralItems});}`, 'The DSH General settings entry point changed');
+  if (grouped) {
+    patched = replaceOnce(patched, /renderSlot\(`settings\.general\.group`,\{\},\{only:group\.id\}\)/,
+      `renderSlot('settings.general.group',{renderFactorySlot},{only:group.id})`,
+      'The DSH General settings group view changed');
+    patched = replaceOnce(patched, /return\s*\{\s*hooks\s*:\s*\{\s*groups\s*:/,
+      match => match.replace(/groups(\s*):/, `generalItems: ${generalItemsHook}, groups$1:`),
+      'The DSH General settings registration changed');
+  } else {
+    patched = replaceOnce(patched, generalRegistration, match => match + '\n' + generalItems,
+      'The DSH General settings registration changed');
+  }
   patched = replaceOnce(patched, marker, match => injection + match, 'The DSH settings extension entry point changed');
   fs.writeFileSync(file, patched);
 

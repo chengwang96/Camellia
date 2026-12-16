@@ -539,7 +539,7 @@ class DiscussionService {
       const operation = this.operation(state.id, { participantIds: payload.participantIds, kind: 'send', authorize });
       if (state.requests.some(r => r.id === payload.requestId)) {
         try {
-          this.scheduler.enqueue(state.id, { requestId: payload.requestId, text: payload.text, participantIds: payload.participantIds, mode: payload.mode || 'parallel', attachments });
+          this.scheduler.enqueue(state.id, { requestId: payload.requestId, text: payload.text, participantIds: payload.participantIds, mode: payload.mode || 'parallel', attachments }, { pump: false });
         } finally { operation.settle(); }
       } else {
         try {

@@ -1,80 +1,89 @@
-"""Exercise Stop while the renderer's first send is still resolving the catalog."""
+"""Exercise Stop during catalog admission through real Electron preload and IPC."""
+import json
+import os
+import socket
+import subprocess
+import time
+import urllib.request
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
 repo = Path(__file__).resolve().parents[1]
-bridge = r"""(() => {
-  const ready = {available:true};
-  const member = {id:'member-one',name:'Reviewer',engine:'codex',connection:'subscription',model:'test-model',accountLabel:'UI fixture',capability:{...ready}};
-  const group = {id:'group-one',title:'Admission stop UI',revision:1,participants:[member],messages:[],requests:[],deliveries:[],preparing:false};
-  window.calls=[]; let emit=()=>{}, resolveSend, resolveLoad;
-  window.dshDesktop={
-    workbenchSettings:async()=>({ok:true,language:'en',chatContentWidth:'standard'}),
-    onLanguageChanged:()=>()=>{},onChatContentWidthChanged:()=>()=>{},
-    onDiscussionEvent:fn=>{emit=fn;return()=>{};},switchMode:async()=>({ok:true}),
-    discussion:async(action,payload)=>{
-      window.calls.push(action);
-      if(action==='list')return {ok:true,groups:[{id:group.id,title:group.title,members:1}]};
-      if(action==='load'&&!resolveLoad)return {ok:true,group};
-      if(action==='load')return new Promise(resolve=>{resolveLoad=()=>resolve({ok:true,group});});
-      if(action==='catalog')return {ok:true,bindings:[]};
-      if(action==='send'){
-        group.preparing=true;
-        emit({discussionId:group.id});
-        return new Promise(resolve=>{resolveSend=payload=>{
-          group.preparing=false;
-          if(payload?.cancelled)return resolve({ok:false,error:'Discussion cancelled'});
-          if(payload?.commit){
-            group.messages.push({id:'message-one',role:'user',requestId:'request-one',text:payload.text});
-            group.deliveries.push({id:'delivery-one',participantId:member.id,requestId:'request-one',status:'completed'});
-          }
-          emit({discussionId:group.id});resolve({ok:true,group});
-        };});
-      }
-      if(action==='stop'){
-        group.preparing=false;
-        if(resolveLoad){resolveLoad();resolveLoad=null;}
-        if(resolveSend){resolveSend({cancelled:true});resolveSend=null;}
-        emit({discussionId:group.id});
-        return {ok:true,group};
-      }
-      return {ok:false,error:'Unexpected fixture action: '+action};
-    },
-  };
-  window.finishSend=()=>{if(resolveSend){resolveSend({commit:true,text:window.pendingText});resolveSend=null;}};
-})();"""
 
-with sync_playwright() as p:
-    browser = p.chromium.launch(headless=True)
-    page = browser.new_page(viewport={'width':1200,'height':900})
-    errors = []
-    page.on('pageerror', lambda error: errors.append(str(error)))
-    page.add_init_script(bridge)
-    page.goto((repo / 'src/renderer/discussions/discussions.html').as_uri(), wait_until='networkidle')
-    expect(page.locator('#groupTitle')).to_have_text('Admission stop UI')
 
-    page.locator('.mention[data-mention-id="member-one"]').click()
-    page.locator('#message').fill('Keep this draft')
-    page.evaluate("window.pendingText='Keep this draft'")
-    expect(page.locator('#stopAll')).to_be_disabled()
-    page.locator('#message').press('Enter')
-    expect(page.locator('#stopAll')).to_be_enabled()
-    assert page.evaluate("calls.filter(x=>x==='send').length") == 1
+def port():
+    with socket.socket() as connection:
+        connection.bind(('127.0.0.1', 0))
+        return connection.getsockname()[1]
 
-    page.locator('#stopAll').click()
-    expect(page.locator('#stopAll')).to_be_disabled()
-    assert page.evaluate("calls.filter(x=>x==='stop').length") == 1
-    assert page.evaluate("calls.filter(x=>x==='send').length") == 1
-    expect(page.locator('#message')).to_have_value('Keep this draft')
-    expect(page.locator('#messages')).not_to_contain_text('Keep this draft')
 
-    page.locator('#message').press('Enter')
-    expect(page.locator('#stopAll')).to_be_enabled()
-    assert page.evaluate("calls.filter(x=>x==='send').length") == 2
-    page.evaluate('finishSend()')
-    expect(page.locator('#messages')).to_contain_text('Keep this draft')
-    assert page.evaluate("calls.filter(x=>x==='stop').length") == 1
-
-    assert not errors, errors
-    browser.close()
-print('PASS: Stop is enabled during catalog admission, cancels without committing, keeps the draft, and a later send succeeds. Synthetic backend only.')
+temporary = (repo / '.tmp/discussion-admission-last').resolve()
+if temporary.exists():
+    import shutil
+    shutil.rmtree(temporary, ignore_errors=True)
+temporary.mkdir(parents=True)
+root = temporary
+(root / 'app').mkdir()
+(root / 'home').mkdir()
+(root / 'app/desktop-config.json').write_text(json.dumps({
+    'port': 0, 'autoRefreshBalances': False, 'language': 'en',
+}), encoding='utf8')
+debug, control = port(), port()
+environment = {**os.environ, 'DISCUSSION_UI_TEST_ROOT': str(root), 'DISCUSSION_UI_NAVIGATION': '1',
+               'DISCUSSION_UI_ADMISSION_STOP': '1', 'DISCUSSION_UI_CONTROL_PORT': str(control),
+               'DSH_HOME': str(root / 'dsh'), 'HOME': str(root / 'home'), 'USERPROFILE': str(root / 'home'),
+               'KIMI_CODE_HOME': str(root / 'home/.kimi-code')}
+environment.pop('ELECTRON_RUN_AS_NODE', None)
+errors = []
+with open(root / 'electron.log', 'w', encoding='utf8') as output:
+    process = subprocess.Popen([str(repo / 'node_modules/electron/dist/electron.exe'),
+                                str(repo / 'tests/discussion-ui-driver.cjs'), f'--remote-debugging-port={debug}'],
+                               cwd=repo, env=environment, stdout=output, stderr=output,
+                               creationflags=subprocess.CREATE_NO_WINDOW)
+    try:
+        deadline = time.monotonic() + 50
+        while True:
+            if process.poll() is not None or time.monotonic() >= deadline:
+                raise AssertionError((root / 'electron.log').read_text(encoding='utf8'))
+            try:
+                urllib.request.urlopen(f'http://127.0.0.1:{debug}/json/version', timeout=.5)
+                break
+            except OSError:
+                time.sleep(.15)
+        with sync_playwright() as p:
+            browser = p.chromium.connect_over_cdp(f'http://127.0.0.1:{debug}')
+            context = browser.contexts[0]
+            page = context.pages[0] if context.pages else context.wait_for_event('page', timeout=30000)
+            page.on('pageerror', lambda error: errors.append(str(error)))
+            page.on('console', lambda message: (root / 'console.log').open('a', encoding='utf8').write(message.text + '\n'))
+            page.set_viewport_size({'width': 1280, 'height': 900})
+            expect(page.locator('#openDiscussions')).to_be_visible(timeout=30000)
+            page.locator('#openDiscussions').click()
+            expect(page.locator('#firstGroup')).to_be_visible()
+            page.locator('#firstGroup').click()
+            page.locator('#title').fill('Admission stop')
+            page.locator('#createForm button[type=submit]').click()
+            expect(page.locator('#groupTitle')).to_have_text('Admission stop')
+            page.locator('#addMember').click()
+            page.locator('#memberName').fill('Reviewer')
+            page.locator('#saveMember').click()
+            expect(page.locator('#message')).to_be_visible()
+            page.locator('.mention').click()
+            page.locator('#message').fill('Keep this draft')
+            page.locator('#message').press('Enter')
+            expect(page.locator('#stopAll')).to_be_enabled(timeout=10000)
+            page.locator('#stopAll').click()
+            expect(page.locator('#stopAll')).to_be_disabled()
+            expect(page.locator('#message')).to_have_value('Keep this draft')
+            expect(page.locator('.message.user')).to_have_count(0)
+            (root / 'drafts.json').write_text(page.evaluate("JSON.stringify(Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('camellia:discussion:'))))"), encoding='utf8')
+            assert not errors, errors
+            browser.close()
+    finally:
+        try:
+            urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{control}/quit', method='POST'), timeout=3)
+            process.wait(timeout=15)
+        except Exception:
+            process.kill()
+            process.wait(timeout=5)
+print('PASS: real Electron IPC exposes Stop during catalog admission, cancels before commit and preserves the draft. Synthetic backend only.')

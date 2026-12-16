@@ -28,9 +28,27 @@ async function prepare({ engines = [], check = false, verifyPins = false, google
       continue;
     }
     const expected = verifyPins ? pinnedVersion(root, engine, googleSubscription) : null;
-    const installed = await manager.ensure(engine);
+    let installed;
+    let missing = false;
+    try { installed = await manager.ensure(engine); }
+    catch (error) {
+      if (!verifyPins || !/Download this engine|not installed|engine is not installed/i.test(error.message)) throw error;
+      missing = true;
+    }
+    if (verifyPins && (!installed || installed.version !== expected)) {
+      // Verify-pins is also the supported way to replace a stale local runtime.
+      // The ordinary ensure path intentionally reuses a working install; for
+      // pin verification we must exercise the exact committed manifest.
+      console.log(`${engine}: replacing ${installed ? 'v' + installed.version : 'the missing runtime'} with v${expected}`);
+      const mode = googleSubscription && engine === 'antigravity' ? 'subscription' : 'api';
+      if (installed) {
+        const plan = manager.uninstallPlan(engine, mode);
+        await manager.uninstall(engine, plan);
+      }
+      installed = await manager.ensure(engine, mode, { explicitInstall: true });
+    }
     if (verifyPins && installed.version !== expected)
-      throw new Error(`${engine}: expected v${expected}, found v${installed.version}. Use a fresh worktree to test runtime pins.`);
+      throw new Error(`${engine}: expected v${expected}, found v${installed.version}. The installed runtime could not be replaced.`);
     console.log(`${engine}: ready${verifyPins ? ` (v${installed.version})` : ''}`);
   }
   if (!check && !engines.length) console.log('Choose engines to download: npm run setup:runtimes -- dsh kimi\nAvailable: claude, codex, dsh, kimi, antigravity, grok. Use --all to install every engine.');

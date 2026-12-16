@@ -35,12 +35,14 @@ app.on('browser-window-created', (_event, window) => {
 const { bindingFingerprint } = require('../src/engines/discussions/capabilities');
 const serviceModule = require('../src/engines/discussions/service');
 const OriginalService = serviceModule.DiscussionService;
+const admissionStop = process.env.DISCUSSION_UI_ADMISSION_STOP === '1';
+const eventOrder = process.env.DISCUSSION_UI_EVENT_ORDER === '1';
 const checks = Object.fromEntries(['isolatedSession', 'pinnedBinding', 'continuation', 'stopConfirmed',
   'shellRestricted', 'mcpRestricted', 'subagentsRestricted', 'escalationDisabled',
   'conversationControlDisabled', 'toolsDisabled'].map(key => [key, true]));
 const bindings = ['codex', 'antigravity'].flatMap(engine => ['subscription', 'api'].map(connection => ({
   label: engine === 'codex' ? 'Test Codex' : 'Test Antigravity', accountLabel: 'UI fixture',
-  binding: { engine, connection, model: 'fixture-model', accountRef: 'fixture-account', thinking: '', contextWindow: 64000 },
+  binding: { engine, connection, model: 'fixture-model', accountRef: 'fixture-account', thinking: '', contextWindow: admissionStop ? 0 : 64000 },
 })));
 const callsFile = path.join(root, 'calls.jsonl');
 const rich = process.env.DISCUSSION_UI_RICH === '1';
@@ -98,8 +100,23 @@ const adapters = Object.fromEntries(['codex', 'antigravity'].map(engine => [engi
 }]));
 if (process.env.DISCUSSION_UI_REAL_SERVICE !== '1') {
   serviceModule.DiscussionService = class extends OriginalService {
-    constructor(options) { super({ ...options, registry: undefined, production: undefined, adapters, getCatalog: () => bindings }); }
+    constructor(options) {
+      let blocked = false;
+      const getCatalog = () => admissionStop && blocked ? new Promise((_resolve, reject) => {
+        const abort = () => reject(Object.assign(new Error('Discussion cancelled'), { name: 'AbortError' }));
+        this.catalogAbort = abort;
+        const timer = setTimeout(() => reject(new Error('fixture catalog blocked')), 60000);
+        timer.unref?.();
+      }) : bindings;
+      const production = admissionStop ? { checks: new Map(), refresh() {}, canVerify: () => false, reason: () => 'fixture',
+        cancel() {}, async verify() {}, async shutdown() {} } : undefined;
+      super({ ...options, registry: undefined, production, adapters, getCatalog });
+      this.blockCatalog = () => { blocked = true; };
+    }
     async call(action, payload) {
+      if (admissionStop && action === 'send' && !payload.onlyNote) this.blockCatalog?.();
+      if (admissionStop && action === 'stop') this.catalogAbort?.();
+      if (admissionStop) fs.appendFileSync(path.join(root, 'admission.jsonl'), JSON.stringify({ action, payload }) + '\n');
       if (rich) {
         fs.appendFileSync(path.join(root, 'actions.jsonl'), JSON.stringify({ action }) + '\n');
         const unsupported = path.join(root, 'unsupported-actions.json');
@@ -107,7 +124,23 @@ if (process.env.DISCUSSION_UI_REAL_SERVICE !== '1') {
         // rich interactions existed, including its original unstructured error.
         if (fs.existsSync(unsupported) && JSON.parse(fs.readFileSync(unsupported, 'utf8')).includes(action)) throw new Error('Unknown discussion action');
       }
-      return super.call(action, payload);
+      try {
+        const result = await super.call(action, payload);
+        if (eventOrder && action === 'load') {
+          const staleFile = path.join(root, 'stale-load.json');
+          if (fs.existsSync(staleFile)) {
+            const stale = JSON.parse(fs.readFileSync(staleFile, 'utf8'));
+            fs.rmSync(staleFile, { force: true });
+            return { ...result, group: stale };
+          }
+          fs.writeFileSync(path.join(root, 'last-load.json'), JSON.stringify(result.group));
+        }
+        if (admissionStop && action === 'send') fs.appendFileSync(path.join(root, 'admission.jsonl'), JSON.stringify({ action: 'send:resolved', ok: true }) + '\n');
+        return result;
+      } catch (error) {
+        if (admissionStop && action === 'send') fs.appendFileSync(path.join(root, 'admission.jsonl'), JSON.stringify({ action: 'send:rejected', error: error.message }) + '\n');
+        throw error;
+      }
     }
   };
 }
@@ -121,6 +154,16 @@ app.whenReady().then(() => {
   // before-quit handler still drains the real discussion scheduler.
   require('node:http').createServer((req, res) => {
     if (req.method === 'POST' && req.url === '/quit') { res.end('ok'); setImmediate(() => app.quit()); }
+    else if (req.method === 'POST' && req.url === '/event') {
+      let body = ''; req.on('data', chunk => body += chunk);
+      req.on('end', () => {
+        try {
+          const payload = JSON.parse(body || '{}');
+          BrowserWindow.getAllWindows()[0]?.webContents.send('dsh:discussion-event', payload);
+          res.end('ok');
+        } catch (error) { res.statusCode = 400; res.end(error.message); }
+      });
+    }
     else { res.statusCode = 404; res.end(); }
   }).listen(Number(process.env.DISCUSSION_UI_CONTROL_PORT), '127.0.0.1');
 });
