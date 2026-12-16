@@ -69,9 +69,17 @@ window.CamelliaDiscussionRich = { create({ getGroup, call, mutate, getAttachment
     }
     let process = item.querySelector('.discussion-tools');
     if (!process) { process = node('div', 'discussion-tools'); item.querySelector('.message-header').after(process); }
+    const state = previous || {};
+    const finished = !['queued', 'preparing', 'running', 'stopping'].includes(delivery.status);
+    if (finished && state.item && state.item !== item && state.el) {
+      // The final message replaces the pending row. Do not carry a disclosure
+      // expanded on that transient row into the completed answer.
+      state.el.open = false;
+      delete state.el.dataset.userExpanded;
+    }
+    state.item = item;
     process.replaceChildren();
     const tools = delivery.tools || [];
-    const state = previous || {};
     processes.set(key, state);
     let bucket = process;
     if (tools.length) {
@@ -79,7 +87,6 @@ window.CamelliaDiscussionRich = { create({ getGroup, call, mutate, getAttachment
         const el = controls.executionProcess();
         state.el = el; state.body = el.querySelector('.execution-process-body');
       }
-      const finished = !['queued', 'preparing', 'running', 'stopping'].includes(delivery.status);
       // Pending message nodes are recreated on every update. Keep the disclosure
       // with its delivery so both it and individual tool cards stay expanded.
       if (finished && state.finished === false && state.el.dataset.userExpanded !== 'true') state.el.open = false;

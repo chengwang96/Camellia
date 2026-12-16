@@ -37,7 +37,10 @@ bridge = r"""(() => {
     emitDiscussion({discussionId:source.id});
   };
   const chatListeners = new Set(), discussionListeners = new Set();
-  window.emitDiscussion = event => { for (const fn of discussionListeners) fn(event); };
+  window.emitDiscussion = event => {
+    const summary = discussionRows().find(row => row.id === event.discussionId);
+    for (const fn of discussionListeners) fn({ ...event, ...(summary ? { summary } : {}) });
+  };
   window.fixtureActivity = activity => { fixture.activity = activity; for (const fn of chatListeners) fn({type:'conversation:activity',session_id:fixture.id,engine:'codex',activity}); };
   window.modeNavigations = []; window.handoffs = []; window.failNavigation = false;
   window.dshDesktop = {
@@ -164,7 +167,9 @@ def check_verification_navigation(page, embedded=False):
     page.evaluate("""() => {
       const other = structuredClone(fixtureGroup);
       Object.assign(other,{id:'other-group',title:'Another discussion',messages:[],requests:[],deliveries:[],verifying:false});
-      fixtureGroups.push(other); window.holdDiscussionSends=true; emitDiscussion({discussionId:fixtureGroup.id});
+      fixtureGroups.push(other); window.holdDiscussionSends=true;
+      emitDiscussion({discussionId:'other-group', type:'phase', summary:{id:'other-group', title:'Another discussion', members:1}});
+      emitDiscussion({discussionId:fixtureGroup.id});
     }""")
     page.locator(rows + ' [data-group-id="other-group"]').wait_for()
     surface.locator('#mentions .mention').first.click()
