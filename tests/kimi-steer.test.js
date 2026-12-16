@@ -14,6 +14,7 @@ const source = `
 IAgentPromptChannel = createDecorator("agentPromptService")
 async submitSteer(payload)
 activeTurnId: this.active?.id
+promptHandle(id) {
 */
 const server = testServer;
 function createAcpAgentApp(getServer) {
@@ -28,10 +29,11 @@ function runNative() {
 }
 `;
 
-async function fixture(modern = false) {
+async function fixture(modern = false, sendMarker = 'this.sendNotification(admitted, true);', promptSnapshot = false) {
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-  const fixtureSource = modern ? source.replace('IAgentPromptChannel = createDecorator("agentPromptService")\nasync submitSteer(payload)\nactiveTurnId: this.active?.id',
-    'activeTurnId: loop?.state.turn?.id ?? active?.id\nconst { id, entry: admitted } = this.admit(entry);\nthis.sendNotification(admitted, true);\ncamelliaPromptEnded(event, aborted) {') : source;
+  let fixtureSource = modern ? source.replace('IAgentPromptChannel = createDecorator("agentPromptService")\nasync submitSteer(payload)\nactiveTurnId: this.active?.id',
+    'activeTurnId: loop?.state.turn?.id ?? active?.id\nconst { id, entry: admitted } = this.admit(entry);\n' + sendMarker + '\ncamelliaPromptEnded(event, aborted) {') : source;
+  if (promptSnapshot) fixtureSource = fixtureSource.replace('promptHandle(id) {', 'promptSnapshot(id) {');
   const patched = patchKimiSteer(fixtureSource);
   assert.ok(patched);
   const calls = { prepared: [], submitted: [] };
@@ -46,6 +48,7 @@ async function fixture(modern = false) {
     submit: (...args) => { calls.submitted.push(args); return { id: 'steer-prompt' }; },
     sendNow: (...args) => { calls.submitted.push(args); return { id: 'steer-prompt' }; },
     promptHandle: () => ({ state: 'pending' }),
+    promptSnapshot: () => ({ state: 'pending' }),
   };
   const agent = { accessor: { get: () => loop } };
   const native = { accessor: { get: () => ({ handleOf: () => agent }) } };
@@ -94,6 +97,13 @@ test('Kimi 2.6 steering uses native immediate input and tracks its continuation 
     ] },
     meta: { origin: { kind: 'user' }, tracked: true },
   });
+  assert.deepEqual([...driver.camelliaSteers], ['steer-prompt']);
+});
+
+test('Kimi 2.10 steering accepts direct native loop delivery', async () => {
+  const { api, server, driver } = await fixture(true, 'this.loop.sendNow(admitted);', true);
+  assert.deepEqual(await api.steer(server, { sessionId: 'session', prompt: [{ type: 'text', text: 'Correction' }] }),
+    { turnId: 7, promptId: 'steer-prompt' });
   assert.deepEqual([...driver.camelliaSteers], ['steer-prompt']);
 });
 
@@ -146,6 +156,7 @@ test('KimiSession sends inline images and appends portable history only after na
 
 test('unknown Kimi native layouts do not receive a steer bridge', t => {
   assert.equal(patchKimiSteer(source.replace('async submitSteer(payload)', 'async changedSteer(payload)')), null);
+  assert.equal(patchKimiSteer(source.replace('promptHandle(id) {', 'changedPromptState(id) {')), null);
   assert.equal(patchKimiSteer(source + '\n// session/camellia_steer\n'), null);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kimi-unknown-runtime-'));
   t.after(() => removeTree(root));
@@ -178,7 +189,7 @@ test('verified Kimi upgrades load queue, error, history and steer adapters throu
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kimi-verified-runtime-'));
   t.after(() => removeTree(root));
   const native = fs.readFileSync(pinnedRuntime, 'utf8');
-  for (const version of ['2.4.0', '2.4.1', '2.5.1', '2.5.2', '2.6.2', '2.6.3', '2.7.0', '2.8.1', '2.9.0', '2.9.1']) {
+  for (const version of ['2.4.0', '2.4.1', '2.5.1', '2.5.2', '2.6.2', '2.6.3', '2.7.0', '2.8.1', '2.9.0', '2.9.1', '2.10.0']) {
     const directory = path.join(root, version);
     fs.mkdirSync(path.join(directory, 'dist'), { recursive: true });
     fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ name: '@moonshot-ai/kimi-code', version }));

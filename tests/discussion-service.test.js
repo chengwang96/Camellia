@@ -877,8 +877,11 @@ test('production recovery removes managed temporary credentials only after verif
   const { WindowsJobJournal } = require('../src/engines/discussions/windows-job-journal');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'production-recovery-'));
   t.after(() => removeTree(dir));
-  const jobs = processJobs('win32');
   const journal = new WindowsJobJournal({ dir: path.join(dir, 'discussions', 'windows-jobs') });
+  // Credential cleanup does not depend on an OS job supervisor. Keep identity
+  // verification and release proofs deterministic on every runner platform.
+  const jobs = { ...processJobs('win32'), recover: async ({ identity, journal }) => ({
+    ...journal.read(identity), stopped: true, released: true }) };
   const production = Object.assign(Object.create(DiscussionProduction.prototype), {
     root: path.join(dir, 'discussions'), jobs, journal, activities: new Map(),
   });
@@ -901,8 +904,10 @@ test('production recovery rejects mismatched identities and failed temporary-res
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'production-recovery-reject-'));
   t.after(() => removeTree(dir));
   const journal = new WindowsJobJournal({ dir: path.join(dir, 'discussions', 'windows-jobs') });
+  const jobs = { ...processJobs('win32'), recover: async ({ identity, journal }) => ({
+    ...journal.read(identity), stopped: true, released: true }) };
   const production = Object.assign(Object.create(DiscussionProduction.prototype), {
-    root: path.join(dir, 'discussions'), jobs: processJobs('win32'), journal, activities: new Map(),
+    root: path.join(dir, 'discussions'), jobs, journal, activities: new Map(),
   });
   const identity = { runtimeId: randomUUID(), deliveryId: randomUUID(), generation: 1 };
   journal.reserve(identity);

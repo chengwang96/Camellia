@@ -38,16 +38,27 @@ function patchKimiSteer(source) {
   ];
   const modernContracts = [
     'activeTurnId: loop?.state.turn?.id ?? active?.id',
-    'const { id, entry: admitted } = this.admit(entry);',
-    'this.sendNotification(admitted, true);',
   ];
+  const modernAdmit = [
+    'const { id, entry: admitted } = this.admit(entry);',
+    'const { id, entry: admitted } = this.admit(entry, running);',
+  ].filter(marker => source.split(marker).length === 2);
+  const modernSend = [
+    'this.sendNotification(admitted, true);',
+    'this.loop.sendNow(admitted);',
+  ].filter(marker => source.split(marker).length === 2);
+  const promptStateMethods = [
+    ['promptHandle(id) {', 'promptHandle'],
+    ['promptSnapshot(id) {', 'promptSnapshot'],
+  ].filter(([marker]) => source.split(marker).length === 2);
   // 2.6 moved immediate input to sendNow and can finish the current native
   // turn before starting the correction. Keep the ACP response attached to
   // that continuation, rather than reporting an empty completed response.
   const matches = contracts => contracts.every(marker => source.split(marker).length === 2);
-  const modern = matches(modernContracts), legacy = matches(legacyContracts);
+  const modern = matches(modernContracts) && modernAdmit.length === 1 && modernSend.length === 1, legacy = matches(legacyContracts);
   if (source.includes('session/camellia_steer')
       || modern === legacy
+      || promptStateMethods.length !== 1
       || [anchor, chain, owner, 'async preparePromptContent(blocks)'].some(marker => source.split(marker).length !== 2)) return null;
   if (modern && !source.includes('camelliaPromptEnded(event, aborted) {')) {
     source = patchKimiAcpTurns(source);
@@ -71,7 +82,7 @@ function patchKimiSteer(source) {
       meta: { origin: { kind: "user" }, tracked: true }
     }`};
     const { id } = loop.${modern ? 'sendNow' : 'submit'}(instruction${modern ? '' : ', { steerIfActive: true }'});
-    const handle = loop.promptHandle(id);
+    const handle = loop.${promptStateMethods[0][1]}(id);
     if (!handle || ["blocked", "failed", "cancelled"].includes(handle.state))
       throw new Error("Kimi did not accept the instruction for the expected turn. Check the conversation before retrying.");
     ${modern ? `const driver = server.getSession(sessionId)?.driver;

@@ -73,7 +73,8 @@ async function main() {
     for (const value of [
       { id: 'ui', choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: '先检查工作区，再写入文件。' } }] },
       { id: 'ui', choices: [{ index: 0, delta }] },
-      { id: 'ui', choices: [{ index: 0, delta: {}, finish_reason: useTool ? 'tool_calls' : 'stop' }] }, '[DONE]',
+      { id: 'ui', choices: [{ index: 0, delta: {}, finish_reason: useTool ? 'tool_calls' : 'stop' }],
+        usage: { prompt_tokens: 50, completion_tokens: 10, total_tokens: 60 } }, '[DONE]',
     ]) res.write(frame(value));
     res.end();
   });

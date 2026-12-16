@@ -36,12 +36,19 @@ async function fixture() {
         return { error: Object.assign(new Error(error?.message || 'The turn failed.'), { code: -32603 }) };
       },
       mapPromptLaunchError: error => error,
+      onCoreLoopEvent: (bus, type, handler) => bus.subscribe(type, handler),
       turnEndReasonToStopReason: (reason, error) => reason === 'cancelled' ? 'cancelled'
         : reason === 'blocked' || error?.code === 'provider.filtered' ? 'refusal' : 'end_turn',
       assistantDeltaToSessionUpdate: (sessionId, event) => ({ sessionId, update: { content: { text: event.delta } } }),
     });
   }
-  const listeners = new Map(), updates = [], submissions = [], cancellations = [];
+  const listeners = new Map(), coreListeners = new Map(), updates = [], submissions = [], cancellations = [];
+  const bus = { subscribe(type, callback) {
+    const callbacks = coreListeners.get(type) || [];
+    callbacks.push(callback);
+    coreListeners.set(type, callbacks);
+    return { dispose() {} };
+  } };
   const events = { on(type, callback) {
     const callbacks = listeners.get(type) || [];
     callbacks.push(callback);
@@ -51,12 +58,19 @@ async function fixture() {
   const agent = { events, getModel: async () => 'fixture', getThinking: async () => 'off',
     prompt: async input => { submissions.push(input); }, cancel: async input => { cancellations.push(input); } };
   const session = { agent: () => agent, events: { on: () => ({ dispose() {} }) }, skills: { list: async () => [] } };
-  const native = new NativeSession({ sessionUpdate: async row => updates.push(row) }, { session: () => session },
-    'fixture', { onTerminalCreated: () => () => {} });
+  const native = source.includes('const bus = this.resolveMainAgentBus(this.sessionId);')
+    ? new NativeSession({ sessionUpdate: async row => updates.push(row) }, { session: () => session },
+      'fixture', { onTerminalCreated: () => () => {} }, undefined, undefined, () => bus)
+    : new NativeSession({ sessionUpdate: async row => updates.push(row) }, { session: () => session },
+      'fixture', { onTerminalCreated: () => () => {} });
   native.emitUsageUpdate = () => {};
   await native.init();
   return { native, agent, submissions, cancellations, updates,
-    emit: (type, event) => { for (const callback of listeners.get(type) || []) callback({ type, ...event }); } };
+    emit: (type, event) => {
+      for (const callback of listeners.get(type) || []) callback({ type, ...event });
+      if (type === 'assistant.delta') for (const callback of coreListeners.get('llm.delta.part') || [])
+        callback({ type: 'llm.delta.part', turnId: event.turnId, part: { type: 'text', text: event.delta } });
+    } };
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
