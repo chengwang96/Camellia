@@ -291,7 +291,7 @@ test('recovery permanently seals a prepared delivery before reporting an empty j
   const proc = supervisor.spawn(process.execPath, ['-e', 'require("node:fs").writeFileSync(process.argv[1], "started")', marker], opts);
   const [error] = await once(proc, 'error'); assert.match(error.message, /sealed/);
   await supervisor.stop(); assert.equal(fs.existsSync(marker), false);
-  await assert.rejects(prepareWindowsJob({ identity: supervisor.identity, journal }), /EEXIST/);
+  await assert.rejects(prepareWindowsJob({ identity: supervisor.identity, journal }), /sealed|EEXIST/);
   const repeated = await recoverWindowsJob({ identity: supervisor.identity, journal });
   assert.equal(repeated.jobAbsent, true); assert.equal(repeated.activeProcesses, 0);
 });
@@ -301,7 +301,7 @@ test('recovery of a reservation without a started helper still seals against lat
   const proof = await recoverWindowsJob({ identity: input, journal });
   assert.equal(proof.jobAbsent, true); assert.equal(proof.stopped, true);
   assert.equal(fs.readFileSync(journal.read(input).sealFile, 'utf8'), 'sealed\n');
-  await assert.rejects(prepareWindowsJob({ identity: input, journal }), /EEXIST/);
+  await assert.rejects(prepareWindowsJob({ identity: input, journal }), /sealed|EEXIST/);
 });
 
 test('missing or mismatched records cannot release another delivery', windows, async t => {
@@ -344,4 +344,17 @@ test('damaged launch records fail closed and cannot be replaced with an unrelate
   fs.writeFileSync(paths.recordFile, 'x'.repeat(4097));
   await assert.rejects(recoverWindowsJob({ identity: input, journal }), /invalid/);
   assert.equal(fs.existsSync(paths.sealFile), false);
+});
+test('a launch journal reserved before account setup is reusable by the supervisor exactly once', windows, async t => {
+  const { WindowsJobJournal } = require('../src/engines/discussions/windows-job-journal');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'claim-'));
+  t.after(() => removeTree(root));
+  const journal = new WindowsJobJournal({ dir: path.join(root, 'jobs') });
+  const input = identity();
+  const first = journal.claim(input);
+  const second = journal.claim(input);
+  assert.equal(first.recordFile, second.recordFile);
+  assert.throws(() => journal.reserve(input), /EEXIST/);
+  fs.writeFileSync(second.sealFile, 'sealed\n');
+  assert.throws(() => journal.claim(input), /sealed/);
 });

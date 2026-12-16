@@ -239,7 +239,7 @@ test('group rename, pin and permanent removal survive restart and leave the neig
 function autoVerification(h, verify) {
   const adapter = h.options.adapters.codex, evidence = adapter.evidence, admitted = new Set(), checks = new Map();
   adapter.evidence = binding => admitted.has(bindingFingerprint(binding)) ? evidence(binding) : null;
-  h.service.production = { checks, refresh() {}, canVerify: binding => binding.engine === 'codex',
+  const production = { checks, refresh() {}, canVerify: binding => binding.engine === 'codex',
     reason: () => 'Unsupported test connection', cancel: key => checks.get(key)?.abort(),
     async verify(binding) {
       const key = bindingFingerprint(binding);
@@ -254,6 +254,9 @@ function autoVerification(h, verify) {
       await Promise.allSettled([...checks.values()].map(check => check.promise));
     },
   };
+  production.verify = production.verify.bind(production);
+  h.service.production = production;
+  if (h.service.hub) h.service.hub = null;
 }
 
 test('adding members stays local; sending commits immediately and shares one background check', async t => {
@@ -617,12 +620,149 @@ test('unsupported saved members are rejected before verification, history change
 test('cancel member verification while catalog is loading prevents a late check from starting', async t => {
   const h = setup(t), group = await createMembers(h.service, 1); let checked = 0, release;
   autoVerification(h, async () => { checked++; });
-  h.service.getCatalog = () => new Promise(resolve => { release = resolve; });
+  const loadCatalog = h.options.getCatalog;
+  h.service.getCatalog = () => new Promise((resolve, reject) => { release = () => resolve(loadCatalog()); });
   const verification = h.service.call('verify-member', { id: group.id, participantId: group.participants[0].id });
   const rejected = assert.rejects(verification, /cancelled/);
   await h.service.call('cancel-member-verification', { id: group.id, participantId: group.participants[0].id });
   release([{ binding: h.binding }]); await rejected;
   assert.equal(checked, 0); assert.equal(h.service.active, false);
+});
+
+test('restart during prelaunch preparation can finish Stop all and retry without native recovery', async t => {
+  const h = setup(t);
+  const { group } = await h.service.call('create', { title: 'Prelaunch restart' });
+  const { bindings } = await h.service.call('catalog');
+  const added = await h.service.call('add-member', { id: group.id, bindingId: bindings[0].id, name: 'Member' });
+  const memberId = added.group.participants[0].id;
+  const request = h.service.manager.enqueue(group.id, { requestId: 'prelaunch', text: 'Question',
+    participantIds: [memberId], mode: 'serial' });
+  const prepared = h.service.manager.prepare(group.id, request.deliveryIds[0]);
+  assert.equal(prepared.status, 'preparing');
+  h.service.manager.store.close();
+
+  const restarted = new DiscussionService(h.options);
+  const interrupted = restarted.manager.get(group.id).deliveries[0];
+  assert.equal(interrupted.status, 'interrupted');
+  assert.equal(restarted.view(restarted.manager.get(group.id)).deliveries[0].recovery, 'prelaunch');
+  assert.equal(restarted.manager.get(group.id).participants[0].retiredSessions.at(-1).recoveryRequired, false);
+  await restarted.call('stop', { id: group.id });
+  assert.equal((await restarted.call('load', { id: group.id })).group.stopping, false);
+  await restarted.call('retry', { id: group.id, deliveryId: interrupted.id, actionId: 'prelaunch-retry' });
+  for (let i = 0; i < 20 && restarted.active; i++) await tick();
+  assert.equal(h.calls.length, 1);
+  assert.equal(restarted.manager.get(group.id).deliveries.find(d => d.retryOf === interrupted.id).status, 'completed');
+  await restarted.shutdown();
+});
+
+test('interrupted native activity requires its own released proof and settles pending removal and stop after recovery', async t => {
+  const h = setup(t), group = await createMembers(h.service, 1), member = group.participants[0];
+  const request = h.service.manager.enqueue(group.id, { requestId: 'native-interrupt', text: 'Question',
+    participantIds: [member.id] });
+  const delivery = h.service.manager.prepare(group.id, request.deliveryIds[0]);
+  h.service.manager.saveInput(group.id, delivery.id, delivery.generation, { prompt: 'input', inputThroughSeq: delivery.inputThroughSeq });
+  h.service.manager.start(group.id, delivery.id, delivery.generation, randomUUID());
+  h.service.manager.store.close();
+  const restarted = new DiscussionService(h.options);
+  assert.equal(restarted.view(restarted.manager.get(group.id)).deliveries[0].recovery, 'native');
+  assert.equal(restarted.manager.get(group.id).participants[0].retiredSessions.at(-1).recoveryRequired, true);
+  await assert.rejects(restarted.call('retry', { id: group.id, deliveryId: delivery.id, actionId: 'blocked' }), /recovery/);
+  const proofs = [];
+  restarted.scheduler.production = { async confirmStopped({ identity }) {
+    proofs.push(identity.deliveryId);
+    return { ...identity, stopped: true, released: true };
+  } };
+  restarted.manager.beginStopAll(group.id);
+  restarted.manager.beginRemoval(group.id, member.id);
+  const recovered = await restarted.call('recover-activity', { id: group.id, participantId: member.id });
+  assert.equal(recovered.group.stopping, false);
+  assert.equal(recovered.group.participants[0].removed, true);
+  assert.deepEqual(proofs, [delivery.id]);
+  await restarted.shutdown();
+});
+
+test('canceling one group shared verification leaves another group waiting on the same check', async t => {
+  const h = setup(t);
+  let starts = 0, release, resolveOnce;
+  const firstStarted = new Promise(resolve => { resolveOnce = resolve; });
+  let aborted = 0;
+  autoVerification(h, async (_binding, signal) => {
+    starts++;
+    await new Promise((resolve, reject) => {
+      release = resolve;
+      signal.addEventListener('abort', () => { aborted++; reject(new Error('Discussion cancelled')); }, { once: true });
+      if (starts === 1) resolveOnce();
+    });
+  });
+  const { group: first } = await h.service.call('create', { title: 'First' });
+  const { group: second } = await h.service.call('create', { title: 'Second' });
+  const { bindings } = await h.service.call('catalog');
+  const a = (await h.service.call('add-member', { id: first.id, bindingId: bindings[0].id, name: 'A' })).group.participants[0];
+  const b = (await h.service.call('add-member', { id: second.id, bindingId: bindings[0].id, name: 'B' })).group.participants[0];
+  const firstCheck = h.service.call('verify-member', { id: first.id, participantId: a.id });
+  const firstRejected = assert.rejects(firstCheck, /cancelled/);
+  await firstStarted;
+  const secondCheck = h.service.call('verify-member', { id: second.id, participantId: b.id });
+  await tick();
+  assert.equal(starts, 1);
+  await h.service.call('cancel-member-verification', { id: first.id, participantId: a.id });
+  assert.equal(aborted, 0);
+  await firstRejected;
+  assert.equal((await h.service.call('load', { id: second.id })).group.participants[0].verifying, true);
+  // A shared binding is only canceled after its final subscriber leaves.
+  assert.equal((await h.service.call('load', { id: first.id })).group.participants[0].verifying, false);
+  release();
+  await secondCheck;
+  for (let i = 0; i < 20 && h.service.active; i++) await tick();
+  assert.equal(starts, 1);
+  assert.equal((await h.service.call('load', { id: second.id })).group.participants[0].capability.available, true);
+  await h.service.shutdown();
+});
+
+test('a delivery stop only fences a retry for that exact attempt', async t => {
+  const h = setup(t), group = await createMembers(h.service, 1), member = group.participants[0];
+  const first = h.service.manager.enqueue(group.id, { requestId: 'first', text: 'One', participantIds: [member.id] });
+  const active = h.service.manager.prepare(group.id, first.deliveryIds[0]);
+  h.service.manager.saveInput(group.id, active.id, active.generation, { prompt: 'input', inputThroughSeq: active.inputThroughSeq });
+  h.service.manager.start(group.id, active.id, active.generation, randomUUID());
+  h.service.manager.fail(group.id, active.id, active.generation, 'failed',
+    { runtimeId: active.runtimeId, deliveryId: active.id, generation: active.generation, stopped: true, released: true }, 'fixture failure');
+  const retry = h.service.operation(group.id, { participantIds: [member.id], kind: 'retry', deliveryId: active.id });
+  const unrelated = h.service.operation(group.id, { participantIds: [member.id], kind: 'send' });
+  h.service.abortOperations(group.id, op => op.kind === 'retry' && op.deliveryId === active.id);
+  assert.equal(retry.cancelled, true);
+  assert.equal(unrelated.cancelled, false);
+  unrelated.settle(); retry.settle();
+  await h.service.shutdown();
+});
+
+test('Stop rejects an in-flight send before it commits a message or starts a check', async t => {
+  const h = setup(t);
+  autoVerification(h, async () => { throw new Error('must not verify after Stop'); });
+  const { group } = await h.service.call('create', { title: 'Stop pending send' });
+  const { bindings } = await h.service.call('catalog');
+  const member = (await h.service.call('add-member', { id: group.id, bindingId: bindings[0].id, name: 'Member' })).group.participants[0];
+  let release;
+  h.service.getCatalog = () => new Promise(resolve => { release = resolve; });
+  const pending = h.service.call('send', { id: group.id, requestId: 'pending-send', text: 'Do not commit',
+    participantIds: [member.id] });
+  await tick();
+  await h.service.call('stop', { id: group.id });
+  release([{ binding: h.binding }]);
+  await assert.rejects(pending, /cancelled/);
+  assert.equal(h.service.manager.get(group.id).messages.length, 0);
+  assert.equal(h.service.manager.get(group.id).deliveries.length, 0);
+  assert.equal(h.service.active, false);
+  await h.service.shutdown();
+  const fresh = setup(t);
+  const created = (await fresh.service.call('create', { title: 'After stop' })).group;
+  const catalog = (await fresh.service.call('catalog')).bindings;
+  const added = (await fresh.service.call('add-member', { id: created.id, bindingId: catalog[0].id, name: 'Member' })).group;
+  await fresh.service.call('send', { id: created.id, requestId: 'after-stop', text: 'This is new',
+    participantIds: [added.participants[0].id] });
+  for (let i = 0; i < 20 && fresh.service.active; i++) await tick();
+  assert.equal(fresh.calls.length, 1);
+  await fresh.service.shutdown();
 });
 
 test('answer events update delivery text without rereading the discussion record', async t => {
@@ -639,5 +779,337 @@ test('answer events update delivery text without rereading the discussion record
   assert.equal(reads, 1);
   assert.equal(events[1].summary.id, group.id);
   assert.equal(events[1].summary.lastMessageAt, group.lastMessageAt);
+  await h.service.shutdown();
+});
+test('restart recovery, stop lock and same-group reuse settle in one service', async t => {
+  const h = setup(t), group = await createMembers(h.service, 1), member = group.participants[0];
+  const request = h.service.manager.enqueue(group.id, { requestId: 'recover-then-retry', text: 'Question', participantIds: [member.id] });
+  const delivery = h.service.manager.prepare(group.id, request.deliveryIds[0]);
+  h.service.manager.saveInput(group.id, delivery.id, delivery.generation, { prompt: 'input', inputThroughSeq: delivery.inputThroughSeq });
+  h.service.manager.start(group.id, delivery.id, delivery.generation, randomUUID());
+  h.service.manager.store.close();
+  const restarted = new DiscussionService(h.options);
+  const proofs = [];
+  restarted.scheduler.production = { async confirmStopped({ identity }) {
+    proofs.push(identity.deliveryId); return { ...identity, stopped: true, released: true };
+  } };
+  await assert.rejects(restarted.call('stop', { id: group.id }), /recovery/);
+  const recovered = await restarted.call('recover-activity', { id: group.id, participantId: member.id });
+  assert.equal(recovered.group.stopping, false);
+  assert.equal(restarted.manager.isStopping(group.id), false);
+  assert.deepEqual(proofs, [delivery.id]);
+  await restarted.call('retry', { id: group.id, deliveryId: delivery.id, actionId: 'retry-after-recovery' });
+  for (let i = 0; i < 20 && restarted.active; i++) await tick();
+  const retry = restarted.manager.get(group.id).deliveries.find(row => row.retryOf === delivery.id);
+  assert.equal(retry.status, 'completed');
+  await restarted.shutdown();
+});
+test('a restart with an unreleased native member blocks another writer in the same group', async t => {
+  const h = setup(t), group = await createMembers(h.service, 2), [owner, peer] = group.participants;
+  const adapter = h.options.adapters.codex, evidence = adapter.evidence;
+  adapter.evidence = binding => {
+    const base = evidence(binding);
+    return { ...base, mode: 'native-tools', checks: { ...base.checks, permissionsRouted: true, workspaceQueue: true } };
+  };
+  const request = h.service.manager.enqueue(group.id, { requestId: 'native-owner', text: 'Own work', participantIds: [owner.id] });
+  const delivery = h.service.manager.prepare(group.id, request.deliveryIds[0], 'native-tools');
+  h.service.manager.saveInput(group.id, delivery.id, delivery.generation, { prompt: 'input', inputThroughSeq: delivery.inputThroughSeq });
+  h.service.manager.start(group.id, delivery.id, delivery.generation, randomUUID());
+  h.service.manager.store.close();
+  const restarted = new DiscussionService(h.options);
+  await restarted.call('send', { id: group.id, requestId: 'peer-write', text: 'Do not overlap',
+    participantIds: [peer.id] });
+  for (let i = 0; i < 12 && restarted.active; i++) await tick();
+  const state = restarted.manager.get(group.id);
+  assert.equal(state.deliveries.at(-1).status, 'queued');
+  assert.equal(restarted.view(state).deliveries.at(-1).blockedReason, 'workspace-busy');
+  assert.equal(h.calls.length, 0);
+  await restarted.shutdown();
+});
+
+test('interrupted recovery records remain readable by the released v1 validator', async t => {
+  const h = setup(t), group = await createMembers(h.service, 1), member = group.participants[0];
+  const request = h.service.manager.enqueue(group.id, { requestId: 'v1-read', text: 'Question', participantIds: [member.id] });
+  const delivery = h.service.manager.prepare(group.id, request.deliveryIds[0]);
+  h.service.manager.saveInput(group.id, delivery.id, delivery.generation, { prompt: 'input', inputThroughSeq: delivery.inputThroughSeq });
+  h.service.manager.start(group.id, delivery.id, delivery.generation, randomUUID());
+  h.service.manager.store.close();
+  const restarted = new DiscussionService(h.options);
+  const state = restarted.manager.get(group.id);
+  assert.equal(restarted.view(state).deliveries[0].recovery, 'native');
+  const schemaFile = path.join(os.tmpdir(), 'camellia-head-schema-' + randomUUID() + '.js');
+  fs.writeFileSync(schemaFile, require('node:child_process').execFileSync('git',
+    ['show', 'HEAD:src/engines/discussions/schema.js'], { encoding: 'utf8' })
+    .replace(/require\('\.\.\/\.\.\/api\/context-capacity'\)/, "require('" + path.join(__dirname, '../src/api/context-capacity.js').replaceAll('\\', '/') + "')")
+    .replace(/require\('\.\/capabilities'\)/, "require('" + path.join(__dirname, '../src/engines/discussions/capabilities.js').replaceAll('\\', '/') + "')")
+    .replace(/require\('\.\/native-storage'\)/, "require('" + path.join(__dirname, '../src/engines/discussions/native-storage.js').replaceAll('\\', '/') + "')")
+    .replace(/require\('\.\/assets'\)/, "require('" + path.join(__dirname, '../src/engines/discussions/assets.js').replaceAll('\\', '/') + "')"));
+  t.after(() => fs.rmSync(schemaFile, { force: true }));
+  const module = { exports: {} };
+  new Function('require', 'module', 'exports', fs.readFileSync(schemaFile, 'utf8'))(require, module, module.exports);
+  assert.doesNotThrow(() => module.exports.validateDiscussion(JSON.parse(JSON.stringify(state)), group.id));
+  await restarted.shutdown();
+});
+test('a saved input with no job reservation stays isolated and exposes a specific recovery blocker', async t => {
+  const h = setup(t), group = await createMembers(h.service, 1), member = group.participants[0];
+  const request = h.service.manager.enqueue(group.id, { requestId: 'saved-no-job', text: 'Question', participantIds: [member.id] });
+  const delivery = h.service.manager.prepare(group.id, request.deliveryIds[0]);
+  h.service.manager.saveInput(group.id, delivery.id, delivery.generation, { prompt: 'input', inputThroughSeq: delivery.inputThroughSeq });
+  h.service.manager.store.close();
+  const restarted = new DiscussionService(h.options);
+  const visible = restarted.view(restarted.manager.get(group.id)).deliveries[0];
+  assert.equal(visible.status, 'interrupted');
+  assert.equal(visible.recovery, 'native');
+  assert.equal(visible.recoveryRequired, true);
+  assert.ok(visible.allowedActions.includes('recover'));
+  await assert.rejects(restarted.call('retry', { id: group.id, deliveryId: delivery.id, actionId: 'blind-retry' }), /recovery/);
+  assert.equal(h.calls.length, 0);
+  await restarted.shutdown();
+});
+test('production recovery removes managed temporary credentials only after verifying their absence', async t => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { DiscussionProduction } = require('../src/engines/discussions/production');
+  const { processJobs } = require('../src/engines/discussions/process-jobs');
+  const { WindowsJobJournal } = require('../src/engines/discussions/windows-job-journal');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'production-recovery-'));
+  t.after(() => removeTree(dir));
+  const jobs = processJobs('win32');
+  const journal = new WindowsJobJournal({ dir: path.join(dir, 'discussions', 'windows-jobs') });
+  const production = Object.assign(Object.create(DiscussionProduction.prototype), {
+    root: path.join(dir, 'discussions'), jobs, journal, activities: new Map(),
+  });
+  const identity = { runtimeId: randomUUID(), deliveryId: randomUUID(), generation: 1 };
+  journal.reserve(identity);
+  const home = path.join(production.root, 'native', identity.runtimeId);
+  fs.mkdirSync(home, { recursive: true });
+  const sentinel = path.join(home, 'auth.json');
+  fs.writeFileSync(sentinel, 'not-a-credential');
+  const proof = await production.confirmStopped({ identity });
+  assert.equal(proof.stopped, true);
+  assert.equal(proof.released, true);
+  assert.equal(fs.existsSync(sentinel), false);
+});
+test('production recovery rejects mismatched identities and failed temporary-resource cleanup', async t => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { DiscussionProduction } = require('../src/engines/discussions/production');
+  const { processJobs } = require('../src/engines/discussions/process-jobs');
+  const { WindowsJobJournal } = require('../src/engines/discussions/windows-job-journal');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'production-recovery-reject-'));
+  t.after(() => removeTree(dir));
+  const journal = new WindowsJobJournal({ dir: path.join(dir, 'discussions', 'windows-jobs') });
+  const production = Object.assign(Object.create(DiscussionProduction.prototype), {
+    root: path.join(dir, 'discussions'), jobs: processJobs('win32'), journal, activities: new Map(),
+  });
+  const identity = { runtimeId: randomUUID(), deliveryId: randomUUID(), generation: 1 };
+  journal.reserve(identity);
+  const home = path.join(production.root, 'native', identity.runtimeId);
+  fs.mkdirSync(home, { recursive: true });
+  const sentinel = path.join(home, 'auth.json');
+  fs.writeFileSync(sentinel, 'not-a-credential');
+  await assert.rejects(production.confirmStopped({ identity: { ...identity, generation: 2 } }), /does not match/);
+  const originalRm = fs.rmSync;
+  fs.rmSync = (target, options) => {
+    if (target === sentinel) throw new Error('fixture cleanup refused');
+    return originalRm(target, options);
+  };
+  try {
+    await assert.rejects(production.confirmStopped({ identity }), /fixture cleanup refused/);
+  } finally {
+    fs.rmSync = originalRm;
+  }
+  assert.equal(fs.existsSync(sentinel), true);
+  const proof = await production.confirmStopped({ identity });
+  assert.equal(proof.stopped, true);
+  assert.equal(proof.released, true);
+  assert.equal(fs.existsSync(sentinel), false);
+});
+test('stop reaches an admission that is still resolving the catalog', async t => {
+  const h = setup(t);
+  autoVerification(h, async () => {});
+  const group = await createMembers(h.service, 1), member = group.participants[0];
+  let release;
+  h.service.getCatalog = () => new Promise(resolve => { release = resolve; });
+  const pending = h.service.call('send', { id: group.id, requestId: 'pending-catalog', text: 'Hold',
+    participantIds: [member.id] }).catch(error => error);
+  await tick();
+  // The visible snapshot remains readable while admission is in flight.
+  const visible = (await h.service.call('load', { id: group.id })).group;
+  assert.equal(visible.preparing, true);
+  // `load` refreshes the catalog and is itself the blocked lookup. Assert the
+  // admission operation is registered, then stop it by its public group ID.
+  assert.equal(h.service.pendingFor(group.id).length, 1);
+  await h.service.call('stop', { id: group.id });
+  release();
+  assert.match((await pending).message, /cancelled/);
+  assert.equal(h.service.manager.get(group.id).messages.length, 0);
+  assert.equal(h.service.manager.get(group.id).deliveries.length, 0);
+  assert.equal(h.calls.length, 0);
+  await h.service.shutdown();
+});
+test('verification cancellation during a shared check starts no replacement after the last waiter leaves', async t => {
+  const { VerificationHub } = require('../src/engines/discussions/verification-hub');
+  let starts = 0, finish, cancels = 0;
+  const hub = new VerificationHub({ verify: () => { starts++; return new Promise(resolve => { finish = resolve; }); },
+    cancel: () => { cancels++; } });
+  const first = hub.subscribe({ engine: 'codex' });
+  await tick();
+  first.cancel();
+  const second = hub.subscribe({ engine: 'codex' });
+  second.cancel();
+  assert.equal(starts, 1);
+  finish();
+  for (let i = 0; i < 8; i++) await tick();
+  assert.equal(starts, 1);
+  assert.ok(cancels <= 1);
+  await hub.shutdown();
+});
+test('a serial retry with an already committed action ID starts no fresh verification', async t => {
+  const h = setup(t), group = await createMembers(h.service, 1), member = group.participants[0];
+  const request = h.service.manager.enqueue(group.id, { requestId: 'retry-once', text: 'Question', participantIds: [member.id] });
+  h.service.manager.rejectQueued(group.id, request.deliveryIds[0], 'offline');
+  let verifications = 0;
+  autoVerification(h, async () => { verifications++; });
+  await h.service.call('retry', { id: group.id, deliveryId: request.deliveryIds[0], actionId: 'same-action' });
+  for (let i = 0; i < 12 && h.service.active; i++) await tick();
+  const first = verifications;
+  await h.service.call('retry', { id: group.id, deliveryId: request.deliveryIds[0], actionId: 'same-action' });
+  assert.equal(verifications, first);
+  assert.equal(h.calls.length, 1);
+  await h.service.shutdown();
+});
+test('a revoked retry does not start a verification before the final authorization check', async t => {
+  const h = setup(t), group = await createMembers(h.service, 1), member = group.participants[0];
+  const request = h.service.manager.enqueue(group.id, { requestId: 'revoked-retry', text: 'Question', participantIds: [member.id] });
+  h.service.manager.rejectQueued(group.id, request.deliveryIds[0], 'offline');
+  let verifications = 0, release, allowed = true;
+  autoVerification(h, async () => { verifications++; });
+  const loadCatalog = h.options.getCatalog;
+  h.service.getCatalog = () => new Promise(resolve => { release = () => resolve(loadCatalog()); });
+  const pending = h.service.call('retry', { id: group.id, deliveryId: request.deliveryIds[0], actionId: 'revoked' },
+    { authorize: () => { if (!allowed) throw new Error('revoked'); } }).catch(error => error);
+  await tick();
+  allowed = false;
+  release();
+  assert.match((await pending).message, /revoked/);
+  assert.equal(verifications, 0);
+  assert.equal(h.calls.length, 0);
+  await h.service.shutdown();
+});
+test('a committed serial skip is idempotent and remains visible after restart', async t => {
+  const h = setup(t), group = await createMembers(h.service, 2), [first, second] = group.participants;
+  const request = h.service.manager.enqueue(group.id, { requestId: 'skip-once', text: 'Question',
+    participantIds: [first.id, second.id], mode: 'serial' });
+  h.service.manager.rejectQueued(group.id, request.deliveryIds[0], 'offline');
+  await h.service.call('resolve-serial', { id: group.id, deliveryId: request.deliveryIds[0], resolution: 'skip', actionId: 'skip-a' });
+  const retried = await h.service.call('resolve-serial', { id: group.id, deliveryId: request.deliveryIds[0],
+    resolution: 'skip', actionId: 'skip-a' });
+  assert.equal(retried.group.deliveries[0].serialResolution, 'skip');
+  await assert.rejects(h.service.call('resolve-serial', { id: group.id, deliveryId: request.deliveryIds[0],
+    resolution: 'skip', actionId: 'different' }), /already resolved/);
+  h.service.manager.store.close();
+  const restarted = new DiscussionService(h.options);
+  const visible = restarted.view(restarted.manager.get(group.id)).deliveries[0];
+  assert.equal(visible.serialResolution, 'skip');
+  assert.deepEqual(visible.allowedActions, []);
+  await restarted.shutdown();
+});
+test('a crash after job reservation but before a native ID can recover as an empty launch', async t => {
+  const h = setup(t), group = await createMembers(h.service, 1), member = group.participants[0];
+  const request = h.service.manager.enqueue(group.id, { requestId: 'reserved-only', text: 'Question', participantIds: [member.id] });
+  const delivery = h.service.manager.prepare(group.id, request.deliveryIds[0]);
+  h.service.manager.saveInput(group.id, delivery.id, delivery.generation, { prompt: 'input', inputThroughSeq: delivery.inputThroughSeq });
+  h.service.manager.store.close();
+  const restarted = new DiscussionService(h.options);
+  const { WindowsJobJournal } = require('../src/engines/discussions/windows-job-journal');
+  const journal = new WindowsJobJournal({ dir: path.join(h.options.dataDir, 'discussions', 'windows-jobs') });
+  journal.reserve({ runtimeId: delivery.runtimeId, deliveryId: delivery.id, generation: delivery.generation });
+  const proofs = [];
+  restarted.scheduler.production = { async confirmStopped({ identity }) {
+    proofs.push(identity.deliveryId); return { ...identity, stopped: true, released: true };
+  } };
+  const recovered = await restarted.call('recover-activity', { id: group.id, participantId: member.id });
+  assert.equal(recovered.group.stopping, false);
+  assert.deepEqual(proofs, [delivery.id]);
+  assert.equal(restarted.manager.get(group.id).participants[0].retiredSessions.at(-1).recoveryRequired, false);
+  await restarted.shutdown();
+});
+test('a restart with an unreleased native member blocks another writer only while recovery is unresolved', async t => {
+  const h = setup(t), group = await createMembers(h.service, 2), [owner, peer] = group.participants;
+  const adapter = h.options.adapters.codex, evidence = adapter.evidence;
+  adapter.evidence = binding => { const base = evidence(binding);
+    return { ...base, mode: 'native-tools', checks: { ...base.checks, permissionsRouted: true, workspaceQueue: true } }; };
+  const request = h.service.manager.enqueue(group.id, { requestId: 'native-owner', text: 'Own work', participantIds: [owner.id] });
+  const delivery = h.service.manager.prepare(group.id, request.deliveryIds[0], 'native-tools');
+  h.service.manager.saveInput(group.id, delivery.id, delivery.generation, { prompt: 'input', inputThroughSeq: delivery.inputThroughSeq });
+  h.service.manager.start(group.id, delivery.id, delivery.generation, randomUUID());
+  h.service.manager.fail(group.id, delivery.id, delivery.generation, 'cancelled',
+    { runtimeId: delivery.runtimeId, deliveryId: delivery.id, generation: delivery.generation, stopped: true, released: true });
+  const retry = h.service.manager.enqueue(group.id, { requestId: 'peer-write', text: 'Proceed after proof', participantIds: [peer.id] });
+  const ready = h.service.manager.prepare(group.id, retry.deliveryIds[0], 'native-tools');
+  assert.equal(ready.status, 'preparing');
+  h.service.manager.saveInput(group.id, ready.id, ready.generation, { prompt: 'peer input', inputThroughSeq: ready.inputThroughSeq });
+  await h.service.shutdown();
+});
+test('a serial successor that fails verification becomes a retryable failure instead of a permanent wait', async t => {
+  const h = setup(t), group = await createMembers(h.service, 2), [first, second] = group.participants;
+  const checks = new Map();
+  h.service.production = { checks, refresh() {}, canVerify: () => true, reason: () => 'offline', cancel: () => {},
+    // The successor's binding cannot be admitted. The predecessor uses the
+    // already reviewed test evidence and completes first.
+    async verify(binding) { if (binding.accountRef === 'offline') throw new Error('offline'); },
+    async shutdown() { await Promise.allSettled([...checks.values()]); } };
+  if (h.service.hub) h.service.hub = null;
+  const adapter = h.options.adapters.codex, evidence = adapter.evidence;
+  adapter.evidence = binding => binding.accountRef === 'offline' ? null : evidence(binding);
+  h.service.manager.configureMember(group.id, second.id, { accountRef: 'offline' });
+  await h.service.call('send', { id: group.id, requestId: 'serial-verify', text: 'Question',
+    participantIds: [first.id, second.id], mode: 'serial' });
+  for (let i = 0; i < 30 && h.service.active; i++) await tick();
+  const state = h.service.manager.get(group.id), visible = h.service.view(state);
+  assert.equal(state.deliveries[0].status, 'completed');
+  assert.equal(state.deliveries[1].status, 'failed');
+  assert.equal(state.deliveries[1].unavailableReason, 'unverified-connection');
+  // `capability()` reports the verifier's specific reason, while the terminal
+  // delivery keeps the stable unavailable code. The UI renders the former.
+  assert.equal(visible.participants[1].capability.detail, 'offline');
+  assert.ok(visible.deliveries[1].allowedActions.includes('retry'));
+  assert.ok(visible.deliveries[1].allowedActions.includes('skip'));
+  assert.equal(h.service.busy(group.id), false);
+  await h.service.shutdown();
+});
+
+test('an older client cannot skip a serial member that still needs native recovery', async t => {
+  const h = setup(t), group = await createMembers(h.service, 2), [first, second] = group.participants;
+  const request = h.service.manager.enqueue(group.id, { requestId: 'skip-guard', text: 'Question',
+    participantIds: [first.id, second.id], mode: 'serial' });
+  const delivery = h.service.manager.prepare(group.id, request.deliveryIds[0]);
+  h.service.manager.saveInput(group.id, delivery.id, delivery.generation, { prompt: 'input', inputThroughSeq: delivery.inputThroughSeq });
+  h.service.manager.start(group.id, delivery.id, delivery.generation, randomUUID());
+  h.service.manager.store.close();
+  const restarted = new DiscussionService(h.options);
+  await assert.rejects(restarted.call('resolve-serial', { id: group.id, deliveryId: delivery.id,
+    resolution: 'skip', actionId: 'old-client-skip' }), /interrupted activity|recovery/);
+  const visible = restarted.view(restarted.manager.get(group.id)).deliveries[0];
+  assert.deepEqual(visible.allowedActions, ['recover']);
+  await restarted.shutdown();
+});
+test('a committed send with a lost IPC acknowledgement is not submitted twice', async t => {
+  const h = setup(t), group = await createMembers(h.service, 1), member = group.participants[0];
+  const calls = [];
+  h.service.onEvent = () => {};
+  const storage = new Map();
+  const original = h.service.call.bind(h.service);
+  h.service.call = async (action, payload) => {
+    const result = await original(action, payload);
+    if (action === 'send') { calls.push(payload.requestId); throw new Error('lost acknowledgement'); }
+    return result;
+  };
+  await assert.rejects(h.service.call('send', { id: group.id, requestId: 'send-once', text: 'Question',
+    participantIds: [member.id] }), /lost acknowledgement/);
+  for (let i = 0; i < 12 && h.service.active; i++) await tick();
+  const state = h.service.manager.get(group.id);
+  assert.equal(state.requests.filter(r => r.id === 'send-once').length, 1);
+  assert.equal(state.deliveries.length, 1);
+  assert.equal(calls.length, 1);
   await h.service.shutdown();
 });

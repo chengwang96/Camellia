@@ -29,7 +29,10 @@ async function prepareWindowsJob({ identity, journal, signal, timeoutMs = 25000 
   if (signal?.aborted) throw Object.assign(new Error('Discussion activity cancelled'), { name: 'AbortError' });
   if (!(journal instanceof WindowsJobJournal)) throw new Error('A trusted job launch journal is required');
   const source = fs.readFileSync(path.join(__dirname, 'windows-job.cs')).toString('base64');
-  const record = journal.reserve(scope);
+  // Production reserves this record before account preparation. Reuse the
+  // unsealed reservation so a later supervisor still owns the same launch
+  // identity and a crash before this call remains recoverable.
+  const record = journal.claim ? journal.claim(scope) : journal.reserve(scope);
   const nonce = randomUUID(), ready = deferred(), confirmed = deferred();
   const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const host = spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(BOOTSTRAP, 'utf16le').toString('base64')],

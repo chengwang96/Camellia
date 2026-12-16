@@ -41,6 +41,26 @@ function managedDir(root, ...parts) {
   fs.mkdirSync(dir, { recursive: true }); return dir;
 }
 
+function temporaryFiles(home) {
+  const files = [];
+  for (const name of ['auth.json', 'config.toml']) {
+    const file = path.join(home, name);
+    try { if (fs.lstatSync(file).isFile()) files.push(file); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  const credentials = path.join(home, 'credentials');
+  try {
+    if (fs.lstatSync(credentials).isDirectory() && !fs.lstatSync(credentials).isSymbolicLink()) {
+      for (const name of fs.readdirSync(credentials)) {
+        if (!name.endsWith('.json')) continue;
+        const file = path.join(credentials, name);
+        if (fs.lstatSync(file).isFile()) files.push(file);
+      }
+    }
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  return files;
+}
+
 // Production policies: managed native homes, exact model/account/route, and
 // Platform-native stop confirmation. Verification runs two tiny real turns in a
 // disposable member session. Successful exact-binding/runtime results survive
@@ -198,6 +218,9 @@ class DiscussionProduction {
     const record = { identity, job: null, route: null, preparation: null, verification };
     this.activities.set(identity.deliveryId, record);
     record.preparation = (async () => {
+      // Reserve before any account or route lookup so every post-input-plan
+      // crash has an exact launch journal to recover.
+      this.reserveLaunch(identity, verification);
       if (this.closing || signal?.aborted) throw new Error('Discussion cancelled');
       await this.current(profile);
       this.refresh();
@@ -206,6 +229,7 @@ class DiscussionProduction {
       const info = this.runtimeInfo(profile);
       const home = managedDir(this.root, profile.engine === 'codex' ? 'native' : 'native-' + profile.engine, identity.runtimeId);
       record.home = home; record.profile = profile;
+      const journal = verification ? this.checkJournal : this.journal;
       const expectedWork = path.relative(path.join(this.root, 'work'), cwd);
       if (!expectedWork || expectedWork.startsWith('..') || path.isAbsolute(expectedWork)) throw new Error('Discussion working directory is not managed');
       managedDir(this.root, 'work', expectedWork);
@@ -268,7 +292,7 @@ class DiscussionProduction {
         record.route = scope && { ...scope, baseUrl: withSessionAffinity(scope, 'discussion:' + identity.runtimeId).baseUrl };
         if (!record.route) throw new Error('Enable the configured API route before verifying this connection.');
       }
-      record.job = await this.jobs.prepare({ identity, journal: verification ? this.checkJournal : this.journal, signal });
+      record.job = await this.jobs.prepare({ identity, journal, signal });
       if (this.closing || signal?.aborted) throw new Error('Discussion cancelled');
       const settings = { model: profile.model, connection: profile.connection,
         permissionMode: profile.engine === 'codex' || profile.engine === 'antigravity' && profile.connection === 'api' ? 'plan' : 'ask', thinkingBudget: profile.thinking || '',
@@ -331,9 +355,25 @@ class DiscussionProduction {
     }
     return true;
   }
-  async confirmStopped({ identity }) {
+  reserveLaunch(identity, verification = false) {
+    const journal = verification ? this.checkJournal : this.journal;
+    if (this.jobs?.Journal && journal.claim) journal.claim(identity);
+  }
+  async confirmStopped({ identity, verification = null }) {
     const record = this.activities.get(identity.deliveryId);
-    if (!record) return this.jobs.recover({ identity, journal: this.journal });
+    if (!record) {
+      const journal = verification === null ? this.journal : verification ? this.checkJournal : this.journal;
+      const proof = await this.jobs.recover({ identity, journal });
+      // A job journal proves process-tree termination, not that app-owned
+      // temporary credentials are gone. Remove only files inside this exact
+      // runtime home, then verify their absence before reporting release.
+      const home = this.recoveryHome(identity.runtimeId);
+      if (home) {
+        for (const file of temporaryFiles(home)) fs.rmSync(file, { force: true });
+        if (temporaryFiles(home).length) throw new Error('Discussion temporary resources were not released');
+      }
+      return { ...proof, released: true };
+    }
     try { await record.preparation; } catch { /* partial preparation must drain */ }
     let proof;
     if (record.job) proof = await record.job.stop();
@@ -342,9 +382,27 @@ class DiscussionProduction {
       proof = fs.existsSync(journal.paths(identity).recordFile) ? await this.jobs.recover({ identity, journal }) : { ...identity, stopped: true };
     }
     await record.route?.close();
-    if (record.profile?.connection === 'subscription' && ['codex', 'grok'].includes(record.profile.engine) && record.home) fs.rmSync(path.join(record.home, 'auth.json'), { force: true });
-    if (record.credential) fs.rmSync(record.credential, { force: true });
-    this.activities.delete(identity.deliveryId); return proof;
+    const home = record.home;
+    if (home) {
+      for (const file of temporaryFiles(home)) fs.rmSync(file, { force: true });
+      if (temporaryFiles(home).length) throw new Error('Discussion temporary resources were not released');
+    }
+    if (record.credential) {
+      fs.rmSync(record.credential, { force: true });
+      if (fs.existsSync(record.credential)) throw new Error('Discussion temporary credential was not released');
+    }
+    this.activities.delete(identity.deliveryId);
+    return { ...proof, released: proof?.released === true && (proof.stopped === true) };
+  }
+  recoveryHome(runtimeId) {
+    for (const dir of fs.readdirSync(this.root)) {
+      if (!dir.startsWith('native')) continue;
+      const home = path.join(this.root, dir, runtimeId);
+      try {
+        if (fs.lstatSync(home).isDirectory() && !fs.lstatSync(home).isSymbolicLink()) return home;
+      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+    return null;
   }
   verify(binding) {
     const key = bindingFingerprint(binding);

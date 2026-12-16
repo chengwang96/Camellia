@@ -51,10 +51,10 @@ public class RemoteDiscussionRecoveryTest extends RemoteDiscussionsTest {
         ui(() -> { assertTrue((boolean) get("connected")); assertTrue(((ChatComposer) get("composer")).send.isEnabled()); });
         assertEquals(2, calls.get());
     }
-    public void testTimeoutAutomaticallyRecoversByQueryingTheSameReceipt() throws Exception { recover(new java.net.SocketTimeoutException("fixture timeout"), false); }
-    public void testServiceFailureAutomaticallyRecoversByQueryingTheSameReceipt() throws Exception { recover(new RemoteApi.Failure(503, "fixture service error"), false); }
-    public void testRateLimitKeepsRetryVisibleAndCanBeQueriedWithoutReuploading() throws Exception { recover(new RemoteApi.Failure(429, "fixture rate limit"), true); }
-    public void testAnotherGroupsPendingRequestDoesNotBlockThisGroup() throws Exception {
+    public void testDiscussionRecoveryTimeoutRetriesSameReceipt() throws Exception { recover(new java.net.SocketTimeoutException("fixture timeout"), false); }
+    public void testDiscussionRecoveryServiceFailureRetriesSameReceipt() throws Exception { recover(new RemoteApi.Failure(503, "fixture service error"), false); }
+    public void testDiscussionRecoveryRateLimitCanBeQueriedWithoutReuploading() throws Exception { recover(new RemoteApi.Failure(429, "fixture rate limit"), true); }
+    public void testDiscussionRecoveryAnotherGroupsPendingRequestDoesNotBlockThisGroup() throws Exception {
         fixture(); ui(() -> {
             set("foreground", true); set("connected", true);
             ((JSONObject) get("pending")).put(REQUEST, command("00000000-0000-0000-0000-000000000002"));
@@ -67,7 +67,7 @@ public class RemoteDiscussionRecoveryTest extends RemoteDiscussionsTest {
         if (view instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) view).getChildCount(); i++) { TextView found = text(((ViewGroup) view).getChildAt(i), label); if (found != null) return found; }
         return null;
     }
-    public void testInterruptedOutcomeOffersExplicitResolution() throws Exception {
+    public void testDiscussionRecoveryInterruptedOutcomeOffersExplicitResolution() throws Exception {
         fixture(); ui(() -> {
             set("foreground", true); set("connected", true); set("api", new RemoteApi("http://100.64.0.1:43129"));
             JSONObject command = command(GROUP); ((JSONObject) get("pending")).put(REQUEST, command);
@@ -78,7 +78,7 @@ public class RemoteDiscussionRecoveryTest extends RemoteDiscussionsTest {
             assertNotNull(resolve); resolve.performClick(); assertFalse(((JSONObject) get("pending")).has(REQUEST));
         });
     }
-    public void testOfflineUnconfirmedActionCanStillBeResolvedAfterInspection() throws Exception {
+    public void testDiscussionRecoveryOfflineUnconfirmedActionCanStillBeResolvedAfterInspection() throws Exception {
         fixture(); ui(() -> {
             set("foreground", true); set("connected", false); set("api", null);
             ((JSONObject) get("pending")).put(REQUEST, command(GROUP));

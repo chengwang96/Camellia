@@ -49,7 +49,7 @@ async function resolvePins() {
   }
 }
 
-async function prepareCandidates(staging, { packages, sdk, config, platforms }) {
+async function prepareCandidates(staging, { packages, sdk, config, platforms }, command = run) {
   const files = [];
   const npm = npmCandidates(process.execPath).find(existsSync);
   for (const { id, pkg, manifest, version } of packages) {
@@ -59,9 +59,13 @@ async function prepareCandidates(staging, { packages, sdk, config, platforms }) 
     await fs.mkdir(dir);
     manifest.dependencies[pkg] = version;
     await fs.writeFile(path.join(dir, 'package.json'), json(manifest));
-    await fs.copyFile(path.join(root, id, 'package-lock.json'), path.join(dir, 'package-lock.json'));
-    await run(process.execPath, [npm, 'install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund',
+    // Resolve from the manifest rather than rewording the previous lock.
+    // npm can otherwise carry an optional platform package as an empty
+    // placeholder, which makes the next `npm ci` omit the native executable.
+    await command(process.execPath, [npm, 'install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund',
       '--registry', npmRegistry], { cwd: dir });
+    await command(process.execPath, [npm, 'ci', '--ignore-scripts', '--no-audit', '--no-fund', '--registry', npmRegistry],
+      { cwd: dir });
     files.push(path.join(id, 'package.json'), path.join(id, 'package-lock.json'));
   }
 
@@ -72,7 +76,7 @@ async function prepareCandidates(staging, { packages, sdk, config, platforms }) 
     await fs.writeFile(path.join(dir, 'requirements.in'), `${sdkPackage}==${sdk}\n`);
     await fs.copyFile(path.join(root, 'antigravity', 'requirements.lock'), path.join(dir, 'requirements.lock'));
     try {
-      await run('uv', ['--no-config', 'pip', 'compile', 'requirements.in', '--python-version', config.python,
+      await command('uv', ['--no-config', 'pip', 'compile', 'requirements.in', '--python-version', config.python,
         '--universal', '--generate-hashes', '--default-index', pypiIndex, '--output-file', 'requirements.lock'], { cwd: dir });
     } catch (error) {
       if (error.code === 'ENOENT') throw new Error('Install uv to refresh the Antigravity SDK lockfile.', { cause: error });
@@ -119,4 +123,6 @@ async function main(args) {
   }
 }
 
-main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1; });
+if (require.main === module) main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1; });
+
+module.exports = { prepareCandidates };

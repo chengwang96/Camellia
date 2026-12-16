@@ -14,6 +14,15 @@ const ENGINES = ['claude', 'codex', 'dsh', 'kimi', 'antigravity', 'grok'];
 const ACTIVE = new Set(['preparing', 'running', 'stopping']);
 const OPEN = new Set(['queued', ...ACTIVE]);
 const RETRYABLE = new Set(['failed', 'cancelled', 'interrupted']);
+// Persisted v1 rows predate recovery classification. Derive it from the
+// durable session/input order instead of storing a new delivery field, so an
+// older Camellia build can still enumerate and read the same records.
+function prelaunch(value, delivery) {
+  if (delivery.status !== 'preparing' || delivery.inputPlan || delivery.nativeId !== undefined) return false;
+  const participant = value.participants.find(row => row.id === delivery.participantId);
+  return Boolean(participant && participant.session.nativeId === null
+    && participant.session.coveredThroughSeq === 0 && participant.session.nativeOwnMessageIds.length === 0);
+}
 function required(value, label) {
   if (typeof value !== 'string' || !value.trim()) throw new Error('Invalid ' + label);
   return value;
@@ -294,6 +303,30 @@ class DiscussionManager {
       return state.deliveries.filter(d => d.status === 'stopping');
     });
   }
+  finishPendingControl(id) {
+    const result = this.store.update(id, state => {
+      const removed = state.participants.filter(participant => participant.removalPending && !participant.removed
+        && !state.deliveries.some(delivery => delivery.participantId === participant.id && ACTIVE.has(delivery.status))
+        && !participant.retiredSessions.some(session => session.recoveryRequired));
+      for (const participant of removed) {
+        if (state.deliveries.some(delivery => delivery.participantId === participant.id && delivery.status === 'queued'))
+          throw new Error('Participant still has queued work');
+        participant.removed = true; delete participant.removalPending;
+      }
+      let stopped = false;
+      if (state.stopPending && !state.deliveries.some(delivery => OPEN.has(delivery.status))
+        && !state.participants.some(participant => participant.retiredSessions.some(session => session.recoveryRequired))) {
+        delete state.stopPending; stopped = true;
+      }
+      return { removed: removed.map(participant => participant.id), stopped };
+    });
+    // The disk flag and the in-memory admission fence must settle together.
+    // finishStopAll clears both; finishPendingControl is used after native
+    // recovery, when no other live run can still be draining.
+    if (result.stopped && !this.store.read(id).deliveries.some(delivery => OPEN.has(delivery.status))
+      && !this.store.read(id).participants.some(p => p.retiredSessions.some(s => s.recoveryRequired))) this.finishStopAll(id);
+    return result;
+  }
   finishStopAll(id) {
     const result = this.store.update(id, state => {
       if (state.deliveries.some(d => OPEN.has(d.status))) throw new Error('Discussion is still stopping');
@@ -336,6 +369,14 @@ class DiscussionManager {
   retry(id, deliveryId, actionId) {
     return this.resolveDelivery(id, deliveryId, 'retry', actionId);
   }
+  findRetry(id, deliveryId, actionId) {
+    return this.store.read(id).deliveries.some(delivery => delivery.id === deliveryId
+      && delivery.serialResolution === 'retry' && delivery.resolutionActionId === actionId);
+  }
+  findResolution(id, deliveryId, action, actionId) {
+    return this.store.read(id).deliveries.some(delivery => delivery.id === deliveryId
+      && delivery.serialResolution === action && delivery.resolutionActionId === actionId);
+  }
   resolveDelivery(id, deliveryId, action, actionId, serialOnly = false) {
     required(actionId, 'action ID');
     if (!['skip', 'retry'].includes(action)) throw new Error('Invalid serial action');
@@ -377,6 +418,9 @@ class DiscussionManager {
       const retry = { id: randomUUID(), requestId: request.id, participantId: participant.id, status: 'queued',
         inputThroughSeq: request.mode === 'parallel' ? state.messages.find(m => m.id === request.messageId).seq : null,
         generation: null, resultId: null, retryOf: delivery.id };
+      // Keep the explicit skip/retry resolution durable across a retry.
+      // Without this a restart would show the original failure as unresolved
+      // and could allow a second resolution to replace the first.
       delivery.serialResolution = action; delivery.resolutionActionId = actionId; delivery.retryDeliveryId = retry.id;
       request.deliveryIds.splice(index + 1, 0, retry.id);
       state.deliveries.splice(state.deliveries.indexOf(delivery) + 1, 0, retry);
@@ -492,14 +536,38 @@ class DiscussionManager {
   recover() {
     // Startup only, before any drivers run. No inference or automatic retries.
     for (const state of this.store.list()) {
-      if (!state.deliveries.some(d => OPEN.has(d.status))) continue;
+      if (!state.deliveries.some(d => OPEN.has(d.status))
+        && !state.participants.some(p => p.removalPending && !p.removed
+          && !p.retiredSessions.some(s => s.recoveryRequired))
+        && !(state.stopPending && !state.participants.some(p => p.retiredSessions.some(s => s.recoveryRequired)))) continue;
       this.store.update(state.id, value => {
         for (const delivery of value.deliveries) if (OPEN.has(delivery.status)) {
           // A restarted app has lost process handles. Retiring the context is
           // not proof that a native process or its descendants have stopped.
-          if (ACTIVE.has(delivery.status)) retire(member(value, delivery.participantId), 'interrupted', true);
-          delivery.status = 'interrupted'; delete delivery.phase;
+          // Scheduler order saves the input plan before the adapter can create
+          // any job or session. A preparing attempt without that plan therefore
+          // could not have launched native work and needs no OS recovery proof.
+          const preLaunch = prelaunch(value, delivery);
+      // Stop all and startup recovery both fence a generation whose launch
+      // journal was reserved before account preparation. If no native ID was
+      // ever observed, the supervisor can prove an empty OS job by exact ID;
+      // keep it isolated rather than guessing the process never started.
+          if (ACTIVE.has(delivery.status)) {
+            retire(member(value, delivery.participantId), 'interrupted', !preLaunch);
+          }
+          delivery.status = 'interrupted';
+          delete delivery.phase;
           finishTools(delivery);
+        }
+        // Queued successors are terminal after restart; a stop, failure or
+        // removal request that only those records were holding now settles.
+        if (value.stopPending && !value.deliveries.some(d => OPEN.has(d.status))
+          && !value.participants.some(p => p.retiredSessions.some(s => s.recoveryRequired))) delete value.stopPending;
+        for (const participant of value.participants) {
+          if (!participant.removalPending || participant.removed) continue;
+          if (value.deliveries.some(d => d.participantId === participant.id && ACTIVE.has(d.status))) continue;
+          if (participant.retiredSessions.some(s => s.recoveryRequired)) continue;
+          participant.removed = true; delete participant.removalPending;
         }
         return value.id;
       });

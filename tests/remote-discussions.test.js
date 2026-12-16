@@ -59,6 +59,23 @@ function fixture(t) {
   return { dir, file, access, device, credential, service, remote, gateway, calls, binding, adapter, submit, finish, execute };
 }
 
+test('a serial blocker outside the visible page keeps compact request metadata for retry and skip', async t => {
+  const h = fixture(t), id = (await h.execute('create')).groupId;
+  await h.execute('add-member', id, { bindingId: bindingFingerprint(h.binding), name: 'Blocker' });
+  await h.execute('add-member', id, { bindingId: bindingFingerprint(h.binding), name: 'Successor' });
+  let group = h.remote.snapshot(h.device, id).group;
+  const request = h.service.manager.enqueue(id, { requestId: 'serial-blocked', text: 'Original question',
+    participantIds: group.participants.map(p => p.id), mode: 'serial' });
+  h.service.manager.rejectQueued(id, request.deliveryIds[0], 'unverified-connection');
+  for (let i = 0; i < 6; i++) h.service.manager.enqueue(id, { requestId: 'note-' + i, text: 'z'.repeat(100000) });
+  const page = h.remote.snapshot(h.device, id).group;
+  assert.ok(!page.messages.some(message => message.requestId === 'serial-blocked'));
+  assert.ok(page.deliveries.some(delivery => delivery.id === request.deliveryIds[0] && delivery.status === 'failed'));
+  assert.ok(page.deliveries.some(delivery => delivery.id === request.deliveryIds[1] && delivery.status === 'queued'));
+  assert.ok(page.requests.some(row => row.id === 'serial-blocked' && row.mode === 'serial'));
+  assert.ok(page.deliveries.find(delivery => delivery.id === request.deliveryIds[0]).allowedActions.includes('skip'));
+});
+
 function request(gateway, token, route, payload) {
   return new Promise((resolve, reject) => {
     const source = payload ? JSON.stringify(payload) : null;
@@ -212,6 +229,29 @@ test('local filesystem actions, forged bindings and a fifth member are not admit
   assert.match((await h.finish(fifth.payload.requestId)).error, /4 members/);
 });
 
+test('remote retry and local recovery keep the same delivery and member scope', async t => {
+  const h = fixture(t), id = (await h.execute('create')).groupId;
+  await h.execute('add-member', id, { bindingId: bindingFingerprint(h.binding), name: 'Recoverable' });
+  let group = h.remote.snapshot(h.device, id).group;
+  const request = h.service.manager.enqueue(id, { requestId: 'recover-me', text: 'Question',
+    participantIds: [group.participants[0].id] });
+  const delivery = h.service.manager.prepare(id, request.deliveryIds[0]);
+  h.service.manager.saveInput(id, delivery.id, delivery.generation, { prompt: 'input', inputThroughSeq: delivery.inputThroughSeq });
+  h.service.manager.start(id, delivery.id, delivery.generation, randomUUID());
+  h.service.manager.store.close();
+  const restarted = new DiscussionService({ dataDir: h.dir, platform: 'win32', getCatalog: () => [{ binding: h.binding, label: 'Fixture model' }],
+    adapters: h.service.adapters });
+  t.after(() => restarted.shutdown());
+  const recovered = new RemoteDiscussions({ file: h.file, getService: () => restarted, access: h.access });
+  group = recovered.snapshot(h.device, id).group;
+  assert.equal(group.deliveries[0].status, 'interrupted');
+  assert.equal(group.deliveries[0].recovery, 'native');
+  assert.ok(group.deliveries[0].allowedActions.includes('recover'));
+  assert.ok(!group.deliveries[0].allowedActions.includes('retry'));
+  const remoteDelivery = group.deliveries[0];
+  assert.equal(remoteDelivery.participantId, group.participants[0].id);
+});
+
 test('scope is rechecked after an asynchronous catalog lookup', async t => {
   const h = fixture(t), id = (await h.execute('create')).groupId;
   const { bindings } = await h.remote.catalog(h.device);
@@ -354,4 +394,28 @@ test('discussion streams carry host changes, deletion and revoked scope without 
   h.access.revoke(h.device.id);
   await changed(() => h.gateway.streams.size === 0);
   assert.equal(h.calls.length, 0);
+});
+test('a restarted native interruption stays in the remote control page after history paging', async t => {
+  const h = fixture(t), id = (await h.execute('create')).groupId;
+  await h.execute('add-member', id, { bindingId: bindingFingerprint(h.binding), name: 'Recover' });
+  const group = h.remote.snapshot(h.device, id).group;
+  const member = group.participants[0];
+  const request = h.service.manager.enqueue(id, { requestId: 'remote-recover', text: 'Question', participantIds: [member.id] });
+  const delivery = h.service.manager.prepare(id, request.deliveryIds[0]);
+  h.service.manager.saveInput(id, delivery.id, delivery.generation, { prompt: 'input', inputThroughSeq: delivery.inputThroughSeq });
+  h.service.manager.start(id, delivery.id, delivery.generation, randomUUID());
+  h.service.manager.store.close();
+  const restarted = new DiscussionService({ dataDir: h.dir, platform: 'win32',
+    getCatalog: () => [{ binding: h.binding, label: 'Fixture model' }], adapters: h.service.adapters });
+  t.after(() => restarted.shutdown());
+  for (let i = 0; i < 6; i++) restarted.manager.enqueue(id, { requestId: 'note-' + i, text: 'z'.repeat(100000) });
+  const remote = new RemoteDiscussions({ file: h.file, getService: () => restarted, access: h.access });
+  const page = remote.snapshot(h.device, id).group;
+  assert.equal(page.messages.length, 5);
+  assert.equal(page.participants[0].recoveryRequired, true);
+  const control = page.deliveries.find(row => row.id === delivery.id);
+  assert.ok(control);
+  assert.equal(control.recovery, 'native');
+  assert.ok(control.allowedActions.includes('recover'));
+  assert.ok(page.requests.some(row => row.id === 'remote-recover' && row.mode === 'parallel'));
 });

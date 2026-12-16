@@ -61,6 +61,29 @@ class WindowsJobJournal {
     fs.writeFileSync(value.recordFile, JSON.stringify({ version: 1, ...value.scope }) + '\n', { flag: 'wx', mode: 0o600, flush: true });
     return this.read(identity);
   }
+  claim(identity) {
+    const value = this.paths(identity);
+    // Reserve once, or reuse the same unsealed record written earlier in the
+    // same delivery. A sealed record is never reusable: recovery may have
+    // already observed the OS job and must not authorize a late launch.
+    try { fs.mkdirSync(value.dir); }
+    catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      const record = this.read(identity);
+      try { fs.lstatSync(value.sealFile); throw new Error('Delivery launch has been sealed for recovery'); }
+      catch (sealError) { if (sealError.code !== 'ENOENT') throw sealError; }
+      return record;
+    }
+    try {
+      fs.writeFileSync(value.lockFile, '', { flag: 'wx', mode: 0o600, flush: true });
+      fs.writeFileSync(value.recordFile, JSON.stringify({ version: 1, ...value.scope }) + '\n', { flag: 'wx', mode: 0o600, flush: true });
+      return this.read(identity);
+    } catch (error) {
+      // A concurrent or interrupted reservation is inspected, never replaced.
+      if (error.code === 'EEXIST') return this.read(identity);
+      throw error;
+    }
+  }
   read(identity) {
     const value = this.paths(identity);
     let info;

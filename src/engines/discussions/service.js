@@ -12,13 +12,24 @@ const { DiscussionAssets } = require('./assets');
 const { resolveArtifacts } = require('../../main/turn-artifacts');
 const { isVisible: subscriptionModelVisible } = require('../../shared/subscription-models');
 const { UNKNOWN_CONTEXT_BUDGET } = require('../../api/context-capacity');
+const { VerificationHub } = require('./verification-hub');
+const {
+  OPEN: OPEN_DELIVERY,
+  blockedDelivery,
+  allowedActions,
+  recoveryState,
+  recoverySession,
+} = require('./delivery-policy');
 
 const { ENGINES: SUPPORTED_ENGINES, apiProviderRef } = require('./catalog');
 const ENGINES = new Set(SUPPORTED_ENGINES);
-const OPEN = new Set(['queued', 'preparing', 'running', 'stopping']);
+const OPEN = OPEN_DELIVERY;
 function input(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid discussion request');
   return value;
+}
+function cancelledError() {
+  return Object.assign(new Error('Discussion cancelled'), { name: 'AbortError' });
 }
 
 class DiscussionService {
@@ -31,23 +42,129 @@ class DiscussionService {
     this.registry = registry; this.production = production; this.adapters = adapters || {};
     this.memberChecks = new Map();
     this.verificationErrors = new Map();
+    this.pendingCommands = new Set();
+    this.pendingByParticipant = new Map();
+    this.hub = production ? new VerificationHub({
+      verify: binding => this.production.verify(binding),
+      cancel: key => this.production.cancel?.(key),
+      onError,
+    }) : null;
     this.scheduler = new DiscussionScheduler({ manager: this.manager, registry, adapters: this.adapters,
+      production,
       deferUnavailable: (id, _delivery, participant) => {
         const check = this.memberChecks.get(participant?.id);
-        return check?.id === id;
+        if (check?.id === id && !check.cancelled) return true;
+        // A send verifies members before committing. Between that check and
+        // the enqueue the binding may become invalid; the delivery must then
+        // fail visibly rather than wait for a check that will never exist.
+        return this.pendingFor(id).some(op => op.membersById.has(participant?.id));
       },
       prepareInput: (state, delivery, signal, capability) => {
         const plan = prepareTextInput(state, delivery, signal, capability);
         if (plan.attachments?.length) this.assets.resolve(state.id, plan.attachments, 256);
         return plan;
       }, onError, onEvent: event => this.publish(event.discussionId, event) });
+    this.scheduler.pending = id => this.pendingFor(id).length;
     this.manager.recover();
   }
+  operation(groupId, { participantIds = [], members = [], kind = 'command', deliveryId = null, authorize = null } = {}) {
+    const op = {
+      groupId,
+      kind,
+      deliveryId,
+      authorize,
+      participantIds: participantIds.slice(),
+      members: members.slice(),
+      membersById: new Map(members.map(member => [member.id, member])),
+      cancelled: false,
+      finished: false,
+      checks: new Set(),
+      phase: 'pending',
+    };
+    op.controller = new AbortController();
+    op.abortSignal = op.controller.signal;
+    op.abort = () => {
+      if (op.cancelled) return;
+      op.cancelled = true;
+      op.controller.abort();
+      for (const check of op.checks) check.cancel();
+      op.checks.clear();
+    };
+    op.checkCancelled = () => op.cancelled;
+    op.settle = () => {
+      if (op.finished) return;
+      op.finished = true;
+      this.pendingCommands.delete(op);
+      if (op.participantIds) {
+        for (const participantId of op.participantIds) {
+          const entries = this.pendingByParticipant.get(participantId);
+          if (!entries) continue;
+          entries.delete(op);
+          if (!entries.size) this.pendingByParticipant.delete(participantId);
+        }
+      }
+    };
+    this.pendingCommands.add(op);
+    for (const participantId of op.participantIds) {
+      if (!this.pendingByParticipant.has(participantId)) this.pendingByParticipant.set(participantId, new Set());
+      this.pendingByParticipant.get(participantId).add(op);
+    }
+    return op;
+  }
+  pendingFor(id, participantId = null) {
+    const values = participantId
+      ? [...(this.pendingByParticipant.get(participantId) || [])]
+      : [...this.pendingCommands];
+    return values.filter(op => op.groupId === id);
+  }
+  abortOperations(id, predicate) {
+    const values = id === null ? [...this.pendingCommands] : this.pendingFor(id);
+    for (const op of values) if (predicate(op)) op.abort();
+  }
+  bindCheck(op, check) {
+    if (op) {
+      if (op.cancelled) { check?.cancel(); return; }
+      op.checks.add(check);
+    }
+  }
+  subscribeVerification(op, binding, signal = null) {
+    if (!this.production) throw new Error('This connection cannot be verified in this version.');
+    if (!this.hub) this.hub = new VerificationHub({
+      verify: value => this.production.verify(value),
+      cancel: key => this.production.cancel?.(key),
+      onError: this.onError,
+    });
+    if (typeof this.production.verify !== 'function') throw new Error('This connection cannot be verified in this version.');
+    const subscription = this.hub.subscribe(binding, { signal });
+    this.bindCheck(op, subscription);
+    subscription.promise.finally(() => op?.checks?.delete(subscription)).catch(() => {});
+    return subscription;
+  }
+  pendingGroupIds() {
+    const ids = new Set();
+    for (const op of this.pendingCommands) ids.add(op.groupId);
+    return ids;
+  }
+  assertOperation(op, authorize) {
+    if (op.cancelled) throw cancelledError();
+    if (authorize) authorize();
+  }
+  async verifyBinding(binding, signal, op = null) {
+    const subscription = this.subscribeVerification(op, binding, signal);
+    if (!signal) return subscription.promise;
+    if (signal.aborted) {
+      subscription.cancel();
+      throw cancelledError();
+    }
+    return subscription.promise;
+  }
   publish(id, event = {}) {
+    if (id) this.bumpEvent(id);
     let summary;
     try { summary = event.type === 'answer' || event.type === 'deleted' ? null : this.listEntry(this.manager.get(id)); }
     catch { /* The event itself still reaches the client. */ }
-    try { this.onEvent({ ...event, discussionId: id, type: event.type || 'changed', ...(summary ? { summary } : {}) }); }
+    try { this.onEvent({ ...event, eventSeq: this.eventSeq(id), ...(summary ? { summary } : {}),
+      discussionId: id, type: event.type || 'changed' }); }
     catch { /* rendering cannot undo a committed write */ }
   }
   capability(binding) {
@@ -72,11 +189,45 @@ class DiscussionService {
   view(state) {
     // The renderer needs public discussion state, not native IDs, directories,
     // generated input plans, account homes, launch credentials or ownership records.
+    const participantById = new Map(state.participants.map(p => [p.id, p]));
+    const requestById = new Map(state.requests.map(r => [r.id, r]));
+    const deliveryById = new Map(state.deliveries.map(d => [d.id, d]));
+    const serialUnresolved = new Map();
+    // Blocked status is rendered for every delivery. The previous helper
+    // rebuilt a delivery map for each serial row, which made long histories
+    // quadratic. Build each request once, then answer each row in O(1).
+    const unresolved = (request, delivery) => {
+      if (!request || request.mode !== 'serial') return [];
+      let states = serialUnresolved.get(request.id);
+      if (!states) {
+        states = new Map();
+        const open = [];
+        for (const id of request.deliveryIds) {
+          const row = deliveryById.get(id);
+          states.set(id, open.slice());
+          // A failed, cancelled or interrupted predecessor remains unresolved
+          // until the user retries or skips it. Do not drop it merely because
+          // it is no longer OPEN; the successor must still show that blocker.
+          if (row && !row.serialResolution && row.status !== 'completed') open.push(row);
+        }
+        serialUnresolved.set(request.id, states);
+      }
+      return states.get(delivery.id) || [];
+    };
     const checks = [...this.memberChecks.values()].filter(row => row.id === state.id);
+    const approvals = this.scheduler.permissions(state.id);
+    const verifying = new Set(checks.map(row => row.participantId));
+    const workspaceDelivery = [...this.scheduler.runs.values()].find(run => run.identity.discussionId === state.id
+      && run.capability?.mode === 'native-tools')?.identity.deliveryId || null;
+    const recoveryWorkspace = state.participants.some(p => !p.removed && p.retiredSessions.some(s => s.recoveryRequired));
+    const blocked = delivery => blockedDelivery(state, delivery, { verifying, approvals, requestById, deliveryById, unresolved,
+      workspaceBusy: Boolean((workspaceDelivery && workspaceDelivery !== delivery.id) || recoveryWorkspace),
+      workspaceDeliveryId: workspaceDelivery });
     return { id: state.id, title: state.title, pinned: Boolean(state.pinned), revision: state.revision, seq: state.seq, stopping: Boolean(state.stopPending),
       lastMessageAt: state.lastMessageAt || 0,
-      cwd: state.cwd, permissionMode: state.permissionMode || 'ask', permissions: this.scheduler.permissions(state.id),
-      preparing: false,
+      eventSeq: this.eventSeq(state.id),
+      cwd: state.cwd, permissionMode: state.permissionMode || 'ask', permissions: approvals,
+      preparing: this.pendingFor(state.id).length > 0,
       verifying: checks.length > 0,
       participants: state.participants.map(p => ({ id: p.id, name: p.name, engine: p.engine, connection: p.connection,
         model: p.model, accountLabel: p.accountLabel || '', identityPrompt: p.identityPrompt || '', thinking: p.thinking, contextWindow: p.contextWindow, removed: p.removed,
@@ -88,9 +239,27 @@ class DiscussionService {
         speakerName: m.speakerName, requestId: m.requestId, deliveryId: m.deliveryId, text: m.text, attachments: m.attachments || [] })),
       deliveries: state.deliveries.map(d => ({ id: d.id, participantId: d.participantId, requestId: d.requestId,
         status: d.status, phase: d.phase, partialText: d.partialText, reason: d.unavailableReason || d.failureReason,
-        serialResolution: d.serialResolution, inputThroughSeq: d.inputThroughSeq, tools: d.tools || [] })),
+        serialResolution: d.serialResolution, inputThroughSeq: d.inputThroughSeq, tools: d.tools || [],
+        blockedReason: blocked(d).reason, blockedBy: blocked(d).blockedBy,
+        allowedActions: allowedActions(state, d, { verifying }),
+        ...(() => {
+          const recovery = recoveryState(state, d, participantById.get(d.participantId));
+          return { recovery: recovery.recovery, recoveryRequired: recovery.recoveryRequired };
+        })() })),
       requests: state.requests.map(r => ({ id: r.id, mode: r.mode, messageId: r.messageId, deliveryIds: r.deliveryIds })),
     };
+  }
+  eventSeq(id) {
+    const key = 'discussion:' + id;
+    if (!this.eventCounters) this.eventCounters = new Map();
+    return this.eventCounters.get(key) || 0;
+  }
+  bumpEvent(id) {
+    if (!this.eventCounters) this.eventCounters = new Map();
+    const key = 'discussion:' + id;
+    const value = (this.eventCounters.get(key) || 0) + 1;
+    this.eventCounters.set(key, value);
+    return value;
   }
   listEntry(state) {
     return { id: state.id, title: state.title, pinned: Boolean(state.pinned), revision: state.revision, seq: state.seq,
@@ -102,10 +271,15 @@ class DiscussionService {
       .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.lastMessageAt - a.lastMessageAt || a.id.localeCompare(b.id));
   }
   busy(id, state = this.manager.get(id)) {
-    return state.stopPending || state.deliveries.some(d => OPEN.has(d.status))
+    // Admission runs synchronously before any catalog await. Treat that short
+    // window as work so a click on Stop is not rejected as "nothing active".
+    return this.pendingFor(id).length > 0 || state.stopPending || state.deliveries.some(d => OPEN.has(d.status))
       || [...this.memberChecks.values()].some(row => row.id === id)
       || [...this.scheduler.runs.values()].some(run => run.identity.discussionId === id)
       || state.participants.some(p => this.production?.checks.has(bindingFingerprint(p)) || p.retiredSessions.some(s => s.recoveryRequired));
+  }
+  async abortPending(id) {
+    this.abortOperations(id, op => op.kind === 'send' || op.kind === 'retry');
   }
   upgradeApiMember(id, member, catalog) {
     if (member.connection !== 'api' || member.removed || member.removalPending) return member;
@@ -120,7 +294,7 @@ class DiscussionService {
     return this.manager.configureMember(id, member.id, { accountRef, accountLabel: row.accountLabel,
       contextWindow: member.contextWindow || row.binding.contextWindow });
   }
-  async resolveMembers(id, participantIds) {
+  async resolveMembers(id, participantIds, cancelled = () => false) {
     const assertSelectedAvailable = () => {
       for (const member of this.manager.get(id).participants.filter(p => participantIds.includes(p.id) && !p.removed)) this.assertAvailable(member.engine);
     };
@@ -139,7 +313,9 @@ class DiscussionService {
       && !(member.connection === 'api' && apiProviderRef(member.accountRef) && apiProviderRef(member.accountRef) !== member.accountRef)
       && this.capability(member).available)) return selected;
     const catalog = await this.getCatalog();
+    if (cancelled()) throw cancelledError();
     const members = participantIds.map(participantId => {
+      if (cancelled()) throw cancelledError();
       let member = readMember(participantId);
       member = this.upgradeApiMember(id, member, catalog);
       // Refresh legacy missing/default budgets from this exact binding's
@@ -158,19 +334,33 @@ class DiscussionService {
     assertSelectedAvailable();
     return members;
   }
-  async prepareMembers(id, participantIds, dispatch, cancelled = () => false) {
-    const members = await this.resolveMembers(id, participantIds);
-    if (cancelled()) throw new Error('Discussion cancelled');
+  async prepareMembers(id, participantIds, dispatch, cancelled = () => false, operation = null) {
+    const stopped = () => operation?.cancelled === true || cancelled();
+    // A retry/send operation can be revoked while it waits on the catalog.
+    // Check authorization before starting any billable online verification so
+    // a revoked command never spends model quota.
+    this.assertOperation(operation, operation?.authorize);
+    const members = await this.resolveMembers(id, participantIds, stopped);
+    if (stopped()) throw cancelledError();
     if (this.production && participantIds.length) {
       for (const member of members) {
-        if (cancelled()) throw new Error('Discussion cancelled');
-        if (!this.capability(member).available) await this.production.verify(member);
-        if (cancelled()) throw new Error('Discussion cancelled');
+        if (stopped()) throw cancelledError();
+        if (!this.capability(member).available) {
+          // The catalog lookup above may have taken long enough for remote
+          // access to be revoked. Recheck before the online probe and after it.
+          this.assertOperation(operation, operation?.authorize);
+          const check = this.verifyBinding(member, operation?.abortSignal || null, operation);
+          if (stopped()) { check.catch(() => {}); throw cancelledError(); }
+          await check;
+          this.assertOperation(operation, operation?.authorize);
+        }
+        if (stopped()) throw cancelledError();
       }
       for (const member of this.manager.get(id).participants.filter(p => participantIds.includes(p.id) && !p.removed)) {
         this.assertAvailable(member.engine);
       }
     }
+    if (stopped()) throw cancelledError();
     return dispatch();
   }
   verifyMember(id, participantId) {
@@ -178,17 +368,21 @@ class DiscussionService {
     if (current?.id === id) return current.promise;
     this.verificationErrors.delete(participantId);
     const entry = { id, participantId, cancelled: false };
-    const promise = this.prepareMembers(id, [participantId], () => {}, () => entry.cancelled).catch(error => {
+    const operation = this.operation(id, { participantIds: [participantId], members: [{ id }], kind: 'verification' });
+    entry.operation = operation;
+    const promise = this.prepareMembers(id, [participantId], () => {}, () => entry.cancelled, operation).catch(error => {
       let member;
       try { member = this.manager.get(id).participants.find(p => p.id === participantId); } catch { /* removed group */ }
       if (!entry.cancelled && member && !member.removed) this.verificationErrors.set(participantId, String(error.message || error));
       throw error;
     }).finally(() => {
+      operation.settle();
       if (this.memberChecks.get(participantId) === entry) this.memberChecks.delete(participantId);
       try { this.publish(id); } catch { /* a deleted group still needs its check drained */ }
       try { this.scheduler.pump(id); } catch (error) { this.onError(error); }
     });
     entry.promise = promise;
+    entry.operation = operation;
     this.memberChecks.set(participantId, entry);
     this.publish(id);
     return promise;
@@ -198,24 +392,12 @@ class DiscussionService {
     if (current?.id === id) return current.promise;
     return this.verifyMember(id, participantId).catch(() => {});
   }
-  sharedBindingCheck(id, participantId) {
-    let state;
-    try { state = this.manager.get(id); } catch { return false; }
-    const member = state.participants.find(p => p.id === participantId);
-    const key = member && bindingFingerprint(member);
-    return Boolean(key) && [...this.memberChecks.values()].some(check => {
-      if (check.id !== id || check.participantId === participantId || check.cancelled) return false;
-      const other = state.participants.find(p => p.id === check.participantId);
-      return other && bindingFingerprint(other) === key;
-    });
-  }
   cancelMemberCheck(id, participantId) {
     const check = this.memberChecks.get(participantId);
-    if (check?.id === id) check.cancelled = true;
-    if (this.sharedBindingCheck(id, participantId)) return;
-    let member;
-    try { member = this.manager.get(id).participants.find(p => p.id === participantId); } catch { /* deleted group */ }
-    if (member) this.production?.cancel?.(bindingFingerprint(member));
+    this.abortOperations(id, op => op.kind === 'verification' && op.participantIds.includes(participantId));
+    if (check?.id === id) { check.cancelled = true; check.operation?.abort(); }
+    // The verification hub owns shared-check lifetime. Canceling one waiter
+    // must not directly abort a check another participant still subscribes to.
   }
   cancelUnusedMemberCheck(id, participantId) {
     let state;
@@ -228,14 +410,40 @@ class DiscussionService {
     authorize();
     if (!['win32', 'darwin'].includes(this.platform)) throw new Error('Agent discussions are currently available on Windows and macOS desktop.');
     if (action === 'catalog') return { bindings: await this.catalog(), runtimes: this.production?.runtimeAvailability?.() || [] };
-    if (action === 'cancel-verification') { this.production?.cancel(payload.bindingId); return {}; }
+    if (action === 'cancel-verification') {
+      // The picker is a subscriber of the same hub as group checks. Canceling
+      // it must detach only this waiter; an unrelated group may still need the
+      // underlying online check.
+      this.pickerChecks?.get(payload.bindingId)?.cancel();
+      // The picker can also share a verification started by a group send.
+      // Detaching here must not call production.cancel, which would abort the
+      // underlying check while another subscriber still needs it.
+      await this.hub?.drain(payload.bindingId);
+      return {};
+    }
     if (action === 'verify-binding') {
-      const row = (await this.catalog()).find(row => row.id === payload.bindingId);
-      if (!row || !this.production) throw new Error('This connection cannot be verified in this version.');
-      this.assertAvailable(row.binding.engine);
-      await this.production.verify(row.binding);
-      this.publish(null);
-      return { bindings: await this.catalog() };
+      if (!this.production) throw new Error('This connection cannot be verified in this version.');
+      const key = payload.bindingId;
+      const prior = this.pickerChecks?.get(key);
+      if (prior) return prior.promise;
+      const controller = new AbortController();
+      const operation = this.operation(null, { kind: 'picker' });
+      const promise = (async () => {
+        const row = (await this.catalog()).find(row => row.id === key);
+        this.assertOperation(operation);
+        if (!row) throw new Error('This model or account is no longer available. Refresh the member list.');
+        this.assertAvailable(row.binding.engine);
+        await this.verifyBinding(row.binding, controller.signal, operation);
+        this.assertOperation(operation);
+        this.publish(null);
+        return { bindings: await this.catalog() };
+      })().finally(() => {
+        operation.settle();
+        this.pickerChecks?.delete(key);
+      });
+      this.pickerChecks ||= new Map();
+      this.pickerChecks.set(key, { promise, cancel: () => { operation.abort(); controller.abort(); } });
+      return promise;
     }
     if (action === 'list') return { groups: this.list() };
     if (action === 'create') {
@@ -314,6 +522,8 @@ class DiscussionService {
       if (!name || name.length > 80) throw new Error('Use a member name between 1 and 80 characters.');
       this.manager.addMember(state.id, { ...row.binding, accountLabel: row.accountLabel, name, identityPrompt: payload.identityPrompt });
     } else if (action === 'remove-member') {
+      this.abortOperations(state.id, op => (op.kind === 'send' || op.kind === 'retry')
+        && op.participantIds.includes(payload.participantId));
       this.cancelMemberCheck(state.id, payload.participantId);
       await this.scheduler.removeMember(state.id, payload.participantId);
       this.verificationErrors.delete(payload.participantId);
@@ -326,67 +536,123 @@ class DiscussionService {
       if (typeof payload.requestId !== 'string' || !payload.requestId.trim() || Buffer.byteLength(JSON.stringify(payload.requestId)) > 1024) throw new Error('Invalid request ID');
       if (!Array.isArray(payload.participantIds) || new Set(payload.participantIds).size !== payload.participantIds.length
         || !['parallel', 'serial'].includes(payload.mode || 'parallel')) throw new Error('Choose the members to mention.');
+      const operation = this.operation(state.id, { participantIds: payload.participantIds, kind: 'send', authorize });
       if (state.requests.some(r => r.id === payload.requestId)) {
-        this.scheduler.enqueue(state.id, { requestId: payload.requestId, text: payload.text, participantIds: payload.participantIds, mode: payload.mode || 'parallel', attachments });
+        try {
+          this.scheduler.enqueue(state.id, { requestId: payload.requestId, text: payload.text, participantIds: payload.participantIds, mode: payload.mode || 'parallel', attachments });
+        } finally { operation.settle(); }
       } else {
-        const members = await this.resolveMembers(state.id, payload.participantIds);
-        authorize();
-        const current = this.manager.get(state.id);
-        const historyAttachments = [...new Map([...current.messages.flatMap(m => m.attachments || []), ...attachments].map(a => [a.id, a])).values()];
-        this.assets.resolve(state.id, historyAttachments, 256);
-        if (historyAttachments.some(a => a.isImage)) for (const p of current.participants.filter(p => payload.participantIds.includes(p.id))) {
-          const capability = this.capability(p);
-          if (capability.available && capability.supportsImages !== true) throw new Error(p.name + ': This connection does not support image input.');
+        try {
+          const members = await this.resolveMembers(state.id, payload.participantIds, operation.checkCancelled);
+          for (const member of members) operation.membersById.set(member.id, member);
+          this.assertOperation(operation, authorize);
+          const current = this.manager.get(state.id);
+          if (current.stopPending || this.manager.isStopping(state.id)) throw new Error('Discussion is stopping');
+          const historyAttachments = [...new Map([...current.messages.flatMap(m => m.attachments || []), ...attachments].map(a => [a.id, a])).values()];
+          this.assets.resolve(state.id, historyAttachments, 256);
+          if (historyAttachments.some(a => a.isImage)) for (const p of current.participants.filter(p => payload.participantIds.includes(p.id))) {
+            const capability = this.capability(p);
+            if (capability.available && capability.supportsImages !== true) throw new Error(p.name + ': This connection does not support image input.');
+          }
+          this.assertOperation(operation, authorize);
+          // Commit the public message first. Verified members start immediately;
+          // unverified members are checked in the background and resume from the
+          // same queued delivery, so a slow check never holds up the group send.
+          operation.phase = 'committing';
+          this.scheduler.enqueue(state.id, { requestId: payload.requestId, text: payload.text, participantIds: payload.participantIds,
+            mode: payload.mode || 'parallel', attachments }, { pump: false });
+          // New deliveries may legitimately wait for a connection check. The
+          // send itself has committed, so do not leave its own admission
+          // operation in the pending set while those checks run.
+          operation.settle();
+          for (const member of members) {
+            const capability = this.capability(member);
+            if (!capability.available && capability.canVerify) this.startMemberCheck(state.id, member.id);
+          }
+          this.scheduler.pump(state.id);
+        } finally {
+          operation.settle();
         }
-        // Commit the public message first. Verified members start immediately;
-        // unverified members are checked in the background and resume from the
-        // same queued delivery, so a slow check never holds up the group send.
-        this.scheduler.enqueue(state.id, { requestId: payload.requestId, text: payload.text, participantIds: payload.participantIds,
-          mode: payload.mode || 'parallel', attachments }, { pump: false });
-        for (const member of members) {
-          const capability = this.capability(member);
-          if (!capability.available && capability.canVerify) this.startMemberCheck(state.id, member.id);
-        }
-        this.scheduler.pump(state.id);
       }
     } else if (action === 'stop') {
+      if (!payload.deliveryId && !payload.participantId) {
+        // No delivery exists yet while a send is resolving members. Abort that
+        // admission operation before the scheduler reports an empty group.
+        await this.abortPending(state.id);
+      }
       if (!payload.deliveryId || payload.participantId) {
         for (const check of [...this.memberChecks.values()]) {
           if (check.id === state.id && (!payload.participantId || check.participantId === payload.participantId))
             this.cancelMemberCheck(state.id, check.participantId);
         }
       }
-      if (!payload.deliveryId) {
-        for (const member of state.participants) if (!payload.participantId || member.id === payload.participantId) {
-          this.production?.cancel?.(bindingFingerprint(member));
-        }
-      }
       if (payload.deliveryId) {
         const delivery = state.deliveries.find(d => d.id === payload.deliveryId);
+        this.abortOperations(state.id, op => op.kind === 'retry' && op.deliveryId === payload.deliveryId);
         await this.scheduler.stop(state.id, payload.deliveryId);
         if (delivery) this.cancelUnusedMemberCheck(state.id, delivery.participantId);
+        if (delivery?.status === 'queued') this.cancelUnusedMemberCheck(state.id, delivery.participantId);
       }
       else {
+        this.abortOperations(state.id, op => !payload.participantId || op.participantIds.includes(payload.participantId));
         const results = await this.scheduler.stopAll(state.id, payload.participantId || null);
         if (results.some(r => r.status === 'rejected')) throw new Error('Some activities have not confirmed stopping. Try Stop again.');
       }
     } else if (action === 'resolve-serial') {
+      const delivery = state.deliveries.find(d => d.id === payload.deliveryId);
+      if (!delivery) throw new Error('Delivery not found');
+      // A repeated resolution is the same durable decision. Do not inspect
+      // availability or authorization again before returning it, because a
+      // binding may have changed after the first successful command.
+      const resolved = this.manager.findResolution(state.id, delivery.id, payload.resolution, payload.actionId);
+      if (resolved) {
+        authorize();
+        return { group: this.view(this.manager.get(state.id)), groups: this.list() };
+      }
+      const participant = state.participants.find(p => p.id === delivery.participantId);
+      // The view hides skip when the member still needs native recovery. Enforce
+      // the same rule transactionally so an older client cannot remove the only
+      // route back to a safe state.
+      if (payload.resolution === 'skip' && recoverySession(participant))
+        throw new Error('Check and release the interrupted activity before skipping this member');
+      // Recheck authorization and availability after any read-only decision
+      // lookup. A revoked remote command must not reach a durable resolution.
+      authorize();
       for (const member of state.participants.filter(p => !p.removed)) this.assertAvailable(member.engine);
       this.scheduler.resolveSerial(state.id, payload.deliveryId, payload.resolution, payload.actionId);
+    } else if (action === 'recover-activity') {
+      const member = state.participants.find(p => p.id === payload.participantId);
+      if (!member) throw new Error('Member not found');
+      authorize();
+      await this.scheduler.recoverInterrupted(state.id, member.id);
     } else if (action === 'retry') {
       const delivery = state.deliveries.find(d => d.id === payload.deliveryId);
       if (!delivery || !['failed', 'cancelled', 'interrupted'].includes(delivery.status)) throw new Error('This response cannot be retried.');
-      await this.prepareMembers(state.id, [delivery.participantId], () => {
-        authorize();
-        this.scheduler.retry(state.id, delivery.id, payload.actionId);
-      });
+      // A repeated action ID is a retry of the same intent, not permission to
+      // verify again. Return the already committed retry before any catalog or
+      // online check.
+      const prior = this.manager.findRetry(state.id, delivery.id, payload.actionId);
+      if (prior) return { group: this.view(this.manager.get(state.id)), groups: this.list() };
+      const operation = this.operation(state.id, { participantIds: [delivery.participantId], kind: 'retry',
+        deliveryId: delivery.id, authorize });
+      try {
+        await this.prepareMembers(state.id, [delivery.participantId], () => {
+          this.assertOperation(operation, authorize);
+          this.scheduler.retry(state.id, delivery.id, payload.actionId);
+        }, operation.checkCancelled, operation);
+      } finally {
+        operation.settle();
+      }
     } else throw Object.assign(new Error('Unknown discussion action'), { code: 'DISCUSSION_ACTION_UNSUPPORTED' });
     this.publish(state.id); return { group: this.view(this.manager.get(state.id)), groups: this.list() };
   }
-  get active() { return this.scheduler.runs.size > 0 || this.memberChecks.size > 0 || Boolean(this.production?.checks.size); }
+  get active() { return this.scheduler.runs.size > 0 || this.memberChecks.size > 0
+    || this.pendingCommands.size > 0 || Boolean(this.production?.checks.size); }
   async shutdown() {
+    this.abortOperations(null, () => true);
     const token = this.scheduler.suspend({ reason: 'app-exit' });
     for (const check of this.memberChecks.values()) check.cancelled = true;
+    await this.hub?.shutdown();
     await this.production?.shutdown();
     await Promise.allSettled([...this.memberChecks.values()].map(check => check.promise));
     try { return await this.scheduler.drainSuspension(token); }

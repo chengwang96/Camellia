@@ -16,9 +16,14 @@ const shortcutBindings = window.CamelliaShortcuts?.watchBindings(desktop);
 const navigation = window.CamelliaWorkbenchNavigation;
 $('discussionNavigation').replaceChildren(navigation.section({ key: 'discussions', title: 'Agent discussions (beta)', content: $('groupList'), add: newGroup, addId: 'newGroup' }));
 let conversationNavigation, navigationRequest = 0, pendingNavigationIntent, navigating = false;
-let groups = [], group = null, bindings = [], runtimeOptions = [], selected = new Set(), loading = 0, refreshTimer, draftTimer;
-const pendingSends = new Set(), sendErrors = new Map();
+let groups = [], group = null, bindings = [], runtimeOptions = [], selected = new Set(), loading = 0, refreshTimer, partialTimer, draftTimer;
+const pendingSends = new Set(), sendErrors = new Map(), intentPrefix = 'camellia:discussion:intent:';
 const isSending = () => pendingSends.has(group?.id);
+// Snapshots and events use two clocks. A newer revision is authoritative; at
+// the same revision, only a strictly older event sequence is stale. Requiring
+// both clocks to be older let a same-revision event snapshot be discarded.
+const snapshotIsStale = (current, incoming) => incoming.revision < current.revision
+  || incoming.revision === current.revision && (incoming.eventSeq || 0) < (current.eventSeq || 0);
 const verifyingMembers = new Set();
 const verificationErrors = new Map();
 let verifyingBinding = null;
@@ -37,6 +42,9 @@ let groupMenu = null, renamingId = null, deleteTarget = null;
 const openStatuses = new Set(['queued', 'preparing', 'running', 'stopping']);
 const stateLabels = { queued: 'Waiting', verifying: 'Waiting for connection check', preparing: 'Preparing context', context: 'Preparing context', running: 'Replying', stopping: 'Stopping',
   failed: 'Response failed', cancelled: 'Stopped', interrupted: 'Interrupted', completed: 'Finished', summary: 'Preparing context', approval: 'Waiting for your input' };
+const blockedLabels = { 'serial-predecessor': 'Waiting for the previous member', 'workspace-busy': 'Waiting for the shared workspace',
+  verifying: 'Waiting for connection check', 'recovery-required': 'Checking interrupted activity', draining: 'Finishing the stop',
+  approval: 'Waiting for your input', 'member-removing': 'Member is being removed', 'member-removed': 'Member was removed' };
 const rich = window.CamelliaDiscussionRich.create({ root, isVisible, getGroup: () => group, call, mutate: (action, payload) => mutate(action, payload, true),
   getAttachments: () => attachments, setAttachments: value => { attachments = value; }, changed: () => { rememberDraft(); resizeComposer(); }, error });
 const cleanupReferences = () => ({ references: [attachments, [...drafts.values()]], active: pendingSends.size > 0 || rich.uploading || navigating });
@@ -49,6 +57,19 @@ function button(text, action, className = 'btn-secondary') {
   return value;
 }
 function error(error) { $('noticeText').textContent = error?.message || String(error); $('notice').hidden = false; }
+function saveIntent(id, value) {
+  try { localStorage.setItem(intentPrefix + id, JSON.stringify({ ...value, at: Date.now() })); }
+  catch { /* local recovery is optional; the host stays authoritative */ }
+}
+function readIntent(id) {
+  try { const value = JSON.parse(localStorage.getItem(intentPrefix + id)); return value && typeof value === 'object' ? value : null; }
+  catch { return null; }
+}
+function clearIntent(id) { try { localStorage.removeItem(intentPrefix + id); } catch { /* optional */ } }
+function requestKey(source, requestId) {
+  return Boolean(source?.requests.some(request => request.id === requestId))
+    || Boolean(source?.messages.some(message => message.requestId === requestId));
+}
 function clearNotice() { $('noticeText').textContent = ''; $('notice').hidden = true; }
 $('dismissNotice').onclick = () => { sendErrors.delete(group?.id); clearNotice(); };
 function icon(path, className = '') {
@@ -361,9 +382,13 @@ function renderMembers() {
   const unchecked = [...selected].map(id => members.find(p => p.id === id)).filter(p => p && !p.capability.available && p.capability.canVerify);
   if (group.verifying) $('sendHint').textContent = t('Verifying selected connections in the background. Ready members reply now.');
   else if (unchecked.length) $('sendHint').textContent = t('Unverified members are checked after sending; their replies start automatically.');
-  else if (group.preparing && isSending()) $('sendHint').textContent = t('Preparing to send…');
+  else if (isSending()) $('sendHint').textContent = t('Preparing to send…');
   else if (selected.size && group.participants.some(p => selected.has(p.id) && p.capability.mode === 'native-tools')) $('sendHint').textContent = t('Tool tasks share this group folder and run one at a time.');
-  $('stopAll').disabled = !group.preparing && !group.verifying && !group.stopping && !group.deliveries.some(d => openStatuses.has(d.status));
+  // A send can be waiting on catalog/member resolution before a delivery
+  // exists. `preparing` reports that host-side operation so Stop remains
+  // usable during the entire admission phase.
+  $('stopAll').disabled = !group.preparing && !group.verifying && !group.stopping && !isSending()
+    && !group.deliveries.some(d => openStatuses.has(d.status));
 }
 function partialBody(delivery) {
   let state = partialStreams.get(delivery.id);
@@ -415,14 +440,16 @@ function renderMessages() {
   for (const d of group.deliveries.filter(d => d.status !== 'completed' && !d.serialResolution)) {
     activeDeliveries.add(d.id);
     const member = group.participants.find(p => p.id === d.participantId), item = node('article', 'message pending turn'); item.dataset.deliveryId = d.id;
-    const phase = d.status === 'queued' && member?.verifying ? 'verifying' : d.phase || d.status;
+    const phase = d.blockedReason === 'verifying' ? 'verifying' : d.phase || d.status;
+    const blocked = d.blockedReason && d.blockedReason !== 'queued' ? t(blockedLabels[d.blockedReason] || d.blockedReason) : null;
     const header = node('div', 'message-header turn-meta');
-    header.append(identityButton(d.participantId, member?.name || '', member?.engine), node('span', 'response-status', '· ' + t(stateLabels[phase] || d.status)));
+    header.append(identityButton(d.participantId, member?.name || '', member?.engine),
+      node('span', 'response-status', '· ' + (blocked || t(stateLabels[phase] || d.status))));
     item.append(header);
     rich.renderTools(item, d);
     if (d.partialText) item.append(partialBody(d));
     if (openStatuses.has(d.status)) {
-      if (!d.partialText) { const status = node('div', 'run-status'); status.append(node('span', 'pulse'), node('span', '', t(stateLabels[phase] || d.status))); item.append(status); }
+      if (!d.partialText) { const status = node('div', 'run-status'); status.append(node('span', 'pulse'), node('span', '', blocked || t(stateLabels[phase] || d.status))); item.append(status); }
       const actions = node('div', 'response-actions'); actions.append(button(t('Stop'), () => mutate('stop', { deliveryId: d.id }))); item.append(actions);
     }
     if (['failed', 'cancelled', 'interrupted'].includes(d.status)) {
@@ -433,9 +460,31 @@ function renderMessages() {
       const actions = node('div', 'response-actions');
       if (!member?.removed) {
         if (member?.capability.supported === false) actions.append(button(t('View members'), () => $('membersPanel').showModal()));
-        else actions.append(button(t('Retry'), () => mutate('retry', { deliveryId: d.id, actionId: crypto.randomUUID() })));
+        else if (d.recovery === 'prelaunch') actions.append(button(t('Retry'), () => {
+          const sourceGroup = group.id;
+          const actionId = crypto.randomUUID();
+          saveIntent(sourceGroup, { action: 'retry', deliveryId: d.id, actionId });
+          return mutate('retry', { deliveryId: d.id, actionId }, true).then(() => clearIntent(sourceGroup), () => {});
+        }));
+        else if (d.allowedActions?.includes('recover'))
+          actions.append(button(t('Check activity'), () => mutate('recover-activity', { participantId: d.participantId })));
+        else if (d.allowedActions?.includes('retry') || !d.allowedActions)
+          actions.append(button(t('Retry'), () => {
+            const sourceGroup = group.id;
+            const prior = readIntent(sourceGroup);
+            const actionId = prior?.action === 'retry' && prior.deliveryId === d.id ? prior.actionId : crypto.randomUUID();
+            saveIntent(sourceGroup, { action: 'retry', deliveryId: d.id, actionId });
+            return mutate('retry', { deliveryId: d.id, actionId }, true).then(() => clearIntent(sourceGroup), () => {});
+          }));
       }
-      if (group.requests.find(r => r.id === d.requestId)?.mode === 'serial') actions.append(button(t('Skip'), () => mutate('resolve-serial', { deliveryId: d.id, resolution: 'skip', actionId: crypto.randomUUID() })));
+        if (d.allowedActions?.includes('skip') || !d.allowedActions && group.requests.find(r => r.id === d.requestId)?.mode === 'serial')
+        actions.append(button(t('Skip'), () => {
+          const sourceGroup = group.id;
+          const prior = readIntent(sourceGroup);
+          const actionId = prior?.action === 'skip' && prior.deliveryId === d.id ? prior.actionId : crypto.randomUUID();
+          saveIntent(sourceGroup, { action: 'skip', deliveryId: d.id, actionId });
+          return mutate('resolve-serial', { deliveryId: d.id, resolution: 'skip', actionId }, true).then(() => clearIntent(sourceGroup), () => {});
+        }));
       item.append(actions);
     }
     const anchor = anchors.get(d.requestId);
@@ -464,9 +513,24 @@ async function load(id, refresh = false) {
   if (!refresh) rememberDraft(true);
   const result = await call('load', { id, refresh });
   if (ticket !== loading) return;
+  if (result.group?.id !== id) return;
+  const intent = readIntent(id);
+  if (intent?.action === 'send' && requestKey(result.group, intent.requestId)) {
+    clearIntent(id);
+    // The host committed this exact request, but its acknowledgement was lost.
+    // Settle the matching draft now; the source text and attachments have
+    // already become a public message.
+    const draft = readDraft(id);
+    if (draft && draft.text === intent.text) {
+      const next = { ...draft, text: '',
+        attachments: draft.attachments.filter(file => !(intent.attachments || []).some(id => id === file.id)) };
+      storeDraft(id, next);
+      if (group?.id === id) { $('message').value = next.text; attachments = next.attachments; }
+    }
+  }
   if (!refresh) { closeGroupMenu(); setSidebarOpen(false); }
   const changed = group?.id !== id;
-  if (!changed && result.group.revision < group.revision) return;
+  if (!changed && snapshotIsStale(group, result.group)) return;
   upsertGroup(result.summary);
   group = result.group;
   if (!refresh || changed) followingOutput = true;
@@ -489,6 +553,7 @@ async function mutate(action, payload, throwError = false) {
     clearNotice(); const result = await call(action, { id, ...payload });
     if (group?.id === id && result.group.revision >= group.revision) group = result.group;
     if (result.groups) groups = result.groups; render();
+    return result;
   } catch (err) { error(err); if (throwError) throw err; }
 }
 async function catalog({ preserveDraft = true, requireBinding } = {}) {
@@ -614,12 +679,24 @@ $('installRuntime').onclick = async () => {
 };
 $('verifyBinding').onclick = async () => {
   if (installingRuntime) return;
-  if (verifyingBinding) { await call('cancel-verification', { bindingId: verifyingBinding }); return; }
+  if (verifyingBinding) {
+    // The cancel command must not be swallowed by the button's own disabled
+    // state or by a stale group. It only detaches this picker subscription.
+    try { await call('cancel-verification', { bindingId: verifyingBinding }); }
+    catch (err) { $('bindingStatus').textContent = t(err.message); }
+    return;
+  }
   const bindingId = $('binding').value;
+  const sourceGroup = group?.id;
   verifyingBinding = bindingId; $('verifyBinding').textContent = t('Cancel verification'); $('bindingStatus').textContent = t('Verifying connection…');
   for (const id of ['engine', 'connection', 'provider', 'binding', 'refreshModels', 'saveMember']) $(id).disabled = true;
-  try { const result = await call('verify-binding', { bindingId }); bindings = result.bindings; renderProviders(); if (group) await load(group.id, true); }
-  catch (err) { $('bindingStatus').textContent = t(err.message); }
+  try {
+    const result = await call('verify-binding', { bindingId }); bindings = result.bindings; renderProviders();
+    // A verification that finishes after the user switches groups must only
+    // refresh the source group. Reloading the new group would overwrite its
+    // authoritative snapshot and could cancel its pending state refresh.
+    if (sourceGroup && group?.id === sourceGroup) await load(sourceGroup, true);
+  } catch (err) { if (!verifyingBinding) return; $('bindingStatus').textContent = t(err.message); }
   finally {
     verifyingBinding = null; $('verifyBinding').textContent = t('Verify connection');
     updateMemberControls();
@@ -657,8 +734,26 @@ $('stopAll').onclick = () => mutate('stop', {}); $('replyMode').onchange = () =>
 $('composer').onsubmit = async event => {
   event.preventDefault(); if (isSending() || rich.uploading || !group || (!$('message').value.trim() && !attachments.length)) return;
   const id = group.id, text = $('message').value, participantIds = [...selected], sentAttachments = [...attachments];
+  // Reuse one intent for an unchanged submit. A lost IPC acknowledgement must
+  // not turn the same question into a second host request, and an uncertain
+  // send must keep the draft until the host confirms it.
+  const prior = readIntent(id);
+  const unchanged = prior?.action === 'send' && prior.text === text
+    && JSON.stringify(prior.participantIds) === JSON.stringify(participantIds)
+    && prior.mode === $('replyMode').value
+    && JSON.stringify(prior.attachments || []) === JSON.stringify(sentAttachments.map(file => file.id));
+  // Same intent may be retried after a lost acknowledgement, but an edited
+  // request must allocate a fresh ID. The old ID can still belong to a host
+  // request that already ran.
+  const requestId = unchanged ? prior.requestId : crypto.randomUUID();
+  saveIntent(id, { action: 'send', requestId, text, participantIds, mode: $('replyMode').value,
+    attachments: sentAttachments.map(file => file.id) });
   pendingSends.add(id); sendErrors.delete(id); resizeComposer(); clearNotice();
-  try { const result = await call('send', { id, requestId: crypto.randomUUID(), text, participantIds, mode: $('replyMode').value, attachments: sentAttachments });
+  try { const result = await call('send', { id, requestId, text, participantIds, mode: $('replyMode').value, attachments: sentAttachments });
+    // An intent must be cleared only after the matching public message exists.
+    // A rejected or mismatched host result is not proof that nothing committed.
+    const committed = Boolean(result.group?.messages?.some(message => message.requestId === requestId));
+    if (committed) clearIntent(id);
     // Verification can finish after the user leaves. Settle only the source
     // draft, preserving anything they typed or attached while it was pending.
     const draft = group?.id === id ? { text: $('message').value, selected: [...selected], mode: $('replyMode').value, attachments } : readDraft(id);
@@ -670,7 +765,13 @@ $('composer').onsubmit = async event => {
     }
     if (group?.id === id && result.group.revision >= group.revision) group = result.group;
     if (result.groups) groups = result.groups; render(); }
-  catch (err) { sendErrors.set(id, err); if (group?.id === id) error(err); }
+  catch (err) {
+    sendErrors.set(id, err);
+    // A committed request with a lost reply is reconciled on the next load;
+    // an uncommitted one keeps the same ID for a deliberate resend.
+    if (requestKey(group, requestId) && group?.id === id) clearIntent(id);
+    if (group?.id === id) error(err);
+  }
   finally { pendingSends.delete(id); resizeComposer(); }
 };
 $('message').addEventListener('input', () => { resizeComposer(); rememberDraft(); });
@@ -687,12 +788,17 @@ const unsubscribe = desktop.onDiscussionEvent(event => {
   }
   upsertGroup(event.summary);
   if (group?.id !== event.discussionId) { renderGroups(); return; }
+  if (event.eventSeq && event.eventSeq < (group.eventSeq || 0)) return;
   if (event.type === 'answer') {
     const delivery = group.deliveries.find(row => row.id === event.deliveryId);
     if (delivery) {
+      // Text deltas never replace an authoritative snapshot timer. A late
+      // chunk for a terminal attempt is ignored instead of overwriting it.
+      if (delivery.status === 'completed' || delivery.status === 'failed'
+        || delivery.status === 'cancelled' || delivery.status === 'interrupted') return;
       delivery.partialText = event.text || '';
-      clearTimeout(refreshTimer);
-      refreshTimer = setTimeout(() => { if (isVisible() && !navigating) renderMessages(); }, 60);
+      clearTimeout(partialTimer);
+      partialTimer = setTimeout(() => { if (isVisible() && !navigating) renderMessages(); }, 60);
       return;
     }
   }
@@ -772,7 +878,7 @@ void desktop.workbenchSettings().then(settings => {
   applyContentWidth(settings.chatContentWidth);
   applyAdvancedAnimations(settings.advancedAnimations);
 }).catch(error);
-window.addEventListener('beforeunload', () => { cancelLatestScroll(); discussionReferenceSources.delete(cleanupReferences); conversationNavigation?.destroy(); rememberDraft(true); unsubscribe?.(); unsubscribeWidth?.(); unsubscribeAnimations?.(); unsubscribeRuntime?.(); clearTimeout(refreshTimer); clearTimeout(runtimeRefreshTimer); });
+window.addEventListener('beforeunload', () => { cancelLatestScroll(); discussionReferenceSources.delete(cleanupReferences); conversationNavigation?.destroy(); rememberDraft(true); unsubscribe?.(); unsubscribeWidth?.(); unsubscribeAnimations?.(); unsubscribeRuntime?.(); clearTimeout(refreshTimer); clearTimeout(partialTimer); clearTimeout(runtimeRefreshTimer); });
 window.addEventListener('camellia:language', () => { closeGroupMenu(); messageNodes.clear(); render(); if ($('memberDialog').open) renderProviders(); });
 const ready = (async () => {
   await window.CamelliaI18n.ready;

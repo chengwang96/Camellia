@@ -40,6 +40,9 @@ public final class RemoteDiscussionsActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Handler viewHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService reads = Executors.newFixedThreadPool(2);
+    // Discussion attachment imports keep their own pool so page loads and
+    // command polling cannot starve the picker.
+    private final ExecutorService attachmentWorker = Executors.newFixedThreadPool(2);
     private final ExecutorService events = Executors.newSingleThreadExecutor();
     private final LinkedHashSet<String> selected = new LinkedHashSet<>();
     private final DiscussionHistory history = new DiscussionHistory();
@@ -181,7 +184,7 @@ public final class RemoteDiscussionsActivity extends Activity {
         EmbeddedNetwork.setNetworkListener(null); EmbeddedNetwork.background();
         if (dialog != null) dialog.dismiss(); super.onStop();
     }
-    @Override protected void onDestroy() { disconnect(); releasePageViews(); history.clear(); group = null; if (composerAttachments != null) composerAttachments.close(); if (stateAttachments != null) stateAttachments.close(); downloads.close(); reads.shutdownNow(); events.shutdownNow(); super.onDestroy(); }
+    @Override protected void onDestroy() { disconnect(); releasePageViews(); history.clear(); group = null; if (composerAttachments != null) composerAttachments.close(); if (stateAttachments != null) stateAttachments.close(); downloads.close(); reads.shutdownNow(); attachmentWorker.shutdownNow(); events.shutdownNow(); super.onDestroy(); }
     @Override protected void onSaveInstanceState(Bundle saved) {
         saveDraft(); saved.putString("groupId", groupId); saved.putString("pickerGroup", pickerGroup);
         if (cameraFile != null) saved.putString("cameraFile", cameraFile.getAbsolutePath()); downloads.save(saved); super.onSaveInstanceState(saved);
@@ -618,7 +621,8 @@ public final class RemoteDiscussionsActivity extends Activity {
         updateRow(row, delivery.optString("participantId"), participant == null ? "Agent" : participant.optString("name"), value, true);
         row.body.update(value, !List.of("queued", "preparing", "running", "stopping").contains(state));
         String label = switch (state) {
-            case "queued" -> tr("等待回复", "Queued"); case "preparing" -> tr("正在准备…", "Preparing…");
+            case "queued" -> blockedLabel(delivery).isEmpty() ? tr("等待回复", "Queued") : blockedLabel(delivery);
+            case "preparing" -> tr("正在准备…", "Preparing…");
             case "stopping" -> tr("正在停止…", "Stopping…"); case "failed" -> tr("回复失败", "Reply failed");
             case "cancelled" -> tr("已停止", "Stopped"); case "interrupted" -> tr("回复中断", "Interrupted");
             case "running" -> phase.equals("approval") ? tr("等待审批或回答问题", "Waiting for approval or answers") : tr("正在回复…", "Replying…");
@@ -627,17 +631,40 @@ public final class RemoteDiscussionsActivity extends Activity {
         row.note.setText(label); row.note.setTag("discussionDelivery:" + delivery.optString("id")); row.note.setVisibility(View.VISIBLE);
         updateRowTools(row, delivery);
         String reason = delivery.optString("reason"); JSONObject request = requests.get(delivery.optString("requestId"));
-        String actions = state + "\u0000" + reason + "\u0000" + (request == null ? "" : request.optString("mode"));
+        String actions = state + "\u0000" + reason + "\u0000" + (request == null ? "" : request.optString("mode"))
+            + "\u0000" + delivery.optString("blockedReason") + "\u0000" + delivery.optString("recovery")
+            + "\u0000" + array(delivery.optJSONArray("allowedActions"));
         if (!actions.equals(row.actionsSignature)) {
         row.actionsSignature = actions; LinearLayout block = row.actions; block.removeAllViews(); block.setVisibility(View.VISIBLE);
         if (!reason.isEmpty()) { TextView detail = text(reason, 13, settingsStyle.error); detail.setTextIsSelectable(true); block.addView(detail); }
-        if (List.of("failed", "cancelled", "interrupted").contains(state)) {
+        boolean prelaunch = "prelaunch".equals(delivery.optString("recovery"));
+        boolean recovery = !prelaunch && (delivery.optBoolean("recoveryRequired") || array(delivery.optJSONArray("allowedActions")).contains("recover"));
+        if (recovery) {
+            block.addView(button(tr("检查中断的活动", "Check activity"), "discussionRecover:" + deliveryId,
+                () -> submit("recover-activity", groupId, object("participantId", delivery.optString("participantId")))));
+        } else if (prelaunch || List.of("failed", "cancelled", "interrupted").contains(state)) {
             block.addView(button(tr("重试", "Retry"), "discussionRetry:" + deliveryId, () -> submit("retry", groupId, object("deliveryId", deliveryId))));
             if (request != null && request.optString("mode").equals("serial")) block.addView(button(tr("跳过", "Skip"), "discussionSkip:" + deliveryId,
                 () -> submit("resolve-serial", groupId, object("deliveryId", deliveryId, "resolution", "skip"))));
         } else if (List.of("queued", "preparing", "running").contains(state)) block.addView(button(tr("停止", "Stop"), "discussionStop:" + deliveryId,
             () -> submit("stop", groupId, object("deliveryId", deliveryId))));
         }
+    }
+    private String blockedLabel(JSONObject delivery) {
+        return switch (delivery.optString("blockedReason")) {
+            case "serial-predecessor" -> tr("等待前一位成员", "Waiting for the previous member");
+            case "workspace-busy" -> tr("等待共享工作区", "Waiting for the shared workspace");
+            case "verifying" -> tr("正在检查连接", "Checking the connection");
+            case "recovery-required" -> tr("正在检查中断的活动", "Checking interrupted activity");
+            case "draining" -> tr("正在完成停止", "Finishing the stop");
+            case "approval" -> tr("等待您的确认", "Waiting for your input");
+            default -> "";
+        };
+    }
+    private List<String> array(JSONArray value) {
+        List<String> result = new ArrayList<>();
+        for (int i = 0; value != null && i < value.length(); i++) result.add(value.optString(i));
+        return result;
     }
 
     private static final class DiscussionRow {
@@ -956,7 +983,7 @@ public final class RemoteDiscussionsActivity extends Activity {
         String target = pickerGroup;
         attachmentReads.begin(target, uris.size());
         controls();
-        reads.execute(() -> {
+        attachmentWorker.execute(() -> {
             List<String> nextImages = new ArrayList<>(); List<JSONObject> nextDocuments = new ArrayList<>();
             AttachmentMaintenance.Lease imported = AttachmentMaintenance.protect(this);
             try (AttachmentMaintenance.Import scope = imported.captureImports()) {

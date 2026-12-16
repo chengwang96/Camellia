@@ -42,7 +42,9 @@ function startHost(record, type, nonce) {
 async function prepareUnixJob({ identity, journal, signal, timeoutMs = 30000 }) {
   const scope = validate(identity, journal, timeoutMs);
   if (signal?.aborted) throw Object.assign(new Error('Discussion activity cancelled'), { name: 'AbortError' });
-  const record = journal.reserve(scope), nonce = randomUUID(), ready = pending(), confirmed = pending();
+  // Production reserves this record before account preparation. Reuse the
+  // unsealed reservation on macOS so a crash before this call is recoverable.
+  const record = journal.claim ? journal.claim(scope) : journal.reserve(scope), nonce = randomUUID(), ready = pending(), confirmed = pending();
   const host = startHost(record, 'initialize', nonce), lines = jsonLines(host.stdio[4]);
   let proc, sealed = false, proof, failure, closed = false, stopping, exitReceived = false;
   const failProcess = error => { if (proc && !proc.failed) { proc.failed = true; queueMicrotask(() => proc.emit('error', error)); } };

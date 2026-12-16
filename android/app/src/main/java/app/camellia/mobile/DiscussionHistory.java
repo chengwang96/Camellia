@@ -62,8 +62,10 @@ final class DiscussionHistory {
             protectedDeliveries.clear(); protectedRequests.clear();
             for (JSONObject record : rows(incoming.optJSONArray("deliveries"))) {
                 JSONObject request = requests.get(record.optString("requestId"));
-                if (OPEN.contains(record.optString("status")) || request != null && request.optString("mode").equals("serial")
-                    && FAILED.contains(record.optString("status")) && record.optString("serialResolution").isEmpty())
+                String status = record.optString("status");
+                if (OPEN.contains(status) || request != null && request.optString("mode").equals("serial")
+                    && FAILED.contains(status) && record.optString("serialResolution").isEmpty()
+                    || "interrupted".equals(status) && record.optBoolean("recoveryRequired"))
                     protect(record.optString("id"));
             }
             for (JSONObject approval : rows(incoming.optJSONArray("pendingApprovals"))) protect(approval.optString("deliveryId"));

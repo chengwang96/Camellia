@@ -7,6 +7,7 @@ const { decodeAttachments } = require('./attachments');
 const { AttachmentBatch, hasAttachmentReferences } = require('./attachment-batch');
 const { approval, answer } = require('./approvals');
 const { listArtifacts, openArtifact } = require('./artifacts');
+const { controlDeliveries } = require('../../engines/discussions/delivery-policy');
 
 const UUID = /^[a-f0-9-]{36}$/;
 const fields = {
@@ -14,6 +15,7 @@ const fields = {
   'add-member': ['bindingId', 'name', 'identityPrompt'], 'remove-member': ['participantId'],
   'set-identity': ['participantId', 'identityPrompt'], 'verify-member': ['participantId'],
   'cancel-member-verification': ['participantId'],
+  'recover-activity': ['participantId'],
   send: ['text', 'participantIds', 'mode', 'attachments'], stop: ['deliveryId', 'participantId'],
   retry: ['deliveryId'], 'resolve-serial': ['deliveryId', 'resolution'],
   'set-permission': ['permissionMode'],
@@ -62,7 +64,10 @@ class RemoteDiscussions {
       if (messages.length && (bytes + size > 512 * 1024 || messages.length >= 80)) break;
       bytes += size; messages.unshift(safe);
     }
-    const requestIds = new Set(messages.map(message => message.requestId));
+    const controls = controlDeliveries(state);
+    const pageIds = new Set(messages.map(message => message.requestId));
+    const controlViews = view.deliveries.filter(delivery => controls.has(delivery.id));
+    const requestIds = new Set([...pageIds, ...controlViews.map(delivery => delivery.requestId)]);
     // Tool-heavy histories must stay below the phone's response limit. Share a
     // budget across the page, starting with the newest deliveries, and do not
     // repeat completed answers (already present in messages) as partial output.
@@ -72,9 +77,10 @@ class RemoteDiscussions {
       const text = length ? (tail ? source.slice(-length) : source.slice(0, length)) : '';
       detailBudget -= Buffer.byteLength(text); return text;
     };
-    const deliveries = view.deliveries.filter(d => requestIds.has(d.requestId) || ['queued', 'preparing', 'running', 'stopping'].includes(d.status))
-      .slice().reverse().map(d => ({ ...pick(d, ['id', 'participantId', 'requestId', 'status', 'phase', 'reason', 'serialResolution']),
-        partialText: d.status === 'completed' ? '' : preview(d.partialText, 128 * 1024, true),
+    const deliveries = view.deliveries.filter(d => requestIds.has(d.requestId) || controls.has(d.id))
+      .slice().reverse().map(d => ({ ...pick(d, ['id', 'participantId', 'requestId', 'status', 'phase', 'reason', 'serialResolution',
+        'blockedReason', 'blockedBy', 'allowedActions', 'recoveryRequired', 'recovery']),
+      partialText: d.status === 'completed' ? '' : preview(d.partialText, 128 * 1024, true),
         toolsTruncated: (d.tools || []).length > 24,
         tools: (d.tools || []).slice(-24).reverse().map(t => {
           const rawInput = JSON.stringify(t.input || {}, null, 2), rawOutput = String(t.output || '');
@@ -83,7 +89,7 @@ class RemoteDiscussions {
             detailsTruncated: rawInput.length > inputText.length || rawOutput.length > output.length };
         }).reverse() })).reverse();
     return { group: { ...pick(view, ['id', 'title', 'pinned', 'revision', 'seq', 'stopping', 'verifying', 'permissionMode', 'participants']),
-      active: service.busy(id, state), messages, deliveries,
+      active: service.busy(id, state), preparing: Boolean(view.preparing), messages, deliveries,
       requests: view.requests.filter(r => requestIds.has(r.id)),
       pendingApprovals: view.permissions.map(p => ({ ...approval(p), ...pick(p, ['participantId', 'deliveryId', 'runId']) })) },
       nextBefore: messages.length < candidates.length ? messages[0]?.seq : null };

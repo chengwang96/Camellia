@@ -366,7 +366,7 @@ public class RemoteDiscussionsTest extends InstrumentationTestCase {
         });
     }
 
-    public void testToolHeavyHistoryTrimsRecordsAndPreservesCurrentControls() throws Exception {
+    public void testDiscussionToolHeavyHistoryTrimsRecordsAndPreservesCurrentControls() throws Exception {
         offlineFixture(); JSONObject next = historySnapshot(100, 1, 20); JSONObject group = next.getJSONObject("group");
         for (int i = 0; i < 20; i++) group.getJSONArray("deliveries").getJSONObject(i).put("tools", new JSONArray().put(new JSONObject()
             .put("id", "tool-" + i).put("name", "Fixture tool").put("status", "completed").put("inputText", "input").put("output", "x".repeat(150000))));
@@ -379,6 +379,13 @@ public class RemoteDiscussionsTest extends InstrumentationTestCase {
             group.getJSONArray("deliveries").put(new JSONObject().put("id", delivery).put("requestId", request).put("participantId", memberId)
                 .put("status", i == 0 ? "running" : "failed").put("phase", i == 0 ? "approval" : "").put("partialText", "Current answer " + i));
         }
+        // A restart leaves an interrupted attempt with recoveryRequired while
+        // the member's recovery is already proven. The control must survive
+        // history eviction and offer the host-derived recovery action.
+        group.getJSONArray("deliveries").put(new JSONObject().put("id", "recover-delivery").put("requestId", "recover-request")
+            .put("participantId", memberId).put("status", "interrupted").put("recovery", "native")
+            .put("recoveryRequired", true).put("allowedActions", new JSONArray().put("recover")));
+        group.getJSONArray("requests").put(new JSONObject().put("id", "recover-request").put("mode", "parallel"));
         group.put("active", true).put("pendingApprovals", new JSONArray().put(new JSONObject().put("deliveryId", "current-delivery-0").put("requestId", "approval")));
         ui(() -> { field(activity, "rich", true); invoke("apply", new Class<?>[] {JSONObject.class, boolean.class}, next, false); });
         waitFor(() -> markdownIdle(activity.getWindow().getDecorView()));
@@ -386,10 +393,16 @@ public class RemoteDiscussionsTest extends InstrumentationTestCase {
             DiscussionHistory history = (DiscussionHistory) field(activity, "history"); assertTrue(history.limited()); assertTrue(history.historyBytes() <= DiscussionHistory.MAX_BYTES);
             assertTrue(history.messages.size() < 42); assertFalse(history.requests.containsKey("history-request-1")); assertFalse(history.deliveries.containsKey("history-delivery-1"));
             assertNotNull(view("discussionStop:current-delivery-0")); assertNotNull(view("discussionApproval:approval")); assertNotNull(view("discussionRetry:current-delivery-1")); assertNotNull(view("discussionSkip:current-delivery-1"));
+            assertNotNull(view("discussionRecover:recover-delivery"));
             int size = history.messages.size(); long bytes = history.estimatedBytes();
             next.put("cursor", 101); invoke("apply", new Class<?>[] {JSONObject.class, boolean.class}, next, false);
             assertEquals(size, history.messages.size()); assertEquals(bytes, history.estimatedBytes());
-            JSONObject retained = (JSONObject) field(activity, "group"); assertFalse(retained.has("messages")); assertFalse(retained.has("requests")); assertEquals(1, retained.getJSONArray("deliveries").length());
+            JSONObject retained = (JSONObject) field(activity, "group"); assertFalse(retained.has("messages")); assertFalse(retained.has("requests"));
+            // metadata() keeps only open work in the compact current row. The
+            // protected recovery entry remains in the phone cache and the
+            // rendered tree even though it is not OPEN.
+            assertEquals(1, retained.getJSONArray("deliveries").length());
+            assertTrue(history.deliveries.containsKey("recover-delivery"));
         });
     }
 

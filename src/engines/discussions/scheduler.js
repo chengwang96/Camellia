@@ -5,18 +5,33 @@ const { validateReply } = require('./schema');
 const OPEN = new Set(['queued', 'preparing', 'running', 'stopping']);
 const matchesScope = (profile, scope) => Object.entries(scope).every(([key, value]) => profile?.[key] === value);
 
+function serialReady(state, request, delivery) {
+  if (request?.mode !== 'serial') return true;
+  const index = request.deliveryIds.indexOf(delivery.id);
+  if (index <= 0) return true;
+  return !request.deliveryIds.slice(0, index).some(key => {
+    const prior = state.deliveries.find(row => row.id === key);
+    return !prior || (!prior.serialResolution && prior.status !== 'completed');
+  });
+}
+
 // Main-process dependencies only. An adapter's create() is synchronous and
 // side-effect free; execute() owns preparation, inference and child activities.
 // stop() must drain ALL of them and return matching stopped/released proof.
 // No native adapters are registered by default. In particular interrupt() or
 // a result event alone is not proof of termination.
 class DiscussionScheduler {
-  constructor({ manager, adapters = {}, registry = null, prepareInput, deferUnavailable = () => false,
+  constructor({ manager, adapters = {}, registry = null, prepareInput, production = null, deferUnavailable = () => false,
     onEvent = () => {}, onError = () => {} }) {
     if (registry && Object.keys(adapters).length) throw new Error('Choose the discussion registry or injected test adapters');
     this.manager = manager; this.adapters = adapters; this.registry = registry; this.prepareInput = prepareInput;
+    this.production = production;
     this.deferUnavailable = deferUnavailable;
     this.onEvent = onEvent; this.onError = onError; this.runs = new Map();
+    // A send that is still resolving members has no durable delivery yet.
+    // Report it as work so Stop remains reachable; the service supplies the
+    // per-group count through this callback.
+    this.pending = () => 0;
     this.suspensions = new Map();
   }
   publish(run, type, extra = {}) {
@@ -57,14 +72,15 @@ class DiscussionScheduler {
     if (this.hasRuns(id, d.participantId)) return;
     if (current.deliveries.some(other => other.participantId === d.participantId
       && ['preparing', 'running', 'stopping'].includes(other.status))) return;
+    const request = current.requests.find(r => r.id === d.requestId);
+    if (!serialReady(current, request, d)) return;
+    // A committed predecessor whose settlement acknowledgement was lost still
+    // owns an in-process handle. Its durable row may already say completed, so
+    // do not infer reuse from the row alone.
+    if (request?.mode === 'serial' && request.deliveryIds
+      .slice(0, request.deliveryIds.indexOf(d.id)).some(key => this.runs.has(key))) return;
     if (current.deliveries.slice(0, current.deliveries.findIndex(other => other.id === d.id))
       .some(other => other.participantId === d.participantId && other.status === 'queued')) return;
-    const request = current.requests.find(r => r.id === d.requestId);
-    if (request.mode === 'serial' && request.deliveryIds.slice(0, request.deliveryIds.indexOf(d.id))
-      .some(key => {
-        const prior = current.deliveries.find(other => other.id === key);
-        return this.runs.has(key) || prior.status !== 'completed' && !prior.serialResolution;
-      })) return;
     const participant = current.participants.find(p => p.id === d.participantId);
     if (this.suspended(participant)) return;
     if (participant.removed || participant.removalPending || participant.retiredSessions.some(s => s.recoveryRequired)) return;
@@ -79,13 +95,24 @@ class DiscussionScheduler {
         requestId: d.requestId, deliveryId: d.id } }, 'failed', { reason });
     };
     if (!capability.available) {
+      if (request?.mode === 'serial' && this.runs.has(d.id)) return;
+      // A serial successor is not runnable while an earlier member is
+      // unresolved, but once every predecessor is complete an unavailable
+      // successor must become a visible failure. Waiting merely because its
+      // position is not first left the user with a permanent queued row.
+      if (!serialReady(current, request, d)) return;
       try {
         if (this.deferUnavailable(id, d, participant, capability) === true) return;
       } catch (error) { this.report(error); }
       reject(capability.reason); return;
     }
     // A native tool run may write or invoke a command. Keep one owner of this
-    // group's directory until its entire process tree has drained.
+    // group's directory until its entire process tree has drained. A restarted
+    // process may have lost the live handle while the old native process still
+    // owns the directory; recoveryRequired must keep every writer out until
+    // release is independently confirmed.
+    if (capability.mode === 'native-tools'
+      && current.participants.some(member => member.retiredSessions.some(session => session.recoveryRequired))) return;
     if ([...this.runs.values()].some(run => run.identity.discussionId === id
       && (capability.mode === 'native-tools' || run.capability.mode === 'native-tools'))) return;
     let delivery;
@@ -103,6 +130,9 @@ class DiscussionScheduler {
     this.publish(run, 'phase', { phase: 'context' });
     // Defer execution until run.done exists, including synchronous callbacks.
     run.done = Promise.resolve().then(() => this.execute(run)).catch(error => this.report(error));
+  }
+  blockedBySerialPredecessor(id, state, delivery, request) {
+    return !serialReady(state, request, delivery);
   }
   current(run) {
     return this.runs.get(run.delivery.id) === run && !run.cancelled && !run.eventsClosed;
@@ -277,6 +307,41 @@ class DiscussionScheduler {
     // read must never prevent cancellation of a known activity.
     for (const run of this.runs.values()) if (matchesScope(run.delivery.profile, scope)) this.cancel(run);
     return token;
+  }
+  async recoverInterrupted(id, participantId) {
+    let state;
+    try { state = this.manager.get(id); } catch (error) { throw error; }
+    const participant = state.participants.find(row => row.id === participantId && !row.removed);
+    if (!participant) throw new Error('Member not found');
+    const session = participant.retiredSessions.find(row => row.recoveryRequired);
+    if (!session) {
+      // A previous recovery may have persisted release but failed before the
+      // in-memory stop barrier was cleared. Re-running the action is safe and
+      // must finish that local settlement rather than leaving a permanent
+      // "stopping" state with Retry disabled.
+      const control = this.manager.finishPendingControl(id);
+      this.pump(id);
+      return { recovered: false, reason: 'not-required', control };
+    }
+    this.recoveryOperations ||= new Map();
+    if (this.recoveryOperations.has(id + ':' + participantId)) return this.recoveryOperations.get(id + ':' + participantId);
+    const operation = (async () => {
+      if (!this.production) throw new Error('Native activity recovery is unavailable in this test service');
+      const interrupted = state.deliveries.find(delivery => delivery.runtimeId === session.runtimeId
+        && delivery.generation === session.generation && delivery.status === 'interrupted');
+      if (!interrupted) throw new Error('Interrupted activity identity is not confirmed');
+      const proof = await this.production.confirmStopped({ identity: { runtimeId: interrupted.runtimeId,
+        deliveryId: interrupted.id, generation: interrupted.generation } });
+      if (!proof || proof.stopped !== true || proof.released !== true
+        || proof.runtimeId !== interrupted.runtimeId || proof.deliveryId !== interrupted.id
+        || proof.generation !== interrupted.generation) throw new Error('Native activity stop is not confirmed');
+      this.manager.confirmRetiredStop(id, participant.id, interrupted.runtimeId, proof);
+      const control = this.manager.finishPendingControl(id);
+      this.pump(id);
+      return { recovered: true, control, deliveryId: interrupted.id };
+    })();
+    this.recoveryOperations.set(id + ':' + participantId, operation);
+    try { return await operation; } finally { this.recoveryOperations.delete(id + ':' + participantId); }
   }
   suspension(token) {
     const entry = this.suspensions.get(token);
