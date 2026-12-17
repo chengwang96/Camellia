@@ -9,6 +9,7 @@ public class EndpointTest {
         String conversation = "12345678-1234-1234-1234-123456789abc";
         String card = "3f2504e0-4f89-11d3-9a0c-0305e82c3301";
         String base = "/v1/conversations/" + conversation + "/visualizations/" + card;
+        assertEquals(endpoint.origin() + base + "/state", endpoint.uri(base + "/state").toString());
         for (String theme : new String[]{"light", "dark"}) {
             String path = base + "?theme=" + theme;
             assertEquals(endpoint.origin() + path, endpoint.uri(path).toString());
@@ -22,6 +23,7 @@ public class EndpointTest {
         String id = "12345678-1234-1234-1234-123456789abc";
         String base = "/v1/conversations/" + id + "/visualizations/" + id;
         for (String path : new String[]{
+                base + "/state?revision=1", base + "/state/extra", "/v1/visualizations/" + id + "/state",
                 base, base + "/", base + "?theme=sepia", base + "?theme=", base + "?theme=LIGHT",
                 base + "?theme=light&theme=dark", base + "?theme=dark&token=secret",
                 base + "?theme=light&revision=abc", base + "?theme=light&revision=0",

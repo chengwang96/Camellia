@@ -33,8 +33,8 @@ function killProcessTree(proc) {
 // Codex owns OAuth and native thread storage. Only its public app-server API
 // crosses this boundary; auth files are never read into the renderer.
 class CodexClient {
-  constructor({ exe, args, env, cwd, log = () => {}, onNotification = () => {}, onRequest, onClose = () => {}, spawnProcess = spawn }) {
-    Object.assign(this, { log, onNotification, onRequest, onClose });
+  constructor({ exe, args, env, cwd, log = () => {}, verboseLog = () => {}, onNotification = () => {}, onRequest, onClose = () => {}, spawnProcess = spawn }) {
+    Object.assign(this, { log, verboseLog, onNotification, onRequest, onClose });
     this.pending = new Map();
     this.sequence = 0;
     this.proc = spawnProcess(exe, args, { env, cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -47,7 +47,11 @@ class CodexClient {
       catch (error) { log('Codex: event handling failed: ' + error.message); }
     });
     this.lines.on('error', error => this.close(error));
-    this.proc.stderr.on('data', data => log('Codex: ' + String(data).trim()));
+    this.proc.stderr.on('data', data => {
+      const detail = String(data).trim();
+      if (/\bERROR\b/.test(detail)) log('Codex: ' + detail);
+      else verboseLog('Codex: ' + detail);
+    });
     this.proc.once('error', error => this.close(error));
     // The app-server spawns helpers (MCP tool servers, git during plugin sync)
     // that inherit its stdio. When it exits, a surviving helper keeps those

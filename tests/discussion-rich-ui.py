@@ -109,14 +109,14 @@ with tempfile.TemporaryDirectory(prefix='discussion-ui-', ignore_cleanup_errors=
             original = root / 'evidence.txt'
             original.write_text('Attachment evidence 42', encoding='utf8')
             page.evaluate("""path => { const data = new DataTransfer(); data.setData('application/x-camellia-attachment-path', path); document.querySelector('#discussionSurface').shadowRoot.querySelector('#inputCard').dispatchEvent(new DragEvent('drop', {bubbles:true, dataTransfer:data})); }""", str(original))
-            expect(page.locator('#attachRow .attchip')).to_have_count(1)
+            expect(page.locator('#inputCard .attachment-editor .attachment-ref-chip')).to_have_count(1)
             original.unlink()
-            page.locator('#attachRow .attchip-name').click()
+            page.locator('#inputCard .attachment-editor .attachment-ref-chip .attachment-ref-name').click()
             expect(page.locator('#discussionSurface #fileViewerBody')).to_contain_text('Attachment evidence 42')
             expect(page.locator('#discussionSurface #fileViewerEdit')).to_be_hidden()
             page.locator('#discussionSurface #fileViewerClose').click()
             page.reload()
-            expect(page.locator('#attachRow .attchip')).to_have_count(1)
+            expect(page.locator('#inputCard .attachment-editor .attachment-ref-chip')).to_have_count(1)
             expect(page.locator('#discussionSurface #send')).to_be_enabled()
             page.locator('#discussionSurface #send').click()
             expect(page.locator('.message.assistant')).to_have_count(1)
@@ -124,11 +124,11 @@ with tempfile.TemporaryDirectory(prefix='discussion-ui-', ignore_cleanup_errors=
             assert len(discussion()['messages'][0]['attachments']) == 1
             # In-memory clipboard bitmap exercises the real preload/image saver.
             page.evaluate("""() => { const raw = atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aLa8AAAAASUVORK5CYII='); const data = new DataTransfer(); data.items.add(new File([Uint8Array.from(raw, c=>c.charCodeAt(0))], 'pixel.png', {type:'image/png'})); document.querySelector('#discussionSurface').shadowRoot.querySelector('#message').dispatchEvent(new ClipboardEvent('paste', {bubbles:true, clipboardData:data})); }""")
-            expect(page.locator('#attachRow img')).to_have_count(1)
+            expect(page.locator('#inputCard .attachment-editor .attachment-ref-chip img')).to_have_count(1)
             page.locator('#mentions .mention').nth(1).click()
             page.locator('#discussionSurface #send').click()
             expect(page.locator('#notice')).to_contain_text('Programmer: This connection does not support image input.')
-            expect(page.locator('#attachRow img')).to_have_count(1)
+            expect(page.locator('#inputCard .attachment-editor .attachment-ref-chip img')).to_have_count(1)
             assert len(calls()) == 1
             page.locator('#mentions .mention').nth(1).click()
             page.locator('#discussionSurface #send').click()
@@ -200,7 +200,7 @@ with tempfile.TemporaryDirectory(prefix='discussion-ui-', ignore_cleanup_errors=
             html = root / 'preview.html'
             html.write_text('''<!doctype html><style>body{background:rgb(240, 241, 242)}</style><button id="increment">Add</button><span id="count">0</span><span id="isolation"></span><span id="network"></span><script>let n=0;document.querySelector('#increment').onclick=()=>document.querySelector('#count').textContent=++n;document.querySelector('#isolation').textContent=typeof window.dshDesktop;fetch('https://example.com').catch(()=>document.querySelector('#network').textContent='blocked')</script>''', encoding='utf8')
             page.evaluate("""path => { const data = new DataTransfer(); data.setData('application/x-camellia-attachment-path', path); document.querySelector('#discussionSurface').shadowRoot.querySelector('#inputCard').dispatchEvent(new DragEvent('drop', {bubbles:true, dataTransfer:data})); }""", str(html))
-            page.locator('#attachRow .attchip-name').click()
+            page.locator('#inputCard .attachment-editor .attachment-ref-chip .attachment-ref-name').click()
             frame = page.frame_locator('.file-preview-html')
             expect(frame.locator('#isolation')).to_have_text('undefined')
             expect(frame.locator('#network')).to_have_text('blocked')
@@ -211,7 +211,9 @@ with tempfile.TemporaryDirectory(prefix='discussion-ui-', ignore_cleanup_errors=
             expect(frame.locator('#count')).to_have_text('1')
             expect(frame.locator('body')).to_have_css('background-color', 'rgb(240, 241, 242)')
             page.locator('#discussionSurface #fileViewerClose').click()
-            page.locator('#attachRow .attchip-x').click()
+            chip = page.locator('#inputCard .attachment-editor .attachment-ref-chip').first
+            chip.hover()
+            chip.locator('.attachment-ref-remove').click()
             page.screenshot(path=str(preview / 'discussion-rich-light.png'))
 
             # Simulate the old main process while loading the current renderer.

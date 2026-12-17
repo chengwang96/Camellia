@@ -63,6 +63,7 @@
       "scripts/ollama-proxy-cli.js",
       "scripts/ollama-switch-account.ps1",
       "integrations/dsh/**/*",
+      "integrations/computer-use/**/*",
       "package.json"
     ],
     "extraResources": [
@@ -190,6 +191,7 @@
       "src/engines/background-process.cjs",
       "src/shared/json-lines.js",
       "src/engines/goal-mcp-stdio.js",
+      "src/engines/goal-mcp-result.js",
       "src/engines/goal-tools.js",
       "src/engines/task-tools.js",
       "src/engines/conversation-tools.js",
@@ -206,7 +208,7 @@
       "src/engines/goal-tools.js",
       "src/engines/task-tools.js",
       "src/engines/conversation-tools.js",
-      "src/main/word-com-edit.py"
+      "**/word-com-edit.py"
     ]
   },
   "dependencies": {
@@ -231,7 +233,7 @@
     "yaml": "^2.9.1"
   },
   "engines": {
-    "node": "^22.19.0 || >=24.0.0"
+    "node": "^22.19.0 || >=24.22.3"
   },
   "overrides": {
     "@electron/asar": "4.3.1",

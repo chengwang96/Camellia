@@ -113,6 +113,22 @@ test('Windows paths and heading fragments resolve to local file URLs', () => {
   assert.match(render('[doc](file:///C:/project/docs/a.md#Install)', { baseUrl }), /href="file:\/\/\/C:\/project\/docs\/a\.md#Install"/);
 });
 
+test('Windows media paths keep embedded dot segments and angle-bracketed spaces', () => {
+  for (const target of [
+    'D:\\Code\\Camellia\\.tmp\\provider-final-overview.png',
+    '<D:\\Code\\Camellia\\.tmp\\provider-final-overview.png>',
+  ]) {
+    const html = render('![Overview](' + target + ')');
+    assert.match(html, /src="file:\/\/\/D:\/Code\/Camellia\/\.tmp\/provider-final-overview\.png"/);
+    assert.equal((html.match(/<img\b/g) || []).length, 1);
+  }
+  assert.match(render('![Spaced](<D:\\My images\\图 1.png>)'), /src="file:\/\/\/D:\/My%20images\//);
+  const referenced = render('![Reference][plot]\n\n[plot]: D:\\Code\\Camellia\\.tmp\\plot.png');
+  assert.match(referenced, /^<p><img src="file:\/\/\/D:\/Code\/Camellia\/\.tmp\/plot\.png" alt="Reference"/);
+  assert.match(referenced, /loading="lazy" referrerpolicy="no-referrer"><\/p>\s*$/);
+  assert.match(render('[Escaped](foo\\(bar\\).md)', { baseUrl }), /href="file:\/\/\/C:\/project\/foo\(bar\)\.md"/);
+});
+
 test('Markdown video syntax renders a playback element in document previews', () => {
   const html = render('![Clip](media/clip.mp4)', { baseUrl });
   assert.match(html, /<video class="file-preview-video"[^>]*src="file:\/\/\/C:\/project\/media\/clip\.mp4"/);

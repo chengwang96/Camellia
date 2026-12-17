@@ -12,10 +12,12 @@ Start with the [English README](../README.md) or [Simplified Chinese README](../
 | [Desktop remote access](remote-access.md) | Embedded Tailnet, device approval, protocol, security, and discussion controls. |
 | [Conversation control](conversation-tools.md) | Child conversations and device-wide read-only history tools. |
 | [Conversation work panel](conversation-work-panel.md) | Desktop subtasks/artifacts, mobile child pages, active forks, and engine limits. |
+| [Background computer use](computer-use.md) | Opt-in web/native task control, isolated web runtime, background-only delivery, stop and takeover. |
 | [Goals](goals.md) | Natural-language goals, revisions, continuation and independent completion checks. |
 | [Scheduled checks](scheduled-tasks.md) | Natural-language scheduling, recovery, and task scope. |
 | [File finding](file-find.md) | `/find`, recent files, name/content search, and phone downloads. |
 | [Attachments](attachments.md) | `/attach`, current-conversation artifacts, and cross-conversation handoffs. |
+| [Attachment references](attachment-references.md) | Optional inline labels, draft renumbering, file previews, and engine prompts. |
 | [Artifact previews](artifact-previews.md) | File cards and desktop preview behavior. |
 | [Storage maintenance](storage-maintenance.md) | Manual cleanup and protected data. |
 | [Runtime troubleshooting](troubleshooting-runtimes.md) | Engines missing or failing to launch. |

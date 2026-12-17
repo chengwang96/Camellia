@@ -40,7 +40,7 @@ with sync_playwright() as playwright:
         if (name === 'workbenchSaveSettings') return async patch => {
           if (window.failPreferences) return {ok:false,error:'Could not save preferences'};
           if (patch.hiddenSubscriptionModels) Object.assign(window.hiddenModels, patch.hiddenSubscriptionModels);
-          window.savedPreferences = patch; return {ok:true};
+          window.savedPreferences = { ...window.savedPreferences, ...patch }; return {ok:true};
         };
         if (name === 'archivedSessionsList') return async () => ({ ok: true, sessions: structuredClone(window.archivedFixtures) });
         if (name === 'archivedSessionAction') return async payload => {
@@ -59,10 +59,16 @@ with sync_playwright() as playwright:
         };
         if (name === 'workbenchSettings') return async () => ({ ...empty, version: '0.3.0', dataPath: '/test-profile/camellia', language: 'en', theme: 'system',
           portableSkills: window.savedPreferences.portableSkills !== false,
-          verboseLogging: window.savedPreferences.verboseLogging === true, hiddenSubscriptionModels: window.hiddenModels });
+          verboseLogging: window.savedPreferences.verboseLogging === true,
+          quickSwitchModels: window.savedPreferences.quickSwitchModels, quickSwitchConnections: window.savedPreferences.quickSwitchConnections,
+          quickSwitchLevels: window.savedPreferences.quickSwitchLevels, hiddenSubscriptionModels: window.hiddenModels });
         if (name === 'codexAccountState') return async payload => payload?.id === 'other'
           ? {ok:true, models:[{id:'gpt-other',name:'GPT Other'}]}
-          : {ok:true, activeId:'default', accounts:[{id:'default',signedIn:true},{id:'other',signedIn:true}], models:[{id:'gpt-a',name:'GPT A'},{id:'gpt-b',name:'GPT B'}]};
+          : {ok:true, activeId:'default', accounts:[{id:'default',signedIn:true},{id:'other',signedIn:true}],
+            models:[{id:'gpt-a',name:'GPT A',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'high'}],
+              defaultReasoningEffort:'low',contextWindow:272000,supportsImages:true,
+              serviceTiers:[{id:'priority',name:'Fast',description:'2x speed, increased usage'}]},
+              {id:'gpt-b',name:'GPT B',supportedReasoningEfforts:[],contextWindow:128000}]};
         if (name === 'kimiAccountState') return async () => ({ok:true,models:[{id:'kimi-a',name:'Kimi A',supportedReasoningEfforts:['low','high','max'],defaultReasoningEffort:'high'}]});
         if (name === 'grokAccountState') return async () => ({ok:true,models:[{id:'grok-a',name:'Grok A'}]});
         if (name === 'antigravityAccountState') return async () => ({ok:true,models:[{id:'google-a',name:'Google A'}]});
@@ -117,13 +123,22 @@ with sync_playwright() as playwright:
     expect(page.locator('#pythonCard')).to_be_hidden()
     expect(page.locator('#contextCapacityPanel, #contextProbeDialog')).to_have_count(0)
 
-    expect(page.locator('#modelsPage > .settings-group[data-settings-group=review-defaults] .setting-row')).to_have_count(4)
+    expect(page.locator('#modelsPage > .settings-group')).to_have_count(2)
+    expect(page.locator('#modelsPage .settings-group[data-settings-group=review-defaults]')).to_have_count(0)
+    page.locator('[data-view=subscriptions]').click()
+    expect(page.locator('#codexAccountPanel #subscriptionModels')).to_be_visible()
+    expect(page.get_by_role('heading', name='Subscription models', exact=True)).to_have_count(1)
+    page.locator('[data-view=channels]').click()
+    expect(page.locator('#channelsPage #computerUseSection')).to_be_visible()
+    for width in [1180, 700, 390]:
+        page.set_viewport_size({"width": width, "height": 820})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (width, 'channels')
+    page.set_viewport_size({"width": 1180, "height": 820})
+    page.locator('[data-view=models]').click()
     # One model and one reasoning-level menu per engine, aligned in one grid.
     expect(page.locator('#quickSwitchModels .quick-switch-model')).to_have_count(6)
     expect(page.locator('#quickSwitchModels .quick-switch-level')).to_have_count(6)
-    expect(page.locator('#subscriptionModels .subscription-model-group')).to_have_count(4)
-    expect(page.locator('#subscriptionModels .subscription-model-row')).to_have_count(6)
-    expect(page.locator('#subscriptionModels .subscription-model-row span[title="gpt-other"]')).to_have_text('GPT Other')
+    expect(page.locator('#modelsPage .subscription-models-section')).to_have_count(0)
     page.locator('#quickSwitch-kimi').select_option('subscription:kimi-a')
     page.wait_for_function("() => savedPreferences.quickSwitchModels?.kimi === 'kimi-a'")
     expect(page.locator('#quickSwitchLevel-kimi option')).to_have_text(['Not configured', 'Low', 'High', 'Max'])
@@ -131,23 +146,93 @@ with sync_playwright() as playwright:
     page.wait_for_function("() => savedPreferences.quickSwitchLevels?.kimi === 'max'")
     page.locator('#quickSwitch-codex').select_option('subscription:gpt-b')
     page.wait_for_function("() => savedPreferences.quickSwitchModels?.codex === 'gpt-b'")
+    page.locator('[data-view=subscriptions]').click()
+    model_names = page.locator('#subscriptionModels .subscription-model-row:not(.subscription-model-head) .subscription-model-name strong')
+    scroller = page.locator('.scroll-content')
+    for width, language in [(1180, 'en'), (390, 'zh-CN')]:
+        page.set_viewport_size({'width': width, 'height': 500})
+        page.evaluate('language => CamelliaI18n.setLanguage(language)', language)
+        scroller.evaluate('el => el.scrollTop = 0')
+        for provider, names in [('Kimi', ['Kimi A']), ('Grok', ['Grok A']), ('Google', ['Google A']),
+                                ('Codex', ['GPT A', 'GPT B', 'GPT Other'])]:
+            tab = page.locator(f'#accountTab{provider}')
+            tab.click()
+            expect(tab).to_have_attribute('aria-selected', 'true')
+            expect(tab).to_be_focused()
+            panel_id = tab.get_attribute('aria-controls')
+            expect(page.locator(f'#{panel_id} #subscriptionModels')).to_be_visible()
+            expect(model_names).to_have_text(names)
+            expect(tab).to_be_in_viewport()
+            assert scroller.evaluate('el => el.scrollTop') == 0, (width, provider)
+        page.keyboard.press('End')
+        expect(page.locator('#accountTabGoogle')).to_be_focused()
+        expect(model_names).to_have_text(['Google A'])
+        if language == 'zh-CN':
+            expect(page.locator('#subscriptionModels > .hint')).to_have_text('已显示 1 / 1 个')
+        page.keyboard.press('ArrowRight')
+        expect(page.locator('#accountTabCodex')).to_be_focused()
+        expect(model_names).to_have_text(['GPT A', 'GPT B', 'GPT Other'])
+        assert scroller.evaluate('el => el.scrollTop') == 0, width
+    page.set_viewport_size({'width': 1180, 'height': 820})
+    page.evaluate("CamelliaI18n.setLanguage('en')")
+    expect(page.locator('#subscriptionModels .subscription-model-name strong[title="gpt-other"]')).to_have_text('GPT Other')
     page.locator('#subscriptionModels .subscription-model-row', has_text='GPT B').locator('input').uncheck()
     page.wait_for_function("() => hiddenModels.codex?.includes('gpt-b')")
+    # Each model exposes its default state, reasoning ladder, context window
+    # model ID, input support and Fast tier in one aligned table.
+    model_rows = page.locator('#subscriptionModels .subscription-model-row:not(.subscription-model-head)')
+    expect(page.locator('#subscriptionModels .subscription-model-head')).to_have_count(1)
+    expect(page.locator('#subscriptionModels .subscription-model-head > span')).to_have_text(
+        ['Model', 'Model ID', 'Default', 'Context', 'Input', 'Fast'])
+    expect(model_rows).to_have_count(3)
+    gpt_a = model_rows.filter(has_text='GPT A')
+    expect(gpt_a.locator('.subscription-model-default')).to_have_text('Default')
+    expect(gpt_a.locator('.subscription-model-default')).to_be_visible()
+    expect(gpt_a.locator('.subscription-model-id')).to_have_text('gpt-a')
+    expect(gpt_a.locator('.subscription-model-reasoning')).to_have_text('Low')
+    expect(gpt_a.locator('.subscription-model-reasoning')).to_have_attribute(
+        'title', 'Supported reasoning levels: Low · High')
+    expect(gpt_a.locator('.subscription-model-context')).to_have_text('272K')
+    expect(gpt_a.locator('.subscription-model-input')).to_have_text('Text + images')
+    expect(gpt_a.locator('.subscription-model-speed')).to_have_text('✓')
+    expect(gpt_a.locator('.subscription-model-speed')).to_have_attribute('aria-label', 'Fast available')
+    expect(gpt_a.locator('.subscription-model-context')).to_have_attribute('title', '272,000 tokens')
+    gpt_b = model_rows.filter(has_text='GPT B')
+    expect(gpt_b.locator('.subscription-model-default')).to_be_hidden()
+    expect(gpt_b.locator('.subscription-model-reasoning')).to_have_text('—')
+    expect(gpt_b.locator('.subscription-model-context')).to_have_text('128K')
+    expect(gpt_b.locator('.subscription-model-input')).to_have_text('—')
+    expect(gpt_b.locator('.subscription-model-speed')).to_have_text('✕')
+    expect(gpt_b.locator('.subscription-model-speed')).to_have_attribute('aria-label', 'Fast unavailable')
+    for width in [1180, 700, 390]:
+        page.set_viewport_size({'width': width, 'height': 820})
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), width
+        assert page.locator('#subscriptionModels').evaluate('el => el.scrollWidth <= el.clientWidth'), width
+    page.set_viewport_size({'width': 1180, 'height': 820})
+    page.locator('[data-view=models]').click()
     expect(page.locator('#quickSwitch-codex')).to_have_value('subscription:gpt-b')
     expect(page.locator('#quickSwitch-codex option[value="subscription:gpt-b"]')).to_be_disabled()
+    page.locator('[data-view=subscriptions]').click()
+    page.locator('#accountTabKimi').click()
     page.locator('#subscriptionModels .subscription-model-row', has_text='Kimi A').locator('input').uncheck()
     page.wait_for_function("() => hiddenModels.kimi?.includes('kimi-a')")
+    page.locator('#accountTabGoogle').click()
     page.locator('#subscriptionModels .subscription-model-row', has_text='Google A').locator('input').uncheck()
     page.wait_for_function("() => hiddenModels.antigravity?.includes('google-a')")
+    page.locator('#accountTabCodex').click()
     page.evaluate('window.failPreferences = true')
     page.locator('#subscriptionModels .subscription-model-row', has_text='GPT A').locator('input').click()
     expect(page.locator('#status')).to_contain_text('Could not save preferences')
     expect(page.locator('#subscriptionModels .subscription-model-row', has_text='GPT A').locator('input')).to_be_checked()
     page.evaluate('window.failPreferences = false')
+    page.locator('[data-view=models]').click()
     page.locator('#quickSwitch-codex').select_option('model-b')
     page.wait_for_function("() => savedPreferences.quickSwitchModels?.codex === 'model-b'")
+    page.locator('[data-view=subscriptions]').click()
+    page.locator('#accountTabCodex').click()
     page.locator('#subscriptionModels .subscription-model-row', has_text='GPT Other').locator('input').uncheck()
     page.wait_for_function("() => hiddenModels.codex?.includes('gpt-other')")
+    page.locator('[data-view=models]').click()
     expect(page.locator('#quickSwitch-codex')).to_have_value('model-b')
     page.locator('#quickSwitchLevel-codex').select_option('high')
     page.wait_for_function("() => savedPreferences.quickSwitchLevels?.codex === 'high'")
@@ -628,6 +713,19 @@ with sync_playwright() as playwright:
     expect(page.locator('.archived-row')).to_contain_text('Archived beta')
     page.locator('#archivedSearch').fill('no such conversation')
     expect(page.locator('.archived-empty')).to_contain_text('No matching archived conversations')
+    segmented = page.evaluate("""() => {
+      const read = group => {
+        const box = group.getBoundingClientRect();
+        const button = group.querySelector('button');
+        const style = getComputedStyle(button);
+        return { pad: getComputedStyle(group).padding, gap: getComputedStyle(group).gap,
+          radius: getComputedStyle(group).borderRadius, border: getComputedStyle(group).borderTopWidth,
+          background: getComputedStyle(group).backgroundColor, height: +box.height.toFixed(1),
+          buttonHeight: +button.getBoundingClientRect().height.toFixed(1), buttonPad: style.padding,
+          buttonRadius: style.borderRadius, buttonFont: style.fontSize };
+      };
+      return { archived: read(document.querySelector('.archived-filters')) };
+    }""")
     page.locator('[data-archived-clear-filters]').click()
     expect(page.locator('.archived-row')).to_have_count(3)
     page.locator('[data-archived-filter=week]').click()
@@ -656,6 +754,17 @@ with sync_playwright() as playwright:
     expect(page.locator('#pageSubtitle')).to_have_text(
         'Install runtimes and configure how each engine behaves.')
     expect(page.locator('.engine-tabs [data-engine]')).to_have_count(6)
+    segmented['engine'] = page.locator('.engine-tabs').evaluate("""group => {
+      const box = group.getBoundingClientRect();
+      const button = group.querySelector('button');
+      const style = getComputedStyle(button);
+      return { pad: getComputedStyle(group).padding, gap: getComputedStyle(group).gap,
+        radius: getComputedStyle(group).borderRadius, border: getComputedStyle(group).borderTopWidth,
+        background: getComputedStyle(group).backgroundColor, height: +box.height.toFixed(1),
+        buttonHeight: +button.getBoundingClientRect().height.toFixed(1), buttonPad: style.padding,
+        buttonRadius: style.borderRadius, buttonFont: style.fontSize };
+    }""")
+    assert segmented['archived'] == segmented['engine'], segmented
     assert page.locator('#enginesPage > .settings-group .settings-group-heading h2').all_text_contents() == [
         'Installation', 'Engine behavior']
     expect(page.locator('#engineTabsHint')).to_be_hidden()
@@ -747,7 +856,7 @@ with sync_playwright() as playwright:
 
     # Hold the parser at the final application script. The native material must
     # already be active when the saved-language barrier lifts, before DOMContentLoaded.
-    first_paint = browser.new_page(viewport={"width": 1180, "height": 820})
+    first_paint = browser.new_page(viewport={"width": 390, "height": 820})
     first_paint.on("pageerror", lambda error: errors.append(str(error)))
     first_paint.add_init_script(bridge + """
       const settingsBridge = window.dshDesktop;
@@ -757,7 +866,8 @@ with sync_playwright() as playwright:
     held_scripts = []
     first_paint.route("**/api-settings.js", lambda route: held_scripts.append(route))
     try:
-        first_paint.goto((root / "src/renderer/settings/api-settings.html").as_uri(), wait_until="commit")
+        first_paint.goto((root / "src/renderer/settings/api-settings.html").as_uri()
+                         + "?page=subscriptions&engine=antigravity", wait_until="commit")
         first_paint.wait_for_function("""() => window.CamelliaI18n
           && !document.documentElement.hasAttribute('data-i18n-pending')""")
         for _ in range(100):
@@ -778,6 +888,9 @@ with sync_playwright() as playwright:
         held_scripts.pop().continue_()
         first_paint.wait_for_load_state("networkidle")
         expect(first_paint.locator('#closeSettings')).to_be_visible()
+        expect(first_paint.locator('#accountTabGoogle')).to_be_in_viewport()
+        expect(first_paint.locator('#googleAccountPanel #subscriptionModels')).to_be_visible()
+        assert first_paint.locator('.scroll-content').evaluate('el => el.scrollTop') == 0
     finally:
         if held_scripts:
             held_scripts.pop().continue_()

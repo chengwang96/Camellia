@@ -1,11 +1,17 @@
 'use strict';
-window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, gitPanel, getEngine }) => {
+window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, gitPanel, getEngine, onComputerUseSync }) => {
   const panel = document.getElementById('workPanel'), body = document.getElementById('workPanelBody');
   const footer = document.getElementById('workPanelFooter'), count = document.getElementById('workPanelCount');
   const toggle = document.getElementById('workPanelToggle'), badge = document.getElementById('workPanelBadge');
   const main = panel.closest('.main');
   const t = value => window.CamelliaI18n.t(value);
   let tasks = [], selected = null, epoch = 0, fileTicket = 0, busy = false, reviews = [];
+  let computerUse = null, computerHistory = null;
+  let computerUseProfile = null, computerUseLoginPoll = null;
+  let computerUseGeneration = 0, computerUseStateVersion = 0, computerUseSyncTicket = 0;
+  let computerPreviewDialog = null, computerPreviewRestoreFocus = true;
+  let busyTicket = 0;
+  const busyTickets = new Set();
   let pendingTasks = null, updateTimer = null;
   const renderedCards = new Map(), childFileRequests = new Map();
   const files = window.CamelliaArtifacts.artifactStore();
@@ -23,6 +29,72 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
   const addFile = (file, origin) => files.set({ ...file, origin }, window.dshDesktop.platform);
   const el = (tag, cls, text) => { const node = document.createElement(tag); node.className = cls; if (text != null) node.textContent = text; return node; };
   function button(text, run, cls = 'work-action') { const node = el('button', cls, t(text)); node.type = 'button'; node.onclick = run; node.dataset.workFocus = text; return node; }
+  // A screenshot is evidence, not a decoration. The work-panel thumbnail is
+  // too small to read, so open the full image in a dedicated layer instead.
+  function closeComputerUsePreview(restoreFocus = true) {
+    const dialog = computerPreviewDialog;
+    if (!dialog) return;
+    computerPreviewRestoreFocus = restoreFocus;
+    computerPreviewDialog = null;
+    if (dialog.open) dialog.close();
+    else { dialog.remove(); computerPreviewRestoreFocus = true; }
+  }
+  function openComputerUsePreview(source, trigger = null) {
+    if (computerPreviewDialog) closeComputerUsePreview(false);
+    const dialog = document.createElement('dialog');
+    dialog.className = 'computer-use-preview-dialog';
+    dialog.setAttribute('aria-modal', 'true');
+    const header = el('header', 'computer-use-preview-head');
+    const title = el('strong', '', t('Latest computer-use preview'));
+    title.id = 'computerUsePreviewTitle';
+    header.append(title);
+    dialog.setAttribute('aria-labelledby', title.id);
+    const close = el('button', 'computer-use-preview-close', '×');
+    close.type = 'button';
+    close.setAttribute('aria-label', t('Close preview'));
+    close.dataset.i18nAttrs = 'aria-label';
+    header.append(close);
+    const stage = el('div', 'computer-use-preview-stage');
+    const image = el('img', 'computer-use-preview-full');
+    image.src = source;
+    image.alt = t('Latest computer-use preview');
+    stage.append(image);
+    dialog.append(header, stage);
+    const dismiss = () => dialog.close();
+    close.onclick = dismiss;
+    dialog.addEventListener('cancel', event => { event.preventDefault(); dismiss(); });
+    dialog.addEventListener('keydown', event => {
+      if (event.key !== 'Tab') return;
+      const focusable = [...dialog.querySelectorAll('button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+        .filter(node => node.getClientRects().length);
+      if (!focusable.length) return;
+      const first = focusable[0], last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
+    dialog.addEventListener('close', () => {
+      if (computerPreviewDialog === dialog) computerPreviewDialog = null;
+      dialog.remove();
+      const restore = computerPreviewRestoreFocus;
+      computerPreviewRestoreFocus = true;
+      if (!restore) return;
+      const fallback = body.querySelector('.work-computer-use-preview-open');
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+      else if (fallback?.isConnected) fallback.focus({ preventScroll: true });
+      else toggle.focus({ preventScroll: true });
+    }, { once: true });
+    document.body.append(dialog);
+    computerPreviewDialog = dialog;
+    computerPreviewRestoreFocus = true;
+    dialog.showModal();
+    close.focus({ preventScroll: true });
+  }
+  function setError(message) { setStatus(message || ''); }
   const engineName = engine => ({ codex: 'Codex', claude: 'Claude', kimi: 'Kimi', grok: 'Grok', antigravity: 'Antigravity', dsh: 'DSH' })[engine] || engine || '';
   const state = task => ['ready', 'starting', 'running', 'waiting', 'completed', 'failed', 'stopped', 'unavailable'].includes(task.status) ? task.status : 'unavailable';
   function stateBadge(task) { return el('span', 'work-state work-' + state(task), t(state(task))); }
@@ -38,9 +110,26 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
   function commandButton(text, run, cls) {
     const node = button(text, run, cls); node.dataset.workCommand = 'true'; node.disabled = busy; return node;
   }
+  function setCommandDisabled(node, disabled) {
+    if (!node) return;
+    node.dataset.workDisabled = disabled ? 'true' : '';
+    node.disabled = Boolean(disabled || busy);
+  }
   function setBusy(value) {
     busy = value;
-    panel.querySelectorAll('[data-work-command]').forEach(node => { node.disabled = value; });
+    panel.querySelectorAll('[data-work-command]').forEach(node => {
+      node.disabled = value || node.dataset.workDisabled === 'true';
+    });
+  }
+  function beginBusy() {
+    const ticket = ++busyTicket;
+    busyTickets.add(ticket);
+    setBusy(true);
+    return ticket;
+  }
+  function endBusy(ticket) {
+    busyTickets.delete(ticket);
+    if (!busyTickets.size) setBusy(false);
   }
   const panelIsOpen = () => window.CamelliaPanelMotion?.isOpen(panel)
     ?? (!panel.hidden && !panel.classList.contains('is-closing'));
@@ -51,6 +140,7 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
       window.dispatchEvent(new CustomEvent('camellia:panel-open', { detail: { name: 'work' } }));
       void gitPanel?.refresh();
       void loadReviews();
+      void refreshComputerUseProfile();
     } else {
       main?.classList.remove('has-work-panel');
       if (window.CamelliaPanelMotion) window.CamelliaPanelMotion.close(panel); else panel.hidden = true;
@@ -58,7 +148,11 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
     toggle.setAttribute('aria-expanded', String(open));
     panel.setAttribute('aria-hidden', String(!open));
     panel.inert = !open;
-    if (open) { flushUpdate(); render(); }
+    if (open) {
+      flushUpdate();
+      render();
+      void syncComputerUseState(context.sessionId);
+    }
   }
   window.addEventListener('camellia:panel-open', event => {
     if (event.detail?.name !== 'work' && panelIsOpen()) setOpen(false);
@@ -118,14 +212,18 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
   }
   async function command(task, operation, extra = {}) {
     if (busy) return false;
-    setBusy(true); const sessionId = context.sessionId;
+    const ticket = beginBusy();
+    const sessionId = context.sessionId, generation = epoch;
     try {
       const result = await window.dshDesktop.conversationCommand({ engine: task.engine, action: 'subagent-command',
         payload: { sessionId, engine: task.engine, taskId: task.id, operation, expectedTurnId: task.turnId, ...extra } });
+      if (epoch !== generation || context.sessionId !== sessionId) return false;
       if (!result.ok) throw new Error(result.error);
       return true;
-    } catch (error) { if (context.sessionId === sessionId) setStatus(error.message); return false; }
-    finally { setBusy(false); }
+    } catch (error) {
+      if (epoch === generation && context.sessionId === sessionId) setStatus(error.message);
+      return false;
+    } finally { endBusy(ticket); }
   }
   function approvalForm(task, request) {
     const form = el('form', 'work-approval'); form.append(el('h3', '', request.toolName), el('pre', '', request.details));
@@ -162,6 +260,383 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
     const meta = el('span', 'work-task-meta', engineName(task.engine));
     if (task.approvals?.length) meta.append(el('span', 'work-attention', t('Needs attention')));
     row.append(meta); return row;
+  }
+  function computerUseCard() {
+    if (!computerUse) return null;
+    const hasSavedLogin = profile => typeof profile?.hasLoginState === 'boolean'
+      ? profile.hasLoginState
+      : Number(profile?.cookies) > 0 || Number(profile?.sessionCookies) > 0;
+    const card = el('details', 'work-group work-computer-use');
+    card.dataset.workDisclosure = 'computer-use';
+    card.open = detailExpanded.get('computer-use') ?? true;
+    const summary = el('summary');
+    summary.dataset.workFocus = 'section:computer-use';
+    const identity = el('span', 'work-computer-use-identity');
+    identity.append(el('strong', '', t(computerUse.kind === 'web' ? 'Web computer use' : 'Desktop computer use')));
+    const status = el('span', 'work-state work-' + (computerUse.status === 'running' ? 'running'
+      : computerUse.status === 'denied' ? 'failed' : computerUse.status),
+      t(computerUse.status === 'awaiting_approval' ? 'Awaiting approval'
+        : computerUse.status === 'running' ? 'Running' : computerUse.status === 'stopping' ? 'Stopping'
+        : computerUse.status === 'needs_login' ? 'Needs login' : computerUse.status));
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    status.setAttribute('aria-atomic', 'true');
+    summary.append(identity, status);
+    summary.onclick = event => {
+      event.preventDefault();
+      card.open = !card.open;
+      detailExpanded.set('computer-use', card.open);
+    };
+    card.ontoggle = () => { if (card.isConnected) detailExpanded.set('computer-use', card.open); };
+    card.append(summary);
+    const content = el('div', 'work-computer-use-body');
+    content.append(el('h2', '', computerUse.title || t('Background task')),
+      el('p', 'work-computer-use-goal', computerUse.goal || ''));
+    if (computerUse.preview?.data) {
+      const stage = el('div', 'work-computer-use-preview-stage');
+      const image = el('img', 'work-computer-use-preview');
+      image.src = 'data:' + computerUse.preview.mimeType + ';base64,' + computerUse.preview.data;
+      image.alt = t('Latest computer-use preview');
+      const open = el('button', 'work-computer-use-preview-open', t('View full preview'));
+      open.type = 'button';
+      open.dataset.computerUsePreview = 'true';
+      image.tabIndex = 0;
+      image.setAttribute('role', 'button');
+      image.setAttribute('aria-label', t('View full preview'));
+      const openPreview = trigger => openComputerUsePreview(image.src, trigger);
+      image.onclick = () => openPreview(image);
+      image.onkeydown = event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        openPreview(image);
+      };
+      open.onclick = () => openPreview(open);
+      stage.append(image, open);
+      content.append(stage);
+    }
+    const observation = computerUse.lastObservation;
+    if (observation?.title || observation?.url) {
+      const site = el('div', 'work-computer-use-site');
+      site.append(el('span', 'work-computer-use-site-label', t('Current page')));
+      if (observation.title) site.append(el('strong', '', observation.title));
+      if (observation.url) {
+        const url = el('span', 'work-computer-use-site-url', observation.url.replace(/^https?:\/\//, ''));
+        url.title = observation.url;
+        site.append(url);
+      }
+      content.append(site);
+    }
+    if (computerUse.kind === 'web' && computerUseProfile) {
+      const loginOpen = Boolean(computerUseProfile.loginOpen);
+      const saved = !loginOpen && hasSavedLogin(computerUseProfile);
+      const strip = el('div', 'work-computer-use-login ' + (loginOpen ? 'is-open' : saved ? 'is-saved' : 'is-empty'));
+      strip.append(el('span', 'work-computer-use-login-dot'));
+      strip.append(el('span', '', t(loginOpen
+        ? 'Login window open — sign in, then close the Chrome window.'
+        : saved ? 'Website login state saved — new web tasks reuse it.'
+        : 'No website login state saved yet.')));
+      if (saved && !computerUseProfile.busy) {
+        const clear = commandButton('Clear login state', () => void clearComputerUseLoginState(),
+          'work-computer-use-login-clear');
+        clear.dataset.computerUseLoginClear = 'true';
+        strip.append(clear);
+      }
+      content.append(strip);
+    }
+    const snapshot = observation?.snapshot || observation?.text || '';
+    let diagnostics = null;
+    if (snapshot) {
+      diagnostics = el('details', 'work-computer-use-diagnostics');
+      diagnostics.dataset.workDisclosure = 'computer-use-diagnostics';
+      diagnostics.append(el('summary', '', t('Diagnostic details')),
+        el('pre', 'work-computer-use-observation', snapshot));
+    }
+    if (computerUse.summary) content.append(el('p', 'work-computer-use-summary', computerUse.summary));
+    if (computerUse.error) content.append(el('p', 'work-review-error', computerUse.error));
+    if (['starting', 'running', 'stopping'].includes(computerUse.status) && computerUse.timeline?.length) {
+      const latest = computerUse.timeline.at(-1);
+      const row = el('div', 'work-computer-use-current-step');
+      row.append(el('span', 'work-computer-use-current-dot'), el('span', 'work-computer-use-current-label', t('Current step')),
+        el('span', 'work-computer-use-current-action', auditAction(latest)));
+      if (latest.ok === false) row.append(el('span', 'work-computer-use-current-state', t('Refused')));
+      row.title = new Date(latest.at).toLocaleTimeString();
+      content.append(row);
+    }
+    const noteText = [];
+    const actions = el('div', 'work-computer-use-actions');
+    const loginUrl = computerUse.kind === 'web' ? (computerUse.lastObservation?.url || '') : '';
+    const loginButton = primary => {
+      const open = commandButton('Open login window', () => void openComputerUseLoginWindow(),
+        primary ? 'work-action work-primary' : 'work-action');
+      open.dataset.computerUseLogin = 'true';
+      return open;
+    };
+    // A failed task may still own an upstream after an unsuccessful close.
+    // Keep the controls available so the user can retry termination.
+    if (computerUse.status === 'awaiting_approval') {
+      noteText.push(t('Waiting for approval in the confirmation dialog.'));
+    } else if (['starting', 'running', 'stopping', 'failed'].includes(computerUse.status)) {
+      const stop = commandButton('Stop', () => void computerCommand('stop'), 'work-action work-stop');
+      setCommandDisabled(stop, computerUse.status === 'stopping');
+      stop.dataset.computerUseCommand = 'stop';
+      if (computerUse.kind === 'desktop') {
+        const takeover = commandButton('Take over', () => void computerCommand('take-over'), 'work-action work-primary');
+        setCommandDisabled(takeover, computerUse.status === 'stopping');
+        takeover.dataset.computerUseCommand = 'take-over';
+        actions.append(takeover, stop);
+      } else {
+        actions.append(stop);
+      }
+    } else if (computerUse.status === 'denied') {
+      noteText.push(t('The task was not approved, so nothing was opened.'));
+    } else if (computerUse.status === 'needs_login') {
+      const saved = Boolean(computerUseProfile) && !computerUseProfile.loginOpen
+        && hasSavedLogin(computerUseProfile);
+      noteText.push(t(saved ? 'Login state saved. Run the task again to reuse it.'
+        : 'Sign in to this site in the Camellia login window, then run the task again.'));
+      if (loginUrl && !computerUseProfile?.loginOpen) actions.append(loginButton(!saved));
+    } else {
+      noteText.push(t(computerUse.status === 'completed' ? 'Task completed.' : 'Task stopped.'));
+      if (loginUrl && computerUse.status === 'cancelled'
+        && !computerUseProfile?.loginOpen && !computerUseProfile?.busy) actions.append(loginButton(false));
+    }
+    const footer = el('div', 'work-computer-use-footer');
+    if (noteText.length) footer.append(el('span', 'work-computer-use-note', noteText.join(' ')));
+    if (actions.childElementCount) footer.append(actions);
+    if (footer.childElementCount) content.append(footer);
+    if (diagnostics) content.append(diagnostics);
+    card.append(content);
+    return card;
+  }
+  function normalizedComputerHistory() {
+    const entries = [];
+    for (const entry of computerHistory || []) {
+      const duplicate = entry.action === 'approval' ? entries.find(prior =>
+        prior.action === 'approval' && prior.taskId === entry.taskId && Math.abs(prior.at - entry.at) < 2000) : null;
+      if (duplicate) {
+        if (!duplicate.result && entry.result) duplicate.result = entry.result;
+        continue;
+      }
+      entries.push({ ...entry });
+    }
+    return entries;
+  }
+  function auditAction(entry) {
+    const labels = {
+      start: 'Start task',
+      approval: 'Request background approval',
+      'confirm-origin': 'Confirm website access',
+      'confirm-upload': 'Confirm file upload',
+      stop: 'Stop task',
+      finish: 'Finish task',
+      'take-over': 'User took over',
+      observe: 'Read page or window',
+      click: 'Click',
+      type: 'Type text',
+      type_text: 'Type text',
+      fill: 'Fill a field',
+      press_key: 'Press key',
+      upload_file: 'Upload files',
+      take_screenshot: 'Take screenshot',
+      launch_app: 'Launch app',
+      invoke_menu: 'Open menu item',
+      set_value: 'Fill a field',
+      get_window_state: 'Read window contents',
+      list_windows: 'Find a window',
+      navigate_page: 'Open a page',
+      new_page: 'Open a page',
+      wait_for: 'Wait for the page',
+    };
+    const action = entry.tool || entry.action || '';
+    return t(labels[action] || action.replaceAll('_', ' '));
+  }
+  function fillComputerAudit(audited) {
+    const groups = new Map();
+    for (const entry of normalizedComputerHistory()) {
+      const taskId = String(entry.taskId || 'unknown');
+      if (!groups.has(taskId)) groups.set(taskId, []);
+      groups.get(taskId).push(entry);
+    }
+    for (const [taskId, entries] of groups) {
+      const group = el('section', 'work-computer-use-audit-group');
+      const head = el('div', 'work-computer-use-audit-group-head');
+      head.append(el('strong', '', t('Task') + ' ' + taskId.slice(0, 8)),
+        el('span', '', String(entries.length)));
+      group.append(head);
+      for (const entry of entries) {
+        const row = el('div', 'work-computer-use-audit-row');
+        row.append(el('span', 'work-computer-use-timeline-action', auditAction(entry)));
+        const result = auditResult(entry);
+        if (result) row.append(el('span', 'work-computer-use-timeline-state', result));
+        row.append(el('time', 'work-computer-use-timeline-time', new Date(entry.at).toLocaleTimeString()));
+        group.append(row);
+      }
+      audited.append(group);
+    }
+  }
+  function auditResult(entry) {
+    if (entry.ok === false) return t('Refused');
+    if (entry.result) {
+      const labels = {
+        approved: 'Approved',
+        approved_session: 'Approved for this session',
+        denied: 'Denied',
+        timed_out: 'Timed out',
+        stopping: 'Stopping',
+        cancelled: 'Cancelled',
+        awaiting_approval: 'Awaiting approval',
+        ok: 'OK',
+        observed: 'Observed',
+        captured: 'Screenshot captured',
+        refused: 'Refused',
+        failed: 'Failed',
+        needs_login: 'Needs login',
+        recorded: 'Recorded',
+      };
+      return t(labels[entry.result] || entry.result);
+    }
+    return entry.ok === true ? t('OK') : '';
+  }
+  function computerAuditCard() {
+    const historyCount = normalizedComputerHistory().length;
+    if (!historyCount) return null;
+    const card = disclosure('Computer use audit', 'computer-use-audit', false);
+    card.querySelector('summary').append(el('span', 'work-section-count', String(historyCount)));
+    fillComputerAudit(card);
+    return card;
+  }
+  function applyComputerUseTask(task, sessionId = context.sessionId, generation = computerUseGeneration) {
+    if (context.sessionId !== sessionId || generation !== computerUseGeneration) return false;
+    if (task?.task_id && computerUse?.task_id === task.task_id) {
+      const nextUpdated = Number(task.updatedAt), currentUpdated = Number(computerUse.updatedAt);
+      if (Number.isFinite(nextUpdated) && Number.isFinite(currentUpdated) && nextUpdated < currentUpdated) return false;
+    }
+    computerUse = task || null;
+    computerUseStateVersion++;
+    return true;
+  }
+  async function computerCommand(action, extra = {}) {
+    const sessionId = context.sessionId;
+    if (!sessionId || busy) return false;
+    if (!window.dshDesktop.computerUseCommand) {
+      setError(window.CamelliaI18n.t('The computer-use controls need the desktop application.'));
+      return false;
+    }
+    const generation = computerUseGeneration, ticket = beginBusy();
+    try {
+      const result = await window.dshDesktop.computerUseCommand(action,
+        { sessionId, taskId: computerUse?.task_id, ...extra });
+      if (context.sessionId !== sessionId || generation !== computerUseGeneration) return false;
+      const nextTask = result?.task?.task_id ? result.task : (result?.task_id ? result : null);
+      if (nextTask) applyComputerUseTask(nextTask, sessionId, generation);
+      if (!result?.ok) {
+        if (nextTask) {
+          const history = await computerHistoryState(sessionId);
+          if (context.sessionId === sessionId && generation === computerUseGeneration) {
+            if (history) { computerHistory = history; computerUseStateVersion++; }
+            render();
+          }
+        }
+        throw new Error(result?.error || t('Could not update computer use'));
+      }
+      const history = await computerHistoryState(sessionId);
+      if (context.sessionId !== sessionId || generation !== computerUseGeneration) return false;
+      if (history) { computerHistory = history; computerUseStateVersion++; }
+      render();
+      return true;
+    } catch (error) {
+      if (context.sessionId === sessionId && generation === computerUseGeneration)
+        setError(error?.message || t('Could not update computer use'));
+      return false;
+    } finally { endBusy(ticket); }
+  }
+  function stopComputerLoginPoll() {
+    if (computerUseLoginPoll) { clearInterval(computerUseLoginPoll); computerUseLoginPoll = null; }
+  }
+  function applyComputerUseProfile(profile) {
+    computerUseProfile = profile || null;
+    if (computerUseProfile?.loginOpen && !computerUseLoginPoll) startComputerLoginPoll();
+    else if (!computerUseProfile?.loginOpen) stopComputerLoginPoll();
+  }
+  async function refreshComputerUseProfile() {
+    if (!window.dshDesktop.computerUseCommand) return;
+    const generation = computerUseGeneration;
+    try {
+      const result = await window.dshDesktop.computerUseCommand('status');
+      if (result?.ok && generation === computerUseGeneration) {
+        applyComputerUseProfile(result.profile);
+        render();
+      }
+    } catch { /* Keep the last visible login state. */ }
+  }
+  function startComputerLoginPoll() {
+    stopComputerLoginPoll();
+    const generation = computerUseGeneration;
+    computerUseLoginPoll = setInterval(async () => {
+      if (generation !== computerUseGeneration) return;
+      try {
+        const result = await window.dshDesktop.computerUseCommand('status');
+        if (!result?.ok || generation !== computerUseGeneration) return;
+        applyComputerUseProfile(result.profile);
+        render();
+      } catch { /* Keep polling while the login window closes. */ }
+    }, 700);
+  }
+  async function openComputerUseLoginWindow() {
+    const sessionId = context.sessionId, generation = computerUseGeneration;
+    const url = computerUse?.lastObservation?.url || '';
+    if (busy || !url || !window.dshDesktop.computerUseCommand) return;
+    const ticket = beginBusy();
+    try {
+      const result = await window.dshDesktop.computerUseCommand('login-window-open', { url });
+      if (context.sessionId !== sessionId || generation !== computerUseGeneration) return;
+      if (!result.ok) throw new Error(result.error);
+      applyComputerUseProfile(result.profile || computerUseProfile);
+      render();
+    } catch (error) {
+      if (context.sessionId === sessionId && generation === computerUseGeneration) setError(error.message);
+    } finally { endBusy(ticket); }
+  }
+  async function clearComputerUseLoginState() {
+    if (busy || !window.dshDesktop.computerUseCommand) return;
+    const sessionId = context.sessionId, generation = computerUseGeneration;
+    const ticket = beginBusy();
+    try {
+      const result = await window.dshDesktop.computerUseCommand('profile-clear');
+      if (context.sessionId !== sessionId || generation !== computerUseGeneration) return;
+      if (!result.ok) throw new Error(result.error);
+      applyComputerUseProfile(result.profile);
+      render();
+    } catch (error) {
+      if (context.sessionId === sessionId && generation === computerUseGeneration) setError(error.message);
+    } finally { endBusy(ticket); }
+  }
+  async function syncComputerUseState(sessionId = context.sessionId) {
+    if (!sessionId || !window.dshDesktop.computerUseCommand) return;
+    const generation = computerUseGeneration, version = computerUseStateVersion;
+    const ticket = ++computerUseSyncTicket;
+    try {
+      const [result, history, profile] = await Promise.all([
+        window.dshDesktop.computerUseCommand('view', { sessionId }),
+        window.dshDesktop.computerUseCommand('history', { sessionId, limit: 40 }),
+        window.dshDesktop.computerUseCommand('status'),
+      ]);
+      if (context.sessionId !== sessionId || generation !== computerUseGeneration) return;
+      if (ticket !== computerUseSyncTicket || version !== computerUseStateVersion) return;
+      if (!result?.ok) return;
+      if (!applyComputerUseTask(result.task || null, sessionId, generation)) return;
+      if (history?.ok) computerHistory = history.entries;
+      if (profile?.ok) applyComputerUseProfile(profile.profile);
+      onComputerUseSync?.(computerUse);
+      render();
+    } catch { /* Keep the last visible state while the conversation is switching. */ }
+  }
+  async function computerHistoryState(sessionId) {
+    if (!sessionId || !window.dshDesktop.computerUseCommand) return null;
+    try {
+      const result = await window.dshDesktop.computerUseCommand('history', { sessionId, limit: 40 });
+      return result?.ok ? result.entries : null;
+    } catch { return null; }
   }
   function summaryCard(attention) {
     if (!tasks.length) return null;
@@ -236,11 +711,21 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
     if (follow) scroll.scrollTop = scroll.scrollHeight;
     else if (anchor?.isConnected) scroll.scrollTop += anchor.getBoundingClientRect().top - top;
   }
+  function computerUseKey(value) {
+    if (!value) return null;
+    const preview = value.preview;
+    return [value.task_id, value.kind, value.status, value.updatedAt, value.title, value.goal,
+      value.summary, value.error, value.lastObservation?.title, value.lastObservation?.url,
+      value.lastObservation?.snapshot, value.lastObservation?.text,
+      preview?.mimeType, preview?.data?.length, preview?.data?.slice(0, 24), preview?.data?.slice(-24),
+      value.timeline];
+  }
   function structureKey(task) {
     if (task) return JSON.stringify(['detail', taskKey(task), task.status, task.title, task.goal, task.result,
       task.contextPacket, task.settlement, task.history, task.approvals, task.canReply, task.canStop, task.engine]);
     return JSON.stringify(['overview', tasks.map(item => [taskKey(item), item.status, item.title, item.goal,
-      item.engine, item.approvals?.length || 0, item.canStop]), [...files.values()], reviews, gitPanel?.revision?.() || 0]);
+      item.engine, item.approvals?.length || 0, item.canStop]), [...files.values()], reviews, gitPanel?.revision?.() || 0,
+      computerUseKey(computerUse), computerHistory, computerUseProfile]);
   }
   function updateStreaming(task) {
     if (task) {
@@ -256,11 +741,21 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
       const row = body.querySelector(`[data-task-key="${CSS.escape(taskKey(item))}"]`);
       if (row) row.querySelector('.work-task-preview').textContent = taskPreview(item) || t('No progress reported yet');
     }
+    for (const entry of body.querySelectorAll('.work-computer-use-observation')) {
+      const text = computerUse?.lastObservation?.snapshot || computerUse?.lastObservation?.text || '';
+      if (entry.textContent !== text) entry.textContent = text;
+    }
   }
   function render() {
     const attention = tasks.filter(task => task.approvals?.length || task.status === 'waiting').length;
-    badge.textContent = String(attention); badge.hidden = !attention; toggle.title = t('Work panel') + (attention ? ' · ' + t('Needs attention') + ' ' + attention : '');
-    count.textContent = String(tasks.length); count.hidden = !tasks.length;
+    // A failed task still owns a process that may need retrying, so it stays
+    // visible in the live counter until a later Stop or Take over succeeds.
+    const liveComputerUse = computerUse && ['awaiting_approval', 'starting', 'running', 'stopping', 'failed'].includes(computerUse.status);
+    badge.textContent = String(attention + (liveComputerUse ? 1 : 0)); badge.hidden = !attention && !liveComputerUse;
+    toggle.title = t('Work panel') + (attention ? ' · ' + t('Needs attention') + ' ' + attention : '')
+      + (liveComputerUse ? ' · ' + t('Computer use running') : '');
+    const hasComputer = Boolean(computerUse || computerHistory?.length);
+    count.textContent = String(tasks.length + (hasComputer ? 1 : 0)); count.hidden = !tasks.length && !hasComputer;
     if (!panelIsOpen()) return;
     const task = tasks.find(task => taskKey(task) === selected);
     const nextFooter = task?.canStop ? taskKey(task) + ':' + task.turnId : null;
@@ -322,6 +817,10 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
         body.append(history);
       }
     } else {
+      const computer = computerUseCard();
+      if (computer) body.append(computer);
+      const audit = computerAuditCard();
+      if (audit) body.append(audit);
       let changes = null;
       if (gitPanel) {
         changes = disclosure('Changes', 'git'); changes.querySelector('summary').append(el('span', 'work-section-count', String(gitPanel.count())));
@@ -380,17 +879,43 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
     render(); renderCards(); void childFiles();
   }
   window.addEventListener('camellia:language', () => { renderedKey = null; render(); renderCards(); });
+  if (window.dshDesktop?.onComputerUseProfile) {
+    window.dshDesktop.onComputerUseProfile(profile => {
+      applyComputerUseProfile(profile);
+      render();
+    });
+  }
   return {
     reset() {
-      epoch++; clearTimeout(updateTimer); updateTimer = null; pendingTasks = null; tasks = [];
+      epoch++; computerUseGeneration++; computerUseStateVersion++; computerUseSyncTicket++;
+      closeComputerUsePreview(false);
+      busyTickets.clear(); busy = false;
+      clearTimeout(updateTimer); updateTimer = null; pendingTasks = null; tasks = [];
       reviews = []; files.clear(); drafts.clear(); expanded.clear(); detailExpanded.clear(); scrollPositions.clear();
-      childFileRequests.clear(); renderedView = null; renderedKey = null; selected = null; gitPanel?.reset(); render(); renderCards();
+      childFileRequests.clear(); renderedView = null; renderedKey = null; selected = null;
+      stopComputerLoginPoll(); computerUse = null; computerHistory = null; computerUseProfile = null;
+      gitPanel?.reset(); render(); renderCards();
     },
+    syncComputerUseState,
     update(value) {
       pendingTasks = orderedTasks(value || []);
       if (updateTimer === null) updateTimer = setTimeout(flushUpdate, 50);
     },
     artifacts(value) { for (const file of value || []) addFile(file, t('Main conversation')); render(); }, refreshCards: renderCards,
+    computerUse(value, { open = false } = {}) {
+      const previous = computerUse;
+      if (value?.task_id && previous?.task_id === value.task_id) {
+        const nextUpdated = Number(value.updatedAt), currentUpdated = Number(previous.updatedAt);
+        if (Number.isFinite(nextUpdated) && Number.isFinite(currentUpdated) && nextUpdated < currentUpdated) return;
+      }
+      computerUse = value || null;
+      computerUseStateVersion++;
+      render();
+      if (value && value.kind === 'web'
+        && (!previous || previous.task_id !== value.task_id || previous.status !== value.status))
+        void refreshComputerUseProfile();
+      if (open) setOpen(true);
+    },
     refreshReviews: loadReviews, setOpen, render,
   };
 };

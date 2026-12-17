@@ -215,6 +215,7 @@ final class AppModel: ObservableObject {
     @Published var remoteEntryState: RemoteEntryGate = .connecting
     @Published var startupStage: StartupStage = .preparing
     @Published private(set) var startupAnimationPending = false
+    @Published private(set) var startupWorkbench: StartupWorkbenchProgress = .connecting
     private var startupIdentityKnown = false
     private var entryGate = EntryGateTracker(now: ProcessInfo.processInfo.systemUptime)
     private var entryDeadline: DispatchWorkItem?
@@ -535,6 +536,15 @@ final class AppModel: ObservableObject {
 
     func finishStartupAnimation() {
         if startupAnimationPending { startupAnimationPending = false }
+    }
+
+    /// A slow or offline computer must not hold the launch page forever.
+    /// The cached Home and the independent workbench sync keep filling in
+    /// behind the page after this cutoff.
+    func reachStartupWorkbenchDeadline() {
+        if startupAnimationPending, startupWorkbench == .connecting {
+            startupWorkbench = .loading
+        }
     }
 
     /// Subscribes to the tunnel being rebuilt, which is when a stream has to be
@@ -2032,16 +2042,22 @@ final class AppModel: ObservableObject {
                 transport: RemoteApi(endpoint: endpoint, token: token))
             conversationSync = sync
             conversationSyncIdentity = identity
-            sync.watchList(headOnly: true, workbench: workbench, onEvent: { [weak self, weak sync] snapshot, _, finish in
+            let firstBytes: (() -> Void)? = workbench && startupAnimationPending ? { [weak self, weak sync] in
+                guard let self, let sync, self.conversationSync === sync else { return }
+                self.updateStartupWorkbench(.loading)
+            } : nil
+            sync.watchList(headOnly: true, workbench: workbench, onFirstBytes: firstBytes, onEvent: { [weak self, weak sync] snapshot, _, finish in
                 guard let self, let sync, self.conversationSync === sync else {
                     finish(.failure(CancellationError()))
                     return
                 }
                 if snapshot.hasWorkbench {
                     self.computerStates[computer.address] = ComputerStatus.connected
+                    if workbench { self.updateStartupWorkbench(.loaded) }
                     finish(.success(()))
                 } else if let page = snapshot.conversationList {
                     self.applyConversationSync(page, computer: computer, token: token)
+                    if workbench { self.updateStartupWorkbench(.loaded) }
                     finish(.success(()))
                 } else {
                     // Compatibility with desktops that send invalidations only.
@@ -2056,6 +2072,7 @@ final class AppModel: ObservableObject {
                                 conversations: page.conversations, nextOffset: page.nextOffset,
                                 workspaces: page.workspaces, includeUnassigned: page.includeUnassigned)
                             if !self.isSearching { self.conversations = page.conversations }
+                            if workbench { self.updateStartupWorkbench(.loaded) }
                             finish(.success(()))
                         case .failure(let error): finish(.failure(error))
                         }
@@ -2066,12 +2083,16 @@ final class AppModel: ObservableObject {
                 if case .failed(let error?) = state {
                     _ = self.handleAuthenticatedFailure(error, session: sync)
                 }
+                if case .reconnecting = state, workbench, self.startupWorkbench == .loading {
+                    self.updateStartupWorkbench(.connecting)
+                }
                 if case .unsupported = state, workbench {
                     sync.status { [weak self, weak sync] result in
                         guard let self, let sync, self.conversationSync === sync else { return }
                         switch result {
                         case .success:
                             self.computerStates[computer.address] = ComputerStatus.connected
+                            self.updateStartupWorkbench(.loading)
                         case .failure(let error):
                             _ = self.handleAuthenticatedFailure(error, session: sync)
                         }
@@ -2111,7 +2132,13 @@ final class AppModel: ObservableObject {
         let previous = conversationSync
         conversationSync = nil
         conversationSyncIdentity = ""
+        updateStartupWorkbench(.connecting)
         previous?.shutdown()
+    }
+
+    private func updateStartupWorkbench(_ progress: StartupWorkbenchProgress) {
+        guard startupAnimationPending, startupWorkbench != .loaded, startupWorkbench != progress else { return }
+        startupWorkbench = progress
     }
 
     /// Releases a journal that can never be acknowledged because its target

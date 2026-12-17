@@ -14,7 +14,10 @@ const childProcess = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const WORD_TIMEOUT_MS = 120_000;
-const BRIDGE = path.join(__dirname, 'word-com-edit.py');
+// electron-builder unpacks the Python bridge beside app.asar because Python
+// cannot execute a script from inside the archive. ASAR keeps the JavaScript
+// path unchanged, so map only that exact archive boundary.
+const BRIDGE = path.join(__dirname, 'word-com-edit.py').replace(/app\.asar([\\/])/u, 'app.asar.unpacked$1');
 
 function revision(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
@@ -119,19 +122,19 @@ async function listDocParagraphs(snapshot) {
   } finally { await removeTree(result.directory); }
 }
 
-async function runWordBridge(snapshot, edits, timeout = WORD_TIMEOUT_MS, readOnly = false, convert = null, signal = null) {
+async function runWordBridge(snapshot, edits, timeout = WORD_TIMEOUT_MS, readOnly = false, convert = null, signal = null, exportPdf = null) {
   let directory;
   try {
     directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'camellia-doc-bridge-'));
     const request = path.join(directory, 'request.json');
-    await fs.promises.writeFile(request, JSON.stringify({ path: snapshot.path, edits, readOnly, convert }));
+    await fs.promises.writeFile(request, JSON.stringify({ path: snapshot.path, edits, readOnly, convert, exportPdf }));
     const python = await findBridgePython();
     if (!python) throw new Error('Editing .doc files needs Microsoft Word and Python with pywin32.');
     let result;
     try {
-      result = await execFile(python, ['-X', 'utf8', BRIDGE, request], {
-        windowsHide: true, timeout, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, signal,
-      });
+      const options = { windowsHide: true, timeout, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 };
+      if (signal) options.signal = signal;
+      result = await execFile(python, ['-X', 'utf8', BRIDGE, request], options);
     } catch (error) {
       if (error.name === 'AbortError' || error.code === 'ABORT_ERR') throw error;
       if (error.code === 'ETIMEDOUT' || error.signal) throw new Error('Word took too long to save this document.');
@@ -158,6 +161,8 @@ let convertedDocuments = 0;
 // when the cache rotates or the process exits.
 const convertedCache = new Map();
 const convertingDocuments = new Map();
+const pdfPreviews = new Map();
+const pdfExports = new Map();
 
 function conversionCancelled() {
   const error = new Error('Document preview was cancelled');
@@ -213,13 +218,76 @@ async function convertDocToDocx(filePath, { signal } = {}) {
   return waitForConversion(entry, signal);
 }
 
+// DOCX automatic pagination depends on Word's font metrics and line breaking.
+// Exporting a PDF snapshot while Word is available gives the panel the exact
+// pages that Word would print, including all automatic page breaks. The PDF is
+// cached by file identity and never replaces the source document. Without Word
+// the caller keeps the local HTML preview.
+async function previewDocxAsPdf(filePath, { signal } = {}) {
+  const key = await fs.promises.realpath(filePath);
+  const stat = await fs.promises.stat(key);
+  signal?.throwIfAborted();
+  const cached = pdfPreviews.get(key);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size && await fileExists(cached.path)) return cached.path;
+  // Opening a cached preview and opening a different revision while Word is
+  // already exporting must share one job. The exported PDF is tied to this
+  // revision; a stale job is discarded before the next caller starts one.
+  const pending = pdfExports.get(key);
+  if (pending && (pending.mtimeMs !== stat.mtimeMs || pending.size !== stat.size)) pending.controller.abort();
+  if (pending && pending.mtimeMs === stat.mtimeMs && pending.size === stat.size && !pending.controller.signal.aborted) {
+    return waitForConversion(pending, signal);
+  }
+  if (!await wordBridgeAvailable({ signal })) throw new Error('Word is unavailable.');
+  const entry = { mtimeMs: stat.mtimeMs, size: stat.size, controller: new AbortController(), users: 0, promise: null };
+  entry.promise = (async () => {
+    const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'camellia-docx-pdf-'));
+    // The preview protocol's token is scoped to this folder. A stable filename
+    // would produce the same URL for every revision, so the PDF iframe would
+    // keep showing the pre-save page snapshot after a successful save.
+    const target = path.join(directory, `preview-${process.pid}-${++convertedDocuments}.pdf`);
+    let bridgeDirectory = null;
+    try {
+      // Word validates the copy in its own scratch directory. Opening the
+      // original path again works in Word, but exporting beside a read-only
+      // source does not, so the bridge's copy is the one Word lays out.
+      bridgeDirectory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'camellia-docx-word-'));
+      const copy = path.join(bridgeDirectory, 'preview.docx');
+      await fs.promises.copyFile(key, copy);
+      const result = await runWordBridge({ path: copy }, [], 90_000, true, null, entry.controller.signal, target);
+      // The request directory is separate from the Word copy directory and is
+      // normally removed by runWordBridge callers. The PDF path is new, so
+      // clean both here, including when an abort races the Word process.
+      await removeTree(result.directory);
+      if (!await fileExists(target)) throw new Error('Word did not produce a preview.');
+    } catch (error) {
+      await removeTree(directory);
+      throw error;
+    } finally {
+      await removeTree(bridgeDirectory);
+    }
+    if (cached) await removeTree(path.dirname(cached.path));
+    pdfPreviews.set(key, { path: target, mtimeMs: stat.mtimeMs, size: stat.size });
+    return target;
+  })();
+  pdfExports.set(key, entry);
+  const clear = () => { if (pdfExports.get(key) === entry) pdfExports.delete(key); };
+  entry.promise.then(clear, clear);
+  return waitForConversion(entry, signal);
+}
+
 function clearConvertedDocuments() {
   for (const pending of convertingDocuments.values()) pending.controller.abort();
   convertingDocuments.clear();
+  for (const pending of pdfExports.values()) pending.controller.abort();
+  pdfExports.clear();
   for (const cached of convertedCache.values()) {
     try { fs.rmSync(path.dirname(cached.path), { recursive: true, force: true }); } catch {}
   }
   convertedCache.clear();
+  for (const cached of pdfPreviews.values()) {
+    try { fs.rmSync(path.dirname(cached.path), { recursive: true, force: true }); } catch {}
+  }
+  pdfPreviews.clear();
 }
 
 async function saveDocEdit(snapshot, edits) {
@@ -271,4 +339,4 @@ async function saveDocEdit(snapshot, edits) {
   }
 }
 
-module.exports = { wordBridgeAvailable, readDocSnapshot, exactDocParagraphs, saveDocEdit, convertDocToDocx, clearConvertedDocuments };
+module.exports = { wordBridgeAvailable, readDocSnapshot, exactDocParagraphs, saveDocEdit, convertDocToDocx, previewDocxAsPdf, clearConvertedDocuments };

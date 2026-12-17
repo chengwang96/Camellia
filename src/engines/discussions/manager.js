@@ -489,6 +489,19 @@ class DiscussionManager {
       delivery.settlement = intent; return intent;
     });
   }
+  recordUsage(id, deliveryId, generation, usage, durationMs) {
+    if (!usage || typeof usage !== 'object') return null;
+    const keys = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'];
+    const row = Object.fromEntries(keys.map(key => [key, Number.isFinite(usage[key]) && usage[key] >= 0 ? usage[key] : 0]));
+    if (Number.isFinite(usage.context_window) && usage.context_window > 0) row.context_window = usage.context_window;
+    if (Number.isFinite(durationMs) && durationMs >= 0) row.duration_ms = Math.round(durationMs);
+    return this.store.update(id, state => {
+      const delivery = state.deliveries.find(d => d.id === deliveryId && d.generation === generation);
+      if (!delivery) return null;
+      delivery.usage = row;
+      return delivery;
+    });
+  }
   complete(id, deliveryId, generation, text, confirmation) {
     validateReply(required(text, 'reply'));
     const result = this.store.update(id, state => {

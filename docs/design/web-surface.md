@@ -35,7 +35,7 @@ back into Camellia history.
 - Conversation pages show the cached conversation title in the Camellia header,
   keeping it aligned with the selected row in the Web sidebar instead of using
   the provider's generic document title.
-- Model Settings → Web pages can preload DeepSeek Web, Kimi Web and Doubao Web
+- General → Background behavior can preload DeepSeek Web, Kimi Web and Doubao Web
   in hidden views at launch. This is opt-in because it uses additional memory
   and network; when the user opens Web, the already-laid-out provider page can
   be shown immediately.

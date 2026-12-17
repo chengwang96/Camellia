@@ -7,7 +7,7 @@ const {
 } = require('../shared/web-providers.js');
 const { extractionScript, sessionActionScript } = require('../shared/web-layout-runtime.js');
 const { readJson, writeJson } = require('../shared/json-store.js');
-const { attachContentsDiagnostics } = require('./window-diagnostics');
+const { attachContentsDiagnostics, instrumentView } = require('./window-diagnostics');
 
 const EXTRACT_INTERVAL_MS = 2500;
 // A provider is revealed as a browser page, not as a completed screenshot:
@@ -30,8 +30,9 @@ function finiteBounds(value) {
 
 function createWebSurfaceManager({
   app, BrowserWindow, WebContentsView, Menu, session, shell, ipcMain, nativeTheme,
-  getWindow, log = () => {}, layoutAssistant = null, pollIntervalMs = EXTRACT_INTERVAL_MS,
+  getWindow, log = () => {}, verboseLog = log.verbose || null, layoutAssistant = null, pollIntervalMs = EXTRACT_INTERVAL_MS,
 }) {
+  const trace = verboseLog || (() => {});
   const providerStates = new Map();
   const cachePath = path.join(app.getPath('userData'), 'web-sessions.json');
   const profilePath = path.join(app.getPath('userData'), 'web-layout-profiles.json');
@@ -373,6 +374,9 @@ function createWebSurfaceManager({
       },
     });
     state.view = view;
+    // Record visibility and close steps: Chromium names no view when it rejects
+    // a message for a widget that is going away.
+    instrumentView(view, { label: `web-${state.provider.id}`, log });
     applyThemeBackground(state);
     if (state.provider.webRTCIPHandlingPolicy) {
       try {
@@ -383,6 +387,7 @@ function createWebSurfaceManager({
     }
     view.setVisible(false);
     window.contentView.addChildView(view);
+    trace(`view attach: label=web-${state.provider.id}`);
     attachWindowGuards(window, state);
     const contents = view.webContents;
     attachContentsDiagnostics(contents, { label: `web-${state.provider.id}`, log });
@@ -550,13 +555,13 @@ function createWebSurfaceManager({
     syncVisibility();
     persistSoon();
     emitSoon();
-    log(`Web preload: ${preloaded.join(', ')}`);
+    trace(`Web preload: ${preloaded.join(', ')}`);
     preloadRetryTimer = setTimeout(() => {
       preloadRetryTimer = null;
       if (disposed) return;
       for (const [id, state] of providerStates) {
         if (!state.error || state.loading) continue;
-        log(`Web preload retry: ${id}`);
+        trace(`Web preload retry: ${id}`);
         retryProviderLoad(state);
       }
     }, PRELOAD_RETRY_MS);
@@ -644,6 +649,7 @@ function createWebSurfaceManager({
     const contents = state.view?.webContents;
     if (!contents || contents.isDestroyed()) return { ok: false, error: 'The web page is not ready.' };
     armReveal(state);
+    trace(`view reload: label=web-${state.provider.id} ignoreCache=${ignoreCache}`);
     if (ignoreCache) contents.reloadIgnoringCache();
     else contents.reload();
     return { ok: true };
@@ -1015,6 +1021,7 @@ function createWebSurfaceManager({
     let image = '';
     if (contents && !contents.isDestroyed()) {
       try {
+        trace(`view capture: label=web-${state.provider.id}`);
         image = (await contents.capturePage()).toDataURL();
       } catch (error) {
         log('Web provider menu snapshot: ' + error.message);
@@ -1112,9 +1119,11 @@ function createWebSurfaceManager({
       clearTimeout(state.extractionTimer);
       clearRevealTimers(state);
       if (!state.view) continue;
+      trace(`view detach: label=web-${state.provider.id}`);
       try {
         if (window && !window.isDestroyed()) window.contentView.removeChildView(state.view);
       } catch {}
+      trace(`view close: label=web-${state.provider.id}`);
       try {
         if (!state.view.webContents.isDestroyed()) state.view.webContents.close();
       } catch {}

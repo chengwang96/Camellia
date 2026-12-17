@@ -36,6 +36,27 @@ public class RemoteWorkbenchSyncTest {
         @Override public void cancel() { closed.countDown(); }
     }
 
+    @Test public void startupSeparatesConnectedStreamFromFirstUsableWorkbenchPage() throws Exception {
+        JSONObject computer = computer(2);
+        AtomicReference<Runnable> receivedBytes = new AtomicReference<>();
+        Api api = new Api(null) {
+            @Override void streamProgress(Runnable listener) { receivedBytes.set(listener); }
+        };
+        CountDownLatch loading = new CountDownLatch(1);
+        try (RemoteWorkbenchSync sync = new RemoteWorkbenchSync(address -> api)) {
+            sync.start(List.of(computer), update -> {
+                if (update.state == RemoteWorkbenchSync.State.LOADING && update.page == null) loading.countDown();
+            });
+            assertTrue(api.opened.await(2, TimeUnit.SECONDS));
+            assertEquals(RemoteWorkbenchSync.State.CONNECTING, sync.startupState());
+            receivedBytes.get().run();
+            assertTrue(loading.await(2, TimeUnit.SECONDS));
+            assertEquals(RemoteWorkbenchSync.State.LOADING, sync.startupState());
+            api.listener.onSnapshot(new JSONObject().put("workbench", page("task", "running")));
+            assertEquals(RemoteWorkbenchSync.State.LIVE, sync.startupState());
+        }
+    }
+
     @Test public void expandingAnOlderTenRowSummaryReadsThirtyRecentRowsWithoutLosingActiveWork() throws Exception {
         verifyExpandedRecent(false);
     }

@@ -24,8 +24,8 @@ import android.widget.TextView;
  */
 @android.annotation.SuppressLint("ViewConstructor")
 final class StartupGate extends LinearLayout {
-    private static final String[] TITLES_ZH = {"准备网络组件", "连接内置网络"};
-    private static final String[] TITLES_EN = {"Prepare network", "Connect network"};
+    private static final String[] TITLES_ZH = {"准备网络组件", "连接内置网络", "连接电脑", "载入工作台"};
+    private static final String[] TITLES_EN = {"Prepare network", "Connect network", "Connect computer", "Load workbench"};
     private static final int STEP_COUNT = TITLES_ZH.length;
 
     private final boolean chinese;
@@ -39,6 +39,7 @@ final class StartupGate extends LinearLayout {
     private final RingSpinner headerSpinner;
     private final TextView headerCheck;
     private StartupNotice.Stage current = StartupNotice.Stage.PREPARING;
+    private RemoteWorkbenchSync.State workbench = RemoteWorkbenchSync.State.CONNECTING;
     private Runnable firstDraw;
 
     StartupGate(Context context, boolean chinese, Runnable onSkip, Runnable onNetwork) {
@@ -46,7 +47,7 @@ final class StartupGate extends LinearLayout {
         this.chinese = chinese;
         setOrientation(VERTICAL);
         setTag("startupGate");
-        setBackgroundColor(Palette.of(context).card);
+        setBackgroundColor(Palette.of(context).background);
         setClipToPadding(false);
         setPadding(dp(24), dp(24), dp(24), dp(24));
 
@@ -184,6 +185,14 @@ final class StartupGate extends LinearLayout {
 
     void afterFirstDraw(Runnable action) { firstDraw = action; }
 
+    void workbench(RemoteWorkbenchSync.State next) {
+        if (workbench == next) return;
+        workbench = next;
+        if (current == StartupNotice.Stage.READY) {
+            progressTo(current);
+        }
+    }
+
     @Override protected void dispatchDraw(Canvas canvas) {
         super.dispatchDraw(canvas);
         if (firstDraw == null) return;
@@ -194,11 +203,13 @@ final class StartupGate extends LinearLayout {
 
     private void progressTo(StartupNotice.Stage next) {
         int active = activeIndex(next);
-        boolean waiting = StartupNotice.waiting(next) || next == StartupNotice.Stage.SIGN_IN;
+        boolean networkReady = next == StartupNotice.Stage.READY;
+        boolean complete = networkReady && workbench == RemoteWorkbenchSync.State.LIVE;
+        boolean waiting = StartupNotice.waiting(next) || next == StartupNotice.Stage.SIGN_IN
+            || networkReady && !complete;
         line.animateTo(progress(next), waiting);
-        boolean complete = next == StartupNotice.Stage.READY;
         boolean failed = next == StartupNotice.Stage.FAILED;
-        headerSpinner.setVisibility(complete || failed ? View.GONE : View.VISIBLE);
+        headerSpinner.setVisibility(networkReady || failed ? View.GONE : View.VISIBLE);
         headerSpinner.setMoving(!complete && !failed && waiting);
         headerCheck.setVisibility(complete || failed ? View.VISIBLE : View.GONE);
         if (complete || failed) {
@@ -209,6 +220,16 @@ final class StartupGate extends LinearLayout {
             headerCheck.setBackground(face);
             headerCheck.setText(complete ? "✓" : "!");
             headerCheck.setTextColor(Palette.of(getContext()).background);
+        } else if (networkReady) {
+            // The local check is already earned; only the computer and
+            // workbench rows are still in flight.
+            GradientDrawable face = new GradientDrawable();
+            face.setShape(GradientDrawable.OVAL);
+            face.setColor(Palette.of(getContext()).success);
+            headerCheck.setBackground(face);
+            headerCheck.setText("✓");
+            headerCheck.setTextColor(Palette.of(getContext()).background);
+            headerCheck.setVisibility(View.VISIBLE);
         }
         setTextAnimated(title, headline(next));
         setTextAnimated(detail, explanation(next));
@@ -216,7 +237,7 @@ final class StartupGate extends LinearLayout {
 
         for (int index = 0; index < STEP_COUNT; index++) {
             StepState state;
-            if (next == StartupNotice.Stage.READY || index < active) state = StepState.DONE;
+            if (complete || index < active) state = StepState.DONE;
             else if (index == active) state = failed ? StepState.FAILED : StepState.ACTIVE;
             else state = StepState.PENDING;
             steps[index].setState(state, subtitle(next, index, state));
@@ -237,7 +258,10 @@ final class StartupGate extends LinearLayout {
             case SIGN_IN:
             case OFFLINE: return 1;
             case READY:
-            default: return STEP_COUNT - 1;
+            default:
+                return workbench == RemoteWorkbenchSync.State.LOADING
+                    || workbench == RemoteWorkbenchSync.State.LIVE
+                    ? STEP_COUNT - 1 : Math.min(2, STEP_COUNT - 1);
         }
     }
 
@@ -249,7 +273,12 @@ final class StartupGate extends LinearLayout {
             case OFFLINE: return 0.55f;
             case FAILED: return 0.30f;
             case READY:
-            default: return 1f;
+            default:
+                return switch (workbench) {
+                    case LIVE -> 1f;
+                    case LOADING -> 0.92f;
+                    default -> 0.80f;
+                };
         }
     }
 
@@ -261,7 +290,11 @@ final class StartupGate extends LinearLayout {
             case OFFLINE: return chinese ? "等待网络连接" : "Waiting for the network";
             case FAILED: return chinese ? "网络未能启动" : "The network did not start";
             case READY:
-            default: return chinese ? "网络已就绪" : "Network ready";
+            default:
+                if (workbench == RemoteWorkbenchSync.State.LOADING
+                        || workbench == RemoteWorkbenchSync.State.LIVE)
+                    return chinese ? "网络就绪，电脑已连接" : "Network ready, computer connected";
+                return chinese ? "网络已就绪" : "Network ready";
         }
     }
 
@@ -286,7 +319,12 @@ final class StartupGate extends LinearLayout {
                     : "Open mobile access to check the network, or reopen Camellia.";
             case READY:
             default:
-                return chinese ? "正在进入工作台…" : "Opening Home…";
+                if (workbench == RemoteWorkbenchSync.State.LIVE)
+                    return chinese ? "电脑已连接，正在进入工作台…" : "Computer connected. Opening Home…";
+                if (workbench == RemoteWorkbenchSync.State.LOADING)
+                    return chinese ? "电脑已连接，正在载入工作台…" : "Computer connected. Loading the workbench…";
+                return chinese ? "正在连接电脑，工作台会在后台同步。"
+                    : "Connecting to the computer; the workbench syncs in the background.";
         }
     }
 
@@ -298,6 +336,7 @@ final class StartupGate extends LinearLayout {
             return chinese ? "等待登录…" : "Waiting for sign-in…";
         if (stage == StartupNotice.Stage.OFFLINE && index == 1)
             return chinese ? "等待网络连接…" : "Waiting for the network…";
+        if (index >= 2) return chinese ? "后台进行中…" : "Continuing in the background…";
         return chinese ? "正在进行…" : "In progress…";
     }
 

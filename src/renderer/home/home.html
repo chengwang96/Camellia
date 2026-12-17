@@ -15,58 +15,32 @@
 <main class="home-panel">
   <header class="home-heading">
     <div class="home-brand"><img src="../../../assets/icon-256.png" alt="Camellia cat" width="38" height="38">Camellia</div>
-    <h1 data-i18n>Start working</h1>
-  <p data-i18n>Choose an engine to continue your work. Download only the engines you need.</p>
+    <div class="home-heading-row">
+      <div class="home-heading-copy">
+        <h1 data-i18n>Continue working</h1>
+        <p data-i18n>Pick up where you left off, or start a new conversation.</p>
+      </div>
+      <button class="new-session-entry" id="newSession" data-i18n>New conversation</button>
+    </div>
   </header>
-  <nav class="home-entries" aria-label="Engines" data-i18n-attrs="aria-label">
-    <div class="harness-card">
-      <button class="agent-entry" id="enterClaude" data-mode="claude" aria-label="Open Claude" data-i18n-attrs="aria-label">
-        <span class="agent-symbol engine-mark" data-engine="claude" aria-hidden="true"><img src="../../../assets/brands/claude.svg" alt=""></span>
-        <span class="entry-title">Claude Code</span>
-        <span class="entry-action" data-i18n>Open Claude</span>
-      </button>
-      <button class="runtime-update" data-runtime-update="claude" hidden><span data-i18n>Update available</span></button>
+  <section class="home-work" aria-live="polite">
+    <div class="home-work-heading"><span data-i18n>In progress</span><span class="home-work-count" id="activeCount" hidden></span></div>
+    <div class="home-active" id="activeSessions"></div>
+    <div class="home-recent-heading"><span data-i18n>Recent</span><span class="home-work-count" id="recentCount" hidden></span></div>
+    <div class="home-recent" id="recentSessions"></div>
+    <div class="home-loading" id="homeLoading" hidden aria-hidden="true">
+      <span></span><span></span><span></span>
     </div>
-    <div class="harness-card">
-      <button class="agent-entry" id="enterCodex" data-mode="codex" aria-label="Open Codex" data-i18n-attrs="aria-label">
-        <span class="agent-symbol engine-mark" data-engine="codex" aria-hidden="true"><img src="../../../assets/brands/codex.png" alt=""></span>
-        <span class="entry-title">Codex CLI</span>
-        <span class="entry-action" data-i18n>Open Codex</span>
-      </button>
-      <button class="runtime-update" data-runtime-update="codex" hidden><span data-i18n>Update available</span></button>
+    <p class="home-empty" id="homeEmpty" hidden data-i18n>No conversations yet. Start one below.</p>
+  </section>
+  <section class="home-engines" aria-labelledby="enginesHeading">
+    <div class="home-engines-heading">
+      <h2 id="enginesHeading" data-i18n>Start with</h2>
+      <span data-i18n>Takes you to a new conversation</span>
     </div>
-    <div class="harness-card">
-      <button class="agent-entry" id="enterDsh" data-mode="dsh" aria-label="Open DSH" data-i18n-attrs="aria-label">
-        <span class="agent-symbol engine-mark" data-engine="dsh" aria-hidden="true"><img src="../../../assets/brands/deepseek.svg" alt=""></span>
-        <span class="entry-title">DeepSeek Harness</span>
-        <span class="entry-action" data-i18n>Open DSH</span>
-      </button>
-      <button class="runtime-update" data-runtime-update="dsh" hidden><span data-i18n>Update available</span></button>
-    </div>
-    <div class="harness-card">
-      <button class="agent-entry" id="enterKimi" data-mode="kimi" aria-label="Open Kimi" data-i18n-attrs="aria-label">
-        <span class="agent-symbol engine-mark" data-engine="kimi" aria-hidden="true"><img src="../../../assets/brands/kimi.svg" alt=""></span>
-        <span class="entry-title">Kimi Code</span>
-        <span class="entry-action" data-i18n>Open Kimi</span>
-      </button>
-      <button class="runtime-update" data-runtime-update="kimi" hidden><span data-i18n>Update available</span></button>
-    </div>
-    <div class="harness-card">
-      <button class="agent-entry" id="enterAntigravity" data-mode="antigravity" aria-label="Open Antigravity" data-i18n-attrs="aria-label">
-        <span class="agent-symbol engine-mark" data-engine="antigravity" aria-hidden="true"><img src="../../../assets/brands/antigravity.svg" alt=""></span>
-        <span class="entry-title">Antigravity</span>
-        <span class="entry-action" data-i18n>Open Antigravity</span>
-      </button>
-      <button class="runtime-update" data-runtime-update="antigravity" hidden><span data-i18n>Update available</span></button>
-    </div>
-    <div class="harness-card">
-      <button class="agent-entry" id="enterGrok" data-mode="grok" aria-label="Open Grok Build" data-i18n-attrs="aria-label">
-        <span class="agent-symbol engine-mark" data-engine="grok" aria-hidden="true"><img src="../../../assets/brands/grok.svg" alt=""></span>
-        <span class="entry-title">Grok Build</span>
-        <span class="entry-action" data-i18n>Open Grok Build</span>
-      </button>
-      <button class="runtime-update" data-runtime-update="grok" hidden><span data-i18n>Update available</span></button>
-    </div>
+    <div class="engine-strip" id="engines"></div>
+  </section>
+  <nav class="home-entries" aria-label="Camellia" data-i18n-attrs="aria-label">
     <div class="home-tools">
     <button class="config-entry" id="openDiscussions" aria-label="Agent discussions (beta)" data-i18n-attrs="aria-label">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h14v11H8l-5 4V3Z"/><path d="M17 7h4v14l-5-4h-5v-3"/></svg>
@@ -84,6 +58,16 @@
   </nav>
   <p id="homeStatus" role="status" aria-live="polite" data-i18n></p>
 </main>
+<template id="engineTemplate">
+  <div class="engine-choice">
+    <button class="engine-button" type="button">
+      <span class="engine-icon engine-mark" aria-hidden="true"><img alt=""></span>
+      <span class="engine-name"></span>
+      <span class="engine-state"></span>
+    </button>
+    <button class="runtime-update" type="button" hidden></button>
+  </div>
+</template>
 <script src="../../shared/i18n-messages.js"></script>
 <script src="../../shared/i18n.js"></script>
 <script src="../shared/i18n.js"></script>

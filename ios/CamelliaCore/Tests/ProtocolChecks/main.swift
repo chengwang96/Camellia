@@ -5659,6 +5659,21 @@ do {
 }
 
 do {
+    let desktop = FakeDesktop()
+    desktop.streamBody = ": keepalive\n\n"
+    let session = try RemoteSession(computer: paired, transport: desktop)
+    var reachedComputer = false
+    var receivedSnapshot = false
+    session.watchList(workbench: true, onFirstBytes: { reachedComputer = true }, onEvent: { _, _, finish in
+        receivedSnapshot = true
+        finish(.success(()))
+    }, onState: { _ in })
+    check(await pump(seconds: 2) { reachedComputer }, "workbench reports a reachable computer before the first snapshot")
+    check(!receivedSnapshot, "workbench waits for a usable page before completing startup progress")
+    session.invalidate()
+}
+
+do {
     // Android does not count a list event as received until its list refetch
     // succeeds. A failed refetch closes the stream and starts at two seconds.
     let desktop = FakeDesktop()

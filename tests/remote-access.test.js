@@ -3765,12 +3765,34 @@ test('mobile snapshots expose visualization metadata and serve an isolated card 
   assert.equal(oldDocument.status, 200, oldDocument.body);
   assert.equal(oldDocument.body.card.revision, 1);
   assert.equal(oldDocument.body.card.historical, true);
+  assert.equal(oldDocument.body.card.stateWritable, undefined);
   assert.match(oldDocument.body.card.html, /ready/);
   const currentDocument = await request(gateway, documentBase + '?theme=dark&revision=2', { token: phone.token });
   assert.equal(currentDocument.status, 200, currentDocument.body);
   assert.equal(currentDocument.body.card.revision, 2);
   assert.equal(currentDocument.body.card.historical, undefined);
+  assert.equal(currentDocument.body.card.stateWritable, true);
   assert.match(currentDocument.body.card.html, /latest/);
+  const mobile = { window: {}, document: { addEventListener() {} }, TextEncoder };
+  const bridge = currentDocument.body.card.html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  require('node:vm').runInNewContext(bridge, mobile);
+  const { __camelliaTakeCardState: takeState, camelliaVisualize: { state } } = mobile.window;
+  assert.equal(takeState(), null, 'opening the card must not write its initial state');
+  assert.equal(state.set({ text: '界'.repeat(22000) }), false);
+  assert.equal(takeState(), null);
+  assert.equal(state.patch({ page: 4 }), true);
+  const stateJson = takeState();
+  assert.equal(takeState(), null, 'already captured');
+  const save = payload => request(gateway, documentBase + '/state', { token: phone.token, method: 'POST', payload });
+  assert.equal((await save({ stateJson })).status, 400);
+  assert.equal((await save({ revision: 1, stateJson })).body.stale, true);
+  assert.equal((await save({ revision: 1, clear: true })).body.stale, true);
+  assert.equal(manager.visualize.get(visible.id, card.cardId).state.page, 3);
+  assert.deepEqual((await save({ revision: 2, stateJson })).body.state, { page: 4, choice: 'pulse' });
+  assert.equal(state.reset(), true);
+  assert.deepEqual(JSON.parse(takeState()), {});
+  assert.equal((await save({ revision: 2, stateJson: '[]' })).status, 400);
+  assert.equal((await save({ revision: 2, stateJson: JSON.stringify({ text: 'x'.repeat(65536) }) })).status, 400);
   assert.equal((await request(gateway, documentBase + '?theme=dark&revision=abc',
     { token: phone.token })).status, 400);
   assert.equal((await request(gateway, documentBase + '?theme=dark&revision=0',
@@ -3779,6 +3801,10 @@ test('mobile snapshots expose visualization metadata and serve an isolated card 
     { token: phone.token })).status, 404);
 
   // Read-only devices and out-of-scope conversations stay refused.
+  device.permission = 'read';
+  assert.equal((await request(gateway, documentBase, { token: phone.token })).body.card.stateWritable, undefined);
+  assert.equal((await save({ revision: 2, stateJson })).status, 403);
+  device.permission = 'control';
   assert.equal((await request(gateway,
     '/v1/conversations/' + visible.id + '/visualizations/' + card.cardId + '/state',
     { token: phone.token, method: 'POST', payload: { state: [] } })).status, 400);

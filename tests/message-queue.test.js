@@ -11,7 +11,7 @@ const markup = fs.readFileSync(path.join(__dirname, '../src/renderer/chat/workbe
 
 test('active conversations queue by default and retain an explicit queue shortcut', () => {
   assert.match(markup, /id="messageQueue"/);
-  assert.match(source, /if \(active && !queuedMessage\) \{[\s\S]*?if \(input.value.trim\(\) \|\| attachments.length\) \{ void queueComposerMessage\(\); return; \}/);
+  assert.match(source, /if \(active && !queuedMessage\) \{[\s\S]*?if \(input.value.trim\(\) \|\| attachments.length \|\| textQuotes\?\.hasQuotes\(\)\) \{ void queueComposerMessage\(\); return; \}/);
   assert.match(source, /e.key === 'Enter' && e.altKey[\s\S]*queueComposerMessage\(\)/);
   assert.match(source, /messageQueue\.push\(queued\)/);
   assert.match(source, /async function queueComposerMessage\(\) \{[\s\S]*?followRunOutput = true;\s*maybeScroll\(true\);/);
@@ -54,6 +54,10 @@ function queueHarness(send, overrides = {}) {
     writeUi: (key, value) => storage.set(key, JSON.stringify(value)),
     readUi: key => JSON.parse(storage.get(key) || 'null'),
     goalUI: { isActive: () => false }, renderMessageQueue() {}, setStatus(text) { state.status = text; },
+    textQuotes: {
+      getQuotes: () => [], hasQuotes: () => false, setQuotes() {}, clear() {},
+      normalize: () => [], composePrompt: text => text, composeDisplayText: text => text,
+    },
     send: message => send(state, message), ...overrides,
   };
   vm.createContext(state);
@@ -66,6 +70,8 @@ const flushQueue = () => new Promise(resolve => setImmediate(resolve));
 
 function queueEditorHarness(overrides = {}) {
   const state = queueHarness(async () => { assert.fail('Editing must not send'); }, {
+    attachmentReferences: require('../src/renderer/shared/attachment-references'),
+    composerEditor: { focus(end) { state.input.focus(); state.input.setSelectionRange(end, end); } },
     running: true, input: { value: '', focus() {}, setSelectionRange() {} }, attachments: [],
     goalUI: { isActive: () => false, isDraft: () => false },
     renderAttachments() {}, autoResize() {}, updateSendEnabled() {},
@@ -129,21 +135,34 @@ test('return to editor moves queued text, files and images into a persisted draf
   const state = queueEditorHarness();
   const message = state.messageQueue[0];
   message.attachments.push({ name: 'image.png', path: 'D:/image.png', isImage: true });
-  const originalAttachments = message.attachments.slice();
+  const originalAttachments = message.attachments.map((file, i) => ({ ...file, attachmentNumber: i + 1 }));
   let focused = false, selection;
   state.input.focus = () => { focused = true; };
   state.input.setSelectionRange = (...range) => { selection = range; };
   assert.equal(state.editQueuedMessage(message), true);
   assert.equal(state.input.value, 'First');
-  assert.deepEqual(state.attachments, originalAttachments);
+  assert.deepEqual(structuredClone(state.attachments), originalAttachments);
   assert.notEqual(state.attachments, message.attachments);
-  assert.deepEqual(state.readUi('draft:session'), { text: 'First', attachments: originalAttachments });
+  assert.deepEqual(structuredClone(state.readUi('draft:session')), { text: 'First', attachments: originalAttachments });
   assert.deepEqual(state.readUi('queue:session').map(item => item.text), ['Second']);
   assert.equal(focused, true);
   assert.deepEqual(selection, [5, 5]);
   assert.equal(state.editQueuedMessage(message), false);
   state.attachments.splice(0, 1);
   assert.equal(message.attachments.length, 2);
+});
+
+test('moving a queued message to an occupied draft rebinds only its own attachment references', () => {
+  const state = queueEditorHarness();
+  state.input.value = 'First [Attachment #1]';
+  state.attachments = [{ name: 'same.png', path: 'D:/draft/same.png', attachmentNumber: 1 }];
+  const message = state.messageQueue[0];
+  message.text = 'Queued [Attachment #1] and [Attachment #1]';
+  message.attachments = [{ name: 'same.png', path: 'D:/queue/same.png', attachmentNumber: 1 }];
+  state.editQueuedMessage(message);
+  assert.equal(state.input.value, 'First [Attachment #1]\n\nQueued [Attachment #2] and [Attachment #2]');
+  assert.equal(state.attachments[1].attachmentNumber, 2);
+  assert.equal(message.attachments[0].attachmentNumber, 1);
 });
 
 test('return to editor preserves existing draft text and attachments', () => {

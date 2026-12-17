@@ -160,7 +160,9 @@ test('automatic startup failures keep the enabled preference and can be retried 
   const start = network.start;
   network.start = async () => { throw new Error('Secure storage locked'); };
   await assert.rejects(controller.startTrustedDevices(), /Secure storage locked/);
-  const state = (await command('state')).result;
+  const response = await command('state');
+  assert.equal(response.ok, true, 'state command should succeed: ' + response.error);
+  const state = response.result;
   assert.equal(state.enabled, true); assert.equal(state.running, false); assert.equal(state.network.state, 'Error');
   network.start = start;
   assert.equal((await command('start')).result.running, true);
@@ -291,8 +293,10 @@ test('desktop control is disabled by default and accepts only remote-access and 
   network.snapshot = { state: 'Running', address: '100.80.1.2' };
   network.listen = async () => { throw new Error('listener failed'); };
   const failedListen = await command(event, { action: 'state' });
-  assert.equal(failedListen.ok, false);
-  assert.equal(failedListen.error, 'listener failed');
+  assert.equal(failedListen.ok, true);
+  assert.equal(failedListen.result.refreshError, 'listener failed');
+  assert.equal(failedListen.result.refreshFailed, true);
+  assert.equal(failedListen.result.running, false);
   const afterFailure = await command(event, { action: 'state' });
   assert.equal(afterFailure.result.running, false);
   assert.equal(afterFailure.result.enabled, true);

@@ -1,9 +1,90 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { createRequire } = require('node:module');
 const { pathToFileURL } = require('node:url');
 const { nativeHistoryModule } = require('./native-history-module');
+
+// DSH's ACP bridge reports only context occupancy, while its Web client shows
+// whole-session decode throughput. Mirror the official `sessionStats` unit in
+// the patched ACP plugin so Camellia can read the same facts without a guessed
+// wall-clock denominator. `assistant/attempt` streams carry per-token times;
+// `assistant/message` carries the provider output-token count.
+const composerStatsHandlers = `
+  function camelliaTokenDelta(chunk) {
+    if (!chunk || typeof chunk !== "object") return false;
+    if (chunk.type === "text-delta" || chunk.type === "reasoning-delta") return chunk.text !== "";
+    if (chunk.type === "tool-call-delta") return chunk.argumentsDelta !== "" || chunk.name !== undefined;
+    return false;
+  }
+  function camelliaFirstToken(stream) {
+    // The upstream sessionStats unit rejects non-array streams, so a malformed
+    // attempt cannot turn a valid later assistant/message into an exception.
+    if (!Array.isArray(stream)) return null;
+    for (const record of stream || []) {
+      if (!record || typeof record !== "object") continue;
+      if (record.type === "chunk") {
+        if (camelliaTokenDelta(record.chunk)) return record.time;
+        continue;
+      }
+      const fragments = record.type === "tool-call-chunks" ? record.args : record.texts;
+      if (!Array.isArray(fragments)) continue;
+      let time = record.time0;
+      for (let index = 0; index < fragments.length; index++) {
+        if (index > 0) time += record.dt[index - 1];
+        const fragment = fragments[index];
+        const accepts = record.type === "tool-call-chunks"
+          ? fragment !== "" || (index === 0 && record.name !== undefined)
+          : typeof fragment === "string" && fragment !== "";
+        if (accepts) return time;
+      }
+    }
+    return null;
+  }
+  function camelliaOutputTokens(usage) {
+    if (!usage || typeof usage !== "object") return null;
+    const value = usage.outputTokens;
+    return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+  }
+  function camelliaStatsFold(state, event) {
+    if (!event || typeof event !== "object") return state;
+    const data = event.data || {};
+    if (event.type === "step/start") return { ...state, open: { turn: data.turn, step: data.step, start: event.time, first: null } };
+    if (event.type === "assistant/attempt") {
+      const open = state.open;
+      if (!open || open.turn !== data.turn || open.step !== data.step || open.first !== null) return state;
+      const first = camelliaFirstToken(data.stream);
+      return first === null ? state : { ...state, open: { ...open, first } };
+    }
+    if (event.type === "assistant/message") {
+      const open = state.open;
+      if (!open || open.turn !== data.turn || open.step !== data.step) return state;
+      const first = open.first ?? camelliaFirstToken(data.stream);
+      const next = { ...state, open: null };
+      if (first === null) return next;
+      const tokens = camelliaOutputTokens(data.usage);
+      if (tokens === null) return next;
+      return { ...next, decodeMs: state.decodeMs + Math.max(0, event.time - first), decodeTokens: state.decodeTokens + tokens };
+    }
+    if (event.type === "step/end") return state.open ? { ...state, open: null } : state;
+    return state;
+  }
+  function camelliaStats(events) {
+    return (events || []).reduce(camelliaStatsFold, { decodeMs: 0, decodeTokens: 0, open: null });
+  }
+  function camelliaEmitStats(session) {
+    try {
+      const events = session?.readonlyView?.().snapshotEvents?.() || session?.snapshotEvents?.();
+      if (!Array.isArray(events)) return;
+      const stats = camelliaStats(events);
+      if (stats.decodeMs > 0) notify({ sessionId: session.header.id, update: {
+        sessionUpdate: "usage_update", used: 0, size: 1,
+        _meta: { camelliaStats: { decodeMs: stats.decodeMs, decodeTokens: stats.decodeTokens } } } })
+        .catch(() => {});
+    } catch {}
+  }
+`;
 
 // Adapt ACP's per-session model/MCP composition to the installed Host's real
 // fork command. Host owns event cuts, inherited counts and synthetic closers.
@@ -151,14 +232,21 @@ function patchDshHistory(source, hostFile, version = '0.2.1-rc.2') {
   return hostImport
     + filtered.replace(inject, inject + '\n' + hostInject)
       .replace(capability, capability + ',\n\t\t\t\t\t\tfork: {}')
-      .replace(apply, selectedForkHandlers + '\n' + apply)
+      .replace(apply, selectedForkHandlers + '\n' + composerStatsHandlers + '\n' + apply)
+      .replace('if (record?.ownsSession(session) === true) record.onSessionEvent(session, event)',
+        'if (record?.ownsSession(session) === true) { record.onSessionEvent(session, event); if (event.type === "assistant/message") camelliaEmitStats(session) }')
       .replace(chain, chain
         + '.onRequest("session/camellia_history_boundary", params => params, ({ params }) => camelliaBoundary(params))'
+        + '.onRequest("session/camellia_stats", params => params, async ({ params }) => {'
+        + ' if (typeof params.sessionId !== "string" || params.sessionId.length === 0) throw invalidParams("sessionId is required");'
+        + ' const source = await ctx.sessionQuery.observeSession(params.sessionId);'
+        + ' try { return camelliaStats(source.events); } finally { source[Symbol.dispose](); } })'
         + '.onRequest("session/camellia_fork", params => params, ({ params, signal }) => camelliaFork(params, signal))'
         + '.onRequest(methods.agent.session.fork, ({ params, signal }) => camelliaFork(params, signal))');
 }
 
 const cache = new Map();
+const patchDigest = createHash('sha256').update(handlers + '/' + hostFork03 + '/' + composerStatsHandlers).digest('hex');
 function prepareDshHistory(runtime) {
   try {
     const requireNative = createRequire(path.resolve(runtime.file));
@@ -167,7 +255,7 @@ function prepareDshHistory(runtime) {
     const metadata = file => JSON.parse(fs.readFileSync(path.resolve(path.dirname(file), '../package.json'), 'utf8'));
     const version = metadata(acpFile).version;
     if (!supportedVersions.has(version) || metadata(hostFile).version !== version) return null;
-    const stats = [acpFile, hostFile].map(file => { const s = fs.statSync(file); return file + ':' + s.size + ':' + s.mtimeMs; }).join('|');
+    const stats = [patchDigest, ...([acpFile, hostFile].map(file => { const s = fs.statSync(file); return file + ':' + s.size + ':' + s.mtimeMs; }))].join('|');
     if (cache.has(stats) && fs.existsSync(cache.get(stats))) return cache.get(stats);
     const host = fs.readFileSync(hostFile, 'utf8');
     if (!host.includes('var SessionCommandController = class')

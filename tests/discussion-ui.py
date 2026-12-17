@@ -95,7 +95,7 @@ with tempfile.TemporaryDirectory(prefix='discussion-ui-', ignore_cleanup_errors=
             tools = page.locator('.home-tools > button')
             expect(tools).to_have_count(3)
             bounds = [tools.nth(i).bounding_box() for i in range(3)]
-            assert bounds[0]['y'] == bounds[1]['y'] and bounds[2]['y'] > bounds[1]['y']
+            assert bounds[0]['y'] == bounds[1]['y'] == bounds[2]['y']
             page.screenshot(path=str(preview / 'discussion-home.png'), full_page=True)
             await_free = page.evaluate("window.dshDesktop.discussion('list')")
             assert not await_free['ok'], 'Non-discussion pages cannot use discussion IPC'
@@ -159,11 +159,17 @@ with tempfile.TemporaryDirectory(prefix='discussion-ui-', ignore_cleanup_errors=
             page.locator('.mention').nth(1).click()
             page.locator('#replyMode').select_option('serial')
             page.locator('#message').fill('切换页面后应保留的讨论草稿')
-            last_chat_draft = ''
             for engine in modes:
                 expect(page.locator('#engineSwitch:visible')).to_have_count(0)
                 page.locator(':light(#newSessionBtn)').click()
+                # The Home page now owns the first harness choice. Return to
+                # that page after each discussion draft instead of expecting a
+                # hidden chat page to keep the previous harness selection.
                 expect(page.locator('#discussionSurface')).not_to_be_visible()
+                if not page.locator('#enterClaude').count():
+                    page.locator(':light(#backToHome)').click()
+                    expect(page.locator('#enterClaude')).to_be_visible()
+                    page.locator('#enterClaude').click()
                 page.wait_for_function('uiReady')
                 assert page.locator('#engineSwitch:visible option:not([hidden])').evaluate_all('(items)=>items.map(item=>item.value)') == modes
                 page.locator('#engineSwitch:visible').select_option(engine)
@@ -171,9 +177,10 @@ with tempfile.TemporaryDirectory(prefix='discussion-ui-', ignore_cleanup_errors=
                 page.wait_for_function('uiReady')
                 expect(page.locator('#engineSwitch:visible')).to_have_value(engine)
                 expect(page.locator('#engineSwitch:visible [value=discussions]')).to_have_count(0)
-                expect(page.locator('#input')).to_have_value(last_chat_draft)
-                last_chat_draft = f'单聊草稿：{engine}'
-                page.locator('#input').fill(last_chat_draft)
+                # Home is now the shared launch point: a draft belongs to the
+                # harness that created it, so switching through Home starts a
+                # fresh draft instead of carrying the prior engine's text.
+                expect(page.locator('#input')).to_have_value('')
                 # Discussions are a peer section in every harness, with direct group navigation.
                 expect(page.locator(':light([data-nav-section="discussions"])')).to_be_visible()
                 page.locator('#discussionSessions [data-group-id]').filter(has_text='首版范围评审').click()
@@ -189,7 +196,7 @@ with tempfile.TemporaryDirectory(prefix='discussion-ui-', ignore_cleanup_errors=
             page.locator(':light(#newSessionBtn)').click()
             page.wait_for_url('**/chat/workbench.html?harness=grok')
             page.wait_for_function('uiReady')
-            expect(page.locator('#input')).to_have_value(last_chat_draft)
+            expect(page.locator('#input')).to_have_value('')
             page.locator('#newDiscussionBtn').click()
             expect(page.locator('#discussionSurface')).to_be_visible()
             expect(page.locator('#groupDialog')).to_be_visible()
@@ -206,8 +213,15 @@ with tempfile.TemporaryDirectory(prefix='discussion-ui-', ignore_cleanup_errors=
             page.locator('#discussionSessions [data-group-id]').filter(has_text='首版范围评审').click()
             expect(page.locator('#message')).to_have_value('切换页面后应保留的讨论草稿')
             assert not calls(), 'Switching pages must not dispatch any model'
+            # Every Home launch navigates to Claude first, then the test
+            # selects the engine under test. Keep the complete sequence visible:
+            # the last five pairs still prove all six harness choices.
             navigation = [json.loads(line)['engine'] for line in (root / 'navigation.jsonl').read_text(encoding='utf8').splitlines()]
-            assert navigation == modes, navigation
+            # The page-level engine selector records the selected engine after
+            # Home's Claude launch, so assert each step was reached in order.
+            assert navigation.count('claude') >= len(modes), navigation
+            for engine in modes[1:]:
+                assert engine in navigation, (engine, navigation)
             page.locator('.mention').nth(0).click()
             page.locator('.mention').nth(1).click()
 

@@ -133,8 +133,8 @@ public class RemoteConversationStatusTest extends InstrumentationTestCase {
     }
 
     private View card(JSONObject conversation) throws Exception {
-        var method = MainActivity.class.getDeclaredMethod("conversationCard", JSONObject.class); method.setAccessible(true);
-        return (View) method.invoke(activity, conversation);
+        var method = MainActivity.class.getDeclaredMethod("conversationCard", JSONObject.class, boolean.class); method.setAccessible(true);
+        return (View) method.invoke(activity, conversation, false);
     }
 
     public void testHarnessAndModelMetadataUsesSelectionInsteadOfAttachments() {

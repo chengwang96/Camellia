@@ -59,6 +59,11 @@
         </div>
         <div id="subscriptionAccounts"></div>
       </section>
+      <section class="subscription-models-section" aria-labelledby="subscriptionModelsTitle" hidden>
+        <h2 id="subscriptionModelsTitle" data-i18n>Subscription models</h2>
+        <p class="hint" data-i18n>Hidden models remain usable in existing conversations. Visibility applies to all accounts of each subscription.</p>
+        <div id="subscriptionModels" class="subscription-model-list"></div>
+      </section>
     </section>
     <section id="providersPage" class="page api-page" hidden>
       <section id="apiStatusRail" class="api-status-rail" aria-label="API status" data-i18n-attrs="aria-label">
@@ -124,6 +129,12 @@
             </div>
           </div>
           <div id="live" class="api-route-live hint" data-i18n></div>
+        </section>
+        <section id="multiKeyRoutingTitle" class="section" aria-labelledby="multiKeyRoutingHeading">
+          <h2 id="multiKeyRoutingHeading" data-i18n>API key routing</h2>
+          <p class="hint" data-i18n>Applies to new API requests across the shared key pool.</p>
+          <div class="setting-row"><div><h2 data-i18n>Multi-key concurrency</h2><p class="hint" id="multiKeyConcurrencyHint" data-i18n>Keep each conversation on one key across turns, including its native subagents. Separate conversations spread across the pool. When off, keep the current key.</p></div><input id="multiKeyConcurrency" type="checkbox" role="switch" disabled aria-label="Multi-key concurrency" aria-describedby="multiKeyConcurrencyHint" data-i18n-attrs="aria-label"></div>
+          <div class="setting-row"><div><h2 data-i18n>Automatic key failover</h2><p class="hint" id="multiKeyFailoverHint" data-i18n>Switch failed or unavailable routes to another key for the same model. When off, switch or reset keys manually.</p></div><input id="multiKeyFailover" type="checkbox" role="switch" disabled aria-label="Automatic key failover" aria-describedby="multiKeyFailoverHint" data-i18n-attrs="aria-label"></div>
         </section>
       </div>
 
@@ -199,7 +210,7 @@
             <span class="usage-summary-label" data-i18n>Source mix</span>
             <span class="usage-summary-hint" data-i18n>By token share</span>
           </div>
-          <div class="usage-source-bar" aria-hidden="true"><span class="api" id="usageSourceApiBar"></span><span class="subscription" id="usageSourceSubscriptionBar"></span></div>
+          <div id="usageSourceBar" class="usage-mix-bar usage-source-bar" role="group" aria-label="Source mix" data-i18n-attrs="aria-label"></div>
           <div id="usageSourceLegend" class="usage-source-legend"></div>
         </div>
       </section>
@@ -279,6 +290,7 @@
       </article>
       <div class="setting-row memory-setting"><div><h2><label for="memoryDirectory" data-i18n>Global memory</label></h2><p class="hint" id="memoryDirectoryHint" data-i18n>Shared by all engines and models. Follow this folder's rules; leave blank to disable.</p><div class="memory-folder"><input id="memoryDirectory" type="text" placeholder="Choose a memory folder" aria-describedby="memoryDirectoryHint" data-i18n-attrs="placeholder" spellcheck="false"><button id="chooseMemoryDirectory" data-i18n>Choose folder</button></div><label class="memory-snapshot-toggle"><input id="contextMemoryEnabled" type="checkbox"> <span data-i18n>Inject a bounded working-memory snapshot on each turn</span></label></div></div>
       <div class="setting-row"><div><h2 data-i18n>Shared skills</h2><p class="hint" id="sharedSkillsHint" data-i18n>All engines share the same skills. Applies to the next message.</p></div><input id="portableSkills" type="checkbox" role="switch" aria-label="Shared skills" aria-describedby="sharedSkillsHint" data-i18n-attrs="aria-label"></div>
+      <div class="setting-row"><div><h2 data-i18n>Preload web pages at startup</h2><p class="hint" data-i18n>Keep DeepSeek Web, Kimi Web and Doubao Web ready in the background. This uses additional memory and network at launch.</p></div><input id="preloadWebProviders" type="checkbox" role="switch" aria-label="Preload web pages at startup" data-i18n-attrs="aria-label"></div>
       <div class="setting-row"><div><h2 data-i18n>Close to tray and keep routing</h2><p class="hint" id="closeToTrayHint" data-i18n>Use the tray menu to quit Camellia.</p></div><input id="closeToTray" type="checkbox" aria-label="Close to tray and keep routing" aria-describedby="closeToTrayHint" data-i18n-attrs="aria-label"></div>
       <div class="setting-row"><div><h2>Camellia</h2></div><span id="version" class="hint"></span></div>
     </section>
@@ -335,26 +347,6 @@
       </div>
     </section>
     <section id="modelsPage" class="page" hidden>
-      <section class="section" aria-labelledby="webPagesTitle">
-        <h2 id="webPagesTitle" data-i18n>Web pages</h2>
-        <div class="setting-row"><div><h2 data-i18n>Preload web pages at startup</h2><p class="hint" data-i18n>Keep DeepSeek Web, Kimi Web and Doubao Web ready in the background. This uses additional memory and network at launch.</p></div><input id="preloadWebProviders" type="checkbox" role="switch" aria-label="Preload web pages at startup" data-i18n-attrs="aria-label"></div>
-      </section>
-      <section id="webToolsSection" class="section web-tools-section" aria-labelledby="webToolsTitle">
-        <div class="setting-row"><div><h2 id="webToolsTitle" data-i18n>Web search and fetch</h2><p id="webToolsHint" class="hint" aria-live="polite"></p></div><select id="webToolsProvider" disabled aria-label="Web search and fetch" aria-describedby="webToolsHint" data-i18n-attrs="aria-label"><option value="native" data-i18n>Engine default</option></select></div>
-        <div class="setting-row" id="webToolsFetchRow" hidden><div><h2 data-i18n>Page fetching</h2><p id="webToolsFetchHint" class="hint"></p></div><select id="webToolsFetchMode" disabled aria-label="Page fetching" aria-describedby="webToolsFetchHint" data-i18n-attrs="aria-label"><option value="auto" data-i18n>Smart fallback (recommended)</option><option value="deepseek" data-i18n>DeepSeek only</option><option value="local" data-i18n>Local only</option></select></div>
-        <button id="webToolsAddApi" type="button" hidden data-i18n>Add DeepSeek API key</button>
-      </section>
-      <section class="section" aria-labelledby="multiKeyRoutingTitle">
-        <h2 id="multiKeyRoutingTitle" data-i18n>API key routing</h2>
-        <p class="hint" data-i18n>Saves automatically for new API requests.</p>
-        <div class="setting-row"><div><h2 data-i18n>Multi-key concurrency</h2><p class="hint" id="multiKeyConcurrencyHint" data-i18n>Keep each conversation on one key across turns, including its native subagents. Separate conversations spread across the pool. When off, keep the current key.</p></div><input id="multiKeyConcurrency" type="checkbox" role="switch" disabled aria-label="Multi-key concurrency" aria-describedby="multiKeyConcurrencyHint" data-i18n-attrs="aria-label"></div>
-        <div class="setting-row"><div><h2 data-i18n>Automatic key failover</h2><p class="hint" id="multiKeyFailoverHint" data-i18n>Switch failed or unavailable routes to another key for the same model. When off, switch or reset keys manually.</p></div><input id="multiKeyFailover" type="checkbox" role="switch" disabled aria-label="Automatic key failover" aria-describedby="multiKeyFailoverHint" data-i18n-attrs="aria-label"></div>
-      </section>
-      <section class="subscription-models-section" aria-labelledby="subscriptionModelsTitle">
-        <h2 id="subscriptionModelsTitle" data-i18n>Subscription models</h2>
-        <p class="hint" data-i18n>Hidden models remain usable in existing conversations. Visibility applies to all accounts of each subscription.</p>
-        <div id="subscriptionModels" class="subscription-model-groups"></div>
-      </section>
       <div class="setting-row"><div><h2 data-i18n>Quick-switch defaults</h2><p class="hint" data-i18n>Double-click the composer's model menu to use these defaults.</p></div></div>
       <div id="quickSwitchModels"></div>
       <section class="section" aria-labelledby="modelSessionsTitle">
@@ -362,10 +354,6 @@
         <div class="setting-row"><div><h2 data-i18n>Session retention (minutes)</h2><p class="hint" id="conversationSessionTtlHint" data-i18n>Rebuild on next use after this idle period.</p></div><input id="conversationSessionTtl" type="number" min="1" max="1440" step="1" aria-label="Session retention (minutes)" aria-describedby="conversationSessionTtlHint" data-i18n-attrs="aria-label"></div>
         <div class="setting-row"><div><h2 data-i18n>Models kept ready per engine</h2><p class="hint" id="conversationSessionLimitHint" data-i18n>When exceeded, release the least recently used session and rebuild it on next use.</p></div><input id="conversationSessionLimit" type="number" min="1" max="20" step="1" aria-label="Models kept ready per engine" aria-describedby="conversationSessionLimitHint" data-i18n-attrs="aria-label"></div>
       </section>
-      <div class="setting-row" id="reviewDefaultsHeading"><div><h2 data-i18n>Review defaults</h2><p class="hint" data-i18n>Defaults for new conversations. A Review dialog can override them for one conversation.</p></div></div>
-      <div class="setting-row"><div><h2 data-i18n>Default reviewer engine</h2></div><select id="reviewDefaultEngine" aria-label="Default reviewer engine" data-i18n-attrs="aria-label"><option value="" data-i18n>Choose automatically</option><option value="claude">Claude Code</option><option value="codex">Codex</option><option value="kimi">Kimi Code</option><option value="grok">Grok Build</option><option value="antigravity">Antigravity</option><option value="dsh">DSH</option></select></div>
-      <div class="setting-row"><div><h2 data-i18n>Default review mode</h2></div><select id="reviewDefaultMode" aria-label="Default review mode" data-i18n-attrs="aria-label"><option value="standard" data-i18n>Standard review</option><option value="adversarial" data-i18n>Adversarial review</option></select></div>
-      <div class="setting-row"><div><h2 data-i18n>Allow agent-requested reviews</h2><p class="hint" id="reviewDefaultAgentConsentHint" data-i18n>Agents may start a read-only review after the conversation enables portable review tools.</p></div><input id="reviewDefaultAgentConsent" type="checkbox" aria-label="Allow agent-requested reviews" aria-describedby="reviewDefaultAgentConsentHint" data-i18n-attrs="aria-label"></div>
     </section>
     <section id="networkPage" class="page network-page" hidden>
       <section class="network-overview" aria-labelledby="networkOverviewTitle">
@@ -407,7 +395,10 @@
         <section id="networkWebToolsSection" class="network-panel web-tools-section" aria-labelledby="networkWebToolsTitle">
           <header class="network-panel-head">
             <span class="network-panel-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5M8 10.5h5M10.5 8v5"/></svg></span>
-            <h2 id="networkWebToolsTitle" data-i18n>Web search and fetch</h2>
+            <div>
+              <h2 id="networkWebToolsTitle" data-i18n>Web search and fetch</h2>
+              <p class="hint" data-i18n>Used by web searches and page fetching from conversations and scheduled tasks.</p>
+            </div>
           </header>
           <div class="network-panel-body">
             <div class="network-setting-row">
@@ -656,6 +647,31 @@
       <div class="mobile-page-actions"><button id="mobile-retry" hidden data-copy="retry">重试</button><button id="mobile-openPanel" hidden data-copy="openPanel">打开独立手机访问面板</button></div>
     </section>
     <section id="channelsPage" class="page feishu-page" hidden>
+      <section id="computerUseSection" class="section" aria-labelledby="computerUseTitle">
+        <h2 id="computerUseTitle" data-i18n>Background computer use</h2>
+        <div class="setting-row"><div><h2 data-i18n>Allow background computer use</h2><p class="hint" data-i18n>Let Camellia operate websites or native apps in the background without taking over the foreground. Tasks appear in the work panel with Stop and Take over.</p></div><input id="computerUseEnabled" type="checkbox" role="switch" aria-label="Allow background computer use" data-i18n-attrs="aria-label"></div>
+        <div class="setting-row"><div><h2 data-i18n>Background computer use requires no confirmation</h2><p class="hint" data-i18n>Start background tasks directly without per-task confirmation. New websites and file uploads still need approval; foreground takeover remains your explicit action.</p></div><input id="computerUseNoConfirmation" type="checkbox" role="switch" aria-label="Background computer use requires no confirmation" data-i18n-attrs="aria-label"></div>
+        <div class="setting-row"><div><h2 data-i18n>Desktop runtime</h2><p class="hint" id="computerUseDesktopStatus" role="status" aria-live="polite" data-i18n>Not checked.</p></div><div class="app-update-actions"><button id="computerUseRescan" type="button" data-i18n>Scan again</button><button id="computerUseInstallCua" type="button" hidden data-i18n>Install Cua Driver</button></div></div>
+        <div class="setting-row"><div><h2 data-i18n>Web runtime</h2><p class="hint" id="computerUseRuntimeStatus" role="status" aria-live="polite" data-i18n>Not checked.</p></div><div class="app-update-actions"><button id="computerUseRescanWeb" type="button" data-i18n>Scan again</button><button id="computerUseInstallWeb" type="button" hidden data-i18n>Install Chrome DevTools MCP 1.16.0</button></div></div>
+        <div class="setting-row computer-use-profile-row">
+          <div>
+            <h2 data-i18n>Website login window</h2>
+            <p class="hint" data-i18n>Sign in yourself in a separate Chrome window (including multi-factor authentication), then close it. Passwords never pass through the model.</p>
+            <p class="hint" id="computerUseProfileStatus" role="status" aria-live="polite">No saved website login state.</p>
+            <div class="computer-use-login-controls">
+              <input id="computerUseLoginUrl" type="url" inputmode="url" spellcheck="false" placeholder="https://example.com" aria-label="Website to open for signing in" data-i18n-attrs="aria-label">
+              <button id="computerUseLoginOpen" type="button" data-i18n>Open login window</button>
+              <button id="computerUseProfileClear" type="button" data-i18n>Clear login state</button>
+            </div>
+          </div>
+        </div>
+        <details class="settings-help" id="computerUseAdvanced">
+          <summary data-i18n>Advanced executable overrides</summary>
+          <p class="hint" data-i18n>Camellia finds both runtimes automatically. Only set a path here to override the detected installation. An override must be an absolute path that exists.</p>
+          <div class="setting-row computer-use-path-row"><div><h2 data-i18n>Cua Driver executable</h2><p class="hint" data-i18n>Optional absolute path. Leave empty for automatic detection. macOS must use the installed CuaDriver app identity for its Accessibility and Screen Recording grants.</p></div><input id="computerUseCuaDriver" type="text" spellcheck="false" placeholder="Automatic" aria-label="Cua Driver executable" data-i18n-attrs="aria-label"></div>
+          <div class="setting-row computer-use-path-row"><div><h2 data-i18n>Chrome DevTools MCP executable</h2><p class="hint" data-i18n>Optional absolute path. Leave empty for the managed installation or automatic detection.</p></div><input id="computerUseChromeMcp" type="text" spellcheck="false" placeholder="Automatic" aria-label="Chrome DevTools MCP executable" data-i18n-attrs="aria-label"></div>
+        </details>
+      </section>
       <div class="feishu-sheet">
         <section class="feishu-channel" aria-labelledby="feishuChannelTitle">
           <div class="feishu-channel-row">
@@ -927,6 +943,7 @@
 <script src="../../shared/failure-labels.js"></script>
 <script src="../../shared/model-levels.js"></script>
 <script src="../../shared/subscription-models.js"></script>
+<script src="../../shared/codex-speed.js"></script>
 <script src="../../shared/web-tools.js"></script>
 <script src="../../shared/i18n-messages.js"></script>
 <script src="../../shared/i18n.js"></script>

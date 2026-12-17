@@ -10,6 +10,20 @@ function codexTokens(raw) {
   return { input: number(raw.inputTokens), output: number(raw.outputTokens), cacheRead: number(raw.cachedInputTokens),
     cacheWrite: number(raw.cacheWriteInputTokens), reasoning: number(raw.reasoningOutputTokens) };
 }
+
+function codexUsageUpdate(raw, previous) {
+  const last = codexTokens(raw?.last);
+  if (!last) return null;
+  const total = codexTokens(raw?.total);
+  // The first snapshot may already include usage from a resumed or forked thread.
+  if (!total || !previous) return { last, total, sample: last, incomplete: !total };
+  const changes = Object.entries(total).map(([key, count]) => [key, count - previous[key]]);
+  // A reset can repeat the last request. Keep the new baseline without adding it.
+  if (changes.some(([, count]) => count < 0)) return { last, total, sample: null, incomplete: true };
+  if (changes.every(([, count]) => count === 0)) return { last, total, sample: null };
+  return { last, total, sample: Object.fromEntries(changes) };
+}
+
 function antigravityTokens(raw) {
   if (!raw || !Number.isFinite(raw.input_tokens) || !Number.isFinite(raw.output_tokens)) return null;
   // agy's input bucket excludes cached input; output already includes thinking.
@@ -114,18 +128,12 @@ function createSubscriptionMeter({ engine, accountId = 'default', model, home, v
   }
   function codex(raw) {
     if (!turn) return;
-    const total = codexTokens(raw?.total), last = codexTokens(raw?.last);
-    if (!last) return;
-    let sample = last;
-    if (total && previousCodex) {
-      if (Object.keys(total).every(key => total[key] === previousCodex[key])) return;
-      const decreased = Object.keys(total).some(key => total[key] < previousCodex[key]);
-      if (decreased) { previousCodex = total; turn.incomplete = true; return; }
-      if (!decreased) sample = Object.fromEntries(Object.keys(total).map(key => [key, total[key] - previousCodex[key]]));
-      // A reset/compaction snapshot can repeat the last request; do not bill it twice.
-    } else if (!total) turn.incomplete = true;
+    const update = codexUsageUpdate(raw, previousCodex);
+    if (!update) return;
+    const { total, sample, incomplete } = update;
     previousCodex = total;
-    if (sample.input || sample.output) turn.samples.push({ ...sample, model: turn.model });
+    if (incomplete) turn.incomplete = true;
+    if (sample && (sample.input || sample.output)) turn.samples.push({ ...sample, model: turn.model });
   }
   function reroute(next) { if (turn && next) turn.model = next; }
   function incomplete() { if (turn) turn.incomplete = true; }
@@ -178,4 +186,4 @@ function createSubscriptionMeter({ engine, accountId = 'default', model, home, v
     get idle() { return !turn; } };
 }
 
-module.exports = { createSubscriptionMeter, readKimiUsage, kimiFiles, codexTokens, antigravityTokens };
+module.exports = { createSubscriptionMeter, readKimiUsage, kimiFiles, codexTokens, codexUsageUpdate, antigravityTokens };

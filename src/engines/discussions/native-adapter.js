@@ -205,7 +205,10 @@ class NativeActivity {
             ? event.outputBlocks.filter(block => block.type === 'text' && block.phase === 'final_answer').map(block => block.text).join('\n\n')
             : event.result;
           if (typeof text !== 'string' || !text.trim()) throw new Error(this.permissionBlockedText || 'Native discussion response has no public answer');
-          this.finish(null, { text });
+          const outcome = { text };
+          if (event.usage && typeof event.usage === 'object' && !Array.isArray(event.usage)) outcome.usage = event.usage;
+          if (Number.isFinite(event.duration_ms)) outcome.durationMs = event.duration_ms;
+          this.finish(null, outcome);
         }
       } else if (event.type === 'stream_event') {
         const item = event.event;

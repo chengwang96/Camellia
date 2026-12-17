@@ -35,6 +35,7 @@ def main():
     edits = request.get("edits")
     read_only = bool(request.get("readOnly"))
     convert = request.get("convert")
+    export = request.get("exportPdf")
     if not isinstance(source, str) or not os.path.isfile(source):
         result({"ok": False, "error": "The document is no longer available."})
     if isinstance(convert, str):
@@ -57,6 +58,26 @@ def main():
             try: word.Quit()
             except Exception: pass
         result({"ok": True, "path": convert})
+    if isinstance(export, str):
+        # Layout-faithful preview: Word lays out fonts, line breaks and pages
+        # exactly as it does on screen, then exports a PDF snapshot. The caller
+        # passes its private copy, so this never saves over the source.
+        word = win32com.client.DispatchEx("Word.Application")
+        word.Visible = False
+        word.DisplayAlerts = 0
+        document = None
+        try:
+            document = word.Documents.Open(source, ReadOnly=True, AddToRecentFiles=False)
+            document.ExportAsFixedFormat(export, 17)
+            document.Close(False)
+            document = None
+        finally:
+            if document is not None:
+                try: document.Close(False)
+                except Exception: pass
+            try: word.Quit()
+            except Exception: pass
+        result({"ok": True, "path": export})
     if not read_only and not isinstance(edits, list):
         result({"ok": False, "error": "Invalid Word edits."})
 

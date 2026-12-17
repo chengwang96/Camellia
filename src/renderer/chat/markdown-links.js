@@ -1,14 +1,15 @@
 'use strict';
 
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('markdown-it'), require('../shared/markdown-math'));
-  else root.CamelliaMarkdownLinks = factory(root.markdownit, root.CamelliaMarkdownMath);
-})(typeof window === 'object' ? window : globalThis, function (MarkdownIt, math) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('markdown-it'), require('../shared/markdown-math'), require('../shared/markdown-paths'));
+  else root.CamelliaMarkdownLinks = factory(root.markdownit, root.CamelliaMarkdownMath, root.CamelliaMarkdownPaths);
+})(typeof window === 'object' ? window : globalThis, function (MarkdownIt, math, markdownPaths) {
   // Keep the chat's existing block layout, but use the Markdown parser for
   // inline links (including titles, escaped characters and balanced brackets)
   // and for inline/display math, which shares the file preview's renderer.
   const parser = new MarkdownIt('zero', { linkify: true })
     .enable(['link', 'image', 'escape', 'entity', 'emphasis', 'newline', 'strikethrough', 'linkify', 'autolink']);
+  markdownPaths.preserveDestination(parser);
   // Bare hostnames are left alone: fuzzyLink would turn file names like
   // "README.md" or "setup.sh" into fake domains. Explicit schemes are handled
   // by `autolink`/`linkify`, e-mail by `fuzzyEmail`, and "www." by the rule below.

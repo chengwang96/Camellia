@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { usageDetails, requestUsageDetails } = require('../src/renderer/chat/turn-details');
+const { usageDetails, requestUsageDetails, conversationUsageDetails } = require('../src/renderer/chat/turn-details');
 
 test('turn usage counts uncached input, cache reads, cache writes and output exactly once', () => {
   const result = usageDetails({ input_tokens: 1000, cache_read_input_tokens: 7500,
@@ -59,4 +59,37 @@ test('a request with no background or child work keeps the ordinary turn view', 
   });
   assert.equal(details.breakdown, false);
   assert.equal(details.total, 120);
+});
+
+test('conversation usage sums every request without double-counting its own children', () => {
+  const details = conversationUsageDetails([
+    { main: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 800, cache_creation_input_tokens: 0 },
+      background: { input_tokens: 50, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, turns: 1 },
+      children: { tokens: 60, tasks: 1 }, total: 1040 },
+    { main: { input_tokens: 40, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      background: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, turns: 0 },
+      children: { tokens: 0, tasks: 0 }, total: 45 },
+  ]);
+  assert.equal(details.total, 1085);
+  assert.equal(details.requests, 2);
+  assert.equal(details.main.total, 965);
+  assert.equal(details.background.total, 60);
+  assert.equal(details.childTokens, 60);
+  assert.equal(details.backgroundTurns, 1);
+  assert.equal(details.childTasks, 1);
+  assert.equal(details.model.cacheRead, 800);
+  assert.equal(details.model.total, 1025);
+});
+
+test('conversation usage exposes no panel before any billing arrives', () => {
+  assert.equal(conversationUsageDetails([]), null);
+  assert.equal(conversationUsageDetails([{ main: {}, background: {}, children: {}, total: 0 }]), null);
+});
+
+test('conversation usage accepts a bare call total from engines without request buckets', () => {
+  const details = conversationUsageDetails([{ input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 0 }]);
+  assert.equal(details.total, 12);
+  assert.equal(details.main.total, 12);
+  assert.equal(details.model.input, 10);
+  assert.equal(details.model.output, 2);
 });

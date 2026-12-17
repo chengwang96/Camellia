@@ -250,26 +250,84 @@ try:
         expect(google.locator('[data-card-action]')).to_have_count(5)
         expect(google.locator('.subscription-meter.critical')).to_have_count(1)
         page.locator('.account-shortcuts [data-account-engine=antigravity]').click()
-        expect(google.locator('[data-card-action=refresh]')).to_be_focused()
+        expect(page.locator('#accountTabGoogle')).to_be_focused()
         expect(google.locator('.subscription-menu[open]')).to_have_count(0)
         google.locator('[data-card-action=refresh]').click()
         expect(page.locator('#status')).to_have_text('Account status updated.')
         assert page.evaluate("calls.filter(c=>c.method==='antigravityAccountRefreshUsage').length") == 1
         assert page.evaluate("calls.filter(c=>c.method==='antigravityAccountRefresh').length") == 0
+        toast=page.locator('#statusToast')
+        notice=page.locator('#googleQuotaStatus')
+        details=page.locator('#googleQuotaErrorDetails')
+        raw=page.locator('#googleQuotaErrorRaw')
         page.evaluate('window.failGoogleQuota=true')
         google.locator('[data-card-action=refresh]').click()
-        expect(page.locator('#googleQuotaStatus')).to_contain_text('Showing the last successful reading')
+        expect(toast).to_contain_text('Could not connect to Google.')
+        expect(notice).to_contain_text('Showing the last successful reading')
         expect(google.locator('.subscription-meter strong')).to_have_text(['100%','99%','40%','0%'])
+        page.locator('[data-view=shortcuts]').click()
+        expect(toast).to_be_hidden(timeout=1500)
+        page.locator('[data-view=subscriptions]').click()
+        expect(notice).to_be_visible()
+        expect(details).to_be_visible()
+        expect(toast).to_be_hidden()
+        page.evaluate('window.holdGoogleQuota=true')
+        google.locator('[data-card-action=refresh]').click()
+        page.wait_for_function("typeof window.finishGoogleQuota === 'function'")
+        page.locator('#accountTabCodex').click()
+        page.evaluate('window.finishGoogleQuota(); window.holdGoogleQuota=false')
+        expect(google.locator('[data-card-action=refresh]')).to_be_enabled()
+        expect(toast).to_be_hidden()
+        page.locator('#accountTabGoogle').click()
+        expect(notice).to_be_visible()
+        expect(toast).to_be_hidden()
         # Avatar lookup is optional. It must not turn a successful quota reading
         # into a visible error or a retry toast.
         raw_error = 'error: Eligibility check failed: failed to get profile picture: Get "https://lh3.googleusercontent.com/a/' + 'avatar-id' * 40 + '=s96-c": EOF'
         page.evaluate('error => { mockGoogle.usage.error=error; accountListeners.onAntigravityAccount(mockGoogle); }', raw_error)
-        notice=page.locator('#googleQuotaStatus')
-        details=page.locator('#googleQuotaErrorDetails')
-        raw=page.locator('#googleQuotaErrorRaw')
         expect(notice).to_be_hidden()
         expect(details).to_be_hidden()
         expect(raw).to_have_text('')
+        # An eligibility response can include the full browser continuation URL.
+        # Collapse it to a stable status and keep the page width constrained.
+        account_error = ('error: Eligibility check failed: Your current account is not eligible for Antigravity. '
+                         'Verify your account to continue. Alternatively, try signing in with another person.\n'
+                         'continue: https://accounts.google.com/v3/signin/continue?' + 'long-continuation-token' * 18)
+        page.evaluate("""error => {
+          window.googleEligibilityPreview=structuredClone(mockGoogle);
+          mockGoogle.verification='error';
+          mockGoogle.error=error;
+          Object.assign(mockGoogle.accounts[0],{signedIn:false,stale:true,error});
+          accountListeners.onAntigravityAccount(mockGoogle);
+        }""", account_error)
+        account_status=page.locator('#googleAccountStatus')
+        expect(account_status).to_have_text('Google reports that this account is not eligible for Antigravity. Sign in with another account.')
+        expect(google.locator('.subscription-health')).to_have_text('Not eligible')
+        for width in [1180,760,390]:
+            page.set_viewport_size({'width':width,'height':820})
+            assert account_status.evaluate('el => el.scrollWidth <= el.clientWidth'), width
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), width
+            assert_card_layout(google)
+        page.set_viewport_size({'width':1180,'height':820})
+        typography=page.evaluate("""() => {
+          const page=document.querySelector('#subscriptionsPage');
+          return [...page.querySelectorAll('*')].filter(element => {
+            if (!element.getClientRects().length || element.closest('svg, .subscription-menu-panel, .sr-only')) return false;
+            return [...element.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
+          }).map(element => ({
+            size:parseFloat(getComputedStyle(element).fontSize),
+            text:element.textContent.trim().slice(0,48),
+            className:typeof element.className === 'string' ? element.className : element.className.baseVal
+          }));
+        }""")
+        assert min(row['size'] for row in typography) >= 12, typography
+        assert len({row['size'] for row in typography}) <= 3, typography
+        page.set_viewport_size({'width':1420,'height':960})
+        page.evaluate("""() => {
+          mockGoogle=window.googleEligibilityPreview;
+          accountListeners.onAntigravityAccount(mockGoogle);
+        }""")
+        expect(account_status).to_have_text('')
         click_card_action(google, 'edit')
         google.locator('input').fill(' Google  account note ')
         google.locator('form button[type=submit]').click()
@@ -284,7 +342,7 @@ try:
         expect(google.locator('.subscription-state')).to_contain_text('Previous verification expired')
         expect(google.locator('[data-card-action=login]')).to_have_attribute('aria-label','Sign in again')
         page.locator('.account-shortcuts [data-account-engine=antigravity]').click()
-        expect(google.locator('.subscription-menu summary')).to_be_focused()
+        expect(page.locator('#accountTabGoogle')).to_be_focused()
         expect(google.locator('.subscription-menu[open]')).to_have_count(0)
         page.evaluate('window.holdGoogleVerify=true')
         click_card_action(google, 'verify')
@@ -347,7 +405,10 @@ try:
         page.evaluate('mockGoogle.usage.latest=savedGoogleLatest')
         page.evaluate("CamelliaI18n.setLanguage('en')")
         google.locator('[data-card-action=refresh]').click()
-        expect(page.locator('#status')).to_contain_text('Could not connect to Google.')
+        expect(toast).to_contain_text('Could not connect to Google.')
+        expect(toast).to_be_hidden(timeout=6500)
+        expect(notice).to_be_visible()
+        expect(details).to_be_visible()
         page.evaluate('window.failGoogleQuota=false')
         google.locator('[data-card-action=refresh]').click()
         expect(page.locator('#googleQuotaStatus')).to_be_hidden()

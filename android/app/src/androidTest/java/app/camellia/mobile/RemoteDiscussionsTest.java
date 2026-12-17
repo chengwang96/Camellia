@@ -159,6 +159,36 @@ public class RemoteDiscussionsTest extends InstrumentationTestCase {
         }
     }
 
+    public void testRecipientRowSitsAboveTheComposerWithoutClippingMembers() throws Exception {
+        offlineFixture();
+        String[] members = {"00000000-0000-0000-0000-000000000003",
+            "00000000-0000-0000-0000-000000000004", "00000000-0000-0000-0000-000000000005"};
+        JSONObject next = snapshot(12, "Recipient layout", "Reply");
+        JSONArray participants = next.getJSONObject("group").getJSONArray("participants");
+        for (int index = 0; index < members.length; index++)
+            participants.put(new JSONObject().put("id", members[index]).put("name", "Member " + (index + 2))
+                .put("engine", "codex").put("connection", "subscription").put("model", "fixture")
+                .put("capability", new JSONObject().put("available", true)));
+        ui(() -> invoke("apply", new Class<?>[]{JSONObject.class, boolean.class}, next, false));
+        getInstrumentation().waitForIdleSync();
+        ui(() -> {
+            View dock = view("discussionComposerBarDock");
+            View recipients = view("discussionRecipients");
+            View bar = view("discussionComposerBar");
+            View input = view("discussionComposer");
+            assertNotNull(recipients);
+            assertSame("Recipients belong to the dock, not the editor card", dock, recipients.getParent());
+            assertTrue("Recipients must sit above the composer card", recipients.getBottom() <= bar.getTop());
+            assertTrue("Composer card must retain its full width", bar.getWidth() > 0 && input.getWidth() > 0);
+            View last = view("discussionSelect:" + members[2]);
+            assertNotNull(last);
+            int[] screen = new int[2]; last.getLocationOnScreen(screen);
+            assertTrue("The last member chip must remain inside the window", screen[0] + last.getWidth() <= input.getRootView().getWidth());
+        });
+        getInstrumentation().waitForIdleSync();
+        screenshot("discussion-recipient-layout");
+    }
+
     public void testDiscussionNameFormKeepsItsDraftAndFitsAfterBothRotations() throws Exception {
         offlineFixture();
         boolean initial = activity.getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE;

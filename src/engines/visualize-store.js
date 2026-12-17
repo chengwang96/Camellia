@@ -42,8 +42,18 @@ function cleanSummary(value) {
   return summary;
 }
 
+// Some tool calls send the contents of a JSON string with one extra layer
+// of escaping. Require structural evidence outside and inside a raw-text tag.
+// A partial replacement would corrupt valid JS strings and regular expressions.
+function decodeCardFragment(html) {
+  if (/[\r\n]/.test(html) || !/>\\(?:r\\)?n\s*</.test(html)
+      || !/<(?:style|script)(?:\s[^>]*)?>\\(?:r\\)?n/i.test(html)) return html;
+  try { return JSON.parse('"' + html + '"'); }
+  catch { return html; }
+}
+
 function cleanFragment(value, maxBytes = MAX_FRAGMENT_BYTES) {
-  const fragment = String(value || '').trim();
+  const fragment = decodeCardFragment(String(value || '').trim());
   if (!fragment) throw new Error('Visualization fragment is required');
   if (Buffer.byteLength(fragment, 'utf8') > maxBytes)
     throw new Error('Visualization fragment exceeds ' + maxBytes + ' bytes');
@@ -142,14 +152,22 @@ function createVisualizeStore({ dir, log = () => {} }) {
       .map(({ cardId, title, summary, revision, updatedAt }) =>
         ({ cardId, title, summary, revision, updatedAt }));
   };
+  const checkRevision = (card, revision) => {
+    if (revision !== undefined && revision !== card.revision) throw new Error('Card version is unavailable');
+  };
+  // Keep the recorded HTML as soon as a version is delivered. The working
+  // file may already have been edited by the time the next version arrives.
   const saveRevision = (card, html) => {
-    const contentHash = sha256(html);
-    // An out-of-band edit is not the document recorded at this revision.
-    if (card.contentHash && card.contentHash !== contentHash) return;
+    const contentHash = card.contentHash || sha256(html);
+    if (!CONTENT_HASH.test(contentHash)) throw new Error('Card version is unavailable');
     const revision = Number.isSafeInteger(card.revision) ? card.revision : 1;
     const directory = revisionDir(card.conversationId, card.cardId);
     const document = path.join(directory, contentHash + '.html');
-    if (!fs.existsSync(document)) writeText(document, html);
+    if (!fs.existsSync(document)) {
+      // Legacy cards may have no recorded copy. Never archive an external edit.
+      if (sha256(html) !== contentHash) return;
+      writeText(document, html);
+    }
     writeJson(path.join(directory, revision + '.json'), { ...card, revision, contentHash });
   };
   const deletedPath = id => path.join(conversationDir(id), DELETED_FILE);
@@ -252,25 +270,30 @@ function createVisualizeStore({ dir, log = () => {} }) {
           + ' cards; delete an older card before creating another');
       const html = cleanFragment(fragment, MAX_STORED_BYTES);
       const stored = { ...clean, contentHash: sha256(html) };
+      saveRevision(stored, html);
       writeText(htmlFile(conversationId, cardId), html);
       writeJson(cardFile(conversationId, cardId), stored);
       touchIndex(conversationId, stored);
       return stored;
     },
-    update(conversationId, cardId, { title, mode, summary, style, fragment, oldStr, newStr, networkOrigins, updatedAt = Date.now() } = {}) {
+    update(conversationId, cardId, {
+      title, mode, summary, style, fragment, oldStr, newStr, networkOrigins, expectedRevision, updatedAt = Date.now(),
+    } = {}) {
       const current = readJson(cardFile(conversationId, cardId), null);
       if (!current || current.version !== 1 || current.conversationId !== conversationId || current.cardId !== cardId)
         throw new Error('Visualization card not found');
+      if (expectedRevision !== undefined && current.revision !== expectedRevision)
+        throw new Error('The editable card version in this reply was superseded. Use action:"publish" to deliver a new version.');
       const htmlFile = path.join(conversationDir(conversationId), cardId + '.html');
       const previous = fs.readFileSync(htmlFile, 'utf8');
-      let next = previous;
+      let next = decodeCardFragment(previous);
       if (fragment !== undefined) next = cleanFragment(fragment, MAX_STORED_BYTES);
       else if (oldStr !== undefined || newStr !== undefined) {
         const find = String(oldStr ?? ''), replace = String(newStr ?? '');
         if (!find) throw new Error('Visualization update requires old_str');
-        const occurrences = previous.split(find).length - 1;
+        const occurrences = next.split(find).length - 1;
         if (occurrences !== 1) throw new Error('Visualization update old_str must match exactly once');
-        next = previous.replace(find, () => replace);
+        next = next.replace(find, () => replace);
       } else if (title === undefined && mode === undefined && summary === undefined && style === undefined
           && networkOrigins === undefined) {
         throw new Error('Visualization update requires fragment, old_str/new_str or metadata');
@@ -291,8 +314,8 @@ function createVisualizeStore({ dir, log = () => {} }) {
         updatedAt,
         contentHash: sha256(next),
       };
-      saveRevision(current, previous);
-      writeText(backupFile(conversationId, cardId), previous);
+      if (!readRevision(conversationId, cardId, current.revision)) saveRevision(current, previous);
+      saveRevision(clean, next);
       writeText(htmlFile, next);
       writeJson(cardFile(conversationId, cardId), clean);
       touchIndex(conversationId, clean);
@@ -308,7 +331,8 @@ function createVisualizeStore({ dir, log = () => {} }) {
       // silently disappears from the conversation. Report it instead of
       // pretending the revision matches.
       const externalEdit = Boolean(metadata.contentHash) && sha256(html) !== metadata.contentHash;
-      return { ...metadata, html, state: readState(conversationId, cardId), externalEdit };
+      return { ...metadata, html: decodeCardFragment(html), state: readState(conversationId, cardId), externalEdit,
+        ...(externalEdit && { canRestore: readRevision(conversationId, cardId, metadata.revision)?.contentHash === metadata.contentHash }) };
     },
     getRevision(conversationId, cardId, revision) {
       const current = readJson(cardFile(conversationId, cardId), null);
@@ -318,7 +342,7 @@ function createVisualizeStore({ dir, log = () => {} }) {
       if (!saved) throw new Error('Card version is unavailable');
       const html = fs.readFileSync(path.join(revisionDir(conversationId, cardId), saved.contentHash + '.html'), 'utf8');
       if (sha256(html) !== saved.contentHash) throw new Error('Card version is unavailable');
-      return { ...saved, html, networkApproved: false, historical: true };
+      return { ...saved, html: decodeCardFragment(html), networkApproved: false, historical: true };
     },
     /**
      * Read the document pinned by a transcript row. A missing or current
@@ -360,47 +384,57 @@ function createVisualizeStore({ dir, log = () => {} }) {
       const entry = readDeleted(conversationId).find(card => card.cardId === cardId);
       return entry ? { deleted: true, title: entry.title, deletedAt: entry.deletedAt } : null;
     },
-    /**
-     * Restore the document this conversation last recorded. Only meaningful
-     * when the file was edited outside Camellia; a normal revision has nothing
-     * to roll back to beyond the previous revision the user asked for.
-     */
-    revert(conversationId, cardId, { updatedAt = Date.now() } = {}) {
+    revert(conversationId, cardId, { revision, updatedAt = Date.now() } = {}) {
       const metadata = readJson(cardFile(conversationId, cardId), null);
       if (!metadata || metadata.version !== 1 || metadata.conversationId !== conversationId
           || metadata.cardId !== cardId) throw new Error('Visualization card not found');
-      const file = backupFile(conversationId, cardId);
-      if (!fs.existsSync(file)) throw new Error('No recorded version is available for this card');
-      const recorded = fs.readFileSync(file, 'utf8');
+      checkRevision(metadata, revision);
       const current = fs.readFileSync(htmlFile(conversationId, cardId), 'utf8');
-      saveRevision(metadata, metadata.contentHash === sha256(recorded) ? recorded : current);
-      // Keep the rejected text so the rollback itself can be undone.
-      writeText(backupFile(conversationId, cardId), current);
+      const externalEdit = Boolean(metadata.contentHash) && metadata.contentHash !== sha256(current);
+      // Repair the working copy in place, so transcript pins and state stay live.
+      if (revision !== undefined && !externalEdit) return metadata;
+      if (externalEdit) {
+        const saved = readRevision(conversationId, cardId, metadata.revision);
+        if (!saved || saved.contentHash !== metadata.contentHash) throw new Error('Card version is unavailable');
+        const recorded = fs.readFileSync(path.join(revisionDir(conversationId, cardId), saved.contentHash + '.html'), 'utf8');
+        if (sha256(recorded) !== metadata.contentHash) throw new Error('Card version is unavailable');
+        writeText(backupFile(conversationId, cardId), current);
+        writeText(htmlFile(conversationId, cardId), recorded);
+        return metadata;
+      }
+      // An explicit rollback of an unmodified document creates a new version.
+      const recorded = this.getRevision(conversationId, cardId, metadata.revision - 1).html;
+      saveRevision(metadata, current);
       const clean = {
         ...metadata,
         revision: Number.isSafeInteger(metadata.revision) ? metadata.revision + 1 : 2,
         updatedAt,
         contentHash: sha256(recorded),
       };
+      saveRevision(clean, recorded);
       writeText(htmlFile(conversationId, cardId), recorded);
       writeJson(cardFile(conversationId, cardId), clean);
       touchIndex(conversationId, clean);
       return clean;
     },
-    network(conversationId, cardId) {
+    network(conversationId, cardId, revision) {
       const metadata = readJson(cardFile(conversationId, cardId), null);
       if (!metadata || metadata.version !== 1 || metadata.conversationId !== conversationId
           || metadata.cardId !== cardId) throw new Error('Visualization card not found');
+      checkRevision(metadata, revision);
       return {
         cardId,
         networkOrigins: cleanNetworkOrigins(metadata.networkOrigins || []),
         networkApproved: metadata.networkApproved === true,
       };
     },
-    setState(conversationId, cardId, value, { clear = false, updatedAt = Date.now() } = {}) {
+    setState(conversationId, cardId, value, { clear = false, revision, updatedAt = Date.now() } = {}) {
       const metadata = readJson(cardFile(conversationId, cardId), null);
       if (!metadata || metadata.version !== 1 || metadata.conversationId !== conversationId
           || metadata.cardId !== cardId) throw new Error('Visualization card not found');
+      // A save queued by a transcript card may arrive after its document was
+      // superseded. Only the current revision can edit the shared state.
+      if (revision !== undefined && metadata.revision !== revision) return { stale: true };
       const file = stateFile(conversationId, cardId);
       const state = clear || value === null || value === undefined ? null : cleanState(value);
       if (!state) {
@@ -410,10 +444,11 @@ function createVisualizeStore({ dir, log = () => {} }) {
       writeJson(file, { version: 1, cardId, conversationId, updatedAt, state });
       return { state, updatedAt };
     },
-    setNetworkApproval(conversationId, cardId, approved, { updatedAt = Date.now() } = {}) {
+    setNetworkApproval(conversationId, cardId, approved, { revision, updatedAt = Date.now() } = {}) {
       const metadata = readJson(cardFile(conversationId, cardId), null);
       if (!metadata || metadata.version !== 1 || metadata.conversationId !== conversationId
           || metadata.cardId !== cardId) throw new Error('Visualization card not found');
+      checkRevision(metadata, revision);
       const origins = cleanNetworkOrigins(metadata.networkOrigins || []);
       if (!origins.length) throw new Error('This visualization does not request network access');
       const clean = {

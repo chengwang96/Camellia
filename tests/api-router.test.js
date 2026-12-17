@@ -78,7 +78,13 @@ async function fixture(t, respond, makeProviders, options = {}) {
     removeTree(root);
   });
   const post=(body, endpoint='/v1/chat/completions', opts={}) => fetch(router.url+endpoint,{ method:'POST', headers:{ 'content-type':'application/json', authorization:'Bearer client-placeholder', 'x-api-key':'client-private', ...opts.headers }, body:JSON.stringify({ model:'kimi-k3', messages:[{role:'user',content:'hello'}], ...body }), signal:opts.signal });
-  return {router,requests,file,post,url};
+  async function restart() {
+    await router.stop();
+    router = startApiRouter({ configPath: file, modelDiscovery: { enabled: false } });
+    await router.ready;
+    return router;
+  }
+  return {router,requests,file,post,url,restart};
 }
 
 test('API transport honors proxy bypass rules and never proxies local HTTP providers', () => {
@@ -577,7 +583,7 @@ test('Responses tool continuation retains reasoning and groups parallel calls', 
   assert.deepEqual(messages[1].tool_calls.map(call => call.function.name), ['files__read', 'files__read']);
 });
 
-test('every harness protocol forwards image tool results as string tool content', async t => {
+test('every harness protocol preserves image tool results in protocol-valid positions', async t => {
   const f = await fixture(t, (r, res) => r.url.endsWith('/messages')
     ? reply(res, 200, { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'read' }], usage: { input_tokens: 1, output_tokens: 1 } })
     : reply(res, 200, completion(r.body.model)), url => [provider('p', url), provider('a', url, ['a-secret'], [mapping('native-model', 'native-model', 'anthropic')], 'anthropic')]);
@@ -609,13 +615,86 @@ test('every harness protocol forwards image tool results as string tool content'
     ] },
   ] });
   assert.equal(openai.status, 200); await openai.json();
-  const tools = f.requests.filter(request => request.body.messages.some(message => message.role === 'tool'))
-    .map(request => request.body.messages.find(message => message.role === 'tool'));
-  assert.equal(tools.length, 3);
-  for (const tool of tools) assert.equal(typeof tool.content, 'string', JSON.stringify(tool));
-  const bridgedTool = f.requests.flatMap(request => request.body.messages).find(message => message.role === 'tool');
-  assert.ok(bridgedTool);
-  assert.equal(typeof bridgedTool.content, 'string');
+  const openaiRequests = f.requests.filter(request => request.url === '/chat/completions');
+  assert.equal(openaiRequests.length, 3);
+  for (const request of openaiRequests) {
+    const messages = request.body.messages;
+    const index = messages.findIndex(message => message.role === 'tool');
+    assert.ok(index >= 0, JSON.stringify(messages));
+    assert.equal(typeof messages[index].content, 'string');
+    assert.equal(messages[index + 1]?.role, 'user');
+    assert.ok(Array.isArray(messages[index + 1].content));
+    assert.ok(messages[index + 1].content.some(part => part.type === 'image_url'
+      && part.image_url?.url === 'data:image/png;base64,AAAA'), JSON.stringify(messages[index + 1]));
+  }
+  const anthropicRequest = f.requests.find(request => request.url === '/messages');
+  assert.ok(anthropicRequest);
+  const nativeImage = anthropicRequest.body.messages
+    .flatMap(message => Array.isArray(message.content) ? message.content : [])
+    .filter(block => block.type === 'tool_result')
+    .flatMap(block => Array.isArray(block.content) ? block.content : [])
+    .find(block => block.type === 'image');
+  assert.deepEqual(nativeImage?.source, { type: 'base64', media_type: 'image/png', data: 'AAAA' });
+});
+
+test('cross-protocol image tool results reach Anthropic tool_result and retain multiple Chat images', async t => {
+  const f = await fixture(t, (r, res) => r.url.endsWith('/messages')
+    ? reply(res, 200, { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'read' }], usage: { input_tokens: 1, output_tokens: 1 } })
+    : reply(res, 200, completion(r.body.model)), url => [provider('p', url), provider('a', url, ['a-secret'], [mapping('native-model', 'native-model', 'anthropic')], 'anthropic')]);
+  const first = await f.post({ model: 'native-model', input: [
+    { type: 'function_call', call_id: 'view-1', name: 'view_image', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'view-1', output: [
+      { type: 'input_text', text: 'Read band_top.png' },
+      { type: 'input_image', image_url: 'data:image/png;base64,AAAA', detail: 'high' },
+    ] },
+  ] }, '/v1/responses');
+  assert.equal(first.status, 200); await first.json();
+  const fromResponses = f.requests.at(-1);
+  assert.equal(fromResponses.url, '/messages');
+  assert.ok(fromResponses.body.messages.find(message => message.role === 'assistant')
+    .content.some(block => block.type === 'tool_use' && block.id === 'view-1'));
+  const firstResult = fromResponses.body.messages.find(message => message.role === 'user')
+    .content.find(block => block.type === 'tool_result');
+  assert.deepEqual(firstResult, { type: 'tool_result', tool_use_id: 'view-1', content: [
+    { type: 'text', text: 'Read band_top.png' },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+  ] });
+
+  const second = await f.post({ model: 'native-model', messages: [
+    { role: 'assistant', content: '', tool_calls: [{ id: 'view-2', type: 'function', function: { name: 'view_image', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'view-2', content: [
+      { type: 'text', text: 'Read band_top.png' },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA', detail: 'high' } },
+    ] },
+  ] });
+  assert.equal(second.status, 200); await second.json();
+  const fromOpenAI = f.requests.at(-1);
+  assert.equal(fromOpenAI.url, '/messages');
+  assert.deepEqual(fromOpenAI.body.messages.find(message => message.role === 'user'), { role: 'user', content: [
+    { type: 'tool_result', tool_use_id: 'view-2', content: [
+      { type: 'text', text: 'Read band_top.png' },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+    ] },
+  ] });
+
+  const third = await f.post({ input: [
+    { type: 'function_call', call_id: 'view-3', name: 'view_image', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'view-3', output: [
+      { type: 'input_text', text: 'Read two images' },
+      { type: 'input_image', image_url: 'data:image/png;base64,AAAA', detail: 'high' },
+      { type: 'input_image', image_url: 'data:image/jpeg;base64,BBBB', detail: 'low' },
+    ] },
+  ] }, '/v1/responses');
+  assert.equal(third.status, 200); await third.json();
+  const multiRequest = f.requests.at(-1);
+  assert.equal(multiRequest.url, '/chat/completions');
+  const messages = multiRequest.body.messages;
+  const index = messages.findIndex(message => message.role === 'tool');
+  assert.equal(messages[index].content, 'Read two images\n[Image: attached]\n[Image: attached]');
+  assert.deepEqual(messages[index + 1], { role: 'user', content: [
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA', detail: 'high' } },
+    { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,BBBB', detail: 'low' } },
+  ] });
 });
 
 test('Antigravity compatibility routes coalesce tools while preserving scoped usage and ordinary OpenAI streaming', async t => {
@@ -989,6 +1068,33 @@ test('conversation affinity keeps one key across turns and spreads separate conv
     'A new conversation uses an available key after all pools are balanced');
   reply(held[0].response, 200, completion(held[0].request.body.model));
   assert.equal((await fourth).status, 200);
+});
+
+test('session routes survive restart, fail over and ignore corrupt snapshots', async t => {
+  let fail = false;
+  const f = await fixture(t, (req, res) => fail && req.headers.authorization === 'Bearer secret-b'
+    ? reply(res, 429, { error: 'rate limit' }, { 'retry-after': '120' })
+    : reply(res, 200, completion(req.body.model)), url => [provider('pool', url, ['secret-a', 'secret-b'])]);
+  const turn = async session => {
+    const response = await f.post({}, '/session/' + session + '/v1/chat/completions', { headers: { connection: 'close' } });
+    assert.equal(response.status, 200);
+    await response.json();
+    return f.requests.at(-1).headers.authorization;
+  };
+  assert.equal(await turn('private-one'), 'Bearer secret-a');
+  assert.equal(await turn('private-two'), 'Bearer secret-b');
+  assert.equal(await turn('private-one'), 'Bearer secret-a');
+  await f.restart();
+  const file = f.file + '.session-routes.json';
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /private-|secret-/);
+  assert.equal(await turn('private-two'), 'Bearer secret-b');
+  fail = true;
+  assert.equal(await turn('private-two'), 'Bearer secret-a');
+  await f.restart();
+  assert.equal(new Set(JSON.parse(fs.readFileSync(file, 'utf8')).entries.map(pair => pair[1])).size, 1);
+  fs.writeFileSync(file, '{');
+  await f.restart();
+  assert.equal(await turn('private-two'), 'Bearer secret-a');
 });
 
 test('a failed affinity route is released so the conversation can move on', async t => {
@@ -1616,6 +1722,10 @@ test('Anthropic tool results with images stay strings for OpenAI Chat Completion
   const tool = converted.messages.find(message => message.role === 'tool');
   assert.equal(typeof tool.content, 'string');
   assert.equal(tool.content, 'Read band_top.png\n[Image: attached]');
+  assert.deepEqual(converted.messages[converted.messages.indexOf(tool) + 1], {
+    role: 'user',
+    content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }],
+  });
 });
 
 test('Anthropic image tool errors stay strings for OpenAI Chat Completions', () => {
@@ -1628,6 +1738,10 @@ test('Anthropic image tool errors stay strings for OpenAI Chat Completions', () 
   const tool = converted.messages.find(message => message.role === 'tool');
   assert.equal(typeof tool.content, 'string');
   assert.equal(tool.content, 'Tool error: [Image: attached]');
+  assert.deepEqual(converted.messages[converted.messages.indexOf(tool) + 1], {
+    role: 'user',
+    content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }],
+  });
 });
 
 test('same-protocol OpenAI tool content is normalized to a string', () => {
@@ -1641,6 +1755,64 @@ test('same-protocol OpenAI tool content is normalized to a string', () => {
   const tool = converted.messages.find(message => message.role === 'tool');
   assert.equal(typeof tool.content, 'string');
   assert.equal(tool.content, 'Read band_top.png\n[Image: attached]');
+  assert.deepEqual(converted.messages[converted.messages.indexOf(tool) + 1], {
+    role: 'user',
+    content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }],
+  });
+});
+
+test('OpenAI tool content images become Anthropic tool_result image blocks', () => {
+  const converted = convertRequest({ messages: [
+    { role: 'assistant', content: '', tool_calls: [
+      { id: 'view-1', type: 'function', function: { name: 'view_image', arguments: '{}' } },
+      { id: 'view-2', type: 'function', function: { name: 'view_image', arguments: '{}' } },
+    ] },
+    { role: 'tool', tool_call_id: 'view-1', content: [
+      { type: 'text', text: 'Read one' },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+    ] },
+    { role: 'tool', tool_call_id: 'view-2', content: [
+      { type: 'image_url', image_url: { url: 'https://example.com/two.jpg' } },
+    ] },
+    { role: 'user', content: 'continue' },
+  ] }, 'openai', 'anthropic');
+  assert.equal(converted.messages.length, 2);
+  assert.deepEqual(converted.messages.find(message => message.role === 'user'), { role: 'user', content: [
+    { type: 'tool_result', tool_use_id: 'view-1', content: [
+      { type: 'text', text: 'Read one' },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+    ] },
+    { type: 'tool_result', tool_use_id: 'view-2', content: [
+      { type: 'image', source: { type: 'url', url: 'https://example.com/two.jpg' } },
+    ] },
+    { type: 'text', text: 'continue' },
+  ] });
+});
+
+test('Anthropic parallel tool results keep their images after all tool messages', () => {
+  const converted = convertRequest({ messages: [
+    { role: 'assistant', content: [
+      { type: 'tool_use', id: 'one', name: 'view_image', input: {} },
+      { type: 'tool_use', id: 'two', name: 'view_image', input: {} },
+    ] },
+    { role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'one', content: [
+        { type: 'text', text: 'first' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+      ] },
+      { type: 'tool_result', tool_use_id: 'two', content: [
+        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'BBBB' } },
+      ] },
+    ] },
+  ] }, 'anthropic', 'openai');
+  assert.deepEqual(converted.messages.slice(1), [
+    { role: 'tool', tool_call_id: 'one', content: 'first\n[Image: attached]' },
+    { role: 'tool', tool_call_id: 'two', content: '[Image: attached]' },
+    { role: 'user', content: [
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+      { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,BBBB' } },
+    ] },
+  ]);
 });
 
 test('single-key stream failures back off briefly and allow one recovery probe at a time', async t => {

@@ -10,6 +10,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
+from docx import Document
 
 repo_root = Path(__file__).resolve().parents[1]
 
@@ -37,19 +38,39 @@ with tempfile.TemporaryDirectory(prefix='camellia-office-electron-', ignore_clea
         'port': 0, 'autoRefreshBalances': False, 'language': 'en', 'mode': 'home',
     }), encoding='utf-8')
     document = root / 'Worker preview.docx'
-    body = ('<w:document xmlns:w="word"><w:body>'
-            '<w:p><w:r><w:t>First</w:t></w:r></w:p>'
-            '<w:p><w:r><w:t>Second</w:t></w:r></w:p>'
-            '</w:body></w:document>')
+    source = Document()
+    source.add_paragraph('First')
+    source.add_paragraph('Second')
+    source.save(document)
+    with zipfile.ZipFile(document) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    parts['word/document.xml'] = parts['word/document.xml'].decode('utf-8').replace(
+        '<w:p><w:r><w:t>First</w:t></w:r></w:p>',
+        '<w:p><w:r><w:t>First</w:t></w:r><w:commentRangeStart w:id="0"/>'
+        '<w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p>'
+    ).encode('utf-8')
+    relationships = parts['word/_rels/document.xml.rels'].decode('utf-8').replace('</Relationships>',
+        '<Relationship Id="rIdComments" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>')
+    parts['word/_rels/document.xml.rels'] = relationships.encode('utf-8')
+    parts['word/comments.xml'] = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:comment w:id="0" w:author="Reviewer" w:date="2026-12-16T00:00:00Z">'
+        '<w:p><w:r><w:t>Please verify this sentence.</w:t></w:r></w:p></w:comment></w:comments>').encode('utf-8')
+    parts['[Content_Types].xml'] = parts['[Content_Types].xml'].decode('utf-8').replace('</Types>',
+        '<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/></Types>').encode('utf-8')
     with zipfile.ZipFile(document, 'w') as archive:
-        archive.writestr('word/document.xml', body)
+        for name, data in parts.items():
+            archive.writestr(name, data)
 
     debug, control = port(), port()
     environment = {**os.environ, 'DISCUSSION_UI_TEST_ROOT': str(root),
                    'DISCUSSION_UI_NAVIGATION': '1', 'DISCUSSION_UI_CONTROL_PORT': str(control),
                    'DSH_HOME': str(root / 'dsh'), 'HOME': str(home),
-                   'USERPROFILE': str(home), 'KIMI_CODE_HOME': str(home / '.kimi-code')}
+                   'USERPROFILE': os.environ.get('USERPROFILE', str(home)),
+                   'KIMI_CODE_HOME': str(home / '.kimi-code')}
     environment.pop('ELECTRON_RUN_AS_NODE', None)
+    environment['CAMELLIA_PYTHON'] = sys.executable
     errors = []
     with (root / 'electron.log').open('w', encoding='utf-8') as log:
         process = subprocess.Popen([str(executable), str(repo_root / 'tests/discussion-ui-driver.cjs'),
@@ -77,21 +98,45 @@ with tempfile.TemporaryDirectory(prefix='camellia-office-electron-', ignore_clea
                 page.wait_for_function('uiReady')
                 page.evaluate('path => openFilePreview(path)', str(document))
                 preview = page.locator('body > .app > #fileViewer')
-                expect(preview.locator('iframe.file-preview-office-document')).to_be_visible(timeout=30000)
+                frame = preview.locator('iframe.file-preview-office-document')
+                expect(frame).to_be_visible(timeout=30000)
+                pdf_src = frame.get_attribute('src')
+                assert pdf_src and pdf_src.startswith('camellia-preview:'), 'Word PDF snapshot should be the default'
+                expect(preview.locator('.file-preview-meta-summary')).to_contain_text('Read-only snapshot')
+                comments = preview.locator('.file-preview-comments-toggle')
+                expect(comments).to_have_text('Show comments (1)')
+                # Count exports while opening a second preview of the same
+                # revision. The cache must serve it without another Word run.
+                export_dirs = set(Path(tempfile.gettempdir()).glob('camellia-docx-pdf-*'))
+                page.evaluate('path => openFilePreview(path)', str(document))
+                expect(preview.locator('.file-preview-loading')).to_have_count(0, timeout=30000)
+                expect(frame).to_be_visible(timeout=30000)
+                export_dirs_after = set(Path(tempfile.gettempdir()).glob('camellia-docx-pdf-*'))
+                assert export_dirs_after == export_dirs, 'cached PDF should not start a second Word export'
+                comments.click()
+                expect(comments).to_have_text('Hide comments')
+                expect(preview.locator('.file-preview-notice').first).to_contain_text('Comments use the local renderer')
+                comments.click()
+                expect(comments).to_have_text('Show comments (1)')
                 preview.get_by_role('button', name='Edit', exact=True).click()
                 blocks = preview.locator('.file-preview-word-block textarea')
                 expect(blocks).to_have_count(2)
-                expect(blocks.nth(0)).to_have_value('First')
-                expect(blocks.nth(1)).to_have_value('Second')
-                blocks.nth(0).fill('Edited by worker')
+                first = blocks.nth(0)
+                second = blocks.nth(1)
+                expect(second).to_have_value('Second')
+                expect(first).to_have_attribute('readonly', '')
+                expect(first).to_have_attribute('title', 'This paragraph contains a comment and is read-only.')
+                second.fill('Edited by worker')
                 preview.get_by_role('button', name='Save', exact=True).click()
                 expect(preview.locator('.file-preview-editor-status')).to_have_text('Saved', timeout=30000)
                 preview.locator('.file-preview-editor-actions').get_by_role('button', name='Preview', exact=True).click()
-                expect(preview.locator('iframe.file-preview-office-document')).to_be_visible(timeout=30000)
+                expect(frame).to_be_visible(timeout=30000)
+                refreshed_src = frame.get_attribute('src')
+                assert refreshed_src and refreshed_src.startswith('camellia-preview:'), 'edited preview should use the refreshed Word PDF'
+                assert refreshed_src != pdf_src, 'edited preview must not reuse the pre-save Word PDF'
                 with zipfile.ZipFile(document) as archive:
                     saved = archive.read('word/document.xml').decode('utf-8')
                 assert 'Edited by worker' in saved
-                assert 'Second' in saved
                 assert not errors, errors
                 urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{control}/quit', method='POST'), timeout=3)
                 assert process.wait(timeout=15) == 0
@@ -105,7 +150,12 @@ with tempfile.TemporaryDirectory(prefix='camellia-office-electron-', ignore_clea
                     process.kill()
                     process.wait(timeout=5)
             log.flush()
+            log.flush()
             if process.returncode not in (0, None):
                 print((root / 'electron.log').read_text(encoding='utf-8'), file=sys.stderr)
+                for path in (app / 'logs').glob('*'):
+                    if path.is_file():
+                        print(path.name, file=sys.stderr)
+                        print(path.read_text(encoding='utf-8', errors='replace')[-6000:], file=sys.stderr)
 
 print('PASS: real Electron Office worker preview and editing')

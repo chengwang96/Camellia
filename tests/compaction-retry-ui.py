@@ -105,7 +105,7 @@ with sync_playwright() as playwright:
 
         page.locator('.failed-send button').click()
         expect(page.locator('#input')).to_have_value('Continue with the attached data')
-        expect(page.locator('#attachRow')).to_contain_text('input.csv')
+        expect(page.locator('#inputCard .attachment-ref-chip')).to_contain_text('input.csv')
         page.evaluate("persistSettings({model:'retry-model'},'Model changed')")
         page.locator('#send').click()
         page.wait_for_function('attempts.length===1 && sending')

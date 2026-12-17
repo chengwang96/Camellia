@@ -62,8 +62,9 @@ function turnKeyOf(active) {
 }
 
 class FeishuChannel {
-  constructor({ dataDir, manager, access, commands, safeStorage, preferences = () => ({}), log = () => {}, onChange = () => {} }) {
+  constructor({ dataDir, manager, access, commands, safeStorage, preferences = () => ({}), log = () => {}, verboseLog = null, onChange = () => {} }) {
     Object.assign(this, { dataDir, manager, access, commands, safeStorage, preferences, log, onChange });
+    this.verboseLog = verboseLog || (() => {});
     this.directory = path.join(dataDir, 'remote', 'feishu');
     this.credentials = new FeishuCredentials({ file: path.join(this.directory, 'credentials.json'), safeStorage });
     this.bindings = new FeishuBindings({ file: path.join(this.directory, 'bindings.json') });
@@ -114,6 +115,7 @@ class FeishuChannel {
     this.lastEventAt = 0;
     this.reconnectTimer = null;
     this.reconnectAttempt = 0;
+    this.sdkSuppressed = 0;
     this.diagnostics = [];
   }
 
@@ -287,7 +289,7 @@ class FeishuChannel {
       // itself and logs every attempt, and those retryable failures never reach
       // onError, so the rotating log is the only place the attempt can be kept.
       // The SDK hands its tag and message over as one argument list.
-      const sdkLog = (...parts) => this.log('Feishu SDK: ' + parts.flat(Infinity).map(String).join(' '));
+      const sdkLog = (...parts) => this.sdkMessage(...parts);
       const sdkLogger = { error: sdkLog, warn: sdkLog, info: () => {}, debug: () => {}, trace: () => {} };
       // A rejected API call happens once and its response body is the only
       // place the platform reason appears, so `error` is kept and only the sink
@@ -357,6 +359,26 @@ class FeishuChannel {
     if (ws) { try { ws.close({ force: true }); } catch {} }
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
+  }
+
+  sdkMessage(...parts) {
+    const text = parts.flat(Infinity).map(String).join(' ').trim();
+    if (!text) return;
+    // WSClient retries a refused long connection on a fixed cadence. Recording
+    // every attempt turned one unreachable endpoint into thousands of lines, so
+    // the first failure and a periodic count remain visible while duplicates
+    // wait for the detailed switch and the next summary.
+    if (/\bconnect\b|ECONNREFUSED|ECONNRESET|ETIMEDOUT|timeout/i.test(text)) {
+      this.sdkSuppressed++;
+      if (this.sdkSuppressed === 1) this.log('Feishu SDK: ' + text + ' (further retries summarized)');
+      else this.verboseLog(`Feishu SDK retry ${this.sdkSuppressed}: ${text}`);
+      return;
+    }
+    if (this.sdkSuppressed > 1) {
+      this.log(`Feishu SDK: recovered after ${this.sdkSuppressed - 1} repeated connection failure(s)`);
+    }
+    this.sdkSuppressed = 0;
+    this.verboseLog('Feishu SDK: ' + text);
   }
 
   async disconnect() {

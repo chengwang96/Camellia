@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { PassThrough } = require('node:stream');
-const { filterStream, isChromiumTlsRetry, blinkWidgetRejection } = require('../scripts/dev.js');
+const { filterStream, isChromiumTlsRetry, blinkWidgetRejection, explainExit } = require('../scripts/dev.js');
 
 const noise = (code = 100) =>
   `[314300:1125/035542.931:ERROR:net\\socket\\ssl_client_socket_impl.cc:962] handshake failed; returned -1, SSL error code 1, net_error -${code}`;
@@ -24,6 +24,8 @@ test('Chromium TLS handshake retries are recognised as noise', () => {
 test('blink widget rejections are identified without matching unrelated Mojo errors', () => {
   assert.equal(blinkWidgetRejection(rejected(6)), 'blink.WidgetHost#6');
   assert.equal(blinkWidgetRejection(rejected(2, 'Widget')), 'blink.Widget#2');
+  assert.equal(blinkWidgetRejection(rejected(6) + '\r'), 'blink.WidgetHost#6', 'Windows line endings are handled before matching');
+  assert.equal(blinkWidgetRejection(rejected(2, 'Widget') + '\r'), 'blink.Widget#2', 'Windows line endings are handled before matching');
   assert.equal(blinkWidgetRejection('[1:1/1:1:ERROR:mojo\\public\\cpp\\bindings\\lib\\interface_endpoint_client.cc:1] Message 6 rejected by interface blink.mojom.FrameWidget'), null);
   assert.equal(blinkWidgetRejection('Some ordinary startup line'), null);
 });
@@ -66,6 +68,24 @@ test('a burst of stale widget messages becomes one counted line at its original 
     + 'after\n'
     + '[chromium] ignored stale window message: blink.Widget#2 (normal while a page or window is closing)\n'
     + 'ready\n');
+});
+
+test('a CRLF burst of stale widget messages is collapsed like an LF burst', async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let text = '';
+  output.setEncoding('utf8');
+  output.on('data', chunk => { text += chunk; });
+  filterStream(input, output, { endOutput: true });
+
+  input.write('before\r\n');
+  input.write(rejected(2, 'Widget') + '\r\n' + rejected(6) + '\r\n' + rejected(7) + '\r\n');
+  input.end('ready\r\n');
+  await new Promise(resolve => output.on('end', resolve));
+
+  assert.equal(text, 'before\r\n'
+    + '[chromium] ignored stale window message ×3: blink.Widget#2, blink.WidgetHost#6, blink.WidgetHost#7 (normal while a page or window is closing)\n'
+    + 'ready\r\n');
 });
 
 test('a burst is flushed when the stream ends without a following line', async () => {
@@ -112,6 +132,16 @@ test('verbose mode forwards every byte unchanged', async () => {
   assert.equal(text, 'noise\n' + noise() + '\n');
 });
 
+test('the launcher reports how the desktop ended, not just its status', () => {
+  assert.match(explainExit(2, 'SIGINT', true), /this launcher forwarded SIGINT/);
+  assert.match(explainExit(2, 'SIGINT', false), /came from outside the launcher/);
+  assert.match(explainExit(15, 'SIGTERM', true), /forwarded SIGTERM/);
+  assert.match(explainExit(3221225786, null, false), /console Ctrl-C/);
+  assert.match(explainExit(0, null, true), /clean exit/);
+  assert.match(explainExit(1, null, false), /app\.exit\(1\) or an outside TerminateProcess/);
+  assert.match(explainExit(3, null, false), /exit code 3/);
+});
+
 test('the launcher filters a real child process and exits with its status', async () => {
   const { spawn } = require('node:child_process');
   const path = require('node:path');
@@ -141,5 +171,7 @@ test('the launcher filters a real child process and exits with its status', asyn
   assert.equal(code, 3, 'the child status is preserved');
   assert.doesNotMatch(stderr, /handshake failed/);
   assert.match(stderr, /real failure/);
+  assert.match(stderr, /\[dev\] desktop exited after \d+\.\ds: code=3 signal=null forwarded=false/,
+    'the launcher records the exit fingerprint');
   assert.equal(stdout, 'ready\n');
 });

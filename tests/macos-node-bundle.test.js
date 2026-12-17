@@ -8,7 +8,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { bundleMacNode, verifyMacNode } = require('../scripts/bundle-macos-node.cjs');
 
-const version = 'v24.16.0', arch = 'arm64';
+const version = 'v24.24.0', arch = 'arm64';
 const archiveName = `node-${version}-darwin-${arch}.tar.gz`;
 
 function fixture(t) {

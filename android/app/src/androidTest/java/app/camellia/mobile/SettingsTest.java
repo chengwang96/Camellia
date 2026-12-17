@@ -626,6 +626,71 @@ public class SettingsTest extends InstrumentationTestCase {
         LocalChatFixture.idle(getInstrumentation()); return activity;
     }
 
+    public void testReadingPageOffersDeviceFontFamilies() throws Throwable {
+        Context context = getInstrumentation().getTargetContext();
+        MobilePreferences.set(context, "language", "zh-CN");
+        MobilePreferences.set(context, ChatFonts.KEY, ChatFonts.SYSTEM);
+        Activity activity = launch("reading");
+        try {
+            ui(() -> {
+                View row = root(activity).findViewWithTag("preference:" + ChatFonts.KEY);
+                assertNotNull("Reading & display must expose a font-family preference", row);
+                assertEquals("跟随系统", ((TextView) row.findViewWithTag(SettingsStyle.ROW_VALUE)).getText().toString());
+                row.performClick();
+            });
+            ui(() -> {
+                View fontRow = (View) ((SettingsActivity) activity).getWindow().getDecorView().findViewWithTag("preference:" + ChatFonts.KEY);
+                if (fontRow != null) {
+                    ChoiceDropdown menu = null;
+                    try {
+                        var member = SettingsActivity.class.getDeclaredField("choiceDropdown"); member.setAccessible(true);
+                        menu = (ChoiceDropdown) member.get(activity);
+                    } catch (Exception error) { throw new AssertionError(error); }
+                    assertNotNull(menu);
+                    assertNotNull("The menu lists all device families", menu.panel.findViewWithTag("dropdownChoice:8"));
+                    assertNotNull("A long font list must stay scrollable", menu.panel.findViewWithTag("dropdownScroll"));
+                }
+            });
+            capture(activity, "settings-reading-fonts");
+        } finally { ui(activity::finish); MobilePreferences.set(context, ChatFonts.KEY, ChatFonts.SYSTEM); }
+    }
+
+    public void testReadingFontPreferenceChangesRenderedChatText() throws Throwable {
+        Context context = getInstrumentation().getTargetContext();
+        MobilePreferences.set(context, "language", "zh-CN");
+        MobilePreferences.set(context, ChatFonts.KEY, ChatFonts.SYSTEM);
+        Activity before = launch("reading");
+        android.graphics.Typeface[] defaultFace = new android.graphics.Typeface[1];
+        try {
+            ui(() -> {
+                android.widget.TextView sample = findTextViewWithTag(root(before).findViewWithTag("readingPreview"), "markdownText");
+                assertNotNull("The preview must render text", sample);
+                defaultFace[0] = sample.getTypeface();
+            });
+        } finally { ui(before::finish); }
+        MobilePreferences.set(context, ChatFonts.KEY, ChatFonts.MONO);
+        Activity after = launch("reading");
+        try {
+            ui(() -> {
+                android.widget.TextView sample = findTextViewWithTag(root(after).findViewWithTag("readingPreview"), "markdownText");
+                assertNotNull("The preview must render text", sample);
+                assertNotSame("Changing the chat font must rebuild the rendered preview", defaultFace[0], sample.getTypeface());
+            });
+        } finally { ui(after::finish); MobilePreferences.set(context, ChatFonts.KEY, ChatFonts.SYSTEM); }
+    }
+
+    private TextView findTextViewWithTag(View root, String tag) {
+        if (root instanceof TextView && tag.equals(root.getTag()) && ((TextView) root).length() > 0) return (TextView) root;
+        if (root instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) root;
+            for (int index = 0; index < group.getChildCount(); index++) {
+                TextView found = findTextViewWithTag(group.getChildAt(index), tag);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
     public void testGroupedSettingsLayoutInBothThemes() throws Throwable {
         Context context = getInstrumentation().getTargetContext();
         MobilePreferences.set(context, "language", "zh-CN");

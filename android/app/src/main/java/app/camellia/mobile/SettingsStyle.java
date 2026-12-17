@@ -76,6 +76,7 @@ final class SettingsStyle {
     TextView label(CharSequence value, int sizeSp, int color) {
         TextView view = new TextView(context);
         view.setText(value); view.setTextSize(sizeSp); view.setTextColor(color);
+        ChatFonts.apply(context, view, Typeface.NORMAL);
         view.setLineSpacing(dp(3), 1);
         return view;
     }

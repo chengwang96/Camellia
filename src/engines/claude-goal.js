@@ -7,12 +7,13 @@ const { readRecoverableJson, writeJson } = require('../shared/json-store');
 // must never exceed Node's timer range or turn into a one-millisecond loop.
 const MAX_WAIT_MS = 60 * 60 * 1000;
 const MAX_TIMER_MS = 0x7fffffff;
+const BUSY_RETRY_MS = 5000;
 
 // One driver owns its saved goal, continuation timer and in-flight turn.
 // Loading a saved goal never grants permission to continue automatically.
 class ClaudeGoal {
-  constructor({ file, getSession, ensureSession, resolveWorkspace, onChange, log, onLoadError = () => {}, setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now, verifyCompletion }) {
-    Object.assign(this, { file, getSession, ensureSession, resolveWorkspace, onChange, log, onLoadError, setTimer, clearTimer, now, verifyCompletion });
+  constructor({ file, getSession, ensureSession, resolveWorkspace, onChange, log, onLoadError = () => {}, setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now, verifyCompletion, isBusy }) {
+    Object.assign(this, { file, getSession, ensureSession, resolveWorkspace, onChange, log, onLoadError, setTimer, clearTimer, now, verifyCompletion, isBusy });
     this.goal = null;
     this.armed = false;
     this.timer = null;
@@ -97,9 +98,14 @@ class ClaudeGoal {
     }
   }
 
+  busy() {
+    try { return Boolean(this.getSession()?.running || this.isBusy?.()); }
+    catch { return true; }
+  }
+
   start(payload, { adoptSession } = {}) {
     if (adoptSession && (this.getSession() !== adoptSession || !adoptSession.running)) return { ok: false, error: 'The current turn is no longer available' };
-    if (this.getSession()?.running && !adoptSession) return { ok: false, error: "Wait for the response to finish or stop it before starting a goal" };
+    if (this.busy() && !adoptSession) return { ok: false, error: "Wait for the response to finish or stop it before starting a goal" };
     const objective = String(payload.objective || '').trim();
     if (!objective) return { ok: false, error: "Goal cannot be empty" };
     if (this.goal && this.goal.phase !== 'complete') return { ok: false, error: "An unfinished goal already exists. Complete or clear it first." };
@@ -164,7 +170,7 @@ class ClaudeGoal {
     if (!this.goal) return { ok: false, error: "No current goal" };
     if (this.goal.phase === 'complete') return { ok: false, error: "This goal is already complete. Start a new goal to do more work." };
     if (adoptSession && (this.getSession() !== adoptSession || !adoptSession.running)) return { ok: false, error: 'The current turn is no longer available' };
-    if (this.getSession()?.running && !adoptSession) return { ok: false, error: "Wait for the response to finish or stop it before resuming the goal" };
+    if (this.busy() && !adoptSession) return { ok: false, error: "Wait for the response to finish or stop it before resuming the goal" };
     if (this.armed) {
       if (adoptSession && this.ownedSession() !== adoptSession) return { ok: false, error: 'Another turn owns the active goal' };
       return { ok: true, resumed: false, goal: this.view() };
@@ -224,7 +230,11 @@ class ClaudeGoal {
 
   drive(instruction) {
     this.cancelTimer();
-    if (!this.armed || this.goal?.phase !== 'active' || this.getSession()?.running) return false;
+    if (!this.armed || this.goal?.phase !== 'active') return false;
+    if (this.busy()) {
+      if (!instruction) this.schedule(BUSY_RETRY_MS);
+      return false;
+    }
     if (!instruction && this.goal.waiting?.until > this.now()) {
       this.schedule(this.goal.waiting.until - this.now());
       return false;
@@ -245,19 +255,51 @@ class ClaudeGoal {
   }
 
   driveWithSession(session, instruction, expected) {
-    if (!this.armed || this.goal !== expected || this.goal?.phase !== 'active' || this.getSession()?.running) return false;
+    if (!this.armed || this.goal !== expected || this.goal?.phase !== 'active') return false;
+    if (this.busy()) {
+      if (!instruction) this.schedule(BUSY_RETRY_MS);
+      return false;
+    }
     if (!this.touch({ roundsStarted: this.goal.roundsStarted + 1, waiting: null,
       ...(instruction ? { verifying: null, waitStreak: 0, lastWait: null } : {}) })) return false;
     this.owner = { goalId: this.goal.id, gen: session.gen };
     try {
       const accepted = session.sendUserMessage(goalPrompt(this.goal), instruction);
       if (accepted) this.rememberSession(session);
-      else this.block('session-unavailable', "Session process is unavailable; cannot continue");
+      else if (this.busy()) {
+        this.owner = null;
+        this.touch({ roundsStarted: Math.max(0, this.goal.roundsStarted - 1), errorStreak: 0, lastErrorSubtype: null,
+          blockerStreak: 0, lastBlocker: null, waiting: null, waitStreak: 0, lastWait: null });
+        if (!instruction) this.schedule(BUSY_RETRY_MS);
+      } else this.block('session-unavailable', "Session process is unavailable; cannot continue");
       return accepted;
     } catch (error) {
-      this.block('session-unavailable', error.message);
+      if (error?.code === 'session-busy' || this.busy()) {
+        this.owner = null;
+        this.touch({ roundsStarted: Math.max(0, this.goal.roundsStarted - 1), errorStreak: 0, lastErrorSubtype: null,
+          blockerStreak: 0, lastBlocker: null, waiting: null, waitStreak: 0, lastWait: null });
+        if (!instruction) this.schedule(BUSY_RETRY_MS);
+      } else this.block('session-unavailable', error.message);
       if (instruction) throw error;
     }
+  }
+
+  retryBusy() {
+    if (!this.armed || this.goal?.phase !== 'active') return false;
+    const owned = this.owner?.goalId === this.goal.id;
+    if (owned) this.owner = null;
+    this.touch({ ...(owned ? { roundsStarted: Math.max(0, this.goal.roundsStarted - 1) } : {}),
+      errorStreak: 0, lastErrorSubtype: null, blockerStreak: 0, lastBlocker: null,
+      waiting: null, waitStreak: 0, lastWait: null });
+    this.schedule(BUSY_RETRY_MS);
+    return true;
+  }
+
+  observeBackgroundTurn() {
+    if (!this.armed || this.goal?.phase !== 'active') return false;
+    this.owner = null;
+    this.schedule(BUSY_RETRY_MS);
+    return true;
   }
 
   block(code, message) {
@@ -277,6 +319,12 @@ class ClaudeGoal {
     if (!this.armed || this.goal.phase !== 'active') return;
     if (event.subtype === 'stopped') { this.setPhase('paused'); return; }
     if (event.is_error) {
+      if (event.transientBusy) {
+        if (!this.touch({ errorStreak: 0, lastErrorSubtype: null, blockerStreak: 0, lastBlocker: null,
+          waiting: null, waitStreak: 0, lastWait: null })) return;
+        this.schedule(BUSY_RETRY_MS);
+        return;
+      }
       const subtype = event.subtype || 'unknown';
       const streak = (this.goal.errorStreak || 0) + 1;
       if (!this.touch({ errorStreak: streak, lastErrorSubtype: subtype, blockerStreak: 0, lastBlocker: null,

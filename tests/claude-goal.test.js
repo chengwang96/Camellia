@@ -42,6 +42,51 @@ test('ongoing operations back off checks even as their progress changes, then pr
   assert.equal(h.delay(), 60000);
 });
 
+test('a native turn that is temporarily busy delays the next goal round instead of blocking it', t => {
+  let nativeBusy = false;
+  const h = setup(t, { isBusy: () => nativeBusy });
+  h.goal.start({ objective: 'Finish' }); h.tick();
+  h.result({ result: 'Step complete' });
+  assert.equal(h.timers.size, 1);
+  nativeBusy = true; h.tick();
+  assert.equal(h.goal.view().phase, 'active'); assert.equal(h.goal.armed, true);
+  assert.equal(h.goal.view().blockedReason, null); assert.equal(h.prompts.length, 1);
+  assert.equal(h.timers.size, 1); assert.equal(h.delay(), 5000);
+  nativeBusy = false; h.tick();
+  assert.equal(h.prompts.length, 2); assert.equal(h.goal.view().phase, 'active');
+});
+
+test('a launch that loses a race to a background turn is retried without counting a round', t => {
+  const h = setup(t);
+  h.goal.start({ objective: 'Finish' }); h.tick();
+  h.result({ result: 'Step complete' });
+  h.session.sendUserMessage = prompt => {
+    h.prompts.push(prompt);
+    h.session.running = true;
+    return false;
+  };
+  h.session.running = false; h.tick();
+  assert.equal(h.goal.view().phase, 'active'); assert.equal(h.goal.armed, true);
+  assert.equal(h.goal.view().blockedReason, null); assert.equal(h.goal.view().roundsStarted, 1);
+  assert.equal(h.timers.size, 1); assert.equal(h.delay(), 5000);
+  h.session.running = false;
+  h.session.sendUserMessage = prompt => { h.prompts.push(prompt); h.session.running = true; return true; };
+  h.tick();
+  assert.equal(h.prompts.length, 3); assert.equal(h.goal.view().phase, 'active');
+});
+
+test('a transient busy result retries without opening an error streak', t => {
+  const h = setup(t);
+  h.goal.start({ objective: 'Finish' }); h.tick();
+  h.result({ is_error: true, subtype: 'error', transientBusy: true });
+  assert.equal(h.goal.view().phase, 'active'); assert.equal(h.goal.view().errorStreak, 0);
+  assert.equal(h.goal.view().blockedReason, null); assert.equal(h.timers.size, 1);
+  h.tick(); h.result({ is_error: true, subtype: 'error', transientBusy: true });
+  assert.equal(h.goal.view().errorStreak, 0); assert.equal(h.goal.view().phase, 'active');
+  h.tick(); h.result({ is_error: true, subtype: 'error', transientBusy: true });
+  assert.equal(h.goal.view().errorStreak, 0); assert.equal(h.goal.view().phase, 'active');
+});
+
 test('waiting honors a later expected completion time and immediate user instructions bypass the delay', t => {
   const h = setup(t); h.goal.start({ objective: 'Finish' }); h.tick();
   h.result({ goalReport: { status: 'waiting', reason: 'Next checkpoint in ten minutes', wait_seconds: 600 } });

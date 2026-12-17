@@ -347,13 +347,21 @@ test('Codex refreshes old account caches once and preserves model speed capabili
     runtimes: () => ({ locate: () => ({ file: path.join(root, 'fixture.exe') }) }),
     createAccountClient: () => ({ ready: Promise.resolve(), shutdown: async () => {}, request: async method => {
       if (method === 'account/read') return { account: { type: 'chatgpt' } };
-      if (method === 'model/list') { modelReads++; return { data: [{ model: 'fixture', serviceTiers: tiers, defaultServiceTier: null }], nextCursor: null }; }
+      if (method === 'model/list') { modelReads++; return { data: [
+        { model: 'fixture', serviceTiers: tiers, defaultServiceTier: null },
+        { model: 'gpt-6-astra', serviceTiers: [] },
+      ], nextCursor: null }; }
       return {};
     } }) });
   t.after(() => engine.shutdown());
   const first = await engine.handlers['account-state']();
   assert.deepEqual(first.models[0].serviceTiers, tiers);
   assert.equal(first.models[0].defaultServiceTier, null);
+  // The app-server list omits context and modality metadata. The bundled
+  // catalog fills only those gaps; provider fields still win.
+  assert.equal(first.models[0].name, 'fixture');
+  assert.equal(first.models[1].contextWindow, 272000);
+  assert.deepEqual(first.models[1].inputModalities, ['text', 'image']);
   await engine.handlers['account-state']();
   assert.equal(modelReads, 1);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, 'account-state.json'))).models[0].serviceTiers, tiers);
@@ -481,6 +489,22 @@ test('Codex stderr persistence diagnostics alone do not terminate or replay an a
   assert.equal(events.at(-1).subtype, 'success');
 });
 
+test('Codex stderr routes routine diagnostics to detailed logging and keeps ERROR visible', async t => {
+  const wire = transport(), ordinary = [], verbose = [];
+  const log = message => ordinary.push(message);
+  log.verbose = message => verbose.push(message);
+  const client = new CodexClient({ spawnProcess: () => wire.proc, log,
+    verboseLog: message => verbose.push(message),
+    onNotification: () => {} });
+  t.after(() => client.shutdown());
+  await client.ready;
+  wire.proc.stderr.emit('data', 'routine module trace\n');
+  wire.proc.stderr.emit('data', 'ERROR codex_core::session: failed to record rollout items\n');
+
+  assert.deepEqual(verbose, ['Codex: routine module trace']);
+  assert.deepEqual(ordinary, ['Codex: ERROR codex_core::session: failed to record rollout items']);
+});
+
 test('Codex separates commentary from final output in streaming, results and native history', async context => {
   const { session, events, notify, message } = await outputFixture(context);
   message('progress', 'Checking the code.', 'commentary');
@@ -526,7 +550,10 @@ test('Codex promotes the terminal agent message when a successful turn omits fin
 });
 
 test('Codex resumes a turn that stopped after announcing the next step', async context => {
-  const { events, notify, message, wire } = await outputFixture(context);
+  const { session, events, notify, message, wire } = await outputFixture(context);
+  const firstTurn = session.turnId;
+  const firstUsage = { inputTokens: 100, cachedInputTokens: 80, outputTokens: 10 };
+  notify('thread/tokenUsage/updated', { turnId: firstTurn, tokenUsage: { last: firstUsage, total: firstUsage } });
   message('progress', '我先扫描 C 盘的大文件，再判断哪些可以迁移。', 'commentary');
   notify('turn/completed', { turn: { status: 'completed' } });
   await new Promise(resolve => setImmediate(resolve));
@@ -535,12 +562,18 @@ test('Codex resumes a turn that stopped after announcing the next step', async c
   assert.match(starts[1].params.input[0].text, /Continue the same task/);
   assert.equal(events.some(event => event.type === 'result'), false);
   notify('turn/started', { turn: { id: 'continued-turn' } });
+  notify('turn/completed', { turn: { id: firstTurn, status: 'completed' } });
+  assert.equal(events.some(event => event.type === 'result'), false);
+  const last = { inputTokens: 120, cachedInputTokens: 100, outputTokens: 15 };
+  const total = { inputTokens: 220, cachedInputTokens: 180, outputTokens: 25 };
+  notify('thread/tokenUsage/updated', { turnId: 'continued-turn', tokenUsage: { last, total } });
   message('answer', '扫描完成：C 盘共有 12 个大文件。', 'final_answer', false);
   notify('turn/completed', { turn: { id: 'continued-turn', status: 'completed' } });
   const result = events.at(-1);
   assert.equal(result.subtype, 'success');
   assert.equal(result.result, '扫描完成：C 盘共有 12 个大文件。');
   assert.deepEqual(result.outputBlocks.map(block => block.phase), ['commentary', 'final_answer']);
+  assert.deepEqual(result.usage, { input_tokens: 40, cache_read_input_tokens: 180, output_tokens: 25 });
 });
 
 test('Codex resumes an announcement when the provider omits message phases', async context => {
@@ -725,30 +758,44 @@ test('Codex transport initializes before turns, relays approval and question ans
   assert.equal(session.running, false);
 });
 
-test('Codex publishes live context usage with cache accounting and the native context limit', async t => {
+test('Codex sums each reply while live context uses only the last request and native context limit', async t => {
   const root = temporary(t), wire = transport(), events = [];
   const session = new CodexSession({ gen: 1, settings: { cwd: root, model: 'fixture', connection: 'api' }, opts: {}, spec: {},
     spawn: () => wire.proc, log() {}, history: new ClaudeHistory(path.join(root, 'history')), onEvent: event => events.push(event), onSessionId() {}, onResult() {} });
   session.start(); session.sendUserMessage('Report usage'); await session.ready;
   await new Promise(resolve => setImmediate(resolve));
-  const tokenUsage = { last: { inputTokens: 45000, cachedInputTokens: 5000, outputTokens: 100 }, modelContextWindow: 128000 };
+  const tokenUsage = { last: { inputTokens: 45000, cachedInputTokens: 5000, outputTokens: 100 },
+    total: { inputTokens: 945000, cachedInputTokens: 755000, outputTokens: 2100 }, modelContextWindow: 128000 };
   wire.send({ method: 'thread/tokenUsage/updated', params: { threadId: 'unrelated', tokenUsage } });
   assert.equal(events.some(event => event.type === 'gui:usage'), false);
-  wire.send({ method: 'thread/tokenUsage/updated', params: { threadId: session.sessionId, tokenUsage } });
-  const usage = { input_tokens: 40000, cache_read_input_tokens: 5000, output_tokens: 100, context_window: 128000 };
+  const sample = value => wire.send({ method: 'thread/tokenUsage/updated', params: { threadId: session.sessionId, tokenUsage: value } });
+  const complete = () => wire.send({ method: 'turn/completed', params: { threadId: session.sessionId, turn: { status: 'completed' } } });
+  sample(tokenUsage);
+  const second = { last: { inputTokens: 70000, cachedInputTokens: 60000, outputTokens: 400 },
+    total: { inputTokens: 1015000, cachedInputTokens: 815000, outputTokens: 2500 }, modelContextWindow: 128000 };
+  sample(second); sample(second);
+  const usage = { input_tokens: 10000, cache_read_input_tokens: 60000, output_tokens: 400, context_window: 128000 };
   assert.deepEqual(events.at(-1).usage, usage);
   assert.equal(events.at(-1).type, 'gui:usage');
   assert.deepEqual((await session.liveState()).events.at(-1).usage, usage);
-  wire.send({ method: 'turn/completed', params: { threadId: session.sessionId, turn: { status: 'completed' } } });
-  assert.deepEqual(events.at(-1).usage, usage);
+  complete();
+  assert.deepEqual(events.at(-1).usage, { input_tokens: 50000, cache_read_input_tokens: 65000, output_tokens: 500 });
+
+  session.sendUserMessage('Continue with a fresh reply');
+  await new Promise(resolve => setImmediate(resolve));
+  sample({ last: { inputTokens: 30000, cachedInputTokens: 25000, outputTokens: 100 },
+    total: { inputTokens: 1045000, cachedInputTokens: 840000, outputTokens: 2600 } });
+  complete();
+  assert.deepEqual(events.at(-1).usage, { input_tokens: 5000, cache_read_input_tokens: 25000, output_tokens: 100 });
   await session.shutdown();
 });
 
 test('Codex subscription metering follows the native lifecycle while context display keeps the last request', async t => {
-  const root = temporary(t), wire = transport(), records = [];
+  const root = temporary(t), wire = transport(), records = [], events = [];
   const meter = require('../src/engines/subscription-meter').createSubscriptionMeter({ engine: 'codex', accountId: 'account-2', model: 'gpt-5.4', record: row => records.push(row) });
   const session = new CodexSession({ gen: 1, settings: { cwd: root, model: 'gpt-5.4', connection: 'subscription' }, opts: {}, spec: {},
-    usageMeter: meter, spawn: () => wire.proc, log() {}, history: new ClaudeHistory(path.join(root, 'history')), onEvent() {}, onSessionId() {}, onResult() {} });
+    usageMeter: meter, spawn: () => wire.proc, log() {}, history: new ClaudeHistory(path.join(root, 'history')),
+    onEvent: event => events.push(event), onSessionId() {}, onResult() {} });
   session.start(); session.sendUserMessage('Meter this turn'); await session.ready;
   await new Promise(resolve => setImmediate(resolve));
   const last = { inputTokens: 100, cachedInputTokens: 80, outputTokens: 20 };
@@ -759,7 +806,8 @@ test('Codex subscription metering follows the native lifecycle while context dis
   assert.equal(records.length, 1);
   assert.equal(records[0].accountId, 'account-2');
   assert.equal(records[0].samples.reduce((sum, sample) => sum + sample.input, 0), 200);
-  assert.equal(session.usage.input_tokens, 20);
+  assert.equal(events.findLast(event => event.type === 'gui:usage').usage.input_tokens, 20);
+  assert.deepEqual(events.at(-1).usage, { input_tokens: 40, cache_read_input_tokens: 160, output_tokens: 40 });
   await session.shutdown();
 });
 

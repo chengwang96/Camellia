@@ -105,6 +105,36 @@ try:
 
         page.locator('#usageRange').select_option('all')
         expect(page.locator('#usageRows tr[data-usage-row]')).to_have_count(2)
+        hover_states = {}
+        for selector in ('#subscriptionPricesRefresh', '#usageViewAll'):
+            page.mouse.move(0, 0)
+            page.locator(selector).hover()
+            page.wait_for_timeout(200)
+            hover_states[selector] = page.locator(selector).evaluate("""el => {
+              const style = getComputedStyle(el);
+              return { background: style.backgroundColor, height: el.getBoundingClientRect().height,
+                radius: style.borderRadius };
+            }""")
+        assert hover_states['#subscriptionPricesRefresh'] == hover_states['#usageViewAll'], hover_states
+        assert hover_states['#usageViewAll']['background'] != 'rgba(0, 0, 0, 0)', hover_states
+        page.locator('[data-view=providers]').click()
+        page.locator('#refreshApiStatus').hover()
+        page.wait_for_timeout(200)
+        rail = page.locator('#refreshApiStatus').evaluate("""el => {
+          const style = getComputedStyle(el);
+          return { background: style.backgroundColor, height: el.getBoundingClientRect().height,
+            radius: style.borderRadius, font: style.fontSize, pad: style.padding };
+        }""")
+        page.wait_for_timeout(200)
+        page.locator('[data-view=usage]').click()
+        page.locator('#usageViewAll').hover()
+        page.wait_for_timeout(200)
+        view_all = page.locator('#usageViewAll').evaluate("""el => {
+          const style = getComputedStyle(el);
+          return { background: style.backgroundColor, height: el.getBoundingClientRect().height,
+            radius: style.borderRadius, font: style.fontSize, pad: style.padding };
+        }""")
+        assert rail == view_all, (rail, view_all)
         mix = page.locator('#usageChart .usage-mix-bar button').first
         mix_model = mix.get_attribute('data-usage-mix-model')
         mix_provider = mix.get_attribute('data-usage-mix-provider')
@@ -142,6 +172,56 @@ try:
         expect(page.locator('#usageProvider')).to_have_value('')
         expect(page.locator('#usageKey')).to_have_value('')
         expect(page.locator('#usageModel')).to_have_value('')
+        expect(page.locator('#usageRows tr[data-usage-row]')).to_have_count(4)
+        expect(page.locator('#usageSourceLegend [data-usage-source-item]')).to_have_count(2)
+        expect(page.locator('#usageSourceLegend button')).to_have_count(0)
+        expect(page.locator('#usageSourceLegend [aria-pressed]')).to_have_count(0)
+        expect(page.locator('#usageSourceLegend .usage-source-item')).to_have_count(2)
+
+        bars = page.evaluate("""() => {
+          const summary = document.querySelector('#usageSourceBar');
+          const mix = document.querySelector('#usageChart .usage-mix-bar');
+          const summaryStyle = getComputedStyle(summary);
+          const mixStyle = getComputedStyle(mix);
+          const segment = summary.querySelector('button');
+          return {
+            classes: mix.className.split(' ').every(name => summary.classList.contains(name)),
+            height: [summaryStyle.height, mixStyle.height],
+            gap: [summaryStyle.gap, mixStyle.gap],
+            background: [summaryStyle.backgroundColor, mixStyle.backgroundColor],
+            rounded: [getComputedStyle(segment).borderTopLeftRadius, getComputedStyle(mix.firstElementChild).borderTopLeftRadius],
+          };
+        }""")
+        assert bars['classes'] and bars['height'][0] == bars['height'][1] and bars['gap'][0] == bars['gap'][1], bars
+        assert bars['background'][0] == bars['background'][1] and bars['rounded'][0] == bars['rounded'][1], bars
+        expect(page.locator('#usageSourceBar[aria-hidden]')).to_have_count(0)
+        segment = page.locator('#usageSourceBar button').first
+        segment.click()
+        page.wait_for_timeout(350)
+        selected_bar = page.locator('#usageSourceBar').evaluate("""el => {
+          const segment = el.querySelector('button');
+          const style = getComputedStyle(segment);
+          return { height: segment.getBoundingClientRect().height, box: style.boxShadow,
+            filter: style.filter, pressed: segment.getAttribute('aria-pressed') };
+        }""")
+        assert selected_bar['pressed'] == 'true' and selected_bar['box'] == 'none', selected_bar
+        assert selected_bar['filter'] != 'none', selected_bar
+        assert selected_bar['height'] == 12, selected_bar
+        page.locator('#usageSourceBar button').first.click()
+        page.wait_for_timeout(350)
+        segment.hover()
+        page.wait_for_timeout(200)
+        hovered = segment.evaluate("""el => {
+          const style = getComputedStyle(el);
+          return [new DOMMatrixReadOnly(style.transform).m22, style.filter, el.getAttribute('aria-pressed')];
+        }""")
+        assert hovered == [1, 'none', 'false'], hovered
+
+        legend_before = page.locator('#usageSourceLegend').inner_text()
+        page.locator('#usageSourceLegend .usage-source-item').last.click()
+        page.wait_for_timeout(300)
+        assert page.locator('#usageSourceLegend').inner_text() == legend_before
+        expect(page.locator('[data-usage-source="all"]')).to_have_attribute('aria-pressed', 'true')
         expect(page.locator('#usageRows tr[data-usage-row]')).to_have_count(4)
         set_usage_more_filters(page, True)
         page.locator('#usageProvider').select_option('subscription:codex')

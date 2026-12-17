@@ -13,6 +13,13 @@ without inserting HTML into the MathML source annotation. Code examples and
 unpaired currency signs remain literal. Each expression is limited to 20,000
 characters, with KaTeX trust disabled and bounded macro expansion.
 
+Windows and macOS also share `src/renderer/shared/markdown-paths.js`. A drive
+path or a relative path with backslash separators keeps its separators until
+URL resolution, so `C:\work\.tmp\plot.png` does not become
+`C:\work.tmp\plot.png`. Angle-bracketed paths resolve spaces and Unicode once,
+while `foo\(bar\)` keeps its standard Markdown escape meaning. This applies to
+chat replies, discussion messages and Markdown file previews.
+
 The stream scanner retains open bracket/parenthesis formulas across blank lines
 and skips escaped closing delimiters. A completed expression is rendered during
 streaming and uses the same renderer when history is loaded or reconciled.

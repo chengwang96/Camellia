@@ -21,24 +21,38 @@ function responsesToChat(body) {
   const messages = body.instructions ? [{ role: 'system', content: body.instructions }] : [];
   const content = value => typeof value === 'string' ? value : (value || []).map(part => {
     if (['input_text', 'output_text', 'text'].includes(part.type)) return { type: 'text', text: part.text };
-    if (part.type === 'input_image') return { type: 'image_url', image_url: { url: part.image_url, ...(part.detail ? { detail: part.detail } : {}) } };
+    if (part.type === 'input_image') {
+      const image = part.image_url;
+      const url = typeof image === 'string' ? image : image?.url;
+      const detail = part.detail || image?.detail;
+      return { type: 'image_url', image_url: { url, ...(detail ? { detail } : {}) } };
+    }
     if (part.type === 'refusal') return { type: 'text', text: part.refusal };
     throw new Error('Unsupported Responses content: ' + part.type);
   });
-  // Chat Completions tool messages carry a string, not content parts. Codex
-  // records image reads such as view_image as input_image arrays; keep a text
-  // trace and never forward the array as tool.content.
+  // Responses tool outputs may carry input_image blocks. Keep real image
+  // parts in the intermediate Chat message so the target protocol can retain
+  // them (Anthropic tool_result or a following Chat user message).
   const toolContent = value => {
     if (typeof value === 'string') return value;
     if (!Array.isArray(value)) return value == null ? '' : JSON.stringify(value);
-    return value.map(part => {
-      if (typeof part === 'string') return part;
-      if (!part || typeof part !== 'object') return String(part ?? '');
-      if (['input_text', 'output_text', 'text'].includes(part.type)) return part.text || '';
-      if (part.type === 'input_image') return `[Image: ${part.image_url ? 'attached' : 'unavailable'}]`;
-      if (part.type === 'refusal') return part.refusal || '';
-      return JSON.stringify(part);
-    }).join('\n');
+    let hasImage = false;
+    const parts = value.map(part => {
+      if (typeof part === 'string') return { type: 'text', text: part };
+      if (!part || typeof part !== 'object') return { type: 'text', text: String(part ?? '') };
+      if (['input_text', 'output_text', 'text'].includes(part.type)) return { type: 'text', text: part.text || '' };
+      if (part.type === 'input_image') {
+        const image = part.image_url;
+        const url = typeof image === 'string' ? image : image?.url;
+        if (!url) return { type: 'text', text: '[Image: unavailable]' };
+        hasImage = true;
+        const detail = part.detail || image?.detail;
+        return { type: 'image_url', image_url: { url, ...(detail ? { detail } : {}) } };
+      }
+      if (part.type === 'refusal') return { type: 'text', text: part.refusal || '' };
+      return { type: 'text', text: JSON.stringify(part) };
+    });
+    return hasImage ? parts : parts.map(part => part.text).join('\n');
   };
   const input = typeof body.input === 'string' ? [{ role: 'user', content: body.input }] : body.input || [];
   let reasoning = '';

@@ -63,6 +63,36 @@ test('hidden accessible text stays inside the settings page', () => {
   assert.match(remote, /main\.mobile-access \{ position: relative; max-width: 900px; \}/);
 });
 
+test('every settings category shares one accent, surface and radius vocabulary', () => {
+  const read = file => fs.readFileSync(path.join(__dirname, '../src/renderer/settings', file), 'utf8');
+  const surface = read('settings-surface.css');
+  const pageLayout = read('settings-page-layout.css');
+  const api = read('api-settings.css');
+  const calendar = read('calendar-settings.css');
+  const devices = read('device-settings.css');
+  const feishu = read('feishu-settings.css');
+  const engines = read('engine-settings.css');
+
+  const accentRules = [...surface.matchAll(/--settings-accent:\s*[^;]+;/g)];
+  assert.equal(accentRules.length, 1);
+  assert.match(surface, /--settings-card-radius:\s*16px;/);
+  assert.match(surface, /--settings-control-radius:\s*10px;/);
+
+  for (const [file, css] of [
+    ['api-settings', api], ['calendar-settings', calendar], ['device-settings', devices],
+    ['feishu-settings', feishu], ['engine-settings', engines], ['settings-page-layout', pageLayout],
+  ]) {
+    assert.doesNotMatch(css, /--settings-accent:\s*(?!var\()/, `${file} redeclares the settings accent`);
+    assert.doesNotMatch(css, /var\(--dsw-alias-state-business-primary\)/, `${file} bypasses the shared accent`);
+    assert.doesNotMatch(css, /--(?:api-blue|network-accent|usage-accent):\s*light-dark\(/, `${file} has a page-local accent`);
+  }
+
+  assert.match(api, /--api-blue:\s*var\(--settings-accent\)/);
+  assert.match(api, /--network-accent:\s*var\(--settings-accent\)/);
+  assert.match(api, /--usage-accent:\s*var\(--settings-accent\)/);
+  assert.match(calendar, /--calendar-accent:\s*var\(--settings-accent\)/);
+});
+
 test('mobile access summarizes connection facts without a promotional headline', () => {
   const settings = fs.readFileSync(path.join(__dirname, '../src/renderer/settings/api-settings.css'), 'utf8');
   const html = fs.readFileSync(path.join(__dirname, '../src/renderer/settings/api-settings.html'), 'utf8');

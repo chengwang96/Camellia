@@ -239,6 +239,7 @@ class DiscussionService {
         speakerName: m.speakerName, requestId: m.requestId, deliveryId: m.deliveryId, text: m.text, attachments: m.attachments || [] })),
       deliveries: state.deliveries.map(d => ({ id: d.id, participantId: d.participantId, requestId: d.requestId,
         status: d.status, phase: d.phase, partialText: d.partialText, reason: d.unavailableReason || d.failureReason,
+        usage: d.usage,
         serialResolution: d.serialResolution, inputThroughSeq: d.inputThroughSeq, tools: d.tools || [],
         blockedReason: blocked(d).reason, blockedBy: blocked(d).blockedBy,
         allowedActions: allowedActions(state, d, { verifying }),

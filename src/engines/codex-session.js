@@ -5,6 +5,7 @@ const { CodexClient } = require('./codex-client');
 const { StreamingSession } = require('./streaming-session');
 const { validSessionId } = require('./claude-history');
 const { CodexTitles } = require('./codex-title');
+const { codexUsageUpdate } = require('./subscription-meter');
 const { announcesPendingWork } = require('../shared/pending-work');
 const { ACTIVE } = require('./native-subagents');
 const { pruneTasks } = require('../shared/subagents');
@@ -24,6 +25,11 @@ const CONTINUATION_INSTRUCTIONS = 'Continue the same task from the current nativ
   + 'Perform the next step instead of describing or announcing it, then finish with a final answer. '
   + 'If something genuinely blocks you, state the blocker plainly.';
 
+function displayUsage({ input, output, cacheRead, cacheWrite }) {
+  return { input_tokens: Math.max(0, input - cacheRead - cacheWrite), output_tokens: output,
+    cache_read_input_tokens: cacheRead, ...(cacheWrite ? { cache_creation_input_tokens: cacheWrite } : {}) };
+}
+
 class CodexSession extends StreamingSession {
   constructor(options) {
     super(); Object.assign(this, options);
@@ -36,7 +42,7 @@ class CodexSession extends StreamingSession {
   start(waitFor) {
     this.starting = Promise.resolve(waitFor).then(() => {
       if (this.dead) throw new Error('Codex startup canceled');
-      this.client = new CodexClient({ ...this.spec, spawnProcess: this.spawn, log: this.log,
+      this.client = new CodexClient({ ...this.spec, spawnProcess: this.spawn, log: this.log, verboseLog: this.log.verbose,
         onNotification: (method, params) => this.notify(method, params),
         onRequest: request => this.requestApproval(request),
         onClose: error => {
@@ -110,7 +116,7 @@ class CodexSession extends StreamingSession {
     this.running = true; this.cancelled = false; this.prompt = prompt; this.text = '';
     this.replayEvents = []; this.blockIndex = 0; this.activeBlock = null;
     this.outputBlocks = []; this.outputItems = new Map(); this.lastOutputItem = null;
-    this.turnId = null; this.items = new Map(); this.startedAt = Date.now(); this.usage = null;
+    this.turnId = null; this.items = new Map(); this.startedAt = Date.now(); this.turnUsage = null;
     // A native turn can stop after an interim announcement. Track what the
     // protocol told us so a new turn can resume the work without inventing a
     // final answer from commentary.
@@ -254,7 +260,7 @@ class CodexSession extends StreamingSession {
       result = { ...result, outputBlocks };
     }
     const childPermissions = [...this.permissions].filter(([, request]) => this.children.has(request.params.threadId));
-    super.finish(result);
+    super.finish(this.turnUsage ? { ...result, usage: displayUsage(this.turnUsage) } : result);
     for (const [id, request] of childPermissions) this.permissions.set(id, request);
     if (!this.running) {
       this.outputItems?.clear();
@@ -298,6 +304,18 @@ class CodexSession extends StreamingSession {
         if (!this.cancelled) this.kill();
       });
   }
+  recordTokenUsage(raw) {
+    const update = codexUsageUpdate(raw, this.previousUsageTotal);
+    if (!update) return;
+    const { last, total, sample } = update;
+    this.previousUsageTotal = total;
+    if (this.compaction) return;
+    // Usage spans all requests in the reply. Context pressure uses the last prompt.
+    if (sample && !this.turnUsage) this.turnUsage = sample;
+    else if (sample) for (const [key, count] of Object.entries(sample)) this.turnUsage[key] += count;
+    this.emit({ type: 'gui:usage', usage: { ...displayUsage(last),
+      ...(raw.modelContextWindow ? { context_window: raw.modelContextWindow } : {}) } });
+  }
   notify(method, params) {
     if (this.dead) return;
     if (method === 'thread/started') {
@@ -320,10 +338,13 @@ class CodexSession extends StreamingSession {
       return;
     }
     if (!this.running || params.threadId !== this.sessionId) return;
-    // Resume/fork can replay the previous turn's usage while a new turn opens.
-    // It is historical context, not consumption caused by this prompt.
-    if (method === 'thread/tokenUsage/updated' && params.turnId && params.turnId !== this.turnId) return;
-    if (method === 'thread/tokenUsage/updated') this.usageMeter?.codex(params.tokenUsage);
+    if (method === 'thread/tokenUsage/updated') {
+      // Resume and fork can replay the previous turn's usage during startup.
+      if (params.turnId && params.turnId !== this.turnId) return;
+      this.usageMeter?.codex(params.tokenUsage);
+      this.recordTokenUsage(params.tokenUsage);
+      return;
+    }
     if (method === 'model/rerouted') {
       this.usageMeter?.reroute(params.toModel);
       if (this.spec.discussionInstructions && params.toModel !== this.settings.model) {
@@ -390,23 +411,14 @@ class CodexSession extends StreamingSession {
       }
     } else if (method === 'turn/plan/updated') {
       this.emit({ type: 'gui:plan', entries: params.plan.map(p => ({ content: p.step, status: p.status === 'inProgress' ? 'in_progress' : p.status })) });
-    } else if (method === 'thread/tokenUsage/updated') {
-      const usage = params.tokenUsage?.last;
-      if (!usage) return;
-      this.usage = { input_tokens: Math.max(0, usage.inputTokens - (usage.cachedInputTokens || 0)),
-        cache_read_input_tokens: usage.cachedInputTokens || 0, output_tokens: usage.outputTokens,
-        ...(params.tokenUsage.modelContextWindow ? { context_window: params.tokenUsage.modelContextWindow } : {}) };
-      this.emit({ type: 'gui:usage', usage: this.usage });
-    }
-    else if (method === 'turn/completed') {
+    } else if (method === 'turn/completed') {
       // The turn that just finished is being resumed; a duplicate completion
       // must not start a second continuation or settle the run early.
-      if (this.awaitingContinuation) return;
       const turn = params.turn, failed = turn.status === 'failed';
+      if (this.awaitingContinuation || turn.id && this.turnId && turn.id !== this.turnId) return;
       this.finish({ subtype: this.cancelled || turn.status === 'interrupted' ? 'stopped' : failed ? 'error' : 'success',
         ...(!failed && turn.id === this.turnId ? { nativeContextRetained: true } : {}),
-        is_error: failed, ...(failed ? { result: turn.error?.message || 'Codex turn failed', codexErrorInfo: turn.error?.codexErrorInfo } : {}),
-        ...(this.usage ? { usage: this.usage } : {}) });
+        is_error: failed, ...(failed ? { result: turn.error?.message || 'Codex turn failed', codexErrorInfo: turn.error?.codexErrorInfo } : {}) });
     }
   }
   requestApproval(request) {

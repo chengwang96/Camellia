@@ -51,6 +51,7 @@ public final class MainActivity extends Activity {
     private static final long COMMAND_POLL_INTERVAL_MS = 1_500;
     private static final long FOREGROUND_STREAM_GRACE_MS = 15_000;
     private static final long BACKGROUND_RECONNECT_MS = 10_000;
+    private static final long STARTUP_WORKBENCH_WAIT_MS = 12_000;
     // Importing a phone photo includes reading the content provider, decoding,
     // resizing and sealing it. A cloud-backed picker must not leave every chat
     // in this Activity waiting forever.
@@ -76,10 +77,14 @@ public final class MainActivity extends Activity {
         }
     }
     private final ExecutorService worker = Executors.newFixedThreadPool(2);
+    // Attachment imports own their pool: they are CPU and storage heavy and
+    // must never queue behind list, history or device-name network requests.
+    private final ExecutorService attachmentWorker = Executors.newFixedThreadPool(2);
     private ExecutorService eventWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService commandWorker = Executors.newFixedThreadPool(2);
     private final ExecutorService urgentWorker = Executors.newSingleThreadExecutor();
     private final java.util.Set<RemoteApi> deviceNamePushes = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private String deviceNamePushed = "";
     private final java.util.Set<String> commandRequests = new java.util.HashSet<>();
     private final java.util.Set<String> scheduledCommandChecks = new java.util.HashSet<>();
     private final java.util.Map<String, RemoteApi> commandClients = new java.util.HashMap<>();
@@ -157,9 +162,12 @@ public final class MainActivity extends Activity {
     private boolean startupGateActive;
     private boolean startupHasCachedHome;
     private boolean startupDrawn;
+    private boolean startupWorkbenchSettled;
+    private long startupOpenedAt;
     private StartupGate probingStartupGate;
     private final Runnable startupProbe = this::probeHomeStartup;
     private final Runnable startupDismiss = this::showHomeAfterStartup;
+    private final Runnable startupDeadline = this::settleStartupWorkbench;
     private long computerStatusCheckedAt;
     private int computerStatusGeneration = -1;
     private String computerStatusRefreshAddress = "";
@@ -1071,7 +1079,7 @@ public final class MainActivity extends Activity {
         prefetch.close();
         for (RemoteApi client : deviceNamePushes) client.cancel();
         deviceNamePushes.clear();
-        worker.shutdownNow(); eventWorker.shutdownNow(); commandWorker.shutdownNow(); urgentWorker.shutdownNow(); statusWorker.shutdownNow(); networkWorker.shutdownNow(); super.onDestroy();
+        worker.shutdownNow(); attachmentWorker.shutdownNow(); eventWorker.shutdownNow(); commandWorker.shutdownNow(); urgentWorker.shutdownNow(); statusWorker.shutdownNow(); networkWorker.shutdownNow(); super.onDestroy();
     }
 
     @Override protected void onSaveInstanceState(Bundle saved) {
@@ -1572,25 +1580,36 @@ public final class MainActivity extends Activity {
     private void pushDeviceName(String name) {
         if (!foreground || name == null || name.trim().isEmpty()) return;
         if (!EmbeddedNetwork.online()) return;
+        // Foreground entry calls this for every paired computer. Pushing the
+        // same name again is a no-op on the desktop and only costs a request,
+        // so skip it unless the name actually changed.
+        String push = name.trim();
+        if (push.equals(deviceNamePushed)) return;
         java.util.List<JSONObject> computers;
         try { computers = store.all(); } catch (Exception error) { return; }
+        deviceNamePushed = push;
         for (JSONObject computer : computers) {
             String address = computer.optString("address"), token = computer.optString("token");
             if (address.isEmpty() || !token.matches("[A-Za-z0-9_-]{43}")) continue;
-            RemoteApi client = new RemoteApi(this, address);
-            deviceNamePushes.add(client);
-            worker.submit(() -> {
+            // One short-lived thread per computer instead of tasks queued on the
+            // shared worker, which also serves list and history requests.
+            new Thread(() -> {
+                RemoteApi client = new RemoteApi(this, address);
+                deviceNamePushes.add(client);
                 try {
-                    String current = MobilePreferences.deviceName(this);
                     client.json("/v1/device/name", token,
-                        new JSONObject().put("name", current));
+                        new JSONObject().put("name", push));
                 } catch (Exception ignored) {
                     // Offline or an older desktop: keep the local name and retry on
                     // the next successful status connection.
+                    synchronized (MainActivity.this) {
+                        if (push.equals(deviceNamePushed)) deviceNamePushed = "";
+                    }
                 } finally {
                     deviceNamePushes.remove(client);
+                    client.cancel();
                 }
-            });
+            }, "camellia-device-name").start();
         }
     }
 
@@ -1733,14 +1752,21 @@ public final class MainActivity extends Activity {
         StartupGate gate = startupGate;
         startupGateActive = true;
         startupDrawn = false;
+        startupWorkbenchSettled = false;
+        startupOpenedAt = android.os.SystemClock.elapsedRealtime();
         startupHasCachedHome = homeComputers.stream().anyMatch(computer -> homeCachedPage(computer) != null);
         StartupNotice.Stage initial = startupStage();
         if (initial != StartupNotice.Stage.READY) gate.stage(initial);
         gate.afterFirstDraw(() -> {
             if (startupGate != gate || !foreground) return;
             startupDrawn = true;
-            // Cached Home remains a quick exit even while the node is starting.
-            if (startupHasCachedHome) handler.postDelayed(startupDismiss, 650);
+            // Cached Home remains a quick exit, but still gives the four-step
+            // launch a readable beat instead of flashing two frames.
+            if (startupHasCachedHome) {
+                handler.postDelayed(() -> {
+                    if (startupGate == gate) settleStartupWorkbench(true);
+                }, 650);
+            }
             updateStartupGate();
         });
         root.addView(gate, new LinearLayout.LayoutParams(-1, -1));
@@ -1758,6 +1784,7 @@ public final class MainActivity extends Activity {
         startupGateActive = false;
         handler.removeCallbacks(startupProbe);
         handler.removeCallbacks(startupDismiss);
+        handler.removeCallbacks(startupDeadline);
     }
 
     private void showHomeAfterStartup() {
@@ -1778,13 +1805,41 @@ public final class MainActivity extends Activity {
             return;
         }
         StartupNotice.Stage stage = startupStage();
-        if (startupGate.stage() == stage) return;
-        if (stage == StartupNotice.Stage.READY) {
-            refreshHomeConversations();
+        boolean ready = stage == StartupNotice.Stage.READY;
+        if (ready) {
             if (!startupDrawn) return;
-            handler.postDelayed(startupDismiss, 500);
+            handler.removeCallbacks(startupDismiss);
         }
-        startupGate.stage(stage);
+        if (ready && startupDrawn) {
+            refreshHomeConversations();
+            RemoteWorkbenchSync.State progress = homeSync.startupState();
+            startupGate.workbench(progress);
+            if (progress == RemoteWorkbenchSync.State.LIVE) settleStartupWorkbench();
+            else if (!startupWorkbenchSettled) {
+                handler.removeCallbacks(startupDeadline);
+                handler.postDelayed(startupDeadline, remainingStartupWorkbenchWait());
+            }
+        } else handler.removeCallbacks(startupDeadline);
+        if (startupGate.stage() != stage) {
+            startupGate.stage(stage);
+        }
+    }
+
+    private long remainingStartupWorkbenchWait() {
+        return Math.max(500, STARTUP_WORKBENCH_WAIT_MS
+            - (android.os.SystemClock.elapsedRealtime() - startupOpenedAt));
+    }
+
+    private void settleStartupWorkbench() {
+        settleStartupWorkbench(false);
+    }
+
+    private void settleStartupWorkbench(boolean force) {
+        if (startupGate == null || startupWorkbenchSettled) return;
+        if (!force && startupStage() != StartupNotice.Stage.READY) return;
+        startupWorkbenchSettled = true;
+        handler.removeCallbacks(startupDeadline);
+        handler.postDelayed(startupDismiss, 500);
     }
 
     /**
@@ -1912,7 +1967,7 @@ public final class MainActivity extends Activity {
             if (homeCachedPage(computer) != null && state != RemoteWorkbenchSync.State.UNAUTHORIZED) continue;
             String address = computer.optString("address");
             String message = state == RemoteWorkbenchSync.State.UNAUTHORIZED ? tr("请检查配对和访问权限", "Check pairing and access permissions")
-                : state == RemoteWorkbenchSync.State.CONNECTING ? tr("正在获取任务…", "Fetching tasks…")
+                : state.waiting() ? tr("正在获取任务…", "Fetching tasks…")
                 : tr("暂时无法同步任务", "Tasks unavailable right now");
             String label = computerName(computer) + " · " + message;
             items.add(new WorkbenchList.Item("homeUnavailable:" + address, label, () -> {
@@ -2014,7 +2069,7 @@ public final class MainActivity extends Activity {
     private String cachedHomeActivity(JSONObject conversation) {
         RemoteWorkbenchSync.State sync = homeSync.state(conversationComputer(conversation));
         String state = conversation.optString("activity");
-        if (sync == RemoteWorkbenchSync.State.CONNECTING) return tr("正在确认状态…", "Checking status…");
+        if (sync.waiting()) return tr("正在确认状态…", "Checking status…");
         if (sync == RemoteWorkbenchSync.State.STALE) return state.equals("running")
             ? tr("离线 · 上次运行中", "Offline · Previously running")
             : tr("离线 · 状态待确认", "Offline · Status unconfirmed");
@@ -2201,10 +2256,11 @@ public final class MainActivity extends Activity {
         row.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_CARD), null, new ColorDrawable(Color.WHITE)));
         row.setContentDescription(title);
         row.setOnClickListener(view -> click.run());
-        ImageView icon = new ImageView(this); icon.setImageDrawable(new LineIcon(iconName, accent));
-        icon.setPadding(dp(9), dp(9), dp(9), dp(9)); icon.setBackground(accentActionBackground());
+        ImageView icon = new ImageView(this); icon.setImageDrawable(new LineIcon(iconName, ink));
+        icon.setPadding(dp(7), dp(7), dp(7), dp(7));
+        icon.setBackground(shortcutIconBackground(Palette.of(MainActivity.this)));
         icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(dp(34), dp(34)); iconParams.setMarginEnd(dp(12));
+        LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(dp(36), dp(36)); iconParams.setMarginEnd(dp(13));
         row.addView(icon, iconParams);
         LinearLayout labels = column();
         TextView name = text(title, Palette.TEXT_ROW, ink);
@@ -2232,10 +2288,10 @@ public final class MainActivity extends Activity {
         row.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_CARD), null, new ColorDrawable(Color.WHITE)));
         row.setContentDescription(tr("设置", "Settings"));
         row.setOnClickListener(view -> openSettingsPage());
-        ImageView icon = new ImageView(this); icon.setImageDrawable(new LineIcon("settings", muted));
-        icon.setPadding(dp(9), dp(9), dp(9), dp(9)); icon.setBackground(rounded(palette.controlFill));
+        ImageView icon = new ImageView(this); icon.setImageDrawable(new LineIcon("settings", ink));
+        icon.setPadding(dp(7), dp(7), dp(7), dp(7)); icon.setBackground(shortcutIconBackground(palette));
         icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(dp(34), dp(34)); iconParams.setMarginEnd(dp(12));
+        LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(dp(36), dp(36)); iconParams.setMarginEnd(dp(13));
         row.addView(icon, iconParams);
         LinearLayout labels = column();
         labels.addView(text(tr("设置", "Settings"), Palette.TEXT_ROW, ink));
@@ -2251,12 +2307,20 @@ public final class MainActivity extends Activity {
         group.addView(row, new LinearLayout.LayoutParams(-1, -2));
     }
 
+    private GradientDrawable shortcutIconBackground(Palette palette) {
+        GradientDrawable face = new GradientDrawable();
+        face.setColor(palette.controlFill);
+        face.setCornerRadius(dp(Palette.RADIUS_SETTINGS_CONTROL));
+        face.setStroke(dp(1), palette.cardBorder);
+        return face;
+    }
+
     private View shortcutDivider() {
         View line = new View(this);
         line.setBackgroundColor(Palette.of(this).divider);
         line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, Math.max(1, dp(1) / 2));
-        params.setMargins(dp(60), 0, dp(14), 0);
+        params.setMargins(dp(63), 0, dp(14), 0);
         line.setLayoutParams(params);
         return line;
     }
@@ -2274,6 +2338,11 @@ public final class MainActivity extends Activity {
         int ticket = generation;
         java.util.function.Consumer<RemoteWorkbenchSync.Update> listener = update -> deliver(ticket, () -> {
             if (!screen.equals("home") || !homeSync.current(update)) return;
+            if (startupGate != null) {
+                RemoteWorkbenchSync.State progress = homeSync.startupState();
+                startupGate.workbench(progress);
+                if (progress == RemoteWorkbenchSync.State.LIVE) settleStartupWorkbench();
+            }
             if (update.state == RemoteWorkbenchSync.State.UNAUTHORIZED) {
                 homeCache.remove(update.computer); listCache.remove(update.computer); conversationCache.remove(update.computer, null);
             } else if (update.page != null) {
@@ -3113,7 +3182,7 @@ public final class MainActivity extends Activity {
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
         ImageView iconView = new ImageView(this);
-        iconView.setImageDrawable(new LineIcon(icon, style.accent));
+        iconView.setImageDrawable(new LineIcon(icon, style.ink));
         iconView.setBackground(style.round(style.palette().controlFill, 12));
         iconView.setPadding(dp(9), dp(9), dp(9), dp(9));
         iconView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -4661,7 +4730,10 @@ public final class MainActivity extends Activity {
             groups.computeIfAbsent(workspace, key -> new ArrayList<>()).add(conversation);
         }
         ArrayList<JSONObject> independent = groups.remove("");
-        if (independent != null || allowIndependent && query.isEmpty()) groups.put("", independent == null ? new ArrayList<>() : independent);
+        // Workspaces and standalone sessions are peer sections on the desktop.
+        // Render every workspace first, then the standalone section, so the
+        // latter never reads as a child of whichever workspace happens to be
+        // last in the linked map.
         boolean matchingDiscussion = false;
         if (canDiscussions) for (int index = 0; index < discussionGroups.length(); index++) {
             JSONObject discussion = discussionGroups.optJSONObject(index);
@@ -4677,7 +4749,8 @@ public final class MainActivity extends Activity {
                 listLoadFailed ? () -> loadList(false) : null));
             layoutConversationList(true); return;
         }
-        if (!query.isEmpty() && groups.values().stream().allMatch(java.util.List::isEmpty) && !matchingDiscussion) {
+        if (!query.isEmpty() && groups.values().stream().allMatch(java.util.List::isEmpty)
+            && (independent == null || independent.isEmpty()) && !matchingDiscussion) {
             content.addView(new ChatEmptyState(this, chatStyle, "search", tr("没有找到会话", "No conversations found"),
                 tr("试试更短的关键词，或清除搜索查看全部会话。", "Try a shorter keyword, or clear the search to see all conversations."),
                 tr("清除搜索", "Clear search"), () -> searchInput.setText("")));
@@ -4707,54 +4780,71 @@ public final class MainActivity extends Activity {
         }
         for (var entry : groups.entrySet()) {
             String workspace = entry.getKey(); ArrayList<JSONObject> entries = entry.getValue();
-            String name = workspace.isEmpty() ? tr("独立会话", "Independent conversations") : workspace;
+            String name = workspace;
             for (int index = 0; index < availableWorkspaces.length(); index++) {
                 JSONObject item = availableWorkspaces.optJSONObject(index); if (item != null && item.optString("id").equals(workspace)) name = item.optString("name", workspace);
             }
-            if (!entries.isEmpty() && !workspace.isEmpty()) {
+            if (!entries.isEmpty()) {
                 String supplied = entries.get(0).optString("workspaceName", "");
                 if (!supplied.isEmpty() && !supplied.equals("null")) name = supplied;
             }
-            String key = credentials.optString("address") + "/" + workspace;
-            boolean collapsed = collapsedGroups.computeIfAbsent(key, value -> getPreferences(MODE_PRIVATE).getBoolean("collapsed:" + value, false));
-            LinearLayout group = column();
-            LinearLayout.LayoutParams groupParams = new LinearLayout.LayoutParams(-1, -2); groupParams.setMargins(0, dp(6), 0, dp(2)); group.setLayoutParams(groupParams);
-            LinearLayout groupHeader = new LinearLayout(this); groupHeader.setGravity(Gravity.CENTER_VERTICAL);
-            if (!workspace.isEmpty()) {
-                ImageView folder = new ImageView(this); folder.setImageDrawable(new LineIcon("folder", ink)); folder.setPadding(dp(2), 0, dp(10), 0);
-                groupHeader.addView(folder, new LinearLayout.LayoutParams(dp(32), dp(24)));
-            }
-            DisclosureHeader heading = new DisclosureHeader(this, name, workspace.isEmpty() ? muted : ink, muted, collapsed);
-            heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            heading.setPadding(0, dp(8), dp(4), dp(8)); heading.setBackground(interactive(background));
-            heading.setTag("group:" + workspace); heading.setFocusable(true);
-            heading.setContentDescription(name + " · " + entries.size() + " · " + (collapsed ? tr("展开", "Expand") : tr("折叠", "Collapse")));
-            heading.setOnClickListener(view -> {
-                collapsedGroups.put(key, !collapsed);
-                getPreferences(MODE_PRIVATE).edit().putBoolean("collapsed:" + key, !collapsed).apply();
-                renderConversations();
-            });
-            groupHeader.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-            ImageButton create = chatStyle.composerToolButton("new", workspace.isEmpty()
-                ? tr("新建独立会话", "New independent conversation")
-                : tr("新建会话：", "New conversation: ") + name,
-                accent, () -> createConversation(workspace.isEmpty() ? null : workspace));
-            create.setTag(workspace.isEmpty() ? "newStandalone" : "newWorkspace:" + workspace);
-            create.setVisibility(canCreate && (!workspace.isEmpty() || allowIndependent) ? View.VISIBLE : View.GONE);
-            create.setEnabled(!commandBusy && !credentials.has("pendingCreate"));
-            groupHeader.addView(create, new LinearLayout.LayoutParams(dp(48), dp(48)));
-            group.addView(groupHeader);
-            entries.sort(java.util.Comparator.comparing(entryValue -> !entryValue.optBoolean("pinned")));
-            if (!collapsed || !query.isEmpty()) for (JSONObject conversation : entries) group.addView(conversationCard(conversation));
-            if (entries.isEmpty() && !collapsed) {
-                TextView hint = text(tr("暂无会话", "No conversations yet"), 13, muted);
-                hint.setPadding(dp(workspace.isEmpty() ? 2 : 32), dp(8), dp(8), dp(8)); group.addView(hint);
-            }
-            content.addView(group);
+            content.addView(conversationGroup(workspace, name, true, entries, query));
         }
+        if (independent != null || allowIndependent && query.isEmpty())
+            content.addView(conversationGroup("", tr("独立会话", "Standalone sessions"), independent != null,
+                independent == null ? new ArrayList<>() : independent, query));
         if (query.isEmpty() || matchingDiscussion) renderDiscussionSection(query);
         if (nextOffset >= 0) content.addView(button(tr("加载更多会话", "Load more conversations"), () -> loadList(true), false));
         layoutConversationList(false);
+    }
+
+    /**
+     * One workspace or the standalone peer section. A workspace carries the
+     * folder mark and its own actions; the standalone section is a sibling
+     * heading with the weaker label treatment it had before grouping.
+     */
+    private View conversationGroup(String workspace, String name, boolean visible, ArrayList<JSONObject> entries, String query) {
+        String key = credentials.optString("address") + "/" + workspace;
+        boolean collapsed = collapsedGroups.computeIfAbsent(key, value -> getPreferences(MODE_PRIVATE).getBoolean("collapsed:" + value, false));
+        boolean workspaceGroup = !workspace.isEmpty();
+        LinearLayout groupHeader = new LinearLayout(this); groupHeader.setGravity(Gravity.CENTER_VERTICAL);
+        if (workspaceGroup) {
+            ImageView folder = new ImageView(this); folder.setImageDrawable(new LineIcon("folder", ink)); folder.setPadding(dp(2), 0, dp(10), 0);
+            groupHeader.addView(folder, new LinearLayout.LayoutParams(dp(32), dp(24)));
+        }
+        DisclosureHeader heading = new DisclosureHeader(this, name, workspaceGroup ? ink : muted, muted, collapsed);
+        heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        heading.setPadding(0, dp(8), dp(4), dp(8));
+        heading.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_CARD), null, new ColorDrawable(Color.WHITE)));
+        heading.setTag("group:" + workspace); heading.setFocusable(true);
+        heading.setContentDescription(name + " · " + entries.size() + " · " + (collapsed ? tr("展开", "Expand") : tr("折叠", "Collapse")));
+        heading.setOnClickListener(view -> {
+            collapsedGroups.put(key, !collapsed);
+            getPreferences(MODE_PRIVATE).edit().putBoolean("collapsed:" + key, !collapsed).apply();
+            renderConversations();
+        });
+        groupHeader.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        ImageButton create = chatStyle.composerToolButton("new", workspaceGroup
+            ? tr("新建会话：", "New conversation: ") + name : tr("新建独立会话", "New independent conversation"),
+            ink, () -> createConversation(workspaceGroup ? workspace : null));
+        create.setTag(workspaceGroup ? "newWorkspace:" + workspace : "newStandalone");
+        boolean expanded = visible && (!collapsed || !query.isEmpty());
+        create.setVisibility(canCreate && (workspaceGroup || allowIndependent) && expanded ? View.VISIBLE : View.GONE);
+        create.setEnabled(!commandBusy && !credentials.has("pendingCreate"));
+        groupHeader.addView(create, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        ConversationSection section = new ConversationSection(this, chatStyle, groupHeader, workspaceGroup);
+        section.setTag("conversationSection:" + workspace);
+        section.setExpanded(expanded);
+        entries.sort(java.util.Comparator.comparing(entryValue -> !entryValue.optBoolean("pinned")));
+        if (expanded) for (JSONObject conversation : entries) section.addRow(conversationCard(conversation, true));
+        if (entries.isEmpty() && !collapsed && visible) {
+            TextView hint = text(tr("暂无会话", "No conversations yet"), 13, muted);
+            hint.setPadding(dp(workspaceGroup ? 43 : 14), dp(8), dp(8), dp(8)); section.addRow(hint);
+        }
+        LinearLayout.LayoutParams groupParams = new LinearLayout.LayoutParams(-1, -2);
+        groupParams.setMargins(0, dp(workspaceGroup ? 6 : 20), 0, dp(2));
+        section.setLayoutParams(groupParams);
+        return section;
     }
 
     private void layoutConversationList(boolean centered) {
@@ -4793,7 +4883,7 @@ public final class MainActivity extends Activity {
         heading.setContentDescription(label + " · " + discussionGroups.length() + " · " + (collapsed ? tr("展开", "Expand") : tr("折叠", "Collapse")));
         heading.setOnClickListener(view -> { collapsedGroups.put(key, !collapsed); getPreferences(MODE_PRIVATE).edit().putBoolean("collapsed:" + key, !collapsed).apply(); renderConversations(); });
         header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-        ImageButton create = chatStyle.composerToolButton("new", tr("新建讨论群", "New discussion"), accent,
+        ImageButton create = chatStyle.composerToolButton("new", tr("新建讨论群", "New discussion"), ink,
             () -> openDiscussion(null, true, false));
         create.setTag("newDiscussion"); header.addView(create, new LinearLayout.LayoutParams(dp(48), dp(48))); section.addView(header);
         boolean found = false;
@@ -4821,7 +4911,7 @@ public final class MainActivity extends Activity {
             .putExtra("groupId", id).putExtra("createGroup", create).putExtra("showActions", actions).putExtra("fromNavigation", true));
     }
 
-    private View conversationCard(JSONObject conversation) {
+    private View conversationCard(JSONObject conversation, boolean sectioned) {
         String id = conversation.optString("id");
         String title = conversation.optString("title");
         boolean archived = conversation.optLong("archivedAt", 0) > 0;
@@ -4838,7 +4928,7 @@ public final class MainActivity extends Activity {
         int statusColor = conversationStatusColor(conversation, statusPalette, unread, draft, archived);
         String meta = conversationMeta(conversation);
         String time = conversationTime(conversation);
-        ConversationRow card = new ConversationRow(this, chatStyle, !conversation.isNull("workspaceId") && !conversation.optString("workspaceId").isEmpty(),
+        ConversationRow card = new ConversationRow(this, chatStyle, !conversation.isNull("workspaceId") && !conversation.optString("workspaceId").isEmpty(), sectioned,
             conversationEngine(conversation), title, meta, indicator, statusColor, time,
             "conversation:" + id, "conversationStatus:" + id,
             () -> {
@@ -5689,7 +5779,7 @@ public final class MainActivity extends Activity {
             loadingImages = true;
         final boolean[] backgroundSave = {false};
         updateControls();
-        worker.submit(() -> {
+        attachmentWorker.submit(() -> {
             ArrayList<String> encodedImages = new ArrayList<>();
             ArrayList<JSONObject> documents = new ArrayList<>();
             AttachmentMaintenance.Lease imported = AttachmentMaintenance.protect(this);
@@ -5809,7 +5899,7 @@ public final class MainActivity extends Activity {
         composerAttachments.replace(selectedImages, selectedDocuments);
         if (imageTray == null) return;
         imageStrip.setVisibility(selectedImages.isEmpty() && selectedDocuments.isEmpty() && selectedConversationAttachments.isEmpty() ? View.GONE : View.VISIBLE);
-        ChatImageTray.fill(this, imageTray, selectedImages, surface, chinese,
+        ChatImageTray.fill(this, imageTray, selectedImages, chinese,
             index -> { selectedImages.remove(index); renderImage(); persistDraft(); updateControls(); });
         ChatDocumentTray.append(this, imageTray, selectedDocuments, chinese,
             index -> { selectedDocuments.remove(index); renderImage(); persistDraft(); updateControls(); });
@@ -6208,7 +6298,7 @@ public final class MainActivity extends Activity {
         modelButton = chatComposer.model; modelButton.setTag("remoteModelPicker");
         sendButton = chatComposer.send; stopButton = chatComposer.stop;
         sendButton.setTag("remoteSend"); stopButton.setTag("remoteStop");
-        attachButton = chatStyle.composerToolButton("plus", tr("添加附件", "Add attachments"), accent, this::pickImage); attachButton.setTag("remoteAttach");
+        attachButton = chatStyle.composerToolButton("plus", tr("添加附件", "Add attachments"), ink, this::pickImage); attachButton.setTag("remoteAttach");
         imageStrip = new android.widget.HorizontalScrollView(this); imageStrip.setHorizontalScrollBarEnabled(false);
         imageTray = new LinearLayout(this); imageTray.setOrientation(LinearLayout.HORIZONTAL);
         imageStrip.addView(imageTray); composerBar.addView(imageStrip, 0, new LinearLayout.LayoutParams(-1, -2)); renderImage();
@@ -7242,18 +7332,22 @@ public final class MainActivity extends Activity {
                 JSONObject loaded = response.optJSONObject("card");
                 String html = loaded == null ? "" : loaded.optString("html");
                 if (html.isEmpty()) throw new java.io.IOException("Visualization document is empty");
-                boolean historical = loaded != null && loaded.optBoolean("historical", false);
+                boolean writable = !loaded.optBoolean("historical", false) && loaded.optBoolean("stateWritable", false)
+                    && loaded.optInt("revision", 0) == revision;
                 handler.post(() -> {
                     if (ticket != generation || !ownerConversation.equals(conversationId) || !networkActive()) {
                         dialog.dismiss();
                     } else if (visualizationDialog == dialog) {
                         // A past snapshot must not write back to the live card's shared state.
-                        if (!historical) dialog.setStateSink(state -> networkWorker.submit(() -> {
+                        if (writable) dialog.setStateSink(state -> networkWorker.submit(() -> {
+                            // The document request is cancelled after load and on dismiss.
+                            // Give each queued save its own transport, including the final flush.
+                            RemoteApi writer = remoteClientFactory.apply(address);
                             try {
-                                client.json(statePath, token, new org.json.JSONObject().put("state", state));
+                                writer.json(statePath, token, new JSONObject().put("revision", revision).put("stateJson", state));
                             } catch (Exception ignored) {
                                 // A card whose state cannot be saved still works for this visit.
-                            }
+                            } finally { writer.cancel(); }
                         }));
                         dialog.load(html);
                     }

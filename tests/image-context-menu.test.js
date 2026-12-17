@@ -18,6 +18,7 @@ function createHarness(sourcePath, language = 'zh-CN') {
   const copies = [];
   const dialogs = [];
   const errors = [];
+  const logs = [];
   const owner = {};
   const state = { result: { canceled: true }, destroyed: false };
   contents.isDestroyed = () => state.destroyed;
@@ -33,12 +34,13 @@ function createHarness(sourcePath, language = 'zh-CN') {
     },
     BrowserWindow: { fromWebContents: () => owner },
     uiText: text => translate(text, language),
+    log: message => logs.push(message),
   });
   const params = {
     mediaType: 'image', srcURL: pathToFileURL(sourcePath).href,
     hasImageContents: true, x: 120, y: 240, frame: {},
   };
-  return { contents, templates, popups, copies, dialogs, errors, owner, state, params,
+  return { contents, templates, popups, copies, dialogs, errors, logs, owner, state, params,
     open: overrides => contents.emit('context-menu', {}, { ...params, ...overrides }) };
 }
 
@@ -89,13 +91,14 @@ test('save as preserves original bytes and name, handles cancellation and same-f
   assert.deepEqual(harness.errors, []);
 });
 
-test('save errors are reported and destroyed views do not perform actions', async () => {
+test('save errors are logged instead of opening a native dialog and destroyed views do not perform actions', async () => {
   const harness = createHarness(path.join(os.tmpdir(), 'missing-camellia-image', 'image.png'));
   harness.open();
   harness.state.result = { canceled: false, filePath: path.join(os.tmpdir(), 'unused-camellia-image.png') };
   await harness.templates[0][1].click();
-  assert.equal(harness.errors.length, 1);
-  assert.equal(harness.errors[0][0], '图片操作失败');
+  assert.equal(harness.errors.length, 0);
+  assert.equal(harness.logs.length, 1);
+  assert.match(harness.logs[0], /^Image action failed: /);
   harness.state.destroyed = true;
   harness.templates[0][0].click();
   await harness.templates[0][1].click();

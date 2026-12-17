@@ -90,7 +90,7 @@ class AcpSession extends StreamingSession {
       catch (error) { this.log(this.name + ': event handling failed: ' + error.message); }
     });
     this.lines.on('error', error => this.close(error));
-    this.proc.stderr.on('data', chunk => this.log(this.name + ': ' + String(chunk).trim()));
+    this.proc.stderr.on('data', chunk => this.log.verbose?.(this.name + ': ' + String(chunk).trim()));
     this.proc.on('error', error => this.close(error));
     // close follows the last stdout data; exit can precede the final ACP reply.
     this.proc.on('close', code => this.close(new Error(`${this.name} process exited (${code})`)));
@@ -234,6 +234,7 @@ class AcpSession extends StreamingSession {
       if (!this.running) return;
       if (this.dead) throw new Error(`${this.name} process stopped`);
       this.emit({ type: 'system', subtype: 'init', session_id: this.sessionId });
+      if (typeof this.restoreComposerStats === 'function') void this.restoreComposerStats();
       if (this.cancelled) { this.finish({ subtype: 'stopped' }); return; }
       this.appendHistory('user', prompt);
       this.emitStream({ type: 'message_start' });
@@ -383,6 +384,15 @@ class AcpSession extends StreamingSession {
       return;
     }
     if (kind === 'camellia_usage') { this.usageMeter?.antigravityStep(update.stepId, update.usage); return; }
+    if (kind === 'usage_update' && update._meta?.camelliaStats) {
+      const stats = update._meta.camelliaStats;
+      if (Number.isFinite(stats.decodeMs) && Number.isFinite(stats.decodeTokens)) {
+        this.emit({ type: 'gui:usage', usage: { session_stats: {
+          decodeMs: Math.max(0, stats.decodeMs), decodeTokens: Math.max(0, stats.decodeTokens),
+        } } });
+      }
+      return;
+    }
     if (kind === 'available_commands_update') { this.availableCommands = update.availableCommands; return; }
     if (kind === 'camellia_background_task') {
       this.observeBackgroundTask(update);

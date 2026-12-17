@@ -101,7 +101,7 @@ Common settings include command approval policy, sandbox, reasoning effort, and 
 
 The shared composer levels **Ask before acting**, **Act, ask when risky**, and **Allow all tools** select explicit native approval policies. Task questions still open an answer dialog at every level; **Answer later** keeps the question pending, and submitting an answer continues the same task. In particular, **Ask before acting** cannot be overridden by a saved `approval_policy = "never"`; only the legacy **Default permissions** mode inherits that configuration. A native hard deny or sandbox restriction is distinct from an approval request and may remain blocked without offering an Allow button.
 
-Shared API mode converts Codex's Responses requests to the router's Chat Completions or Messages endpoints, preserving text, images, streamed reasoning, and function/custom tool calls. OpenAI-hosted web search is disabled for this connection; configure a search MCP server for providers that do not expose that service. Stateful `previous_response_id` and other hosted Responses tools are not supported by the bridge. Tool and image support also depend on the selected model.
+Shared API mode converts Codex's Responses requests to the router's Chat Completions or Messages endpoints, preserving text, images in user messages and tool results, streamed reasoning, and function/custom tool calls. OpenAI-hosted web search is disabled for this connection; configure a search MCP server for providers that do not expose that service. Stateful `previous_response_id` and other hosted Responses tools are not supported by the bridge. Tool and image support also depend on the selected model.
 
 ### Google subscription (Antigravity)
 
@@ -169,7 +169,7 @@ A canonical model ID groups routes serving the same model and version. Each rout
 
 No balancing setting is required. Keep the accounts you want to use enabled under the same provider. With two idle keys, eight overlapping requests are initially assigned four to each; later requests favor whichever key has fewer requests still running. This does not assume a fixed provider concurrency limit. The local `/__router/state` response exposes each key's current count as `keyActiveRequests`, indexed by key ID without exposing credentials.
 
-The router bridges OpenAI Chat Completions and Anthropic Messages for text, images, streaming, and common tool calls. Provider-specific content blocks and tools are not guaranteed to work across protocols.
+The router bridges OpenAI Chat Completions and Anthropic Messages for text, images, streaming, and common tool calls. Images returned in tool results are preserved in protocol-valid positions: native image blocks inside Anthropic `tool_result` content, or a following user message for Chat Completions. Provider-specific content blocks and tools are not guaranteed to work across protocols.
 
 ## Settings pages
 

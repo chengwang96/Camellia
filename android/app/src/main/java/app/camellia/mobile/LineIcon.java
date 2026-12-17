@@ -13,7 +13,10 @@ final class LineIcon extends Drawable {
 
     LineIcon(String kind, int color) {
         this.kind = kind; paint.setColor(color); paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(1.7f); paint.setStrokeCap(Paint.Cap.ROUND); paint.setStrokeJoin(Paint.Join.ROUND);
+        // The icon family is a quiet drawing, not a status indicator: a
+        // consistent hairline with softly squared ends stays crisp at the
+        // 18-24dp sizes used by rows, navigation and toolbars.
+        paint.setStrokeWidth(1.55f); paint.setStrokeCap(Paint.Cap.SQUARE); paint.setStrokeJoin(Paint.Join.ROUND);
     }
 
     @Override public void draw(Canvas canvas) {
@@ -33,6 +36,16 @@ final class LineIcon extends Drawable {
             case "laptop":
                 canvas.drawRoundRect(4, 4, 20, 17, 2, 2, paint);
                 canvas.drawLine(1, 20, 23, 20, paint); break;
+            case "home":
+                path.moveTo(3, 11); path.lineTo(12, 3.5f); path.lineTo(21, 11);
+                path.moveTo(5.5f, 9.5f); path.lineTo(5.5f, 20.5f); path.lineTo(18.5f, 20.5f);
+                path.lineTo(18.5f, 9.5f);
+                path.moveTo(9.5f, 20.5f); path.lineTo(9.5f, 14.5f); path.lineTo(14.5f, 14.5f);
+                path.lineTo(14.5f, 20.5f); canvas.drawPath(path, paint); break;
+            case "sessions":
+                path.moveTo(4, 6); path.lineTo(20, 6);
+                path.moveTo(4, 12); path.lineTo(20, 12);
+                path.moveTo(4, 18); path.lineTo(15, 18); canvas.drawPath(path, paint); break;
             case "scan-qr":
                 path.moveTo(3, 8); path.lineTo(3, 3); path.lineTo(8, 3);
                 path.moveTo(16, 3); path.lineTo(21, 3); path.lineTo(21, 8);
@@ -124,29 +137,12 @@ final class LineIcon extends Drawable {
                 break;
             case "language":
                 canvas.drawCircle(12, 12, 9, paint); canvas.drawOval(8, 3, 16, 21, paint); canvas.drawLine(3, 12, 21, 12, paint); break;
-            case "settings":
-                canvas.drawLine(3, 6, 21, 6, paint); canvas.drawLine(3, 12, 21, 12, paint); canvas.drawLine(3, 18, 21, 18, paint);
-                canvas.drawCircle(8, 6, 2, paint); canvas.drawCircle(16, 12, 2, paint); canvas.drawCircle(10, 18, 2, paint); break;
-        case "home":
-            path.moveTo(3, 11); path.lineTo(12, 3); path.lineTo(21, 11);
-            path.moveTo(5.5f, 9.5f); path.lineTo(5.5f, 21); path.lineTo(18.5f, 21); path.lineTo(18.5f, 9.5f);
-            path.moveTo(9.5f, 21); path.lineTo(9.5f, 14); path.lineTo(14.5f, 14); path.lineTo(14.5f, 21);
-            canvas.drawPath(path, paint); break;
-        case "sessions":
-            canvas.drawRoundRect(3, 4, 21, 12, 3, 3, paint);
-            canvas.drawRoundRect(7, 13, 21, 20, 3, 3, paint);
-            canvas.drawLine(7, 8, 16, 8, paint); canvas.drawLine(11, 16.5f, 18, 16.5f, paint); break;
             case "close": canvas.drawLine(6, 6, 18, 18, paint); canvas.drawLine(18, 6, 6, 18, paint); break;
             case "play":
                 path.moveTo(8, 5); path.lineTo(19, 12); path.lineTo(8, 19); path.close();
                 canvas.drawPath(path, paint); break;
             case "pause":
                 canvas.drawLine(9, 6, 9, 18, paint); canvas.drawLine(15, 6, 15, 18, paint); break;
-            case "target":
-                canvas.drawCircle(12, 12, 8, paint);
-                canvas.drawCircle(12, 12, 4, paint);
-                paint.setStyle(Paint.Style.FILL); canvas.drawCircle(12, 12, 1.3f, paint);
-                paint.setStyle(Paint.Style.STROKE); break;
             case "back": path.moveTo(15, 4); path.lineTo(7, 12); path.lineTo(15, 20); canvas.drawPath(path, paint); break;
             case "calendar-add":
                 canvas.drawRoundRect(3, 5, 21, 21, 2, 2, paint);
@@ -191,11 +187,20 @@ final class LineIcon extends Drawable {
                 path.moveTo(8.5f, 7); path.lineTo(10, 4); path.lineTo(14, 4); path.lineTo(15.5f, 7); canvas.drawPath(path, paint);
                 canvas.drawCircle(12, 13.5f, 4, paint); break;
             case "phone": canvas.drawRoundRect(6, 2, 18, 22, 3, 3, paint); canvas.drawLine(10, 18, 14, 18, paint); break;
+            case "settings":
+                path.moveTo(4.5f, 7); path.lineTo(19.5f, 7);
+                path.moveTo(4.5f, 12); path.lineTo(19.5f, 12);
+                path.moveTo(4.5f, 17); path.lineTo(19.5f, 17);
+                canvas.drawPath(path, paint);
+                canvas.drawCircle(8, 7, 2.1f, paint);
+                canvas.drawCircle(16, 12, 2.1f, paint);
+                canvas.drawCircle(10, 17, 2.1f, paint); break;
             case "more":
                 canvas.drawCircle(5, 12, .8f, paint); canvas.drawCircle(12, 12, .8f, paint); canvas.drawCircle(19, 12, .8f, paint); break;
             case "new":
-                path.moveTo(5, 17); path.cubicTo(-1, 5, 11, 0, 18, 5); path.cubicTo(26, 12, 20, 22, 10, 20); path.lineTo(3, 21); path.close(); canvas.drawPath(path, paint);
-                canvas.drawLine(9, 12, 17, 12, paint); canvas.drawLine(13, 8, 13, 16, paint); break;
+                canvas.drawCircle(12, 12, 8.5f, paint);
+                canvas.drawLine(8, 12, 16, 12, paint);
+                canvas.drawLine(12, 8, 12, 16, paint); break;
             case "down": path.moveTo(6, 9); path.lineTo(12, 15); path.lineTo(18, 9); canvas.drawPath(path, paint); break;
             case "up": path.moveTo(6, 15); path.lineTo(12, 9); path.lineTo(18, 15); canvas.drawPath(path, paint); break;
             case "right": path.moveTo(9, 6); path.lineTo(15, 12); path.lineTo(9, 18); canvas.drawPath(path, paint); break;

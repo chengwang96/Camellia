@@ -15,6 +15,7 @@ import org.commonmark.parser.Parser;
 /** Worker-owned streaming state. Only the current suffix is reparsed. No Android objects. */
 final class MarkdownStream {
     private static final int SMALL_TAIL = 8192;
+    private static final int FLAT_LIST_ITEMS = 200;
     private static final Pattern FENCE = Pattern.compile("^(`{3,}|~{3,})([^\\r\\n]*)\\r?\\n");
     private static final Pattern DEFINITION = Pattern.compile("(?m)^ {0,3}\\[[^\\]\\r\\n]+\\]:");
     private final Parser parser = newParser();
@@ -38,11 +39,23 @@ final class MarkdownStream {
         final Node node;
         final long signature;
         final List<Chunk> children;
+        final boolean proseList;
         Chunk(Node node) {
             this.node = node; signature = fingerprint(node);
             children = node instanceof BulletList || node instanceof OrderedList || node instanceof ListItem || node instanceof BlockQuote
                 ? chunks(MarkdownStream.children(node)) : Collections.emptyList();
+            proseList = flatProseList(node);
         }
+    }
+
+    static boolean flatProseList(Node list) {
+        if (!(list instanceof BulletList) && !(list instanceof OrderedList)) return false;
+        int items = 0;
+        for (Node item = list.getFirstChild(); item != null; item = item.getNext()) {
+            if (!(item instanceof ListItem) || item.getFirstChild() != item.getLastChild()
+                || !(item.getFirstChild() instanceof Paragraph) || ++items > FLAT_LIST_ITEMS) return false;
+        }
+        return items > 0;
     }
 
     static final class Change {

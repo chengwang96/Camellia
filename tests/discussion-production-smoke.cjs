@@ -217,6 +217,7 @@ async function main() {
     service.manager.configureMember(group.id, members[0].id, { contextWindow: 0 });
     async function settled() {
       const started = Date.now();
+      const pending = () => service.manager.get(group.id).deliveries.filter(d => ['queued', 'preparing', 'running', 'stopping'].includes(d.status));
       while (service.scheduler.runs.size || service.manager.get(group.id).deliveries.some(d => ['queued', 'preparing', 'running', 'stopping'].includes(d.status))) {
         if (toolCheck) for (const permission of service.scheduler.permissions(group.id)) {
           approvals++;
@@ -224,7 +225,9 @@ async function main() {
           await service.call('permission-response', { id: group.id, deliveryId: permission.deliveryId, runId: permission.runId,
             requestId: permission.requestId, allow: true, ...(option ? { optionId: option.optionId } : {}) });
         }
-        if (Date.now() - started > 90000) throw new Error('Discussion delivery timed out: ' + faults.join('; '));
+        if (Date.now() - started > 90000) throw new Error('Discussion delivery timed out: '
+          + JSON.stringify(pending().map(d => ({ id: d.id, status: d.status, unavailable: d.unavailableReason, failure: d.failureReason })))
+          + ' errors=' + faults.join('; '));
         await new Promise(resolve => setTimeout(resolve, 100));
       }
       return service.manager.get(group.id);

@@ -3,6 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { responsesToChat, ResponsesStream, chatToResponse } = require('../src/api/responses-protocol');
+const { convertRequest } = require('../src/api/api-protocol');
 
 function setup(tools) {
   const converted = responsesToChat({ model: 'mimo-v2.6-pro', input: 'Run a diagnostic.', tools });
@@ -55,7 +56,7 @@ test('an exact unqualified tool name takes precedence over namespace fallback', 
   assert.equal(converter.response.output[0].namespace, undefined);
 });
 
-test('Responses image tool results become strings for Chat Completions', () => {
+test('Responses image tool results retain real image parts for routing conversions', () => {
   const { body } = responsesToChat({ model: 'deepseek-flash-opencode', input: [
     { type: 'function_call', call_id: 'view-1', name: 'view_image', arguments: '{"path":"band_top.png"}' },
     { type: 'function_call_output', call_id: 'view-1', output: [
@@ -64,8 +65,47 @@ test('Responses image tool results become strings for Chat Completions', () => {
     ] },
   ] });
   const tool = body.messages.find(message => message.role === 'tool');
-  assert.equal(typeof tool.content, 'string');
-  assert.equal(tool.content, 'Read band_top.png\n[Image: attached]');
+  assert.deepEqual(tool.content, [
+    { type: 'text', text: 'Read band_top.png' },
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA', detail: 'high' } },
+  ]);
+});
+
+test('Responses image tool results reach Chat Completions in a following user message', () => {
+  const { body } = responsesToChat({ model: 'deepseek-flash-opencode', input: [
+    { type: 'function_call', call_id: 'view-1', name: 'view_image', arguments: '{"path":"band_top.png"}' },
+    { type: 'function_call_output', call_id: 'view-1', output: [
+      { type: 'input_text', text: 'Read band_top.png' },
+      { type: 'input_image', image_url: 'data:image/png;base64,AAAA', detail: 'high' },
+      { type: 'input_image', image_url: 'https://example.com/extra.jpg', detail: 'low' },
+    ] },
+  ] });
+  const converted = convertRequest(body, 'openai', 'openai');
+  const tool = converted.messages.find(message => message.role === 'tool');
+  assert.equal(tool.content, 'Read band_top.png\n[Image: attached]\n[Image: attached]');
+  const imageMessage = converted.messages[converted.messages.indexOf(tool) + 1];
+  assert.equal(imageMessage.role, 'user');
+  assert.deepEqual(imageMessage.content, [
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA', detail: 'high' } },
+    { type: 'image_url', image_url: { url: 'https://example.com/extra.jpg', detail: 'low' } },
+  ]);
+});
+
+test('Responses image tool results reach Anthropic Messages inside tool_result', () => {
+  const { body } = responsesToChat({ model: 'deepseek-flash-opencode', input: [
+    { type: 'function_call', call_id: 'view-1', name: 'view_image', arguments: '{"path":"band_top.png"}' },
+    { type: 'function_call_output', call_id: 'view-1', output: [
+      { type: 'input_text', text: 'Read band_top.png' },
+      { type: 'input_image', image_url: 'data:image/png;base64,AAAA', detail: 'high' },
+    ] },
+  ] });
+  const converted = convertRequest(body, 'openai', 'anthropic');
+  const user = converted.messages.find(message => message.role === 'user');
+  const result = user.content.find(block => block.type === 'tool_result');
+  assert.deepEqual(result.content, [
+    { type: 'text', text: 'Read band_top.png' },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+  ]);
 });
 
 test('Responses text arrays collapse to a single tool content string', () => {

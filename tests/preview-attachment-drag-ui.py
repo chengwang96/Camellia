@@ -35,33 +35,29 @@ with sync_playwright() as playwright:
         image = page.locator('.file-preview-image img')
         expect(image).to_have_attribute('draggable', 'true')
         page.locator('#input').fill('Keep this draft')
-        image.drag_to(page.locator('#input'))
-        chips = page.locator('#attachRow .attchip')
+        image.drag_to(page.locator('#inputCard'))
+        chips = page.locator('#inputCard .attachment-ref-chip')
         expected_count = 1
         expect(chips).to_have_count(expected_count)
-        expect(page.locator('#input')).to_have_value('Keep this draft')
+        expect(page.locator('#input')).to_have_value('Keep this draft[Attachment #1]')
         expect(page.locator('#inputCard')).not_to_have_class('input-card dragging')
         if expected_count:
-            expect(chips.first).to_have_attribute('title', image_path)
-            expect(chips.first.locator('.attchip-name')).to_have_text(image_file['name'])
-            image.drag_to(page.locator('#input'))
-            expect(chips).to_have_count(1)
-            chips.first.locator('.attchip-x').click()
-            expect(chips).to_have_count(0)
+            expect(chips.first.locator('.attachment-ref-name')).to_have_text(image_file['name'])
+            image.drag_to(page.locator('#inputCard'))
+            expect(chips).to_have_count(2)
         page.evaluate("""() => {
           const transfer = new DataTransfer();
           transfer.items.add(new File(['hello'], 'notes.txt', {type:'text/plain'}));
           document.getElementById('inputCard').dispatchEvent(new DragEvent('drop', {bubbles:true,cancelable:true,dataTransfer:transfer}));
         }""")
-        expect(chips).to_have_count(1)
-        expect(chips.first).to_have_attribute('title', 'C:/external/notes.txt')
+        assert page.evaluate('attachments.some(file => file.path === "C:/external/notes.txt")')
         page.evaluate("""() => {
           const transfer = new DataTransfer();
           transfer.setData('text/uri-list', 'https://example.com/image.png');
           document.getElementById('inputCard').dispatchEvent(new DragEvent('drop', {bubbles:true,cancelable:true,dataTransfer:transfer}));
         }""")
-        expect(chips).to_have_count(1)
-        expect(page.locator('#input')).to_have_value('Keep this draft')
+        expect(chips).to_have_count(3)
+        expect(page.locator('#input')).to_have_value('Keep this draft[Attachment #1][Attachment #1][Attachment #2]')
         page.close()
     browser.close()
     assert not errors, errors

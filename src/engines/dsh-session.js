@@ -24,6 +24,20 @@ class DshSession extends AcpSession {
     const boundary = await this.request('session/camellia_history_boundary', { sessionId: this.sessionId });
     return matchesPrompt(boundary.text, prompt) ? nativeEditOptions('dsh', boundary) : null;
   }
+  async restoreComposerStats() {
+    if (!this.spec.nativeHistory || !this.sessionId || this.composerStatsRestored) return;
+    this.composerStatsRestored = true;
+    try {
+      await (this.ready || Promise.resolve());
+      const stats = await this.request('session/camellia_stats', { sessionId: this.sessionId });
+      if (!Number.isFinite(stats?.decodeMs) || !Number.isFinite(stats?.decodeTokens) || !(stats.decodeMs > 0)) return;
+      this.emit({ type: 'gui:usage', usage: { session_stats: {
+        decodeMs: Math.max(0, stats.decodeMs), decodeTokens: Math.max(0, stats.decodeTokens),
+      } } });
+    } catch (error) {
+      this.log(this.name + ': composer stats restore failed: ' + error.message);
+    }
+  }
 }
 // Match the pinned DSH provider default. 8K can truncate a reasoning-only reply
 // before the model emits code or a tool call, forcing a continuation before useful work starts.

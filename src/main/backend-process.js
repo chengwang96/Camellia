@@ -63,7 +63,7 @@ class BackendProcess {
       const url = `http://${options.host.includes(':') && !options.host.startsWith('[') ? '[' + options.host + ']' : options.host}:${port}`;
       let launchUrl = url, authenticated = false;
       const args = options.args(port);
-      this.log(`spawning node="${options.exe}" args="${args.join(' ')}" DSH_HOME=${options.env.DSH_HOME}`);
+      this.log.verbose?.(`spawning node="${options.exe}" args="${args.join(' ')}" DSH_HOME=${options.env.DSH_HOME}`);
       const proc = this.spawn(options.exe, args, { cwd: options.cwd, env: options.env, windowsHide: true });
       run.proc = proc;
       const child = { proc };
@@ -85,7 +85,12 @@ class BackendProcess {
             if (announced.origin === url && announced.searchParams.has('token')) { launchUrl = announced.href; authenticated = true; }
           }
           const safe = line.replace(/([?&]token=)[^&\s)]+/g, '$1[redacted]');
-          if (safe.trimEnd()) this.log(`[backend ${name}] ${safe.trimEnd()}`);
+          if (safe.trimEnd()) {
+            const message = `[backend ${name}] ${safe.trimEnd()}`;
+            if (/^(?:\[backend \w+\]\s*)?(?:Error|TypeError|RangeError|SyntaxError|ReferenceError|Unhandled|FATAL|Traceback)\b/.test(safe.trim())
+                || /\b(?:ENOENT|EACCES|EADDRINUSE)\b/.test(safe)) this.log(message);
+            else this.log.verbose?.(message);
+          }
           tail = (tail + safe + '\n').slice(-8000);
         };
         proc[name].on('data', chunk => {

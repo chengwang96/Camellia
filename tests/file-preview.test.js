@@ -143,7 +143,8 @@ test('renderer exposes previews only from attachments and successful file output
   const html = fs.readFileSync(path.join(__dirname, '../src/renderer/chat/workbench.html'), 'utf8');
   assert.doesNotMatch(html, /id="openFileViewer"/);
   assert.doesNotMatch(source, /pickPreviewFile/);
-  assert.match(source, /c\.addEventListener\('click', \(\) => void openFilePreview\(a\.path\)\)/);
+  assert.match(source, /event\.target\.closest\('\.bubble \.attachment-ref-chip'\)/);
+  assert.match(source, /attachmentReferences\.numbered\(message\?\.attachments\)/);
   assert.match(source, /CamelliaChatControls\.makeToolCard/);
   assert.match(html, /shared\/chat-controls\.js/);
   assert.match(controls, /previewableToolPath/);

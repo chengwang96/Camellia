@@ -117,7 +117,7 @@ try:
         expect(page.locator('input[data-model="0"][data-field="upstream"]')).to_have_value('company/GPTSpecial')
         page.evaluate("window.CamelliaI18n.setLanguage('zh-CN')")
         expect(page.locator('#mapModels')).to_have_text('映射模型别名')
-        expect(page.locator('#modelChips')).to_contain_text('可用 Key：4 / 4')
+        expect(page.locator('#modelChips')).to_contain_text('Available keys: 4 / 4')
         artifacts.mkdir(parents=True, exist_ok=True)
         suffix = 'installed' if ui_root != repo else 'source'
         page.screenshot(path=str(artifacts / ('model-routing-' + suffix + '.png')), full_page=True)

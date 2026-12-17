@@ -9,8 +9,34 @@ const vm = require('node:vm');
 const { removeTree } = require('./test-fs.cjs');
 const { createVisualizeStore, MAX_STORED_BYTES, MAX_STATE_BYTES,
   MAX_CARDS_PER_CONVERSATION } = require('../src/engines/visualize-store');
-const { embedWorkspaceImages, embedWorkspaceVideos, embedWorkspaceData, workspaceImageDataUrl } =
+const { embedWorkspaceImages, embedWorkspaceVideos, embedWorkspaceData, workspaceImageDataUrl, readVisualizationResponse } =
   require('../src/engines/visualize-assets');
+
+test('whole-fragment JSON escaping is decoded once for new cards and existing pinned versions', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-card-escape-'));
+  t.after(() => removeTree(dir));
+  const store = createVisualizeStore({ dir });
+  const html = '<div>\n<style>\n.x{display:grid}\n</style>\n<script>\nconst line = "a\\nb";\n</script></div>';
+  const fragment = JSON.stringify(html).slice(1, -1);
+  const { cardId } = store.create('test', { title: 'Escapes', fragment });
+  assert.equal(store.get('test', cardId).html, html);
+  const file = path.join(dir, 'test', cardId + '.html');
+  fs.writeFileSync(file, fragment);
+  const meta = path.join(dir, 'test', cardId + '.json');
+  const metadata = JSON.parse(fs.readFileSync(meta));
+  metadata.contentHash = require('node:crypto').createHash('sha256').update(fragment).digest('hex');
+  fs.writeFileSync(meta, JSON.stringify(metadata));
+  fs.unlinkSync(path.join(dir, 'test', cardId + '.revisions', '1.json'));
+  assert.equal(store.getAt('test', cardId, 1).html, html);
+  assert.equal(store.get('test', cardId).externalEdit, false);
+  assert.equal(fs.readFileSync(file, 'utf8'), fragment);
+  store.update('test', cardId, { oldStr: 'grid', newStr: 'flex' });
+  assert.equal(store.getAt('test', cardId, 1).html, html);
+  assert.equal(store.get('test', cardId).html, html.replace('grid', 'flex'));
+  const literal = '<pre>\\n</pre><script>const line = "a\\nb";</script>';
+  store.update('test', cardId, { fragment: literal });
+  assert.equal(store.get('test', cardId).html, literal);
+});
 
 test('visualize store persists cards and rejects unsafe document shapes', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-visualize-'));
@@ -139,6 +165,10 @@ test('visualize state persists across revisions and can be cleared', async t => 
     weights: { scenery: 42, ease: 30 },
   }).state, { selected: 'coast', weights: { scenery: 42, ease: 30 } });
   store.update('conversation-1', card.cardId, { oldStr: 'Hello', newStr: 'Updated' });
+  assert.deepEqual(store.setState('conversation-1', card.cardId, { selected: 'city' },
+    { revision: card.revision }), { stale: true });
+  assert.deepEqual(store.setState('conversation-1', card.cardId, null,
+    { revision: card.revision, clear: true }), { stale: true });
   assert.deepEqual(store.get('conversation-1', card.cardId).state, {
     selected: 'coast',
     weights: { scenery: 42, ease: 30 },
@@ -146,8 +176,25 @@ test('visualize state persists across revisions and can be cleared', async t => 
   assert.throws(() => store.setState('conversation-1', card.cardId, {
     tooLarge: 'x'.repeat(MAX_STATE_BYTES),
   }), /exceeds/);
-  assert.equal(store.setState('conversation-1', card.cardId, null, { clear: true }).state, null);
+  assert.equal(store.setState('conversation-1', card.cardId, null,
+    { revision: card.revision + 1, clear: true }).state, null);
   assert.equal(store.get('conversation-1', card.cardId).state, null);
+});
+
+test('card fetch stops reading oversized data and preserves split UTF-8 characters', async () => {
+  const bytes = Buffer.from('卡片');
+  assert.equal(await readVisualizationResponse(null), '');
+  assert.equal(await readVisualizationResponse([bytes.subarray(0, 1), bytes.subarray(1)]), '卡片');
+  let cancelled = false;
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(2 * 1024 * 1024));
+      controller.enqueue(new Uint8Array(1));
+    },
+    cancel() { cancelled = true; },
+  });
+  await assert.rejects(readVisualizationResponse(body), /exceeds 2 MB/);
+  assert.equal(cancelled, true);
 });
 
 test('visualization network origins are HTTPS-only and approval resets when origins change', t => {
@@ -172,6 +219,10 @@ test('visualization network origins are HTTPS-only and approval resets when orig
     networkOrigins: ['https://media.example.com'],
   }).networkApproved, false);
   assert.deepEqual(store.get('conversation-1', card.cardId).networkOrigins, ['https://media.example.com']);
+  assert.throws(() => store.setNetworkApproval('conversation-1', card.cardId, true, { revision: 1 }), /version/i);
+  assert.equal(store.network('conversation-1', card.cardId).networkApproved, false);
+  store.setNetworkApproval('conversation-1', card.cardId, true, { revision: 2 });
+  assert.throws(() => store.network('conversation-1', card.cardId, 1), /version/i);
 });
 
 test('visualize workspace data binds JSON and CSV internally', t => {
@@ -280,6 +331,48 @@ test('getAt resolves the live card for its own revision and flags older snapshot
   await store.remove('conversation-1');
 });
 
+test('restoring an external edit keeps the exact pinned version, including the first one', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-visualize-restore-'));
+  t.after(() => removeTree(root));
+  const store = createVisualizeStore({ dir: root });
+  const id = 'conversation-1';
+  const { cardId } = store.create(id, { title: 'Example', fragment: '<p>first</p>' });
+  const file = path.join(root, id, cardId + '.html');
+  store.setState(id, cardId, { page: 3 });
+  for (const [revision, html] of [[1, '<p>first</p>'], [2, '<p>second</p>']]) {
+    if (revision === 2) store.update(id, cardId, { fragment: html });
+    fs.writeFileSync(file, 'outside');
+    assert.equal(store.get(id, cardId).externalEdit, true);
+    assert.equal(store.revert(id, cardId, { revision }).revision, revision);
+    const restored = store.getAt(id, cardId, revision);
+    assert.equal(restored.html, html);
+    assert.equal(restored.externalEdit, false);
+    assert.deepEqual(restored.state, { page: 3 });
+  }
+  assert.throws(() => store.revert(id, cardId, { revision: 1 }), /version/i);
+  assert.equal(store.get(id, cardId).html, '<p>second</p>');
+  assert.equal(store.getAt(id, cardId, 1).html, '<p>first</p>');
+});
+
+test('missing or corrupt recorded HTML never replaces the working file with the previous version', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-visualize-legacy-'));
+  t.after(() => removeTree(root));
+  const store = createVisualizeStore({ dir: root });
+  const id = 'conversation-1';
+  const { cardId } = store.create(id, { title: 'Example', fragment: '<p>first</p>' });
+  const { contentHash } = store.update(id, cardId, { fragment: '<p>second</p>' });
+  const file = path.join(root, id, cardId + '.html');
+  const archive = path.join(root, id, cardId + '.revisions', contentHash + '.html');
+  fs.writeFileSync(file, 'external edit');
+  fs.writeFileSync(archive, 'damaged');
+  assert.throws(() => store.revert(id, cardId, { revision: 2 }), /unavailable/);
+  fs.unlinkSync(archive);
+  fs.writeFileSync(path.join(root, id, cardId + '.previous.html'), '<p>first</p>');
+  assert.equal(store.get(id, cardId).canRestore, false);
+  assert.throws(() => store.revert(id, cardId, { revision: 2 }), /unavailable/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'external edit');
+});
+
 test('an external edit to a card file is reported instead of hidden', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-visualize-external-'));
   t.after(() => removeTree(root));
@@ -290,7 +383,8 @@ test('an external edit to a card file is reported instead of hidden', async t =>
   assert.equal(store.get('conversation-1', card.cardId).externalEdit, true);
   store.update('conversation-1', card.cardId, { oldStr: 'edited outside', newStr: 'restored' });
   assert.equal(store.get('conversation-1', card.cardId).externalEdit, false);
-  assert.deepEqual(store.cards('conversation-1', { includeRevisions: true })[0].revisions, []);
+  assert.deepEqual(store.cards('conversation-1', { includeRevisions: true })[0].revisions.map(v => v.revision), [1]);
+  assert.equal(store.getAt('conversation-1', card.cardId, 1).html, '<div>original</div>');
 });
 
 test('deleting one card frees its slot and leaves the others intact', async t => {

@@ -192,7 +192,7 @@ async function settingsCloseFixture() {
     BrowserWindow: Window, settingsWindowSizes: { size: { width: 1160, height: 860 } }, settingsWindowBounds,
     setSettingsBackdrop: async () => {}, windowChrome: { setDimmed() {} },
     flushSettingsWindow: () => new Promise(resolve => { finishSave = resolve; }),
-    attachExternalNavigation() {}, attachContentsDiagnostics() {},
+    attachExternalNavigation() {}, attachContentsDiagnostics() {}, attachWindowLifecycleDiagnostics() {},
     conciseUrl: value => String(value || '').replace(/[?#].*$/, ''),
     desktopZoom: () => ({ factor: 1, attach() {} }),
     cliDevices: { detach() {} }, liveWebContents: () => null, shell: {}, log() {},

@@ -6,6 +6,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { patchKimiHistory, prepareKimiHistory } = require('../src/engines/kimi-native-history');
 const { patchDshHistory, prepareDshHistory } = require('../src/engines/dsh-native-history');
+const vm = require('node:vm');
+const { pathToFileURL } = require('node:url');
 const { nativeHistoryModule } = require('../src/engines/native-history-module');
 const { removeTree } = require('./test-fs.cjs');
 
@@ -188,6 +190,53 @@ test('pinned DSH history bridge materializes against the installed ACP contract'
   const original = fs.readFileSync(acp, 'utf8');
   const patched = prepareDshHistory({ file: runtime });
   assert.ok(patched, 'The pinned DSH ACP and Host versions must support native history');
-  assert.match(fs.readFileSync(patched, 'utf8'), /session\/camellia_fork/);
+  const output = fs.readFileSync(patched, 'utf8');
+  assert.match(output, /session\/camellia_fork/);
+  assert.match(output, /camelliaStatsFold/);
+  assert.match(output, /camelliaEmitStats/);
+  assert.match(output, /record\.onSessionEvent\(session, event\); if \(event\.type === "assistant\/message"\) camelliaEmitStats\(session\)/);
+  assert.match(output, /sessionUpdate: "usage_update"/);
+  const start = output.indexOf('function camelliaTokenDelta');
+  const end = output.indexOf('function camelliaEmitStats');
+  assert.ok(start >= 0 && end > start, 'Injected stats fold must be recoverable');
+  const box = {};
+  vm.runInNewContext(output.slice(start, end) + '\nthis.api = { camelliaStats };', box);
+  const stats = box.api.camelliaStats([
+    { type: 'step/start', time: 100, data: { turn: 1, step: 1 } },
+    { type: 'assistant/attempt', data: { turn: 1, step: 1, stream: [
+      { type: 'chunk', time: 150, chunk: { type: 'text-delta', text: '' } },
+      { type: 'chunk', time: 175, chunk: { type: 'text-delta', text: 'partial' } },
+    ] } },
+    { type: 'assistant/message', time: 475, data: { turn: 1, step: 1, usage: { outputTokens: 60 } } },
+  ]);
+  assert.equal(stats.decodeMs, 300);
+  assert.equal(stats.decodeTokens, 60);
+  const whitespace = box.api.camelliaStats([
+    { type: 'step/start', time: 100, data: { turn: 1, step: 1 } },
+    { type: 'assistant/attempt', data: { turn: 1, step: 1, stream: [
+      { type: 'chunk', time: 150, chunk: { type: 'text-delta', text: '  ' } },
+      { type: 'chunk', time: 200, chunk: { type: 'text-delta', text: 'visible' } },
+    ] } },
+    { type: 'assistant/message', time: 475, data: { turn: 1, step: 1, usage: { outputTokens: 60 } } },
+  ]);
+  assert.equal(whitespace.decodeMs, 325);
+  assert.equal(whitespace.decodeTokens, 60);
+  const malformed = box.api.camelliaStats([
+    { type: 'step/start', time: 100, data: { turn: 1, step: 1 } },
+    { type: 'assistant/attempt', data: { turn: 1, step: 1, stream: {} } },
+    { type: 'assistant/message', time: 475, data: { turn: 1, step: 1, usage: { outputTokens: 60 } } },
+  ]);
+  assert.equal(malformed.decodeMs, 0);
+  assert.equal(malformed.decodeTokens, 0);
   assert.equal(fs.readFileSync(acp, 'utf8'), original, 'The upstream ACP module remains unchanged');
+});
+
+test('DSH composer stats remain valid ACP usage updates', async () => {
+  const schema = path.resolve(__dirname, '../runtimes/dsh/node_modules/@agentclientprotocol/sdk/dist/schema/zod.gen.js');
+  if (!fs.existsSync(schema)) return t.skip('ACP SDK is not installed');
+  const { zSessionUpdate } = await import(pathToFileURL(schema).href);
+  const result = zSessionUpdate.safeParse({ sessionUpdate: 'usage_update', used: 0, size: 1,
+    _meta: { camelliaStats: { decodeMs: 300, decodeTokens: 60 } } });
+  assert.equal(result.success, true);
+  assert.deepEqual(result.data._meta.camelliaStats, { decodeMs: 300, decodeTokens: 60 });
 });

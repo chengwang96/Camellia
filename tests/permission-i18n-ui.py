@@ -59,10 +59,16 @@ try:
         assert permission.evaluate("el => getComputedStyle(el, '::picker-icon').display === 'none'")
         assert page.locator('.input-row').evaluate("""row => {
           const {left, right} = row.getBoundingClientRect();
-          return [...row.querySelectorAll('#attachBtn, #selPermission, #ctxRing, #modelPill, #send')].every(control => {
+          return [...row.querySelectorAll('#attachBtn, #selPermission, #modelPill, #send')].every(control => {
             const bounds = control.getBoundingClientRect();
             return bounds.width > 0 && bounds.left >= left && bounds.right <= right;
           });
+        }""")
+        assert page.locator('#composerMetrics').evaluate("""metrics => {
+          const ring = metrics.querySelector('#ctxRing');
+          const {left, right} = metrics.getBoundingClientRect();
+          const bounds = ring.getBoundingClientRect();
+          return bounds.width > 0 && bounds.left >= left && bounds.right <= right;
         }""")
         permission.hover()
         expect(page.locator('.camellia-tooltip.is-visible')).to_have_text('常规自动，风险再问')

@@ -10,10 +10,16 @@ prepared. The original module is retained beside it; running the patch again use
 that original, so changes are repeatable rather than cumulative. The version and
 registration markers are checked before modifying the module.
 
-- CLI package: `@deepseek-ai/dsh@0.2.2-rc.5`.
-- Settings plugin: `@deepseek-ai/dsh-client-ui-settings-general@0.2.2-rc.5`.
-- Client module host: `@deepseek-ai/dsh-client-modules@0.2.2-rc.5`.
-- Locale plugin: `@deepseek-ai/dsh-client-locale@0.2.2-rc.5`; the embedded panel follows **Settings → General → Language** in Camellia. Its duplicate language control is hidden. Standalone DSH retains its native preference; new profiles default to English independently of the operating system language.
+0.3 renders each settings section through the `settings.section.view` factory and
+groups General controls through `settings.general.group`. The embedded shell resolves
+that factory for the active section, keeps each group as a real block container, and
+injects the General item ledger into the group hook so plugin rows retain their
+stores, handlers and order.
+
+- CLI package: `@deepseek-ai/dsh@0.3.0-rc.3`.
+- Settings plugin: `@deepseek-ai/dsh-client-ui-settings-general@0.3.0-rc.3`.
+- Client module host: `@deepseek-ai/dsh-client-modules@0.3.0-rc.3`.
+- Locale plugin: `@deepseek-ai/dsh-client-locale@0.3.0-rc.3`; the embedded panel follows **Settings → General → Language** in Camellia. Its duplicate language control is hidden. Standalone DSH retains its native preference; new profiles default to English independently of the operating system language.
 - The complete dependency graph is pinned in `runtimes/dsh/package-lock.json`.
 - Upstream: <https://github.com/deepseek-ai/deepseek-harness>, MIT (`UPSTREAM-LICENSE`).
 

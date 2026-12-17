@@ -32,6 +32,29 @@ public class MarkdownTest extends InstrumentationTestCase {
         new CredentialStore(getInstrumentation().getTargetContext()).clear(); super.tearDown();
     }
 
+    public void testChatFontFamilyAppliesToRenderedProse() {
+        Activity activity = start();
+        String original = MobilePreferences.get(activity, ChatFonts.KEY);
+        java.util.concurrent.atomic.AtomicReference<Throwable> failure = new java.util.concurrent.atomic.AtomicReference<>();
+        try {
+            getInstrumentation().runOnMainSync(() -> {
+                try {
+                    MobilePreferences.set(activity, ChatFonts.KEY, ChatFonts.SERIF);
+                    View rendered = new MarkdownView(activity, Color.BLACK, Color.GRAY, Color.LTGRAY, Color.BLUE)
+                        .render("Preview text");
+                    View sample = rendered.findViewWithTag("markdownText");
+                    assertNotNull(sample);
+                    assertSame(ChatFonts.typeface(ChatFonts.SERIF, android.graphics.Typeface.NORMAL),
+                        ((TextView) sample).getTypeface());
+                } catch (Throwable error) { failure.set(error); }
+            });
+            if (failure.get() != null) throw new AssertionError(failure.get());
+        } finally {
+            MobilePreferences.set(activity, ChatFonts.KEY, original);
+            getInstrumentation().runOnMainSync(activity::finish);
+        }
+    }
+
     private Activity start() {
         return getInstrumentation().startActivitySync(new Intent(getInstrumentation().getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
@@ -71,6 +94,20 @@ public class MarkdownTest extends InstrumentationTestCase {
                 assertNotNull(rendered.findViewWithTag("markdownTable"));
                 assertNull(findText(rendered, "|---|---|---|"));
                 assertNotNull(findText(rendered, "已 pair-safe"));
+            });
+        } finally { getInstrumentation().runOnMainSync(activity::finish); }
+    }
+
+    public void testSelectableProseUsesTheThemeSelectionHighlight() {
+        Activity activity = start();
+        try {
+            getInstrumentation().runOnMainSync(() -> {
+                int accent = 0xff4d6bfe;
+                View rendered = new MarkdownView(activity, Color.BLACK, Color.GRAY, Color.LTGRAY, accent).render("Selectable prose");
+                TextView paragraph = findText(rendered, "Selectable prose");
+                assertNotNull(paragraph);
+                assertTrue(paragraph.isTextSelectable());
+                assertEquals(SelectionColors.highlight(accent), paragraph.getHighlightColor());
             });
         } finally { getInstrumentation().runOnMainSync(activity::finish); }
     }

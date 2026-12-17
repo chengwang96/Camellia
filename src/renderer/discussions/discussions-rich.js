@@ -1,5 +1,5 @@
 'use strict';
-window.CamelliaDiscussionRich = { create({ getGroup, call, mutate, getAttachments, setAttachments, changed, error, root = document, isVisible = () => true }) {
+window.CamelliaDiscussionRich = { create({ getGroup, call, mutate, getAttachments, setAttachments, changed, error, root = document, isVisible = () => true, onComposerChanged, insertAttachments }) {
   const $ = id => root.getElementById(id), t = text => window.CamelliaI18n.t(text), desktop = window.dshDesktop;
   const controls = window.CamelliaChatControls, cards = new Map(), processes = new Map(), artifacts = new Map(), questionDrafts = new Map();
   const preview = window.CamelliaFilePreview.create({ root, fileViewer: $('fileViewer'), inputCard: $('inputCard'), setStatus: text => error(new Error(text)),
@@ -22,7 +22,8 @@ window.CamelliaDiscussionRich = { create({ getGroup, call, mutate, getAttachment
       if (getAttachments().length + paths.length > 16) throw new Error(t('Choose at most 16 attachments.'));
       const result = await call('import-attachments', { id: group.id, paths });
       if (getGroup()?.id !== group.id) throw new Error(t('Discussion changed. Add attachments again.'));
-      setAttachments([...getAttachments(), ...result.attachments]); changed(); render();
+      const added = insertAttachments ? insertAttachments(result.attachments || []) : (result.attachments || []);
+      setAttachments([...getAttachments(), ...added]); changed(); render();
     } finally { uploading = false; changed(); }
   }
   $('attachFiles').onclick = async () => { const groupId = getGroup()?.id; try { const result = await desktop.pickAttachments(); if (!result.canceled) await importFiles(result.paths, groupId); } catch (err) { error(err); } };
@@ -35,7 +36,7 @@ window.CamelliaDiscussionRich = { create({ getGroup, call, mutate, getAttachment
       void importFiles(local ? [local] : [...event.dataTransfer.files].map(f => desktop.attachmentPath(f)).filter(Boolean)).catch(error);
     } catch (err) { error(err); }
   });
-  $('message').addEventListener('paste', async event => {
+  async function handlePaste(event) {
     const groupId = getGroup()?.id;
     const files = [...(event.clipboardData?.files || [])], text = event.clipboardData?.getData('text/plain') || '';
     if (!files.length && !window.CamelliaLongPaste.shouldAttach(text)) return;
@@ -53,7 +54,8 @@ window.CamelliaDiscussionRich = { create({ getGroup, call, mutate, getAttachment
       if (!files.length) { const result = await desktop.savePastedText({ text }); if (!result.ok) throw new Error(result.error); paths.push(result.attachment.path); }
       await importFiles(paths, groupId);
     } catch (err) { error(err); }
-  });
+  }
+  $('message').addEventListener('paste', handlePaste);
   $('groupWorkspace').onclick = () => void preview.openPreviewExternally(getGroup()?.cwd);
   $('groupPermission').onchange = () => void mutate('set-permission', { permissionMode: $('groupPermission').value }).catch(error).finally(render);
   function renderTools(item, delivery) {
@@ -188,7 +190,7 @@ window.CamelliaDiscussionRich = { create({ getGroup, call, mutate, getAttachment
   function render() {
     const group = getGroup();
     if (!group) { $('discussionPermission').close(); pending = null; return; }
-    attachments($('attachRow'), getAttachments(), true);
+    onComposerChanged?.();
     $('attachFiles').disabled = uploading;
     $('groupWorkspace').title = group.cwd || ''; $('groupPermission').value = group.permissionMode || 'ask';
     $('groupPermission').disabled = group.preparing || group.verifying || group.deliveries.some(d => ['queued', 'preparing', 'running', 'stopping'].includes(d.status));
@@ -209,7 +211,7 @@ window.CamelliaDiscussionRich = { create({ getGroup, call, mutate, getAttachment
   $('fileViewerResize').onpointerdown = event => { if (event.button !== 0) return; drag = { x: event.clientX, width: $('fileViewer').getBoundingClientRect().width }; $('fileViewerResize').setPointerCapture(event.pointerId); };
   $('fileViewerResize').onpointermove = event => { if (drag) $('fileViewer').style.setProperty('--file-viewer-width', Math.max(260, Math.min(innerWidth - 40, drag.width + drag.x - event.clientX)) + 'px'); };
   $('fileViewerResize').onpointerup = $('fileViewerResize').onpointercancel = () => { drag = null; };
-  return { render, renderTools, attachments, async suspend() {
+  return { render, renderTools, attachments, handlePaste, previewPath: path => preview.openFilePreview(path), async suspend() {
     if (!await preview.closeFilePreview()) return false;
     pending = null; $('discussionPermission').close(); return true;
   }, get uploading() { return uploading; } };

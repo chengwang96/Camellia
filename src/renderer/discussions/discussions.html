@@ -64,9 +64,8 @@
         <div class="column">
           <p id="connectionNotice" class="discussion-connection-note" hidden data-i18n>Some members are unavailable. Open Members for details.</p>
           <form id="composer">
+            <div class="discussion-recipients" id="recipientRow"><span class="recipient-label" data-i18n>Reply from</span><div id="mentions" class="goal-chip-row" role="group" aria-label="Mention members" data-i18n-attrs="aria-label"></div></div>
             <div class="input-card" id="inputCard">
-              <div class="attach-row" id="attachRow"></div>
-              <div class="discussion-recipients" id="recipientRow"><span class="recipient-label" data-i18n>Reply from</span><div id="mentions" class="goal-chip-row" role="group" aria-label="Mention members" data-i18n-attrs="aria-label"></div></div>
               <label class="sr-only" for="message" data-i18n>Message</label>
               <textarea id="message" rows="2" maxlength="60000" placeholder="Share a question or paste material…" data-i18n-attrs="placeholder"></textarea>
               <div class="input-row">
@@ -78,7 +77,20 @@
               </div>
             </div>
           </form>
-          <div class="status-row"><p id="sendHint" class="status-line" data-i18n>No mentions: save a note without calling a model.</p></div>
+          <p id="sendHint" class="sr-only">No mentions: save a note without calling a model.</p>
+          <div class="composer-metrics" id="discussionMetrics">
+            <div class="composer-metrics-summary">
+              <div class="composer-metric composer-metric-speed" id="discussionSpeed" hidden role="status" aria-label="Generation speed" data-i18n-attrs="aria-label">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg>
+                <span id="discussionSpeedText">0 tok/s</span>
+              </div>
+              <div class="composer-metric composer-metric-tokens" id="discussionTokens" hidden role="status" aria-label="Conversation tokens" data-i18n-attrs="aria-label">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><ellipse cx="12" cy="5" rx="7.5" ry="2.8"/><path d="M4.5 5v7c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8V5"/><path d="M4.5 12v7c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8v-7"/></svg>
+                <span id="discussionTokensText">0 tok</span>
+              </div>
+              <button class="ctx-ring" id="discussionCtxRing" hidden aria-label="Context usage" data-i18n-attrs="aria-label"><svg viewBox="0 0 36 36"><circle class="ctx-track" cx="18" cy="18" r="15.5"/><circle class="ctx-fill" id="discussionCtxFill" cx="18" cy="18" r="15.5"/></svg><span class="ctx-ring-label" id="discussionCtxLabel"></span></button>
+            </div>
+          </div>
         </div>
       </div>
     </main>
@@ -174,6 +186,8 @@
   <script src="../../../node_modules/katex/dist/katex.min.js"></script>
   <script src="../shared/markdown-math.js"></script>
   <script src="../shared/markdown-paths.js"></script>
+  <script src="../shared/attachment-references.js"></script>
+  <script src="../chat/attachment-editor.js"></script>
   <script src="../../../node_modules/@highlightjs/cdn-assets/highlight.min.js"></script>
   <script src="../../../node_modules/papaparse/papaparse.min.js"></script>
   <script src="../chat/markdown-preview.js"></script>

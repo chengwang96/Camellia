@@ -34,7 +34,8 @@ test('a long Unicode temporary path still supports authenticated Unix IPC and cl
             name: 'camellia_get_goal', arguments: { run_token: 'fixture' } }) + '\\n'));
           socket.on('data', chunk => { text += chunk; }); socket.on('end', () => resolve(JSON.parse(text)));
         });
-        assert.equal(response.ok, true); assert.equal(calls, 1);
+        const parsed = response.result !== undefined ? JSON.parse(response.result) : response;
+        assert.equal(parsed.ok, true); assert.equal(calls, 1);
         await bridge.close(); await bridge.close();
         assert.equal(fs.existsSync(directory), false, 'Closing removes the private socket directory');
       } finally { await bridge.close(); }
@@ -51,7 +52,14 @@ test('packaged stdio helper includes every local tool schema dependency', () => 
   const unpacked = require('../package.json').build.asarUnpack;
   for (const file of ['goal-mcp-stdio.js', 'goal-tools.js', 'task-tools.js', 'conversation-tools.js', 'find-tools.js', 'context-tools.js', 'skill-tools.js', 'review-tools.js', 'memory-tools.js'])
     assert.ok(unpacked.includes('src/engines/' + file), file);
+  assert.ok(unpacked.includes('src/engines/goal-mcp-result.js'), 'goal-mcp-result.js');
   assert.ok(unpacked.includes('src/shared/json-lines.js'));
+});
+
+test('computer-use approval waits stay inside the long-tool timeout', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'engines', 'goal-mcp-stdio.js'), 'utf8');
+  assert.match(source, /LONG_TOOL_TIMEOUT_MS = 15 \* 60 \* 1000/);
+  assert.match(source, /'camellia_computer_use_start'/);
 });
 
 test('reviewer bridges expose only the report tool while still disabling native web', async () => {
@@ -243,4 +251,27 @@ test('stdio MCP lists tools and forwards authenticated calls to the application'
   assert.equal(calls.at(-1).name, 'camellia_task_create');
   const badInterval = await request('tools/call', { name: 'camellia_task_create', arguments: { run_token: 'current', instruction: 'Check logs', user_request: 'Create a scheduled task', intervalMinutes: '10' } });
   assert.equal(badInterval.result.isError, true);
+});
+
+test('large computer-use screenshots survive the stdio bridge and MCP envelope', { timeout: 30000 }, async t => {
+  const screenshot = Buffer.alloc(3 * 1024 * 1024, 0x61).toString('base64');
+  assert.ok(screenshot.length > 1_900_000, 'fixture must exceed the former transport cap');
+  const extraTools = require('../src/engines/computer-use-tools').tools
+    .filter(tool => tool.name === 'camellia_computer_use_act');
+  const bridge = await createGoalToolBridge({ node: process.execPath, extraTools,
+    call: () => ({ ok: true, task_id: 'task-1', images: [{ mimeType: 'image/jpeg', data: screenshot }] }) });
+  const proc = spawn(bridge.config.command, bridge.config.args, { env: { ...process.env, ...bridge.config.env }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const pending = new Map(); let sequence = 0;
+  const lines = readline.createInterface({ input: proc.stdout });
+  lines.on('line', line => { const reply = JSON.parse(line); pending.get(reply.id)?.(reply); pending.delete(reply.id); });
+  const request = (method, params) => new Promise(resolve => { const id = ++sequence; pending.set(id, resolve); proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); });
+  t.after(() => { proc.kill(); lines.close(); bridge.close(); });
+  const reply = await request('tools/call', { name: 'camellia_computer_use_act',
+    arguments: { run_token: 'run-token', task_id: 'task-1', action: 'screenshot' } });
+  assert.equal(reply.result.isError, false);
+  assert.equal(reply.result.content.length, 2);
+  assert.equal(JSON.parse(reply.result.content[0].text).task_id, 'task-1');
+  assert.equal(reply.result.content[1].type, 'image');
+  assert.equal(reply.result.content[1].mimeType, 'image/jpeg');
+  assert.equal(reply.result.content[1].data, screenshot);
 });

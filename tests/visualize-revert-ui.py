@@ -22,17 +22,17 @@ with sync_playwright() as p:
               window.reverted = [];
               window.loads = 0;
               window.dshDesktop = {
-                visualizeGet: async ({ cardId }) => {
+                visualizeGet: async ({ cardId, revision }) => {
                   loads += 1;
-                  return { ok: true, card: { cardId, title: 'Edited', mode: 'card', style: 'paper',
+                  return { ok: true, card: { cardId, revision, title: 'Edited', mode: 'card', style: 'paper',
                     html: '<div>content</div>', state: {},
                     externalEdit: loads === 1 } };
                 },
                 visualizeState: async () => ({ ok: true }),
-                visualizeRevert: async ({ cardId }) => { reverted.push(cardId); return { ok: true }; },
+                visualizeRevert: async request => { reverted.push(request); return { ok: true }; },
               };
-              const card = CamelliaVisualize.mount({ cardId: 'card-1', title: 'Edited', mode: 'card' },
-                { sessionId: 's' });
+              const card = CamelliaVisualize.mount({ cardId: 'card-1', title: 'Edited', revision: 2, mode: 'card' },
+                { sessionId: 's', pinned: true });
               document.querySelector('#host').append(card);
             }""")
         page.wait_for_timeout(900)
@@ -40,7 +40,8 @@ with sync_playwright() as p:
         assert banner.is_visible(), 'stale banner must show for an externally edited card'
         page.locator('.visualize-revert').click()
         page.wait_for_timeout(700)
-        assert page.evaluate('reverted') == ['card-1'], page.evaluate('reverted')
+        assert page.evaluate('reverted') == [{'sessionId': 's', 'cardId': 'card-1', 'revision': 2}]
+        assert page.locator('.visualize-version').inner_text() == 'v2'
         assert page.evaluate('loads') >= 2, page.evaluate('loads')
         assert page.locator('.visualize-stale').is_hidden(), 'banner clears after restore'
         assert not errors, errors

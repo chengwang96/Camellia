@@ -9,7 +9,7 @@ with sync_playwright() as playwright:
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.add_init_script("""
-      window.calls = {checks: 0, settings: [], launches: [], mobile: 0};
+      window.calls = {checks: 0, settings: [], launches: [], switches: [], mobile: 0};
       window.rows = ['claude', 'codex', 'dsh', 'kimi', 'antigravity', 'grok'].map(id => ({
         id, name: id, status: 'ready', version: '1.0.0', mode: 'api'
       }));
@@ -19,7 +19,8 @@ with sync_playwright() as playwright:
       rows[5].external = true;
       window.dshDesktop = {
         onRuntimeState(fn) { window.runtimeChanged = fn; },
-        onNetworkHealth() {}, onLanguageChanged() {},
+        onNetworkHealth() {}, onLanguageChanged() {}, onConversationStatus() {},
+        async homeOverview() { return {ok: true, active: [], recent: [], total: 0, workspaces: []}; },
         async workbenchSettings() { return {ok: true, language: 'zh-CN'}; },
         async runtimeState() { return {ok: true, engines: structuredClone(rows)}; },
         async runtimeCheckUpdates() {
@@ -32,7 +33,8 @@ with sync_playwright() as playwright:
         },
         async openSettingsWindow(target) { calls.settings.push(target); return {ok: true}; },
         async openMobileAccess() { calls.mobile++; return window.mobileError ? {ok: false, error: 'Cannot open mobile access'} : {ok: true}; },
-        async switchMode(mode) { calls.launches.push(mode); return {ok: true, canceled: true}; }
+        async switchMode(mode) { calls.launches.push(mode); return {ok: true, canceled: true}; },
+        async conversationSwitch(payload) { calls.switches.push(payload); return {ok: true, canceled: true}; }
       };
     """)
     page.goto((repo / 'src/renderer/home/home.html').as_uri(), wait_until='networkidle')
@@ -48,7 +50,7 @@ with sync_playwright() as playwright:
     expect(page.locator('.runtime-update:visible')).to_have_count(2)
     cli_badge = page.locator('[data-runtime-update=antigravity]')
     expect(cli_badge).to_be_visible()
-    expect(page.locator('.harness-card .entry-description')).to_have_count(0)
+    expect(page.locator('.engine-button')).to_have_count(6)
     badge.click()
     assert page.evaluate('calls.settings') == [{'page': 'engines', 'engine': 'claude', 'focus': 'updates'}]
     assert page.evaluate('calls.launches') == []
@@ -59,14 +61,19 @@ with sync_playwright() as playwright:
     expect(cli_badge).to_be_hidden()
     page.evaluate("runtimeRows.get('antigravity').mode = 'subscription'; renderRuntimeUpdates()")
     expect(cli_badge).to_be_visible()
+    page.evaluate("rows[1].updating = true; runtimeChanged(structuredClone(rows))")
+    expect(page.locator('#enterCodex .engine-state')).to_contain_text('正在更新 Codex')
+    page.evaluate("rows[1].updating = false; runtimeChanged(structuredClone(rows))")
     page.evaluate("rows[0].updating = true; runtimeChanged(structuredClone(rows))")
     expect(page.locator('#enterClaude')).to_be_disabled()
+    expect(page.locator('#enterClaude .engine-state')).to_contain_text('正在更新 Claude')
     expect(badge).to_be_hidden()
     page.evaluate("rows[0].updating = false; runtimeChanged(structuredClone(rows))")
+    expect(page.locator('#enterClaude .engine-state')).to_contain_text('进入 Claude')
     expect(badge).to_be_visible()
     page.locator('#enterClaude').click()
     expect(page.locator('#enterClaude')).to_be_enabled()
-    assert page.evaluate('calls.launches') == ['claude']
+    assert page.evaluate('calls.switches') == [{'engine': 'claude', 'newSession': True}]
     page.evaluate("window.dispatchEvent(new Event('focus'))")
     page.wait_for_function('!checkingRuntimeUpdates')
     assert page.evaluate('calls.checks') == 1, 'Focus should reuse a recent check'
@@ -84,17 +91,16 @@ with sync_playwright() as playwright:
     expect(page.locator('#homeStatus')).to_have_text('Cannot open mobile access')
     page.evaluate("window.mobileError = false; document.getElementById('homeStatus').textContent = ''")
     expect(badge).to_contain_text('Update available')
+    expect(page.locator('#enterClaude .engine-state')).to_contain_text('Open Claude')
     expect(badge).to_have_attribute('title', 'Claude Code runtime: v1.0.0 → v2.0.0. View update')
     for scheme in ['light', 'dark']:
         page.emulate_media(color_scheme=scheme)
         for width in [1100, 720, 375, 320]:
             page.set_viewport_size({'width': width, 'height': 900})
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-            icon = page.locator('#enterClaude .agent-symbol').bounding_box()
-            update = badge.bounding_box()
-            title = page.locator('#enterClaude .entry-title').bounding_box()
-            assert update['x'] >= icon['x'] + icon['width']
-            assert update['y'] + update['height'] <= title['y'], 'Badge must not overlap the engine name'
+            badge_y = badge.bounding_box()['y']
+            state_y = page.locator('#enterClaude .engine-state').bounding_box()['y']
+            assert badge_y >= state_y, 'Badge must sit below the compact engine details'
         page.screenshot(path=str(screenshots / f'home-mobile-{scheme}.png'), full_page=True)
 
     # An update completed in Settings must clear the stale reminder on return.

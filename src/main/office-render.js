@@ -110,7 +110,7 @@ function renderDocumentHtml(body) {
     .office-math{white-space:nowrap}.office-math math{font-family:'Cambria Math','STIX Two Math','Latin Modern Math',serif;font-size:1em}
     .custom-geometry>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}.custom-geometry>.shape-text{position:absolute;inset:0}
     .picture{overflow:hidden}.picture img{display:block;width:100%;height:100%;object-fit:contain}.picture.missing{display:flex;align-items:center;justify-content:center;background:#f2f4f6;border:1px dashed #c3c9d0;color:#525962;font:11px Arial;overflow:hidden}
-    .chart{overflow:hidden;background:#ffffff;border:1px solid #e1e4e8;padding:.5cqw;font:11px Arial}.chart strong{display:block;font-size:1.2cqw}.chart table{border-collapse:collapse;width:100%}.chart th,.chart td{border:1px solid #e1e4e8;padding:1px 3px;text-align:right;font-weight:400}.chart th:first-child{text-align:left}
+    .chart{overflow:hidden;background:#ffffff;border:1px solid #e1e4e8;padding:.5cqw;font:1.05cqw Arial}.chart strong{display:block;font-size:1.2cqw}.chart table{border-collapse:collapse;width:100%}.chart th,.chart td{border:1px solid #e1e4e8;padding:.1cqw .3cqw;text-align:right;font-weight:400}.chart th:first-child{text-align:left}
     @media(max-width:600px){body{padding:12px}.paper{padding:24px}}
   </style></head><body>${body}</body></html>`;
 }

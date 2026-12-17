@@ -65,8 +65,10 @@ test('pasted text storage rejects empty and oversized payloads', t => {
 
 test('the composer turns long pastes into attachments and keeps short ones inline', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/renderer/chat/chat.js'), 'utf8');
+  const editor = fs.readFileSync(path.join(__dirname, '../src/renderer/chat/attachment-editor.js'), 'utf8');
   assert.match(source, /if \(!files\.length\) \{\s*await attachLongPastedText\(e\);[\s\S]*?\n\s*return;/);
   assert.match(source, /if \(goalUI\.isDraft\(\)\) return;[\s\S]*?if \(!window\.CamelliaLongPaste\.shouldAttach\(text\)\) return;[\s\S]*?savePastedText/);
   assert.match(source, /insertPlainText\(text\)[\s\S]*?Could not save the pasted text\./);
-  assert.match(source, /input\.setRangeText\(text, start, end, 'end'\);[\s\S]*?renderSlash\(\)/);
+  assert.match(editor, /input\.setRangeText\(text, start, end, 'end'\);/);
+  assert.match(source, /composerEditor\.insert\(text\);[\s\S]*?renderSlash\(\)/);
 });

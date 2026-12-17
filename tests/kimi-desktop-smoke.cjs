@@ -144,8 +144,9 @@ async function main() {
   await until("document.querySelector('#permMask.visible')");
   // Switching harnesses must not strand a pending native approval.
   await js("document.querySelector('#backToHome').click()");
-  await until("document.querySelector('#enterKimi')");
-  await js("document.querySelector('#enterKimi').click()");
+  await until("document.querySelector('#activeSessions .session-card[data-engine=\"kimi\"]')");
+  await js("document.querySelector('#activeSessions .session-card[data-engine=\"kimi\"]').click()");
+  await until("document.body.dataset.harness === 'kimi'");
   await until("document.querySelector('#permMask.visible')");
   assert.equal(await js("document.querySelector('#permDefaultActions').hidden"), true);
   assert.ok(await js("document.querySelectorAll('#permOptions button').length >= 2"));

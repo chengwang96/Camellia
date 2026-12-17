@@ -32,7 +32,7 @@ final class VisualizationDialog extends Dialog {
     private final Palette palette;
     private WebView webView;
     /** Writes the card's interaction state back to the computer. */
-    private java.util.function.Consumer<org.json.JSONObject> stateSink;
+    private java.util.function.Consumer<String> stateSink;
     private final ProgressBar loading;
     private final boolean chinese;
     private final String selectionKey = "__camelliaSelection" + java.util.UUID.randomUUID().toString().replace("-", "");
@@ -54,10 +54,8 @@ final class VisualizationDialog extends Dialog {
     private double manualScale = 1, displayedScale = 1;
     private boolean documentReady;
     private boolean hardwareEditorPending;
-    private long lastStateSignature = Long.MIN_VALUE;
-    private org.json.JSONObject pendingState;
+    private String pendingState;
     private final Runnable flushState = this::flushPendingState;
-    private static final String STATE_KEY = "__camelliaCardState";
     private final Runnable pollViewer = new Runnable() {
         @Override public void run() {
             WebView browser = webView;
@@ -280,25 +278,21 @@ final class VisualizationDialog extends Dialog {
      * conversation-scoped state endpoint. Only the state object is sent, never
      * the token or the card document.
      */
-    void setStateSink(java.util.function.Consumer<org.json.JSONObject> sink) { stateSink = sink; }
+    void setStateSink(java.util.function.Consumer<String> sink) { stateSink = sink; }
 
     private void captureState() {
         WebView browser = webView;
-        java.util.function.Consumer<org.json.JSONObject> sink = stateSink;
-        if (browser == null || !documentReady || sink == null) return;
-        browser.evaluateJavascript("(function(){var h=window.camelliaVisualize;"
-            + "if(!h||!h.state)return null;try{return JSON.stringify(h.state.get()||{});}catch(_){return null;}})()",
+        if (browser == null || !documentReady || stateSink == null) return;
+        // Opening a card must not replay the initial state over a desktop edit.
+        browser.evaluateJavascript("window.__camelliaTakeCardState?.()",
             value -> {
-                if (browser != webView || value == null || "null".equals(value)) return;
+                if (browser != webView || value == null || value.length() > 2 * 65536 + 2 || !value.startsWith("\"")) return;
                 try {
                     String decoded = new org.json.JSONArray("[" + value + "]").getString(0);
-                    org.json.JSONObject state = new org.json.JSONObject(decoded);
-                    long signature = decoded.hashCode();
-                    if (signature == lastStateSignature) return;
-                    lastStateSignature = signature;
+                    if (decoded.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 65536) return;
                     // Coalesce bursts (a dragged slider emits state on every
                     // tick) into one write a couple of seconds later.
-                    pendingState = state;
+                    pendingState = decoded;
                     viewerHandler.removeCallbacks(flushState);
                     viewerHandler.postDelayed(flushState, 1800);
                 } catch (org.json.JSONException ignored) { /* A card may keep state internal. */ }
@@ -306,8 +300,8 @@ final class VisualizationDialog extends Dialog {
     }
 
     private void flushPendingState() {
-        org.json.JSONObject state = pendingState;
-        java.util.function.Consumer<org.json.JSONObject> sink = stateSink;
+        String state = pendingState;
+        java.util.function.Consumer<String> sink = stateSink;
         if (state == null || sink == null) return;
         pendingState = null;
         sink.accept(state);

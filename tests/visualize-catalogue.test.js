@@ -25,7 +25,9 @@ test('the compaction catalogue names existing cards so a duplicate is avoidable'
     assert.match(text, /· v2 ·/);
     assert.match(text, /Wave basics/);
     assert.match(text, /Element delay/);
-    assert.match(text, /action:"update"/);
+    assert.match(text, /action:"publish"/);
+    assert.match(text, /action:"show"/);
+    assert.doesNotMatch(text, /action:"update"/);
     assert.equal(manager.visualizationCatalogue({ id: 'conversation-2' }), '');
   } finally {
     removeTree(root);

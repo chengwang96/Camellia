@@ -63,16 +63,16 @@ let insightsLoaded = false, insightsPending = null, insightsRevision = 0;
 let balanceKey = null, usageData = [], usageSource = 'all', usageDetailsResetTimer = null;
 let currentPreferences = null;
 let catalog = [], catalogSelected = new Set(), catalogProvider = null;
-let statusTimer;
-function status(text, error = false) {
+let statusTimer, statusScope;
+function status(text, error = false, { scope, timeoutMs = error ? 0 : 2500 } = {}) {
+  if (scope?.closest('[hidden]')) return;
   const toast = $('statusToast');
   if (text) text = window.CamelliaI18n?.t?.(text) || text;
   $('status').textContent = text; $('status').className = error ? 'error' : '';
   clearTimeout(statusTimer);
+  statusScope = scope;
   toast.hidden = !text;
-  // An error stays until the next message; a routine note fades out so it does
-  // not linger as a permanent banner.
-  if (text && !error) statusTimer = setTimeout(() => { if (!$('status').classList.contains('error')) toast.hidden = true; }, 2500);
+  if (text && timeoutMs) statusTimer = setTimeout(() => { toast.hidden = true; }, timeoutMs);
 }
 // Provider edits save on change, like the engine and subscription pages. A
 // revision counter survives an edit that lands while a save is in flight.
@@ -213,6 +213,12 @@ function providerAvailability(provider) {
   if (available > 0) return { text: t('{0} / {1} available').replace('{0}', String(available)).replace('{1}', String(keys.length)), cls: 'warn' };
   return { text: t('Needs attention'), cls: 'bad' };
 }
+function providerRouteState(provider) {
+  if (provider.enabled === false) return { cls: '', text: window.CamelliaI18n.t('Provider disabled') };
+  if (!(provider.keys || []).length) return { cls: '', text: window.CamelliaI18n.t('Add a key to connect') };
+  const availability = providerAvailability(provider);
+  return { cls: availability.cls, text: availability.text };
+}
 function providerQuotaSummary(provider) {
   const t = window.CamelliaI18n.t;
   const snapshots = [];
@@ -313,12 +319,21 @@ function setApiTab(next, { focusTab = false } = {}) {
   if (!current() && apiTab === 'quota') renderBalances();
   if (focusTab) requestAnimationFrame(() => (apiTab === 'quota' ? $('apiQuotaTab') : $('apiConnectTab')).focus());
 }
+function dismissHiddenStatus() {
+  if (statusScope?.closest('[hidden]')) status('');
+}
 function setView(next, engine, focus) {
   let requestedApiTab = null;
   if (isDirty()) void flushSave();
   // Keep older download links working, including the requested engine.
   if (next === 'runtimes') next = focus === 'python' || focus === 'runtime-path-python' ? 'general' : 'engines';
   if (next === 'general' && ['quickSwitchModels', 'conversationSessionTtl', 'conversationSessionLimit'].includes(focus)) next = 'models';
+  if (next === 'models' && ['subscriptionModels', 'subscriptionModelsTitle'].includes(focus)) { next = 'subscriptions'; focus = null; }
+  if (next === 'models' && ['webToolsSection', 'webToolsProvider', 'webToolsFetchMode', 'webToolsAddApi'].includes(focus)) { next = 'network'; focus = 'networkWebToolsSection'; }
+  if (next === 'models' && ['multiKeyConcurrency', 'multiKeyFailover'].includes(focus)) { next = 'providers'; focus = null; }
+  if (next === 'models' && ['preloadWebProviders'].includes(focus)) { next = 'general'; focus = null; }
+  if (next === 'models' && ['computerUseEnabled', 'computerUseNoConfirmation', 'computerUseCuaDriver', 'computerUseChromeMcp',
+    'computerUseDesktopStatus', 'computerUseRuntimeStatus', 'computerUseAdvanced'].includes(focus)) { next = 'channels'; focus = null; }
   if (next === 'engines' && focus === 'account') { next = 'subscriptions'; focus = engine; }
   if (next === 'providers' && ['kimi', 'codex', 'antigravity'].includes(focus)) next = 'subscriptions';
   if (next === 'balances') { next = 'providers'; requestedApiTab = 'quota'; }
@@ -332,6 +347,9 @@ function setView(next, engine, focus) {
   if (!titles[next]) next = 'general';
   view = next;
   for (const id of Object.keys(titles)) $(id + 'Page').hidden = id !== next;
+  // A status toast belongs to the page that raised it. Leaving that page must
+  // clear it rather than showing an unrelated message over the next panel.
+  if (typeof statusScope !== 'undefined' && statusScope?.closest('[hidden]')) status('');
   document.querySelectorAll('[data-view]').forEach(button => { button.classList.toggle('active', button.dataset.view === next); button.setAttribute('aria-current', button.dataset.view === next ? 'page' : 'false'); });
   renderPageHeader();
   if (next === 'providers') setApiTab(requestedApiTab || 'connect');
@@ -354,7 +372,7 @@ function setView(next, engine, focus) {
   if (next === 'models') void renderModelSettings();
   if (next === 'archived') void renderArchived();
   if (next === 'calendar') void calendarUI.refresh(focus);
-  if (next === 'network') void loadNetworkSettings(focus);
+  if (next === 'network') { renderWebToolsSettings(); void loadNetworkSettings(focus); }
   if (next === 'data' && focus) requestAnimationFrame(() => {
     if (view === 'data' && $(focus)?.closest('#dataPage')) $(focus).scrollIntoView({ block: 'center' });
   });
@@ -378,7 +396,8 @@ function navigateSettings(target = {}) {
   setView(target.subscriptionId ? 'subscriptions' : target.page || 'general', target.engine,
     target.subscriptionId ? 'kimi' : target.tab || target.focus);
 }
-const engineUI = window.createEngineSettingsUI({ api, status, navigate: navigateSettings });
+const engineUI = window.createEngineSettingsUI({ api, status, dismissHiddenStatus, navigate: navigateSettings,
+  onAccountPanelShown: (engine, panel) => void renderSubscriptionVisibility(engine, panel) });
 const calendarUI = createCalendarUI($('calendarPage'), api, {
   createCollection: createCalendarSettingsCollection,
 });
@@ -474,26 +493,37 @@ function renderEditor() {
   if (!p) { $('editor').innerHTML = ''; return; }
   $('editor').innerHTML = `<button class="back" id="backProviders" data-i18n>← All providers</button>
     <div class="editor-heading"><span class="provider-mark">${brandMark(p)}</span><input id="pName" value="${esc(p.name)}" aria-label="Provider name" data-i18n-attrs="aria-label"><label class="provider-enabled"><input id="pEnabled" type="checkbox" ${p.enabled ? 'checked' : ''}><span data-i18n>Enabled</span></label></div>
-    <div class="provider-options"><label class="priority-control" for="pPriority"><span data-i18n>API priority</span><select id="pPriority" aria-describedby="pPriorityHint"><option value="-1" data-i18n>Low</option><option value="0" data-i18n>Default</option><option value="1" data-i18n>High</option></select></label>
+    <section class="provider-route-summary" id="providerRouteSummary" aria-label="Route summary" data-i18n-attrs="aria-label">
+      <div class="route-summary-main">
+        <span class="route-summary-eyebrow" data-i18n>Route now</span>
+        <div class="route-summary-chain" id="routeSummaryChain"></div>
+        <p class="route-summary-copy" id="routeSummaryCopy"></p>
+      </div>
+      <div class="route-summary-side">
+        <span class="route-summary-state" id="routeSummaryState"></span>
+        <label class="route-priority-control" for="pPriority"><span data-i18n>API priority</span><select id="pPriority" aria-describedby="pPriorityHint"><option value="-1" data-i18n>Low</option><option value="0" data-i18n>Default</option><option value="1" data-i18n>High</option></select></label>
+        <button type="button" class="settings-help-toggle route-help-toggle" id="providerRoutingToggle" aria-expanded="false" aria-controls="providerRoutingHelp"><span data-i18n>Routing behavior</span></button>
+      </div>
+    </section>
+    <div class="provider-options" id="providerOptions">
       <p class="hint" id="pPriorityHint" data-i18n>Routes use High, Default, then Low priority.</p>
-      <button type="button" class="settings-help-toggle" id="providerRoutingToggle" aria-expanded="false" aria-controls="providerRoutingHelp"><span data-i18n>Routing behavior</span></button>
       <div id="providerRoutingHelp" class="settings-help provider-routing-help" hidden><p class="hint" data-i18n>Manage concurrency and failover in Model Settings. Next route switches among available keys at the highest available priority.</p></div>
     </div>
     ${p.type.startsWith('mimo-token-plan-') ? '<p class="hint" id="mimoTokenPlanHint" data-i18n>Use your Token Plan tp- key and the region shown in your console. Coding use only. Do not add a pay-as-you-go route for the same model unless you want paid fallback. Check remaining Credits in the MiMo console.</p>' : ''}
     ${p.type === 'mimo' ? '<p class="hint" id="mimoApiHint" data-i18n>Use a regular MiMo API key, not a Token Plan tp- key. Requests are billed to your API balance. Adding this provider alongside Token Plan for the same model allows paid fallback.</p>' : ''}
-    <div class="section-head key-pool-head"><h2 data-i18n>${p.type === 'qclaw' ? 'Connection' : 'API Key'}<span class="section-count" id="keyCount"></span></h2><div class="section-actions"><button id="showImport" ${p.type === 'qclaw' ? 'hidden' : ''} data-i18n>Import keys</button><button id="addKey" ${p.type === 'qclaw' ? 'hidden' : ''} data-i18n>+ Add key</button></div></div>
+    <div class="section-head key-pool-head"><h2 data-i18n>${p.type === 'qclaw' ? 'Connection' : 'Key pool'}<span class="section-count" id="keyCount"></span></h2><div class="section-actions"><button id="showImport" ${p.type === 'qclaw' ? 'hidden' : ''} data-i18n>Import keys</button><button id="addKey" ${p.type === 'qclaw' ? 'hidden' : ''} data-i18n>+ Add key</button></div></div>
     <p class="hint key-pool-hint" id="keyOrderHint" ${p.type === 'qclaw' ? 'hidden' : ''} data-i18n>Keys are tried in order. Open Details for usage and actions.</p>
     <div id="keyImport" class="key-import" hidden><label for="bulkKeys" data-i18n>One key per line</label><textarea id="bulkKeys" placeholder="Paste API keys" spellcheck="false" aria-describedby="bulkKeysHint" data-i18n-attrs="placeholder"></textarea><button id="importKeys" data-i18n>Add to key pool</button><p class="hint" id="bulkKeysHint" data-i18n>Duplicate keys for this provider are merged on save.</p></div>
     <div id="keyRows" class="key-list"></div>
-    <div class="section"><div class="section-head"><h2 data-i18n>Model</h2><button id="mapModels" data-i18n>Map model aliases</button><button id="discoverModels" data-i18n>Fetch models</button></div><div id="modelChips" class="model-chips"></div>
+    <div class="section"><div class="section-head"><h2 data-i18n>Models</h2><button id="mapModels" data-i18n>Map model aliases</button><button id="discoverModels" data-i18n>Fetch models</button></div><div id="modelChips" class="model-chips"></div>
+      <div class="validation-panel"><div class="row verify-row"><label data-i18n>Validation model<select id="verifyModel" aria-label="Validation model" data-i18n-attrs="aria-label"></select></label><button id="verifyNow" data-verify-now aria-describedby="verifyHint" data-i18n>Validate</button></div><p class="hint" id="verifyHint" data-i18n>Validate sends a short model request and may incur a charge. Fetching the catalog only checks catalog access.</p></div>
       <details class="advanced" id="modelAdvanced"><summary data-i18n>Manual models and mappings</summary><p class="hint" data-i18n>Use one routing ID for aliases of the same model; keep versions, dates, variants and moving aliases separate. Recognized owner prefixes and case normalize automatically; upstream IDs stay unchanged. Saves automatically.</p><div class="table-scroll"><table class="model-table"><thead><tr><th data-i18n>Routing model ID</th><th data-i18n>Upstream model ID</th><th data-i18n>Protocol</th><th data-i18n>Context</th><th></th></tr></thead><tbody id="modelRows"></tbody></table></div><datalist id="routingModelIds"></datalist><button id="addModel" data-i18n>+ Add model</button></details>
-      <div class="row verify-row" style="margin-top:18px"><label data-i18n>Validation model<select id="verifyModel" aria-label="Validation model" data-i18n-attrs="aria-label"></select></label><button id="verifyNow" data-verify-now aria-describedby="verifyHint" data-i18n>Validate</button></div><p class="hint" id="verifyHint" data-i18n>Validate sends a short model request and may incur a charge. Fetching the catalog only checks catalog access.</p>
     </div>
-    <details class="advanced section" id="connectionAdvanced" ${p.type === 'custom' ? 'open' : ''}><summary data-i18n>Advanced connection settings</summary><div class="grid">
+    <details class="advanced section secondary-settings" id="connectionAdvanced" ${p.type === 'custom' ? 'open' : ''}><summary data-i18n>Advanced connection settings</summary><div class="grid">
       <div class="full"><label for="pUrl" data-i18n>API URL</label><input id="pUrl" value="${esc(p.baseUrl)}" placeholder="https://api.example.com/v1" spellcheck="false" data-i18n-attrs="placeholder"></div>
       <div><label for="pProtocol" data-i18n>Default protocol</label><select id="pProtocol"><option value="openai" data-i18n>OpenAI Chat Completions</option><option value="anthropic" data-i18n>Anthropic Messages</option><option value="dual" data-i18n>Both protocols</option></select></div>
       <div class="full" id="aUrlField"><label for="pAUrl" data-i18n>Anthropic URL (leave blank if the same)</label><input id="pAUrl" value="${esc(p.anthropicBaseUrl || '')}" spellcheck="false"></div></div></details>
-    <details class="advanced section"><summary data-i18n>Active routes and priority</summary><div id="routeRows"></div></details>
+    <details class="advanced section secondary-settings"><summary data-i18n>Active routes and priority</summary><div id="routeRows"></div></details>
     <button id="deleteProvider" class="danger remove-provider" data-i18n>Remove provider</button>`;
   $('pProtocol').value = p.protocol; $('aUrlField').hidden = p.protocol !== 'dual';
   $('backProviders').onclick = () => { void flushSave(); selected = null; renderEditor(); };
@@ -507,13 +537,13 @@ function renderEditor() {
   $('pProtocol').onchange = e => { p.protocol = e.target.value; $('aUrlField').hidden = p.protocol !== 'dual'; edited(true); };
   $('pEnabled').onchange = e => { p.enabled = e.target.checked; edited(true); };
   $('pPriority').value = String(Math.sign(p.priority ?? 0));
-  $('pPriority').onchange = e => { p.priority = Number(e.target.value); edited(true); };
+  $('pPriority').onchange = e => { p.priority = Number(e.target.value); edited(true); renderRouteSummary(); };
   $('providerRoutingToggle').onclick = () => {
     const open = $('providerRoutingToggle').getAttribute('aria-expanded') !== 'true';
     $('providerRoutingToggle').setAttribute('aria-expanded', String(open));
     $('providerRoutingHelp').hidden = !open;
   };
-  $('addKey').onclick = () => { const key = { id: uid(), key: '', name: '', enabled: true }; expandedKeys.add(key.id); p.keys.push(key); edited(); renderKeys(); };
+  $('addKey').onclick = () => { const key = { id: uid(), key: '', name: '', enabled: true }; expandedKeys.add(key.id); p.keys.push(key); edited(); renderKeys(); renderRouteSummary(); };
   $('showImport').onclick = () => { $('keyImport').hidden = !$('keyImport').hidden; if (!$('keyImport').hidden) $('bulkKeys').focus(); };
   $('importKeys').onclick = () => {
     const keys = [...new Set($('bulkKeys').value.split(/\r?\n/).map(s => s.trim()).filter(Boolean))];
@@ -526,14 +556,38 @@ function renderEditor() {
       const entry = { id: uid(), key, name: '', enabled: true };
       expandedKeys.add(entry.id); p.keys.push(entry);
     }
-    $('bulkKeys').value = ''; $('keyImport').hidden = true; edited(true); renderKeys();
+    $('bulkKeys').value = ''; $('keyImport').hidden = true; edited(true); renderKeys(); renderRouteSummary();
     status(window.CamelliaI18n.t('Added {0} keys.').replace('{0}', fmt(keys.length)));
   };
-  $('addModel').onclick = () => { p.models.push({ id: '', upstream: '', protocol: 'auto' }); edited(); renderModels(); };
+  $('addModel').onclick = () => { p.models.push({ id: '', upstream: '', protocol: 'auto' }); edited(); renderModels(); renderRouteSummary(); };
   $('mapModels').onclick = () => { $('modelAdvanced').open = true; $('modelRows').querySelector('[data-field="id"]')?.focus(); };
   $('discoverModels').onclick = () => discoverModels(p);
   $('deleteProvider').onclick = () => { for (const key of p.keys) expandedKeys.delete(key.id); config.providers = config.providers.filter(x => x.id !== p.id); selected = null; edited(true); renderEditor(); };
-  renderKeys(); renderModels(); renderRoutes();
+  renderKeys(); renderModels(); renderRoutes(); renderRouteSummary();
+}
+function renderRouteSummary() {
+  const summary = $('providerRouteSummary');
+  if (!summary) return;
+  const p = current();
+  if (!p) return;
+  const t = window.CamelliaI18n.t;
+  const activeKeys = (p.keys || []).filter(key => key.enabled !== false);
+  const models = [...new Set((p.models || []).filter(model => model.id).map(model => routingId(model.id)))];
+  const primary = activeKeys[0];
+  const status = providerRouteState(p);
+  $('routeSummaryChain').innerHTML = [
+    `<span class="route-chip route-provider"><span class="route-chip-mark">${brandMark(p)}</span>${esc(p.name)}</span>`,
+    primary ? `<span class="route-arrow" aria-hidden="true">→</span><span class="route-chip"><span class="route-dot" aria-hidden="true"></span>${esc(keyName(primary))}<small>Key 01</small></span>` : '',
+    models[0] ? `<span class="route-arrow" aria-hidden="true">→</span><span class="route-chip route-model">${esc(models[0])}</span>` : '',
+  ].join('');
+  const priority = (p.priority ?? 0) === 1 ? t('High') : (p.priority ?? 0) === -1 ? t('Low') : t('Default');
+  const fallback = activeKeys.length > 1
+    ? t('Falls back through the {0} remaining keys in order.').replace('{0}', String(activeKeys.length - 1))
+    : t('Add another key to enable fallback.');
+  $('routeSummaryCopy').textContent = `${t(priority)} ${t('priority')}. ${fallback}`;
+  const state = $('routeSummaryState');
+  state.className = `route-summary-state ${status.cls}`;
+  state.textContent = status.text;
 }
 function renderKeys() {
   const p = current(); if (!p) return;
@@ -547,7 +601,7 @@ function renderKeys() {
     const open = expandedKeys.has(k.id) || !k.maskedKey;
     if (open) expandedKeys.add(k.id); else expandedKeys.delete(k.id);
     const detailsId = `key-details-${k.id}`;
-    return `<article class="key-card${open ? ' expanded' : ''}" data-key-card="${k.id}"><div class="key-row"><input type="checkbox" data-key="${i}" data-field="enabled" ${k.enabled ? 'checked' : ''} aria-label="Enable key ${i+1}" data-i18n-attrs="aria-label"><span class="key-order" aria-hidden="true">${String(i + 1).padStart(2, '0')}</span><input class="key-name" data-key="${i}" data-field="name" value="${esc(k.name)}" placeholder="Key ${i+1}" aria-label="Key label ${i+1}" data-i18n-attrs="aria-label placeholder"><input type="password" data-key="${i}" data-field="key" value="${esc(k.key || '')}" placeholder="${esc(k.maskedKey ? k.maskedKey + " · " + window.CamelliaI18n.t("Leave blank to keep") : "Paste API key")}" aria-label="API Key ${i+1}" autocomplete="new-password" spellcheck="false" data-i18n-attrs="aria-label placeholder"><span data-i18n data-badge="${k.id}"></span><button type="button" class="key-disclosure" data-toggle-key="${k.id}" aria-expanded="${open}" aria-controls="${detailsId}" aria-label="Key details" title="Usage and actions" data-i18n-attrs="aria-label title"><span data-i18n>Details</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button></div><div class="key-details" id="${detailsId}" ${open ? '' : 'hidden'}><div class="key-actions"><div class="key-action-group"><button data-verify="${k.id}" data-i18n>Validate</button><button data-key-usage="${k.id}" data-i18n>Usage</button><button data-key-balance="${k.id}" data-i18n>Balance</button></div><div class="key-action-group key-action-secondary"><button data-up-key="${i}" aria-label="Move key up ${i+1}" ${i ? '' : 'disabled'} data-i18n-attrs="aria-label">↑</button><button data-down-key="${i}" aria-label="Move key down ${i+1}" ${i === p.keys.length-1 ? 'disabled' : ''} data-i18n-attrs="aria-label">↓</button><button data-reset-key="${k.id}" data-i18n>Reset</button><button data-remove-key="${i}" aria-label="Remove key ${i+1}" data-i18n-attrs="aria-label">×</button></div></div><div class="key-note" data-note="${k.id}"></div></div></article>`;
+    return `<article class="key-card${open ? ' expanded' : ''}" data-key-card="${k.id}"><div class="key-row"><input type="checkbox" data-key="${i}" data-field="enabled" ${k.enabled ? 'checked' : ''} aria-label="Enable key ${i+1}" data-i18n-attrs="aria-label"><span class="key-order" aria-hidden="true">${String(i + 1).padStart(2, '0')}</span><span class="key-summary"><strong>${esc(k.name || window.CamelliaI18n.t('Key {0}').replace('{0}', String(i + 1)))}</strong><small>${esc(k.maskedKey || window.CamelliaI18n.t('Not saved yet'))}</small></span><input class="key-name" data-key="${i}" data-field="name" value="${esc(k.name)}" placeholder="Key ${i+1}" aria-label="Key label ${i+1}" data-i18n-attrs="aria-label placeholder"><input type="password" data-key="${i}" data-field="key" value="${esc(k.key || '')}" placeholder="${esc(k.maskedKey ? k.maskedKey + " · " + window.CamelliaI18n.t("Leave blank to keep") : "Paste API key")}" aria-label="API Key ${i+1}" autocomplete="new-password" spellcheck="false" data-i18n-attrs="aria-label placeholder"><span data-i18n data-badge="${k.id}"></span><button type="button" class="key-disclosure" data-toggle-key="${k.id}" aria-expanded="${open}" aria-controls="${detailsId}" aria-label="Key details" title="Usage and actions" data-i18n-attrs="aria-label title"><span data-i18n>Details</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button></div><div class="key-details" id="${detailsId}" ${open ? '' : 'hidden'}><div class="key-actions"><div class="key-action-group"><button data-verify="${k.id}" data-i18n>Validate</button><button data-key-usage="${k.id}" data-i18n>Usage</button><button data-key-balance="${k.id}" data-i18n>Balance</button></div><div class="key-action-group key-action-secondary"><button data-up-key="${i}" aria-label="Move key up ${i+1}" ${i ? '' : 'disabled'} data-i18n-attrs="aria-label">↑</button><button data-down-key="${i}" aria-label="Move key down ${i+1}" ${i === p.keys.length-1 ? 'disabled' : ''} data-i18n-attrs="aria-label">↓</button><button data-reset-key="${k.id}" data-i18n>Reset</button><button data-remove-key="${i}" aria-label="Remove key ${i+1}" data-i18n-attrs="aria-label">×</button></div></div><div class="key-note" data-note="${k.id}"></div></div></article>`;
   }).join('') || "<p class=\"hint key-list-empty\" data-i18n>Add a key to connect this provider.</p>";
   updateKeyStats();
 }
@@ -584,7 +638,7 @@ function routeKeySummary(id) {
     .flatMap(provider => provider.keys.filter(key => key.enabled !== false));
   const available = live.enabled === false ? 0 : keys.filter(key => !live.usage?.[key.id]?.blocked && !(live.usage?.[key.id]?.models?.[id]?.until > Date.now())
     && !(live.quotaCheck?.enabled !== false && !live.quota?.[key.id]?.stale && live.quota?.[key.id]?.exhausted)).length;
-  return `Available keys: ${available} / ${keys.length}`;
+  return window.CamelliaI18n.t('Available keys: {0} / {1}').replace('{0}', String(available)).replace('{1}', String(keys.length));
 }
 function renderModelChips() {
   const p = current(); if (!p) return;
@@ -594,7 +648,7 @@ function renderModelChips() {
     if (!groups.has(id)) groups.set(id, []);
     groups.get(id).push(model.upstream);
   }
-  $('modelChips').innerHTML = [...groups].map(([id, upstreams]) => `<span class="model-chip" title="${esc(upstreams.join('\n'))}"><span>${esc(id)} <small data-i18n>${esc(routeKeySummary(id))}</small></span><button type="button" data-remove-model-group="${esc(id)}" aria-label="Remove model ${esc(id)}" data-i18n-attrs="aria-label">×</button></span>`).join('') || "<p class=\"hint\" data-i18n>Fetch the provider catalog and choose models, or add them manually.</p>";
+  $('modelChips').innerHTML = [...groups].map(([id, upstreams]) => `<span class="model-chip" title="${esc(upstreams.join('\n'))}"><span class="model-chip-copy"><strong>${esc(id)}</strong><small>${esc(upstreams.length > 1 ? upstreams.length + ' ' + window.CamelliaI18n.t('upstream IDs') : window.CamelliaI18n.t('Model route'))}</small></span><span class="model-chip-key">${esc(routeKeySummary(id))}</span><button type="button" data-remove-model-group="${esc(id)}" aria-label="Remove model ${esc(id)}" data-i18n-attrs="aria-label">×</button></span>`).join('') || "<p class=\"hint\" data-i18n>Fetch the provider catalog and choose models, or add them manually.</p>";
 }
 function renderModels() {
   const p = current(); if (!p) return;
@@ -774,8 +828,14 @@ function setUsageMoreFiltersOpen(open) {
   $('usageMoreFiltersPanel').hidden = !open;
 }
 
-function usageSourceItem(source, label, tokens, share) {
-  return `<div class="usage-source-item"><div class="usage-source-name"><i class="${source}"></i>${esc(label)}</div><strong>${esc(compact(tokens))}</strong><span class="usage-source-pct">${esc(fmt(share))}%</span></div>`;
+const usageSourceItem = (source, label, tokens, share) => `<div class="usage-source-item" data-usage-source-item="${source}"><span class="usage-source-name"><i class="${source}" aria-hidden="true"></i>${esc(label)}</span><strong>${esc(compact(tokens))}</strong><span class="usage-source-pct">${esc(fmt(share))}%</span></div>`;
+
+function usageSourceSegment(source, label, tokens, share) {
+  const t = window.CamelliaI18n.t;
+  const selected = usageSource === source;
+  const action = selected ? t('Show all sources') : t('Filter by source: {0}').replace('{0}', label);
+  const valueLabel = `${compact(tokens)} Token · ${fmt(share)}%`;
+  return `<button type="button" class="usage-mix-segment ${source}" data-usage-source-item="${source}" aria-pressed="${selected}" aria-label="${esc(`${action} · ${valueLabel}`)}" title="${esc(action)}" style="width:${share}%"></button>`;
 }
 
 function renderUsageSummary(rows, sum) {
@@ -790,8 +850,10 @@ function renderUsageSummary(rows, sum) {
   $('usageScope').textContent = `${usageSourceLabel(usageSource)} · ${usageRangeLabel()}`;
   const apiShare = usageSource === 'subscription' ? 0 : usageSource === 'api' ? (total ? 100 : 0) : usagePercent(apiTokens, total);
   const subscriptionShare = usageSource === 'api' ? 0 : usageSource === 'subscription' ? (total ? 100 : 0) : usagePercent(subscriptionTokens, total);
-  $('usageSourceApiBar').style.width = `${apiShare}%`;
-  $('usageSourceSubscriptionBar').style.width = `${subscriptionShare}%`;
+  $('usageSourceBar').innerHTML = [
+    apiShare > 0 ? usageSourceSegment('api', t('API usage'), apiTokens, apiShare) : '',
+    subscriptionShare > 0 ? usageSourceSegment('subscription', t('Subscription usage'), subscriptionTokens, subscriptionShare) : '',
+  ].join('');
   let legend = '';
   if (usageSource === 'all') {
     legend = usageSourceItem('api', t('API usage'), apiTokens, apiShare)
@@ -1000,6 +1062,15 @@ function renderUsage() {
   renderUsageDestinations(rows, sum);
   renderUsageChart(usageData, timeline, sum);
   renderUsageTable(rows);
+}
+function selectUsageSource(source) {
+  usageSource = source;
+  if (source !== 'all') {
+    $('usageProvider').value = '';
+    $('usageKey').value = '';
+  }
+  fillUsageFilters();
+  renderUsage();
 }
 function revealUsageDetails() {
   const details = $('usageDetails'), target = $('usageDetailsTitle');
@@ -1236,10 +1307,10 @@ $('editor').onclick = async e => {
     if (open) expandedKeys.add(d.toggleKey); else expandedKeys.delete(d.toggleKey);
     return;
   }
-  if (d.removeModelGroup !== undefined) { p.models = p.models.filter(model => routingId(model.id) !== d.removeModelGroup); edited(true); renderModels(); renderRoutes(); }
-  if (d.removeModel !== undefined) { p.models.splice(Number(d.removeModel),1); edited(true); renderModels(); renderRoutes(); }
-  if (d.removeKey !== undefined) { const [removed] = p.keys.splice(Number(d.removeKey),1); if (removed) expandedKeys.delete(removed.id); edited(true); renderKeys(); }
-  if (d.upKey !== undefined || d.downKey !== undefined) { const i = Number(d.upKey ?? d.downKey), j = d.upKey !== undefined ? i-1 : i+1; [p.keys[i], p.keys[j]] = [p.keys[j], p.keys[i]]; edited(true); renderKeys(); }
+  if (d.removeModelGroup !== undefined) { p.models = p.models.filter(model => routingId(model.id) !== d.removeModelGroup); edited(true); renderModels(); renderRoutes(); renderRouteSummary(); }
+  if (d.removeModel !== undefined) { p.models.splice(Number(d.removeModel),1); edited(true); renderModels(); renderRoutes(); renderRouteSummary(); }
+  if (d.removeKey !== undefined) { const [removed] = p.keys.splice(Number(d.removeKey),1); if (removed) expandedKeys.delete(removed.id); edited(true); renderKeys(); renderRouteSummary(); }
+  if (d.upKey !== undefined || d.downKey !== undefined) { const i = Number(d.upKey ?? d.downKey), j = d.upKey !== undefined ? i-1 : i+1; [p.keys[i], p.keys[j]] = [p.keys[j], p.keys[i]]; edited(true); renderKeys(); renderRouteSummary(); }
   try {
     if (d.keyUsage) {
       await assertClean(); $('usageModel').value = '';
@@ -1283,14 +1354,12 @@ function openAccountSettings(engine) {
   if ($('addDialog').open) $('addDialog').close();
   setView('subscriptions', undefined, engine);
 }
-document.querySelectorAll('[data-account-engine]').forEach(button => {
-  button.onclick = () => openAccountSettings(button.dataset.accountEngine);
-});
 function renderPresetAccount() {
   const provider = $('preset').value;
   const engine = ['kimi', 'kimi-code'].includes(provider) ? 'kimi' : provider === 'gemini' ? 'antigravity' : '';
   $('presetAccount').hidden = !engine;
   $('openPresetAccount').dataset.accountEngine = engine;
+  $('openPresetAccount').dataset.i18n = '';
   $('openPresetAccount').textContent = engine === 'kimi' ? 'Open Kimi sign-in settings' : 'Open Google sign-in settings';
   $('presetAccountHint').textContent = engine === 'kimi'
     ? 'Have a Kimi subscription? Use browser sign-in in Kimi Code. This API provider requires a key.'
@@ -1326,9 +1395,7 @@ for (const id of ['usageProvider','usageKey','usageModel']) $(id).onchange = () 
   renderUsage();
 };
 for (const button of document.querySelectorAll('[data-usage-source]')) button.onclick = () => {
-  usageSource = button.dataset.usageSource;
-  fillUsageFilters();
-  renderUsage();
+  selectUsageSource(button.dataset.usageSource);
 };
 for (const button of document.querySelectorAll('[data-usage-metric]')) button.onclick = () => {
   $('usageMetric').value = button.dataset.usageMetric;
@@ -1360,6 +1427,13 @@ $('usageClearFilters').onclick = () => {
   renderUsage();
   setUsageMoreFiltersOpen(false);
   document.querySelector('[data-usage-source="all"]')?.focus({ preventScroll: true });
+};
+$('usageSourceBar').onclick = event => {
+  const item = event.target.closest('[data-usage-source-item]');
+  if (!item) return;
+  const source = item.dataset.usageSourceItem;
+  selectUsageSource(usageSource === source ? 'all' : source);
+  $('usageSourceBar').querySelector(`[data-usage-source-item="${source}"]`)?.focus({ preventScroll: true });
 };
 $('usageDestinations').onclick = event => {
   const destination = event.target.closest('[data-usage-model]');
@@ -1647,8 +1721,9 @@ api.onDataMigrationProgress(state => {
 // engine gets a model and a reasoning level; both are applied together when the
 // composer's model menu is double-clicked.
 const QUICK_SWITCH_ENGINES = [['claude', 'Claude Code'], ['codex', 'Codex CLI'], ['dsh', 'DSH'], ['kimi', 'Kimi Code'], ['antigravity', 'Antigravity'], ['grok', 'Grok Build']];
-const SUBSCRIPTION_MODEL_ENGINES = [['codex', 'ChatGPT'], ['kimi', 'Kimi'], ['antigravity', 'Google'], ['grok', 'Grok']];
-let modelPreferences = null, subscriptionModelAccounts = {}, visibilitySaving = false, modelSettingsSeq = 0, quickSwitchRenderSeq = 0;
+const SUBSCRIPTION_MODEL_ENGINES = ['codex', 'kimi', 'antigravity', 'grok'];
+const subscriptionModelAccounts = {};
+let modelPreferences = null, visibilitySave = null, modelSettingsSeq = 0, quickSwitchRenderSeq = 0;
 
 async function accountModelState(engine) {
   try {
@@ -1668,50 +1743,118 @@ async function accountModelState(engine) {
 
 function renderSubscriptionModels() {
   const container = $('subscriptionModels'), t = window.CamelliaI18n.t;
-  container.replaceChildren();
-  for (const [engine, title] of SUBSCRIPTION_MODEL_ENGINES) {
-    const group = document.createElement('section'); group.className = 'subscription-model-group';
-    const heading = document.createElement('h3'); heading.textContent = title;
-    group.append(heading);
-    const account = subscriptionModelAccounts[engine] || { models: [] };
-    const models = account.models;
-    if (!models.length) {
-      const hint = document.createElement('p'); hint.className = 'hint';
-      hint.textContent = account.error || t('Sign in or refresh this subscription to load models.');
-      group.append(hint);
-    } else {
-      const shown = models.filter(model => window.CamelliaSubscriptionModels.isVisible(modelPreferences?.hiddenSubscriptionModels, engine, model.id)).length;
-      const count = document.createElement('p'); count.className = 'hint'; count.textContent = t(`${shown} of ${models.length} shown`);
-      group.append(count);
-      for (const model of models) {
-        const row = document.createElement('label'); row.className = 'subscription-model-row';
-        const name = document.createElement('span'); name.textContent = model.name || model.displayName || model.id;
-        if (name.textContent !== model.id) name.title = model.id;
-        const checkbox = document.createElement('input'); checkbox.type = 'checkbox';
-        checkbox.checked = window.CamelliaSubscriptionModels.isVisible(modelPreferences?.hiddenSubscriptionModels, engine, model.id);
-        checkbox.disabled = visibilitySaving;
-        checkbox.addEventListener('change', () => void saveSubscriptionModelVisibility(engine, model.id, checkbox.checked));
-        row.append(name, checkbox); group.append(row);
-      }
+  if (view !== 'subscriptions' || container.parentElement.hidden) return;
+  const engine = engineUI.selectedAccount();
+  const { models, error } = subscriptionModelAccounts[engine];
+  const hiddenModels = modelPreferences.hiddenSubscriptionModels;
+  const isVisible = id => window.CamelliaSubscriptionModels.isVisible(hiddenModels, engine, id);
+  const content = document.createDocumentFragment();
+  const summary = document.createElement('p'); summary.className = 'hint';
+  summary.textContent = models.length
+    ? t('{0} of {1} shown').replace('{0}', models.filter(model => isVisible(model.id)).length).replace('{1}', models.length)
+    : error || t('Sign in or refresh this subscription to load models.');
+  content.append(summary);
+  if (models.length) {
+    const header = document.createElement('div');
+    header.className = 'subscription-model-row subscription-model-head';
+    header.setAttribute('aria-hidden', 'true');
+    for (const title of ['Model', 'Model ID', 'Default', 'Context', 'Input', 'Fast']) {
+      const cell = document.createElement('span');
+      cell.className = 'hint';
+      if (title === 'Fast') cell.classList.add('subscription-model-speed-column');
+      cell.dataset.i18n = '';
+      cell.textContent = title;
+      header.append(cell);
     }
-    container.append(group);
+    content.append(header);
+  }
+  for (const model of models) {
+    const row = document.createElement('label'); row.className = 'subscription-model-row';
+    const identity = document.createElement('span');
+    identity.className = 'subscription-model-name';
+    const name = document.createElement('strong');
+    name.textContent = model.name || model.displayName || model.id;
+    if (name.textContent !== model.id) name.title = model.id;
+    const badge = document.createElement('small');
+    badge.className = 'subscription-model-default';
+    if (model.isDefault) badge.textContent = t('Default'); else badge.hidden = true;
+    identity.append(name, badge);
+    const modelId = document.createElement('span'); modelId.className = 'subscription-model-meta subscription-model-id';
+    modelId.textContent = model.id;
+    modelId.dataset.label = t('Model ID');
+    modelId.title = model.id;
+    const levels = (model.supportedReasoningEfforts || []).map(level => level?.reasoningEffort || level)
+      .filter(level => typeof level === 'string' && level);
+    const defaultLevel = levels.includes(model.defaultReasoningEffort) ? model.defaultReasoningEffort : levels[0];
+    const reasoning = document.createElement('span'); reasoning.className = 'subscription-model-meta subscription-model-reasoning';
+    reasoning.textContent = defaultLevel ? window.CamelliaModelLevels.labelFor(defaultLevel, model.id) : '—';
+    reasoning.dataset.label = t('Default reasoning level');
+    if (levels.length) reasoning.title = t('Supported reasoning levels') + ': ' + levels.map(level => window.CamelliaModelLevels.labelFor(level, model.id)).join(' · ');
+    const context = document.createElement('span'); context.className = 'subscription-model-meta subscription-model-context';
+    context.textContent = Number.isFinite(model.contextWindow) && model.contextWindow > 0 ? compact(model.contextWindow) : '—';
+    context.dataset.label = t('Context window');
+    context.title = Number.isFinite(model.contextWindow) && model.contextWindow > 0
+      ? t('{0} tokens').replace('{0}', new Intl.NumberFormat(window.CamelliaI18n.locale).format(model.contextWindow)) : '';
+    const input = document.createElement('span'); input.className = 'subscription-model-meta subscription-model-input';
+    const hasImageInput = model.supportsImages === true || model.inputModalities?.includes('image');
+    const hasInputMetadata = model.supportsImages !== undefined || Array.isArray(model.inputModalities);
+    input.textContent = !hasInputMetadata ? '—' : hasImageInput ? t('Text + images') : t('Text');
+    input.dataset.label = t('Input');
+    input.title = t('Input') + ': ' + input.textContent;
+    const speed = document.createElement('span'); speed.className = 'subscription-model-meta subscription-model-speed';
+    const fastTier = engine === 'codex' && typeof window.CamelliaCodexSpeed?.fastTier === 'function'
+      ? window.CamelliaCodexSpeed.fastTier(model) : null;
+    speed.textContent = fastTier ? '✓' : '✕';
+    speed.dataset.label = t('Speed');
+    speed.setAttribute('aria-label', fastTier ? t('Fast available') : t('Fast unavailable'));
+    speed.title = fastTier?.description ? t(fastTier.description) : speed.getAttribute('aria-label');
+    const checkbox = document.createElement('input'); checkbox.type = 'checkbox';
+    checkbox.checked = isVisible(model.id);
+    checkbox.disabled = Boolean(visibilitySave);
+    checkbox.setAttribute('aria-label', name.textContent);
+    checkbox.addEventListener('change', () => void saveSubscriptionModelVisibility(engine, model.id, checkbox.checked));
+    row.append(identity, modelId, reasoning, context, input, speed, checkbox); content.append(row);
+  }
+  container.replaceChildren(content);
+}
+
+async function renderSubscriptionVisibility(engine, panel) {
+  const seq = ++modelSettingsSeq;
+  const container = $('subscriptionModels'), section = container.parentElement;
+  section.hidden = true;
+  if (section.parentElement !== panel) {
+    container.replaceChildren();
+    panel.append(section);
+  }
+  try {
+    if (visibilitySave) await visibilitySave.catch(() => {});
+    const [loaded, account] = await Promise.all([api.workbenchSettings(), accountModelState(engine)]);
+    if (seq !== modelSettingsSeq || view !== 'subscriptions') return;
+    if (!loaded?.ok) throw new Error(loaded?.error || 'Could not load subscription models');
+    modelPreferences = { ...loaded, hiddenSubscriptionModels: loaded.hiddenSubscriptionModels || {} };
+    subscriptionModelAccounts[engine] = account;
+    section.hidden = false;
+    renderSubscriptionModels();
+  } catch (error) {
+    if (seq === modelSettingsSeq && view === 'subscriptions') status(error.message, true, { scope: panel });
   }
 }
 
 async function saveSubscriptionModelVisibility(engine, modelId, visible) {
-  if (visibilitySaving || !modelPreferences) return;
-  visibilitySaving = true; renderSubscriptionModels();
+  if (visibilitySave || !modelPreferences) return;
   const previous = modelPreferences.hiddenSubscriptionModels?.[engine] || [];
   const next = new Set(previous);
   if (visible) next.delete(modelId); else next.add(modelId);
   try {
-    const result = await api.workbenchSaveSettings({ hiddenSubscriptionModels: { [engine]: [...next] } });
+    visibilitySave = api.workbenchSaveSettings({ hiddenSubscriptionModels: { [engine]: [...next] } });
+    renderSubscriptionModels();
+    const result = await visibilitySave;
     if (!result.ok) throw new Error(result.error);
     modelPreferences.hiddenSubscriptionModels = { ...modelPreferences.hiddenSubscriptionModels, [engine]: [...next] };
     status('Preferences saved');
-    void renderQuickSwitchModels(modelPreferences, subscriptionModelAccounts);
+    if (view === 'models') void renderQuickSwitchModels(modelPreferences, subscriptionModelAccounts);
   } catch (error) { status(error.message || 'Could not save model visibility', true); }
-  finally { visibilitySaving = false; renderSubscriptionModels(); }
+  finally { visibilitySave = null; renderSubscriptionModels(); }
 }
 
 function renderRoutingSettings() {
@@ -1734,26 +1877,25 @@ function renderWebToolsSettings() {
     deepseek: 'Use only DeepSeek to fetch pages. Local fallback is off.',
     local: 'Fetch pages through this computer using the current connection mode. Search still uses DeepSeek.',
   }[fetchMode] || 'Use only DeepSeek to fetch pages. Local fallback is off.');
-  for (const prefix of ['webTools', 'networkWebTools']) {
-    const select = $(prefix + 'Provider');
-    select.options.length = 0;
-    select.add(new Option(t('Engine default'), 'native'));
-    for (const provider of providers) select.add(new Option(provider.name === 'DeepSeek' ? 'DeepSeek' : 'DeepSeek · ' + provider.name, 'deepseek:' + provider.id));
-    if (unavailable) {
-      const option = new Option(t('DeepSeek (unavailable)'), 'deepseek:' + settings.providerId);
-      option.disabled = true; select.add(option);
-    }
-    select.value = settings.provider === 'deepseek' ? 'deepseek:' + settings.providerId : 'native';
-    select.disabled = !config || saving;
-    $(prefix + 'AddApi').hidden = providers.length > 0 && !unavailable;
-    $(prefix + 'Hint').textContent = hint;
-    $(prefix + 'FetchRow').hidden = settings.provider !== 'deepseek';
-    $(prefix + 'FetchMode').value = fetchMode;
-    $(prefix + 'FetchMode').disabled = !config || saving || unavailable;
-    $(prefix + 'FetchHint').textContent = fetchHint;
+  const prefix = 'networkWebTools';
+  const select = $(prefix + 'Provider');
+  select.options.length = 0;
+  select.add(new Option(t('Engine default'), 'native'));
+  for (const provider of providers) select.add(new Option(provider.name === 'DeepSeek' ? 'DeepSeek' : 'DeepSeek · ' + provider.name, 'deepseek:' + provider.id));
+  if (unavailable) {
+    const option = new Option(t('DeepSeek (unavailable)'), 'deepseek:' + settings.providerId);
+    option.disabled = true; select.add(option);
   }
+  select.value = settings.provider === 'deepseek' ? 'deepseek:' + settings.providerId : 'native';
+  select.disabled = !config || saving;
+  $(prefix + 'AddApi').hidden = providers.length > 0 && !unavailable;
+  $(prefix + 'Hint').textContent = hint;
+  $(prefix + 'FetchRow').hidden = settings.provider !== 'deepseek';
+  $(prefix + 'FetchMode').value = fetchMode;
+  $(prefix + 'FetchMode').disabled = !config || saving || unavailable;
+  $(prefix + 'FetchHint').textContent = fetchHint;
 }
-for (const prefix of ['webTools', 'networkWebTools']) {
+for (const prefix of ['networkWebTools']) {
   $(prefix + 'Provider').addEventListener('change', () => {
     if (!config || saving) return;
     const value = $(prefix + 'Provider').value;
@@ -1778,19 +1920,26 @@ for (const field of ['multiKeyConcurrency', 'multiKeyFailover']) {
     void flushSave();
   });
 }
+for (const id of ['preloadWebProviders', 'computerUseEnabled', 'computerUseNoConfirmation']) {
+  $(id).addEventListener('change', saveGeneral);
+}
+for (const id of ['computerUseCuaDriver', 'computerUseChromeMcp']) {
+  $(id).addEventListener('change', saveGeneral);
+}
 async function renderModelSettings(preferences) {
   renderRoutingSettings();
-  renderWebToolsSettings();
   const seq = ++modelSettingsSeq;
-  const [loaded, ...accounts] = await Promise.all([
-    preferences || api.workbenchSettings(),
-    ...SUBSCRIPTION_MODEL_ENGINES.map(([engine]) => accountModelState(engine)),
-  ]);
+  if (visibilitySave) await visibilitySave.catch(() => {});
+  const loaded = await (preferences || api.workbenchSettings());
   if (seq !== modelSettingsSeq) return;
   if (!loaded?.ok) { status(loaded?.error || 'Could not load model settings', true); return; }
   modelPreferences = { ...loaded, hiddenSubscriptionModels: loaded.hiddenSubscriptionModels || {} };
-  subscriptionModelAccounts = Object.fromEntries(SUBSCRIPTION_MODEL_ENGINES.map(([engine], index) => [engine, accounts[index]]));
-  renderSubscriptionModels();
+  const missing = SUBSCRIPTION_MODEL_ENGINES.filter(engine => !subscriptionModelAccounts[engine]);
+  if (missing.length) {
+    const accounts = await Promise.all(missing.map(accountModelState));
+    if (seq !== modelSettingsSeq) return;
+    missing.forEach((engine, index) => { subscriptionModelAccounts[engine] = accounts[index]; });
+  }
   await renderQuickSwitchModels(modelPreferences, subscriptionModelAccounts);
 }
 window.addEventListener('camellia:language', () => {
@@ -1924,19 +2073,6 @@ $('contextMemoryEnabled').addEventListener('change', async () => {
     status('Working-memory snapshot saved. Applies from the next message.');
   } catch (error) { status(error.message, true); }
 });
-async function saveReviewDefaults(patch) {
-  try {
-    const result = await api.workbenchSaveSettings({ reviewDefaults: patch });
-    if (!result.ok) throw new Error(result.error);
-    status(window.CamelliaI18n.t('Review defaults saved. New conversations use them.'));
-  } catch (error) { status(error.message, true); }
-}
-$('reviewDefaultEngine').addEventListener('change', () =>
-  void saveReviewDefaults({ reviewerEngine: $('reviewDefaultEngine').value }));
-$('reviewDefaultMode').addEventListener('change', () =>
-  void saveReviewDefaults({ mode: $('reviewDefaultMode').value }));
-$('reviewDefaultAgentConsent').addEventListener('change', () =>
-  void saveReviewDefaults({ allowAgentReviews: $('reviewDefaultAgentConsent').checked }));
 $('chooseMemoryDirectory').onclick = async () => {
   try {
     const result = await api.pickFile({ kind: 'directory', title: 'Choose a memory folder' });
@@ -2022,6 +2158,68 @@ function syncThemeChoices() {
 function applyAdvancedAnimations(enabled) {
   document.documentElement.dataset.advancedAnimations = enabled ? 'on' : 'off';
 }
+window.addEventListener('camellia:language', () => {
+  if (currentPreferences?.computerUse) renderComputerUseRuntime(currentPreferences.computerUse.runtime);
+});
+let computerUseProfile = { busy: false, loginOpen: false, exists: false };
+let computerUseLoginPoll = null;
+function stopComputerUseLoginPoll() {
+  if (computerUseLoginPoll) { clearInterval(computerUseLoginPoll); computerUseLoginPoll = null; }
+}
+function renderComputerUseProfile(profile = computerUseProfile) {
+  if (!$('computerUseProfileStatus')) return;
+  computerUseProfile = { busy: Boolean(profile?.busy), loginOpen: Boolean(profile?.loginOpen),
+    exists: Boolean(profile?.exists), cookies: Math.max(0, Number(profile?.cookies) || 0),
+    sessionCookies: Math.max(0, Number(profile?.sessionCookies) || 0),
+    hasLoginState: typeof profile?.hasLoginState === 'boolean' ? profile.hasLoginState : null };
+  if (currentPreferences?.computerUse?.runtime) currentPreferences.computerUse.runtime.profile = computerUseProfile;
+  const t = window.CamelliaI18n.t;
+  const enabled = Boolean($('computerUseEnabled')?.checked);
+  const savedLogin = typeof computerUseProfile.hasLoginState === 'boolean'
+    ? computerUseProfile.hasLoginState
+    : computerUseProfile.cookies > 0 || computerUseProfile.sessionCookies > 0;
+  $('computerUseProfileStatus').textContent = !enabled
+    ? t('Turn on background computer use to use the website login window.')
+    : computerUseProfile.loginOpen ? t('The login window is open. Sign in, then close the Chrome window.')
+    : computerUseProfile.busy ? t('A web task is using the Camellia browser profile.')
+    : savedLogin ? t('Saved website logins are available to new web tasks.')
+    : t('No saved website login state.');
+  if ($('computerUseLoginOpen')) $('computerUseLoginOpen').disabled = !enabled
+    || computerUseProfile.loginOpen || computerUseProfile.busy;
+  if ($('computerUseProfileClear')) $('computerUseProfileClear').disabled = !enabled
+    || computerUseProfile.loginOpen || computerUseProfile.busy
+    || (!computerUseProfile.exists && !savedLogin);
+  if (computerUseProfile.loginOpen && !computerUseLoginPoll) startComputerUseLoginPoll();
+  else if (!computerUseProfile.loginOpen) stopComputerUseLoginPoll();
+}
+function startComputerUseLoginPoll() {
+  stopComputerUseLoginPoll();
+  computerUseLoginPoll = setInterval(async () => {
+    try {
+      const result = await api.computerUseCommand('status');
+      if (!result.ok) return;
+      renderComputerUseProfile(result.profile || {});
+    } catch { /* Keep polling until the settings page can read status again. */ }
+  }, 1200);
+}
+if (window.dshDesktop?.onComputerUseProfile) {
+  window.dshDesktop.onComputerUseProfile(profile => renderComputerUseProfile(profile || {}));
+}
+function renderComputerUseRuntime(runtime = {}) {
+  if (!$('computerUseRuntimeStatus')) return;
+  const t = window.CamelliaI18n.t;
+  $('computerUseRuntimeStatus').textContent = runtime.web
+    ? t('Chrome DevTools MCP {0} is ready.').replace('{0}', runtime.webVersion || '')
+    : t('Chrome DevTools MCP {0} is not installed.').replace('{0}', runtime.webVersion || '1.16.0');
+  if ($('computerUseDesktopStatus')) {
+    $('computerUseDesktopStatus').textContent = runtime.desktop
+      ? t('Cua Driver is ready.')
+      : t('Cua Driver is not installed. Select Install Cua Driver to place it inside the Camellia data folder; PATH and other tools are untouched.');
+  }
+  if ($('computerUseInstallCua')) $('computerUseInstallCua').hidden = Boolean(runtime.desktop);
+  if ($('computerUseInstallWeb')) $('computerUseInstallWeb').hidden = Boolean(runtime.web);
+  renderComputerUseProfile(runtime.profile || computerUseProfile);
+}
 for (const button of document.querySelectorAll('[data-theme-choice]')) {
   button.addEventListener('click', () => {
     $('theme').value = button.dataset.themeChoice;
@@ -2034,6 +2232,12 @@ async function saveGeneral() {
     const result = await api.workbenchSaveSettings({ language: $('language').value, theme: $('theme').value, autoRefreshBalances: $('autoRefreshBalances').checked, closeToTray: $('closeToTray').checked,
       chatContentWidth: $('chatContentWidth').value, advancedAnimations: $('advancedAnimations').checked,
       preloadWebProviders: $('preloadWebProviders').checked,
+      computerUse: {
+        enabled: $('computerUseEnabled').checked,
+        requireApproval: !$('computerUseNoConfirmation').checked,
+        cuaDriver: $('computerUseCuaDriver').value.trim() || null,
+        chromeDevToolsMcp: $('computerUseChromeMcp').value.trim() || null,
+      },
       showConversationNavigator: $('showConversationNavigator').checked,
       showHoverHints: $('showHoverHints').checked,
       portableSkills: $('portableSkills').checked,
@@ -2042,13 +2246,96 @@ async function saveGeneral() {
       conversations: { mode: $('conversationMode').value, warnOnSwitch: $('conversationWarn').checked, showOrigin: $('conversationOriginSetting').checked,
         sessionTtlMinutes: Number($('conversationSessionTtl').value), sessionLimit: Number($('conversationSessionLimit').value) } });
     if (!result.ok) throw new Error(result.error);
+    currentPreferences = { ...(currentPreferences || {}), computerUse: { ...(currentPreferences?.computerUse || {}),
+      enabled: $('computerUseEnabled').checked, requireApproval: !$('computerUseNoConfirmation').checked,
+      cuaDriver: $('computerUseCuaDriver').value.trim() || '',
+      chromeDevToolsMcp: $('computerUseChromeMcp').value.trim() || '',
+      runtime: result.config?.computerUse?.runtime || currentPreferences?.computerUse?.runtime } };
+    renderComputerUseRuntime(currentPreferences.computerUse.runtime);
     applyAdvancedAnimations($('advancedAnimations').checked);
     window.CamelliaI18n.setLanguage($('language').value); status("Preferences saved");
   } catch (e) { status(e.message, true); }
 }
-for (const id of ['language', 'theme', 'chatContentWidth', 'advancedAnimations', 'preloadWebProviders', 'showConversationNavigator', 'showHoverHints', 'portableSkills', 'autoRefreshBalances', 'antigravityAutoRefresh', 'accountRefreshMinutes', 'closeToTray', 'conversationMode', 'conversationWarn', 'conversationOriginSetting', 'conversationSessionTtl', 'conversationSessionLimit']) {
+for (const id of ['language', 'theme', 'chatContentWidth', 'advancedAnimations', 'showConversationNavigator', 'showHoverHints', 'portableSkills', 'autoRefreshBalances', 'antigravityAutoRefresh', 'accountRefreshMinutes', 'closeToTray', 'conversationMode', 'conversationWarn', 'conversationOriginSetting', 'conversationSessionTtl', 'conversationSessionLimit']) {
   $(id).addEventListener('change', saveGeneral);
 }
+if ($('computerUseInstallWeb')) $('computerUseInstallWeb').addEventListener('click', async () => {
+  const button = $('computerUseInstallWeb'), note = $('computerUseRuntimeStatus');
+  button.disabled = true;
+  note.textContent = window.CamelliaI18n.t('Installing the pinned Chrome DevTools MCP…');
+  try {
+    const result = await api.computerUseCommand('install-web-runtime');
+    if (!result.ok) throw new Error(result.error);
+    note.textContent = window.CamelliaI18n.t('Chrome DevTools MCP {0} installed.').replace('{0}', result.version);
+    if (currentPreferences) {
+      currentPreferences.computerUse = { ...(currentPreferences.computerUse || {}),
+        runtime: { ...(currentPreferences.computerUse?.runtime || {}), web: result.executable,
+          webVersion: result.version } };
+    }
+    renderComputerUseRuntime(currentPreferences?.computerUse?.runtime || { web: result.executable });
+  } catch (error) {
+    note.textContent = error.message;
+  } finally { button.disabled = false; }
+});
+async function rescanComputerUse() {
+  try {
+    const result = await api.computerUseCommand('rescan');
+    if (!result.ok) throw new Error(result.error);
+    if (currentPreferences) {
+      currentPreferences.computerUse = { ...(currentPreferences.computerUse || {}),
+        runtime: { ...(currentPreferences.computerUse?.runtime || {}),
+          web: result.web, desktop: result.desktop, webVersion: result.webVersion,
+          desktopVersion: result.desktopVersion, profile: result.profile || currentPreferences.computerUse?.runtime?.profile } };
+    }
+    renderComputerUseRuntime(currentPreferences?.computerUse?.runtime || result);
+  } catch (error) { status(error.message, true); }
+}
+if ($('computerUseRescan')) $('computerUseRescan').addEventListener('click', () => void rescanComputerUse());
+if ($('computerUseRescanWeb')) $('computerUseRescanWeb').addEventListener('click', () => void rescanComputerUse());
+if ($('computerUseLoginOpen')) $('computerUseLoginOpen').addEventListener('click', async () => {
+  const input = $('computerUseLoginUrl');
+  const url = (input?.value || '').trim();
+  if (!/^https?:\/\//i.test(url)) {
+    status(window.CamelliaI18n.t('Enter an http(s) website address to open in the login window.'), true);
+    input?.focus();
+    return;
+  }
+  try {
+    const result = await api.computerUseCommand('login-window-open', { url });
+    if (!result.ok) throw new Error(result.error);
+    renderComputerUseProfile(result.profile || computerUseProfile);
+    startComputerUseLoginPoll();
+  } catch (error) { status(error.message, true); }
+});
+if ($('computerUseLoginUrl')) $('computerUseLoginUrl').addEventListener('keydown', event => {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  $('computerUseLoginOpen')?.click();
+});
+if ($('computerUseProfileClear')) $('computerUseProfileClear').addEventListener('click', async () => {
+  try {
+    const result = await api.computerUseCommand('profile-clear');
+    if (!result.ok) throw new Error(result.error);
+    renderComputerUseProfile(result.profile || { busy: false, loginOpen: false, exists: false });
+    status(window.CamelliaI18n.t('Website login state cleared'));
+  } catch (error) { status(error.message, true); }
+});
+if ($('computerUseInstallCua')) $('computerUseInstallCua').addEventListener('click', async () => {
+  const button = $('computerUseInstallCua'), note = $('computerUseDesktopStatus');
+  button.disabled = true;
+  note.textContent = window.CamelliaI18n.t('Installing Cua Driver into the Camellia data folder…');
+  try {
+    const result = await api.computerUseCommand('install-cua');
+    if (!result.ok) throw new Error(result.error);
+    if (currentPreferences) {
+      currentPreferences.computerUse = { ...(currentPreferences.computerUse || {}),
+        runtime: { ...(currentPreferences.computerUse?.runtime || {}),
+          desktop: result.executable, desktopVersion: result.version } };
+    }
+    renderComputerUseRuntime(currentPreferences?.computerUse?.runtime || { desktop: result.executable });
+  } catch (error) { note.textContent = error.message; }
+  finally { button.disabled = false; }
+});
 // ---- Keyboard shortcuts -------------------------------------------------
 // The recorder stores an Electron accelerator. Clearing the control stores an
 // empty string, which disables the action instead of restoring its default.
@@ -2426,6 +2713,11 @@ async function refreshPreferences() {
     $('antigravityAutoRefresh').checked = preferences.subscriptionAutoRefresh?.antigravity !== false;
     $('chatContentWidth').value = preferences.chatContentWidth || 'standard';
     $('preloadWebProviders').checked = preferences.preloadWebProviders === true;
+    $('computerUseEnabled').checked = preferences.computerUse?.enabled === true;
+    $('computerUseNoConfirmation').checked = preferences.computerUse?.requireApproval !== true;
+    $('computerUseCuaDriver').value = preferences.computerUse?.cuaDriver || '';
+    $('computerUseChromeMcp').value = preferences.computerUse?.chromeDevToolsMcp || '';
+    renderComputerUseRuntime(preferences.computerUse?.runtime);
     $('showConversationNavigator').checked = preferences.showConversationNavigator !== false;
     $('showHoverHints').checked = preferences.showHoverHints !== false;
     $('advancedAnimations').checked = preferences.advancedAnimations !== false;
@@ -2435,10 +2727,6 @@ async function refreshPreferences() {
     $('contextMemoryEnabled').checked = preferences.contextMemory?.enabled === true;
     shortcutBindings = shortcutModel.resolve(preferences.shortcuts);
     renderShortcuts();
-    const reviewDefaults = preferences.reviewDefaults || {};
-    $('reviewDefaultEngine').value = reviewDefaults.reviewerEngine || '';
-    $('reviewDefaultMode').value = reviewDefaults.mode === 'adversarial' ? 'adversarial' : 'standard';
-    $('reviewDefaultAgentConsent').checked = reviewDefaults.allowAgentReviews === true;
     void refreshVSCodeSettings(preferences.vscodePath);
     $('accountRefreshMinutes').value = String(preferences.accountRefreshMinutes || 15);
     $('conversationMode').value = preferences.conversations?.mode || 'direct'; $('conversationWarn').checked = !!preferences.conversations?.warnOnSwitch;
@@ -2453,7 +2741,7 @@ async function refreshPreferences() {
 }
 async function refresh(initial = false) {
   // General preferences must stay usable even when router/account queries are
-  // slow or unavailable. Account models are loaded only by the Models page.
+  // slow or unavailable. Account models load when their settings page opens.
   const preferences = initial ? refreshPreferences() : null;
   try {
     const state = await api.apiRouterGetState();

@@ -349,6 +349,69 @@ test('visualize cards are parent-only, persistent and removed with their convers
   assert.equal(fs.existsSync(path.join(h.root, 'visualize', parent.id)), false);
 });
 
+test('visualize can publish or show earlier cards, but can update only versions owned by the current reply', async t => {
+  const h = fixture(t, { createGoalBridge: async options => ({ call: options.call, close() {} }) });
+  t.after(() => h.manager.closeGoalTools());
+  const parent = h.manager.create('codex', null, 'Visualize delivery', h.root);
+  const send = prompt => h.manager.send('codex', { sessionId: parent.id, prompt });
+  const currentToken = () => h.manager.active.get(parent.id).goalRunToken;
+  const call = (args, token = currentToken()) => h.manager.callGoalTool(parent.id, 'camellia_visualize', {
+    ...args, run_token: token,
+  });
+  const complete = async run => {
+    h.finish('codex', 'success', 'Done', h.sent.at(-1).session);
+    await run.done;
+  };
+
+  const first = await send('Show a card.');
+  assert.match(h.sent.at(-1).prompt, /call camellia_visualize in the current reply before giving the final answer/);
+  const firstToken = currentToken();
+  const created = call({ action: 'create', title: 'Example card', fragment: '<p>Original</p>' });
+  assert.equal(created.ok, true, created.error);
+  const id = created.visualize.cardId;
+  const get = revision => h.manager.visualize.getAt(parent.id, id, revision);
+  await complete(first);
+
+  const second = await send('Change the example card and show it here.');
+  const patch = { card_id: id, old_str: 'Original', new_str: 'Revised' };
+  assert.equal(call({ action: 'publish', ...patch }, firstToken).ok, false);
+  const denied = call({ action: 'update', ...patch });
+  assert.equal(denied.ok, false);
+  assert.match(denied.error, /current reply.*action:"publish"/);
+  assert.equal(get().revision, 1);
+
+  const shown = call({ action: 'show', card_id: id });
+  assert.equal(shown.ok, true, shown.error);
+  assert.equal(shown.visualize.revision, 1);
+  assert.equal(call({ action: 'show', ...patch }).ok, false);
+  assert.equal(call({ action: 'update', ...patch }).ok, false, 'show never grants edit access');
+
+  const published = call({ action: 'publish', ...patch });
+  assert.equal(published.ok, true, published.error);
+  assert.equal(published.visualize.cardId, id);
+  assert.equal(published.visualize.revision, 2);
+  assert.equal(get(1).html, '<p>Original</p>');
+  const updated = call({ action: 'update', card_id: id, old_str: 'Revised', new_str: 'Polished' });
+  assert.equal(updated.ok, true, updated.error);
+  assert.equal(updated.visualize.revision, 3);
+  assert.equal(get(2).html, '<p>Revised</p>');
+
+  h.manager.visualize.revert(parent.id, id);
+  const stale = call({ action: 'update', card_id: id, fragment: '<p>Stale edit</p>' });
+  assert.equal(stale.ok, false);
+  assert.match(stale.error, /superseded/);
+  assert.equal(get().revision, 4);
+  await complete(second);
+
+  const third = await send('Show me the original version again.');
+  const original = call({ action: 'show', card_id: id, revision: 1 });
+  assert.equal(original.ok, true, original.error);
+  assert.equal(original.visualize.revision, 1);
+  assert.equal(get().revision, 4);
+  assert.equal(call({ action: 'update', card_id: id, fragment: '<p>Unowned</p>' }).ok, false);
+  await complete(third);
+});
+
 test('portable skills install, update and uninstall with verified state and recovery copies', async t => {
   const h = fixture(t);
   const first = await h.manager.command('codex', 'skill-install', { name: 'review', host: 'codex', scope: 'app' });
@@ -1003,6 +1066,79 @@ test('Kimi native task follow-up creates a persisted reply and a normal completi
   assert.equal(emit({ type: 'gui:background-turn', runId: session.gen + 1 }), false);
 });
 
+test('a Goal wait adopts a native completion turn instead of dropping its reply', async t => {
+  const h = fixture(t), run = await h.manager.send('kimi', { prompt: 'Monitor the background series' });
+  const session = h.sent.at(-1).session;
+  h.drivers.kimi.sessions = { get: () => session, touch() {}, pendingRelease: () => null };
+  h.finish('kimi', 'success', 'The series is still running.');
+  const goal = h.manager.goalFor(run.sessionId);
+  assert.equal(goal.start({ objective: 'Finish the series', engine: 'kimi' }).ok, true);
+  goal.drive();
+  await h.flush();
+  assert.equal(goal.armed, true);
+  assert.equal(goal.owner?.goalId, goal.view().id);
+  h.finish('kimi', 'success', 'The goal round finished.');
+  await h.flush();
+  assert.equal(goal.owner, null);
+  session.running = true;
+  const emit = event => h.manager.capture('kimi', { conversationId: run.sessionId, session_id: session.sessionId, runId: session.gen, ...event });
+  assert.equal(emit({ type: 'gui:background-turn', originUserSeq: run.userSeq }), true);
+  assert.equal(h.manager.active.get(run.sessionId).nativeBackground, true);
+  assert.equal(goal.owner, null);
+  emit({ type: 'result', subtype: 'success', result: 'The series completed; report written.' });
+  assert.equal(h.manager.rows(h.manager.get(run.sessionId)).at(-1).text, 'The series completed; report written.');
+  assert.equal(h.manager.busy(run.sessionId), true);
+  assert.equal(goal.armed, true);
+  goal.cancelTimer();
+});
+
+test('a Goal round losing a busy race leaves no blank user row and keeps the Goal armed', async t => {
+  const h = fixture(t), run = await h.manager.send('kimi', { prompt: 'Monitor the background series' });
+  const session = h.sent.at(-1).session;
+  h.drivers.kimi.sessions = { get: () => session, touch() {}, pendingRelease: () => null };
+  h.finish('kimi', 'success', 'The series is still running.');
+  const goal = h.manager.goalFor(run.sessionId);
+  assert.equal(goal.start({ objective: 'Finish the series', engine: 'kimi' }).ok, true);
+  const before = h.manager.rows(h.manager.get(run.sessionId)).length;
+  session.running = true;
+  goal.drive();
+  await h.flush();
+  assert.equal(h.manager.rows(h.manager.get(run.sessionId)).length, before);
+  assert.equal(goal.view().roundsStarted, 0); assert.equal(goal.view().phase, 'active');
+  assert.equal(goal.timer != null, true);
+  goal.cancelTimer();
+});
+
+test('a busy failure after the Goal user row is committed stays retryable and visible', async t => {
+  const h = fixture(t), run = await h.manager.send('kimi', { prompt: 'Monitor the background series' });
+  const session = h.sent.at(-1).session;
+  h.drivers.kimi.sessions = { get: () => session, touch() {}, pendingRelease: () => null };
+  h.finish('kimi', 'success', 'The series is still running.');
+  const goal = h.manager.goalFor(run.sessionId);
+  assert.equal(goal.start({ objective: 'Finish the series', engine: 'kimi' }).ok, true);
+  const before = h.manager.rows(h.manager.get(run.sessionId)).length;
+  h.drivers.kimi.ensure = () => session;
+  const send = session.sendUserMessage.bind(session);
+  session.sendUserMessage = (...args) => {
+    session.running = true;
+    session.sendUserMessage = send;
+    return false;
+  };
+  goal.drive();
+  for (let i = 0; i < 40 && h.manager.rows(h.manager.get(run.sessionId)).length <= before + 1; i++)
+    await new Promise(resolve => setImmediate(resolve));
+  await h.flush();
+  session.running = false;
+  const rows = h.manager.rows(h.manager.get(run.sessionId)); const failure = rows.at(-1);
+  assert.equal(rows.filter(row => row.role === 'user').length, 2);
+  assert.equal(failure.role, 'assistant');
+  assert.deepEqual(failure.runResult, { subtype: 'error', is_error: true,
+    result: 'Engine did not accept the message', duration_ms: failure.runResult.duration_ms });
+  assert.equal(goal.view().phase, 'active'); assert.equal(goal.armed, true);
+  assert.equal(goal.timer != null, true);
+  goal.cancelTimer();
+});
+
 test('Claude native background turn creates a persisted follow-up reply', async t => {
   const h = fixture(t), run = await h.manager.send('claude', { prompt: 'Run the 5 s verification' });
   const session = h.sent.at(-1).session;
@@ -1090,6 +1226,33 @@ test('a background follow-up is attributed to the request that launched its task
   assert.equal(loaded.requestUsage[first.userSeq].background.turns, 1);
   assert.equal(loaded.requestUsage[first.userSeq].background.input_tokens, 5);
   assert.equal(loaded.requestUsage[second.userSeq].background.turns, 0);
+});
+
+test('DSH session speed is saved without replacing context occupancy', async t => {
+  const h = fixture(t), run = await h.manager.send('dsh', { prompt: 'Explain the result' });
+  const session = h.sent.at(-1).session;
+  const emit = event => h.manager.capture('dsh', { conversationId: run.sessionId, session_id: session.sessionId, runId: session.gen, ...event });
+  emit({ type: 'assistant', message: { content: [{ type: 'text', text: 'Done' }],
+    usage: { input_tokens: 1200, output_tokens: 80 } } });
+  emit({ type: 'gui:usage', usage: { session_stats: { decodeMs: 900, decodeTokens: 90 } } });
+  session.running = false;
+  emit({ type: 'result', subtype: 'success', result: 'Done', usage: { input_tokens: 1200, output_tokens: 80 } });
+  h.manager.flushPendingSaves();
+  const loaded = await h.manager.command('dsh', 'load-session', run.sessionId);
+  assert.deepEqual(loaded.sessionStats, { decodeMs: 900, decodeTokens: 90 });
+  assert.equal(loaded.messages.at(-1).lastCallUsage.input_tokens, 1200,
+    'the stats update must not replace the latest API call usage');
+});
+
+test('session speed belongs to the engine and fork that produced it', async t => {
+  const h = fixture(t), run = await h.manager.send('dsh', { prompt: 'Measure this turn' });
+  h.manager.get(run.sessionId).sessionStats = { decodeMs: 900, decodeTokens: 90 };
+  const child = h.manager.fork('dsh', { sessionId: run.sessionId });
+  assert.equal(child.sessionStats, undefined, 'a fork starts without the source decode window');
+  h.finish('dsh', 'success', 'Measured');
+  await h.manager.switchEngine(run.sessionId, 'codex');
+  assert.equal(h.manager.get(run.sessionId).sessionStats, undefined,
+    'another engine must not present the DSH decode reading as its own');
 });
 
 test('a restored history ending on a fractional sequence resumes on an integer', async t => {
@@ -3680,14 +3843,30 @@ test('native overflow recovery keeps one user turn and waits for the continued r
   const { manager, conversation } = harness;
   const nativeId = conversation.segments.codex.nativeId;
   const run = await manager.send('codex', { sessionId: conversation.id, prompt: 'Finish the work' });
-  harness.finish('codex', 'error', 'context_length_exceeded');
+  const emit = event => {
+    const { session } = harness.sent.at(-1);
+    if (event.type === 'result') session.running = false;
+    assert.equal(manager.capture('codex', { session_id: session.sessionId, runId: session.gen, ...event }), true);
+  };
+  const lastCallUsage = { input_tokens: 10, cache_read_input_tokens: 100, output_tokens: 5, context_window: 128000 };
+  emit({ type: 'gui:usage', usage: lastCallUsage });
+  emit({ type: 'result', subtype: 'error', is_error: true, result: 'context_length_exceeded',
+    usage: { input_tokens: 30, cache_read_input_tokens: 400, output_tokens: 20 } });
   await harness.flush();
   assert.equal(harness.sent.length, 3);
   assert.equal(harness.sent.at(-1).opts.sessionId, nativeId);
   assert.match(harness.sent.at(-1).prompt, /Continue the unfinished user task/);
   assert.equal(manager.messages(conversation).filter(row => row.role === 'user').length, 2);
-  harness.finish('codex', 'success', 'Finished');
-  assert.equal((await run.done).result, 'Finished');
+  emit({ type: 'result', subtype: 'success', result: 'Finished',
+    usage: { input_tokens: 12, cache_read_input_tokens: 90, output_tokens: 4 } });
+  const result = await run.done;
+  assert.equal(result.result, 'Finished');
+  assert.deepEqual(result.usage, { input_tokens: 42, cache_read_input_tokens: 490, output_tokens: 24 });
+  assert.deepEqual(harness.events.findLast(event => event.type === 'result').lastCallUsage, lastCallUsage);
+  const loaded = harness.restart().load('codex', conversation.id);
+  assert.deepEqual(loaded.messages.at(-1).lastCallUsage, lastCallUsage);
+  assert.deepEqual(loaded.messages.at(-1).usage, result.usage);
+  assert.equal(loaded.requestUsage[run.userSeq].total, 556);
 });
 
 test('the Codex app-server input character cap counts as context overflow', async context => {
@@ -8986,6 +9165,21 @@ test('turn metrics retain the recorded model and duration across reload without 
   assert.equal(row.text, 'Verified answer');
   assert.equal(row.runResult, undefined);
   assert.doesNotMatch(manager.context(manager.get(run.sessionId), 'codex'), /turnMetrics|duration_ms|0\.0123/);
+});
+
+test('a turn decode window persists with the assistant row for later speed', async t => {
+  const h = fixture(t);
+  const run = await h.manager.send('codex', { prompt: 'Measure the answer' });
+  const session = h.sent.at(-1).session;
+  h.manager.capture('codex', { type: 'result', subtype: 'success', result: 'Measured', duration_ms: 1200,
+    speedStats: { decodeMs: 600, decodeTokens: 60 },
+    usage: { input_tokens: 100, output_tokens: 60 }, session_id: session.sessionId, runId: session.gen });
+  await run.done;
+  const manager = h.restart();
+  const row = manager.load('codex', run.sessionId).messages.at(-1);
+  assert.deepEqual(row.turnMetrics.speedStats, { decodeMs: 600, decodeTokens: 60 });
+  assert.equal(row.text, 'Measured');
+  assert.doesNotMatch(manager.context(manager.get(run.sessionId), 'codex'), /speedStats|decodeMs/);
 });
 
 test('terminal errors keep their result styling after history reload and stay out of model context', async context => {

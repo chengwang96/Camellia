@@ -1,16 +1,13 @@
 'use strict';
 
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('markdown-it'), require('markdown-it-footnote'), require('../shared/markdown-math'), require('@highlightjs/cdn-assets/highlight.min.js'));
-  else root.CamelliaMarkdownPreview = factory(root.markdownit, root.markdownitFootnote, root.CamelliaMarkdownMath, root.hljs);
-})(typeof window === 'object' ? window : globalThis, function (MarkdownIt, footnote, math, highlighter) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('markdown-it'), require('markdown-it-footnote'), require('../shared/markdown-math'), require('@highlightjs/cdn-assets/highlight.min.js'), require('../shared/markdown-paths'));
+  else root.CamelliaMarkdownPreview = factory(root.markdownit, root.markdownitFootnote, root.CamelliaMarkdownMath, root.hljs, root.CamelliaMarkdownPaths);
+})(typeof window === 'object' ? window : globalThis, function (MarkdownIt, footnote, math, highlighter, markdownPaths) {
   const parser = new MarkdownIt({ html: false, linkify: true, breaks: false });
   parser.use(footnote);
   parser.use(math.install);
-  const normalizeLink = parser.normalizeLink.bind(parser);
-  parser.normalizeLink = value => /^[a-z]:\\/i.test(value)
-    ? value.replace(/\\/g, '/')
-    : normalizeLink(value);
+  markdownPaths.preserveDestination(parser);
   const escape = parser.utils.escapeHtml;
   const defaultImage = parser.renderer.rules.image;
   parser.renderer.rules.footnote_anchor_name = (tokens, index) => 'preview-note-' + (tokens[index].meta.id + 1);
@@ -30,8 +27,8 @@
       if (/^[a-z]:[\\/]/i.test(value)) {
         const hash = value.indexOf('#');
         const source = hash < 0 ? value : value.slice(0, hash);
-        const anchor = hash < 0 ? '' : value.slice(hash);
-        const path = source.replace(/\\/g, '/').split('/')
+        const anchor = hash < 0 ? '' : encodeURI(value.slice(hash));
+        const path = decodeURIComponent(source.replace(/\\/g, '/')).split('/')
           .map((part, index) => index === 0 ? part : encodeURIComponent(part)).join('/');
         return 'file:///' + path.replace(/^([a-z])%3A/i, '$1:') + anchor;
       }

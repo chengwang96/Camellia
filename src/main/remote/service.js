@@ -14,7 +14,8 @@ const { LanAccess, LanDiscovery, LanIdentity, addressSignature, chooseLanAddress
 const { FeishuChannel } = require('./feishu');
 
 function createRemoteService({ dataDir, manager, networkFactory, apiRoutes = null, desktopRestart = null, getDiscussions = null, accountUsage = null,
-  guard = null, lanFirewall = null, macLanPermissions = null, preferences = () => ({}), setComputerName = () => '', saveTailscaleFollow = () => {}, safeStorage = null, openExternal = null, onFeishuState = null, log = () => {} }) {
+  guard = null, lanFirewall = null, macLanPermissions = null, preferences = () => ({}), setComputerName = () => '', saveTailscaleFollow = () => {}, safeStorage = null, openExternal = null, onFeishuState = null, log = () => {}, verboseLog = null }) {
+  const trace = verboseLog || log.verbose || (() => {});
   let gateway = null, lanGateway = null, access = null, network = null, busy = false, enabled = false, closed = false;
   let lanAccess = null, lanIdentity = null, lanDiscovery = null, lanRuntime = null, lanMonitor = null, lanSignature = '';
   let lanFirewallStatus = '';
@@ -226,7 +227,7 @@ function createRemoteService({ dataDir, manager, networkFactory, apiRoutes = nul
         preferences: () => ({
           feishuWorkspaceId: typeof preferences().feishuWorkspaceId === 'string' ? preferences().feishuWorkspaceId : null,
           feishuEngine: preferences().feishuEngine || 'dsh',
-        }), log });
+        }), log, verboseLog: trace });
       feishu.setInstance(randomBytes(16).toString('hex'));
     }
   }
@@ -554,7 +555,18 @@ function createRemoteService({ dataDir, manager, networkFactory, apiRoutes = nul
       try {
         initialize();
         let result;
-        if (action === 'state') { await refreshNetwork(); result = state(); }
+        if (action === 'state') {
+          // State is the read-only control surface. A failed helper start,
+          // listener bind or status read must still be observable so Settings
+          // can show why access is offline and offer a retry.
+          try { await refreshNetwork(); }
+          catch (error) {
+            log('Mobile access state refresh failed: ' + error.message);
+            result = { ...state(), refreshError: error.message, refreshFailed: true };
+            return { ok: true, result };
+          }
+          result = state();
+        }
         else if (action === 'start') { await startAccess(true); result = state(); }
         else if (action === 'login') { if (!enabled) throw new Error('Enable mobile access first'); await network.login(); result = state(); }
         else if (action === 'open-login') { if (!enabled) throw new Error('Enable mobile access first'); await network.openLogin(); result = state(); }

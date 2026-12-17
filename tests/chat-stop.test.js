@@ -18,6 +18,7 @@ function harness(cancel, overrides = {}) {
     messageQueue: [], messageQueuePaused: false, conversationQueues: new Map(),
     draftKey: () => state.context.sessionId, writeUi() {}, renderMessageQueue() {},
     pendingConversationSend: () => null,
+    textQuotes: { getQuotes: () => [], hasQuotes: () => false, setQuotes() {}, clear() {} },
     goalUI: { waitingId: () => null },
     statusText: 'Running…', statusLine: { textContent: 'Running…' }, queueComposerMessage: () => false,
     chatApi: { cancel: payload => cancel(state, payload) },

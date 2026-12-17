@@ -5,6 +5,8 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { SessionPool } = require('./session-pool');
 const { CodexClient, codexSpawnSpec } = require('./codex-client');
+const { nativeModel } = require('./codex-models');
+const { routedModelId } = require('../shared/codex-tool-model');
 const { CodexSession, PERMISSIONS } = require('./codex-session');
 const { valid } = require('./permission-levels');
 const { ClaudeHistory } = require('./claude-history');
@@ -304,11 +306,22 @@ function createCodex({ dataDir, loadConfig, saveConfig, getRoute, getModels = ()
     const models = []; let cursor = null;
     do {
       const page = await client.request('model/list', { cursor, limit: 100 });
-      models.push(...page.data.map(model => ({ id: model.model, name: model.displayName || model.model,
-        isDefault: model.isDefault, defaultReasoningEffort: model.defaultReasoningEffort,
-        supportedReasoningEfforts: model.supportedReasoningEfforts,
-        serviceTiers: Array.isArray(model.serviceTiers) ? model.serviceTiers : [],
-        defaultServiceTier: model.defaultServiceTier ?? null })));
+      models.push(...page.data.map(model => {
+        // The app-server catalog omits context and modality metadata that the
+        // bundled native model catalog still carries. Fill only those gaps so
+        // a provider-supplied value always wins.
+        const routed = routedModelId(model.model);
+        const local = nativeModel(model.model) || nativeModel(routed);
+        return { id: model.model, name: model.displayName || model.model,
+          isDefault: model.isDefault, defaultReasoningEffort: model.defaultReasoningEffort,
+          supportedReasoningEfforts: model.supportedReasoningEfforts,
+          serviceTiers: Array.isArray(model.serviceTiers) ? model.serviceTiers : [],
+          defaultServiceTier: model.defaultServiceTier ?? null,
+          contextWindow: Number(model.contextWindow || model.context_window || model.maxContext
+            || local?.context_window || local?.max_context_window) || undefined,
+          ...(Array.isArray(model.inputModalities) ? { inputModalities: model.inputModalities }
+            : Array.isArray(local?.input_modalities) ? { inputModalities: local.input_modalities } : {}) };
+      }));
       cursor = page.nextCursor;
     } while (cursor);
     // Quota errors do not invalidate a successful sign-in or hide usable models.

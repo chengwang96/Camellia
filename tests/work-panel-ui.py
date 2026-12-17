@@ -20,6 +20,9 @@ for name in ('fixture', 'bridge'):
             for i in range(20)]
 bridge = namespace['bridge'].replace('onConversationEvent:()=>{}',
     'onConversationEvent:fn=>{window.deliverEvent=fn;window.deliverChild=tasks=>fn({type:"gui:subagent",session_id:"shared-fixture",tasks});}')
+if 'onConversationEvent:()=>{}' in bridge:
+    bridge = bridge.replace('onConversationEvent:()=>{},onConversationGoal:',
+        'onConversationEvent:fn=>{window.deliverEvent=fn;window.deliverChild=tasks=>fn({type:"gui:subagent",session_id:"shared-fixture",tasks});},onConversationGoal:')
 bridge = bridge.replace("if(action==='goal-get')", "if(action==='task-list') return {ok:true,tasks:[]}; if(action==='goal-get')")
 bridge += """(() => {
   const command = window.dshDesktop.conversationCommand;

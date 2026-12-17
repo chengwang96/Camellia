@@ -342,6 +342,8 @@ public final class SettingsActivity extends Activity {
             new String[]{tr("小 · 90%", "Small · 90%"), tr("标准 · 100%", "Standard · 100%"),
                 tr("大 · 115%", "Large · 115%"), tr("特大 · 130%", "Extra large · 130%")},
             new String[]{"small", "system", "large", "largest"});
+        preference(group, ChatFonts.KEY, tr("聊天字体", "Chat font"),
+            ChatFonts.labels(chinese), ChatFonts.values());
         settingsStyle.toggle(group, tr("代码自动换行", "Wrap code"),
             tr("长代码按屏幕宽度换行，复制时保留原文。", "Fit long code lines to the screen. Copied code stays unchanged."),
             "preference:codeWrap", MobilePreferences.codeWrap(this), (view, checked) -> {
@@ -350,8 +352,8 @@ public final class SettingsActivity extends Activity {
         preference(group, "processMode", tr("执行过程", "Execution process"),
             new String[]{tr("默认折叠", "Collapsed by default"), tr("执行时展开，完成后折叠", "Expand while running; collapse when finished"),
                 tr("默认展开", "Expanded by default")}, new String[]{"system", "live", "expanded"});
-        settingsStyle.note(content, tr("应用于这台手机的本地与远程聊天，字号随系统字体大小一起缩放。执行过程仍可手动展开或收起。",
-            "Applies to local and remote chats on this phone. Text also follows system font scaling. You can still expand or collapse each process."));
+        settingsStyle.note(content, tr("应用于这台手机的本地与远程聊天。字体列表来自设备字体库；字号仍随系统字体大小一起缩放。",
+            "Applies to local and remote chats on this phone. The font list uses families from the device; text size still follows system scaling."));
         LinearLayout preview = settingsStyle.group(content, tr("预览", "Preview"));
         LinearLayout sample = column(); sample.setPadding(dp(14), dp(8), dp(14), dp(8)); sample.setTag("readingPreview");
         View rendered = new MarkdownView(this, settingsStyle.ink, settingsStyle.secondary, settingsStyle.field, settingsStyle.accent)
@@ -494,19 +496,20 @@ public final class SettingsActivity extends Activity {
         // The choice goes on a second line, not in the narrow right-hand column:
         // these labels are sentences ("Enter sends; hold for newline"), and a
         // 100dp single-line slot truncated them to "Enter sends; h…".
-        String icon = key.equals("theme") ? "appearance" : key.equals("language") ? "language" : key.equals("chatFontSize") ? "file" : "settings";
+        String icon = key.equals("theme") ? "appearance" : key.equals("language") ? "language"
+            : key.equals("chatFontSize") || key.equals(ChatFonts.KEY) ? "file" : "settings";
         LinearLayout row = settingsStyle.preference(group, icon, title, labels[current], "preference:" + key, () -> {
             if (!key.equals("enterMode")) {
                 if (choiceDropdown != null) choiceDropdown.dismiss();
                 choiceDropdown = new ChoiceDropdown(group.findViewWithTag("preference:" + key), title, labels, current, false, which -> {
                     MobilePreferences.set(this, key, values[which]);
-                    if (key.equals("chatFontSize") || key.equals("processMode")) reading(); else recreate();
+                    if (key.equals("chatFontSize") || key.equals(ChatFonts.KEY) || key.equals("processMode")) reading(); else recreate();
                 });
                 choiceDropdown.onDismiss(() -> choiceDropdown = null); return;
             }
             dialog = new SettingsChoiceDialog(this, title, labels, current, tr("取消", "Cancel"), which -> {
                 MobilePreferences.set(this, key, values[which]);
-                if (key.equals("chatFontSize") || key.equals("processMode")) reading(); else recreate();
+                if (key.equals("chatFontSize") || key.equals(ChatFonts.KEY) || key.equals("processMode")) reading(); else recreate();
             });
             dialog.show();
         });
@@ -667,12 +670,12 @@ public final class SettingsActivity extends Activity {
         TextView avatar = new TextView(this);
         avatar.setText(providerMonogram(name));
         avatar.setTextSize(Palette.TEXT_NOTE);
-        avatar.setTextColor(settingsStyle.accent);
+        avatar.setTextColor(settingsStyle.ink);
         avatar.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         avatar.setGravity(Gravity.CENTER);
         avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        var avatarSurface = settingsStyle.round(blend(palette.card, palette.accent, palette.dark ? .20f : .09f), 12);
-        avatarSurface.setStroke(dp(1), blend(palette.cardBorder, palette.accent, palette.dark ? .24f : .10f));
+        var avatarSurface = settingsStyle.round(palette.card, 12);
+        avatarSurface.setStroke(dp(1), palette.cardBorder);
         avatar.setBackground(avatarSurface);
         LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(dp(42), dp(42));
         avatarParams.setMarginEnd(dp(12));

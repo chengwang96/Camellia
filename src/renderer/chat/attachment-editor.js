@@ -1,0 +1,370 @@
+'use strict';
+
+(() => {
+  const refs = window.CamelliaAttachmentReferences;
+
+  function referenceChip({ file, number, text }, editable = false, preview, removeMany, detached = false) {
+    const { fileUrl, attachmentGlyph, attachmentHover, attachmentVideo, videoPlayButton } = window.CamelliaChatControls;
+    const t = window.CamelliaI18n.t;
+    const chip = document.createElement(editable ? 'span' : 'button');
+    chip.className = 'attachment-ref-chip';
+    chip.dataset.attachmentNumber = String(number);
+    if (editable) {
+      chip.contentEditable = 'false';
+      chip.dataset.reference = text;
+      chip.dataset.attachmentId = file.attachmentId || '';
+      chip.setAttribute('role', 'button');
+      chip.tabIndex = 0;
+    } else chip.type = 'button';
+    const fullName = file.name || String(file.path || '').split(/[\\/]/).pop();
+    const shortName = fullName.replace(/^pasted-image-\d+-[\da-f-]+(?=\.\w+$)/i, t('Screenshot'))
+      .replace(/^pasted-text-\d+-[\da-f-]+(?=\.txt$)/i, t('Pasted text'));
+    attachmentHover(chip, file);
+    chip.setAttribute('aria-label', (editable ? t('Expand attachments') : t('Preview')) + ' · ' + fullName);
+    const glyph = document.createElement('span');
+    glyph.className = 'attachment-ref-icon';
+    const image = file.isImage || file.kind === 'image';
+    const conversation = file.kind === 'conversation';
+    const fallback = () => { glyph.innerHTML = attachmentGlyph(fullName, image, 'attachment-ref-glyph'); };
+    if (image && file.path && !/^(?:[\\/]{2}|[a-z]+:\/\/)/i.test(file.path)) {
+      const thumbnail = document.createElement('img');
+      thumbnail.alt = ''; thumbnail.draggable = false; thumbnail.loading = 'lazy';
+      thumbnail.addEventListener('error', fallback, { once: true });
+      thumbnail.src = fileUrl(file.path);
+      glyph.append(thumbnail);
+    } else if (conversation) {
+      glyph.innerHTML = '<span class="attachment-ref-glyph attchip-file-conversation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>';
+    } else fallback();
+    const name = document.createElement('span');
+    name.className = 'attachment-ref-name'; name.textContent = shortName;
+    chip.append(glyph, name);
+    if (editable && attachmentVideo(file)) {
+      const play = videoPlayButton(file, () => preview?.(file.path), 'attachment-video-button');
+      if (play) {
+        chip.appendChild(play);
+        play.addEventListener('click', event => event.stopPropagation());
+      }
+    }
+    if (editable && removeMany) {
+      const removeButton = document.createElement('button');
+      removeButton.type = 'button';
+      removeButton.className = 'attachment-ref-remove';
+      removeButton.title = t('Remove');
+      removeButton.setAttribute('aria-label', t('Remove') + ' · ' + fullName);
+      removeButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+      removeButton.addEventListener('mousedown', event => event.preventDefault());
+      removeButton.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        removeMany([number]);
+      });
+      chip.appendChild(removeButton);
+    }
+    if (detached) {
+      chip.addEventListener('click', event => {
+        if (event.target.closest('.attachment-ref-remove')) return;
+        event.preventDefault();
+        preview?.(file.path);
+      });
+      chip.addEventListener('keydown', event => {
+        if (event.target !== chip || ![' ', 'Enter'].includes(event.key)) return;
+        event.preventDefault();
+        preview?.(file.path);
+      });
+    }
+    return chip;
+  }
+
+  // Render after Markdown so inline code, links and unknown numbers stay literal.
+  function decorate(root, files, preview) {
+    if (!files?.length) return;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const candidates = [];
+    for (let node; (node = walker.nextNode());) {
+      if (/[\[【]/.test(node.data) && !node.parentElement.closest('code,pre,a,button,eq,eqn,svg')) candidates.push(node);
+    }
+    for (const node of candidates) {
+      const parts = refs.tokenize(node.data, files);
+      if (parts.some(part => part.file)) node.replaceWith(...parts.map(part => part.file ? referenceChip(part, false, preview) : part.text));
+    }
+  }
+
+  // Keep the original textarea as the form/draft value and the default editing
+  // surface. Only drafts with references need a rich editing surface. Selection
+  // offsets use the serialized text on both sides of that transition.
+  function create(input, { files, select, restoreFiles, removalUndo, preview, remove, removeComposerAttachments } = {}) {
+    const removeMany = removeComposerAttachments || ((numbers, removeText = false) => {
+      for (const number of numbers) remove?.(number, removeText);
+    });
+    const surface = document.createElement('div');
+    surface.className = 'attachment-editor'; surface.hidden = true;
+    surface.setAttribute('role', 'textbox'); surface.setAttribute('aria-multiline', 'true');
+    input.after(surface);
+    const rootNode = input.getRootNode?.() || document;
+    const activeElement = () => rootNode.activeElement || document.activeElement;
+    const getSelection = () => (rootNode.getSelection ? rootNode.getSelection() : window.getSelection());
+    // Drafts restored from an older version keep their attachments in a
+    // separate list because their text has no inline reference labels. Show
+    // those files here and keep files whose labels were deleted out of the
+    // text reachable until they are removed or the draft is sent.
+    const detached = document.createElement('div');
+    detached.className = 'attachment-editor-detached';
+    detached.hidden = true;
+    input.before(detached);
+    function attributes() {
+      surface.contentEditable = String(!input.disabled);
+      surface.setAttribute('aria-disabled', String(input.disabled));
+      surface.setAttribute('aria-label', input.getAttribute('aria-label') || input.placeholder);
+    }
+    attributes();
+    new MutationObserver(attributes).observe(input, { attributes: true, attributeFilter: ['disabled', 'placeholder', 'aria-label'] });
+
+    let rendered = '', composing = false;
+    const undo = [], redo = [];
+    const active = () => surface.hidden ? input : surface;
+    function read(node) {
+      if (node.nodeType === Node.TEXT_NODE) return node.data;
+      if (node.dataset?.reference) return node.dataset.reference;
+      if (node.nodeName === 'BR') {
+        // Chrome inserts a leading <br> as a line-box placeholder when the
+        // first text node becomes empty. It is not a user-entered newline.
+        if (node === surface.firstChild && node.nextSibling) return '';
+        return node.nextSibling ? '\n' : '';
+      }
+      return Array.from(node.childNodes, read).join('');
+    }
+
+    // Count serialized characters without cloning the leading DOM (including
+    // image nodes) on every keystroke.
+    function position(node, offset) {
+      let length = node.nodeType === Node.TEXT_NODE ? offset : 0;
+      if (node.nodeType !== Node.TEXT_NODE) {
+        for (let i = 0; i < offset; i++) length += read(node.childNodes[i]).length;
+      }
+      while (node && node !== surface) {
+        for (let sibling = node.previousSibling; sibling; sibling = sibling.previousSibling) length += read(sibling).length;
+        node = node.parentNode;
+      }
+      return length;
+    }
+
+    function selection() {
+      const sel = getSelection();
+      if (!surface.hidden && sel?.rangeCount && surface.contains(sel.anchorNode) && surface.contains(sel.focusNode)) {
+        const range = sel.getRangeAt(0);
+        const start = position(range.startContainer, range.startOffset);
+        return { start, end: range.collapsed ? start : position(range.endContainer, range.endOffset) };
+      }
+      return { start: input.selectionStart, end: input.selectionEnd };
+    }
+
+    function focus(start = input.selectionStart, end = start) {
+      active().focus({ preventScroll: true });
+      input.setSelectionRange(start, end);
+      if (surface.hidden || input.disabled) return;
+      function point(offset) {
+        for (const node of surface.childNodes) {
+          const size = read(node).length;
+          if (node.nodeType === Node.TEXT_NODE && offset <= size) return [node, offset];
+          if (offset < size) return [surface, Array.prototype.indexOf.call(surface.childNodes, node)];
+          offset -= size;
+        }
+        return [surface, surface.childNodes.length];
+      }
+      const range = document.createRange();
+      range.setStart(...point(start)); range.setEnd(...point(end));
+      try {
+        const sel = getSelection();
+        sel.removeAllRanges(); sel.addRange(range);
+        const edge = range.getBoundingClientRect(), rect = surface.getBoundingClientRect();
+        if (edge.height && edge.bottom > rect.bottom) surface.scrollTop += edge.bottom - rect.bottom;
+        else if (edge.height && edge.top < rect.top) surface.scrollTop -= rect.top - edge.top;
+      } catch { /* Selection is optional inside a shadow root. */ }
+    }
+
+    let detachedKey = '';
+    function sync(force = false) {
+      if (composing || (!force && input.value === rendered)) return;
+      const parts = files().length && /[\[【]/.test(input.value) ? refs.tokenize(input.value, files()) : [];
+      const inline = parts.some(part => part.file);
+      const focused = active() === activeElement();
+      const caret = focused && !surface.hidden && rendered === input.value ? selection()
+        : { start: input.selectionStart, end: input.selectionEnd };
+      rendered = input.value;
+      if (inline || !surface.hidden) {
+        surface.replaceChildren(...(inline ? parts.map(part => part.file ? referenceChip(part, true, preview, removeMany) : part.text) : []));
+        // Chromium otherwise places the caret before a terminal line break.
+        if (inline && rendered.endsWith('\n')) surface.append(document.createElement('br'));
+        input.hidden = inline; surface.hidden = !inline;
+        if (focused) focus(caret.start, caret.end);
+      }
+      const items = refs.numbered(files());
+      const referenced = new Set(parts.filter(part => part.file).map(part => part.file));
+      const detachedItems = inline ? items.filter(item => !referenced.has(item.file)) : items;
+      const nextKey = detachedItems.map(item => item.number + ':' + (item.file.attachmentId || item.file.path || '')).join('|');
+      if (nextKey !== detachedKey) {
+        detachedKey = nextKey;
+        detached.hidden = !detachedItems.length;
+        detached.replaceChildren(...detachedItems.map(item => referenceChip(item, true, preview, removeMany, true)));
+      }
+    }
+
+    function notify() { input.dispatchEvent(new Event('input', { bubbles: true })); }
+    function snapshot(removal = false) {
+      return { text: input.value, files: files().slice(), ...selection(), removal };
+    }
+    function showUndo() { if (removalUndo) removalUndo.hidden = !undo.at(-1)?.removal; }
+    function remember(removal = false) {
+      undo.push(snapshot(removal));
+      if (undo.length > 80) undo.shift();
+      redo.length = 0;
+      showUndo();
+    }
+    function reset() {
+      undo.length = redo.length = 0;
+      composing = false;
+      showUndo();
+    }
+    function revert(back = true) {
+      const previous = (back ? undo : redo).pop();
+      if (!previous) return;
+      (back ? redo : undo).push(snapshot(!back && files().length > previous.files.length));
+      input.value = previous.text;
+      restoreFiles?.(previous.files);
+      sync(true); focus(previous.start, previous.end); notify(); showUndo();
+    }
+    if (removalUndo) removalUndo.onclick = () => revert();
+
+    function insert(text, slot = selection(), record = true) {
+      if (record) remember();
+      const start = slot.start, end = slot.end;
+      input.setRangeText(text, start, end, 'end');
+      sync(true); focus(slot.start + text.length); notify();
+    }
+    function changed() {
+      const { start, end } = selection();
+      input.value = read(surface);
+      input.setSelectionRange(start, end);
+      // Leave the live text nodes alone while typing, especially during IME.
+      rendered = input.value;
+      if (!surface.querySelector('.attachment-ref-chip')) sync(true);
+      else if (surface.firstChild?.nodeName === 'BR' && surface.firstChild.nextSibling) {
+        surface.firstChild.remove();
+        rendered = read(surface);
+        input.value = rendered;
+        input.setSelectionRange(Math.max(0, start - 1), Math.max(0, end - 1));
+        focus(input.selectionStart, input.selectionEnd);
+      }
+      notify();
+    }
+    surface.addEventListener('compositionstart', () => { remember(); composing = true; });
+    surface.addEventListener('compositionend', () => { composing = false; changed(); });
+    surface.addEventListener('input', event => {
+      event.stopPropagation();
+      if (!composing) changed();
+    });
+    surface.addEventListener('blur', () => {
+      const { start, end } = selection();
+      input.setSelectionRange(start, end);
+    });
+    function locate(event) {
+      if (event.target.closest('.attachment-ref-remove')) return;
+      const chip = event.target.closest('.attachment-ref-chip');
+      if (!chip || input.disabled) return;
+      event.preventDefault();
+      select?.(Number(chip.dataset.attachmentNumber));
+      surface.focus({ preventScroll: true });
+      try {
+        const range = document.createRange();
+        range.selectNode(chip);
+        const sel = getSelection();
+        sel.removeAllRanges(); sel.addRange(range);
+      } catch { /* Selection is optional inside a shadow root. */ }
+    }
+    surface.addEventListener('click', locate);
+    surface.addEventListener('dragstart', event => event.preventDefault());
+    surface.addEventListener('drop', event => event.preventDefault());
+    surface.addEventListener('paste', event => {
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      const text = event.clipboardData?.getData('text/plain');
+      if (text) insert(text.replace(/\r\n?/g, '\n'));
+    });
+    for (const eventName of ['copy', 'cut']) surface.addEventListener(eventName, event => {
+      const { start, end } = selection();
+      if (start === end || !event.clipboardData) return;
+      event.preventDefault();
+      event.clipboardData.setData('text/plain', input.value.slice(start, end));
+      if (eventName === 'cut') insert('');
+    });
+
+    for (const field of [input, surface]) {
+      field.addEventListener('keydown', event => {
+        if (event.isComposing || composing || input.disabled) return;
+        if (event.target.closest('.attachment-ref-chip') && [' ', 'Enter'].includes(event.key)) {
+          locate(event); return;
+        }
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && (undo.length || redo.length)) {
+          const key = event.key.toLowerCase();
+          if (key === 'z' || key === 'y') {
+            event.preventDefault(); revert(key === 'z' && !event.shiftKey);
+          }
+        }
+      });
+      field.addEventListener('beforeinput', event => {
+        if (event.isComposing || composing || input.disabled) return;
+        const type = event.inputType;
+        if (field === input && !undo.length && !redo.length) return;
+        if (type === 'historyUndo' || type === 'historyRedo') {
+          event.preventDefault(); revert(type === 'historyUndo'); return;
+        }
+        if (field === surface) {
+          if (type.startsWith('format')) { event.preventDefault(); return; }
+          if (type === 'insertParagraph' || type === 'insertLineBreak') { event.preventDefault(); insert('\n'); return; }
+          if (type === 'deleteContentBackward' || type === 'deleteContentForward') {
+            const slot = selection();
+            let offset = 0;
+            for (const node of surface.childNodes) {
+              const end = offset + read(node).length;
+              if (node.dataset?.reference && (slot.start === slot.end
+                ? (type === 'deleteContentBackward' ? end : offset) === slot.start
+                : slot.start < end && slot.end > offset)) {
+                event.preventDefault();
+                const from = Math.min(offset, slot.start), to = Math.max(end, slot.end);
+                // A label is the file's only reference in the composer text,
+                // but the attachment list is separate. Deleting the label with
+                // a key must remove that file too, or the hidden attachment is
+                // still sent after the visible chip has gone.
+                const covered = [...surface.querySelectorAll('.attachment-ref-chip')].filter(chip => {
+                  let start = 0;
+                  for (const current of surface.childNodes) {
+                    const stop = start + read(current).length;
+                    if (current === chip) return start < to && stop > from;
+                    start = stop;
+                  }
+                  return false;
+                });
+                if (covered.length) {
+                  const caret = from;
+                  const removeText = from === 0 && to === input.value.length;
+                  removeMany(covered.map(chip => Number(chip.dataset.attachmentNumber)), removeText);
+                  focus(caret, caret);
+                  return;
+                }
+                insert('', { start: from, end: to });
+                return;
+              }
+              offset = end;
+            }
+          }
+        }
+        remember();
+      });
+    }
+    input.addEventListener('input', () => sync());
+    sync();
+    return { surface, active, sync, selection, focus, insert, remember, reset };
+  }
+
+  window.CamelliaAttachmentEditor = { create, decorate };
+})();

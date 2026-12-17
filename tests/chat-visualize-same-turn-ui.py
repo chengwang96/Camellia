@@ -83,9 +83,11 @@ bridge = bridge.replace(
     "previewFile:async()=>({ok:false,error:'fixture'}),"
     "visualizeGet:async(request)=>{window.visualizeRequests.push(request);"
     'const revision=request.revision||3;'
-    'return {ok:true,card:{cardId:"' + card_id + '",title:"Single-turn card",mode:"card",'
+    'const result={ok:true,card:{cardId:"' + card_id + '",title:"Single-turn card",mode:"card",'
     'style:"whale",summary:revision===1?"First revision":revision===2?"Second revision":"Latest revision",'
-    'revision,html:`<div class=\\\\"revision\\\\">Revision ${revision}</div>`,state:{}}};},'
+    'revision,html:`<div class=\\\\"revision\\\\">Revision ${revision}</div>`,state:{}}};'
+    'if(revision===1)return new Promise(resolve=>{window.releaseFirstRevision=()=>resolve(result);});'
+    'return result;},'
     "visualizeState:async()=>({ok:true}),",
 )
 
@@ -109,7 +111,9 @@ with sync_playwright() as playwright:
         expect(page.locator(".visualize-summary")).to_have_text("Latest revision")
         requests = page.evaluate("window.visualizeRequests")
         assert requests and requests[0].get("revision") == 1, requests
-        assert requests[-1].get("revision") is None, requests
+        assert requests[-1].get("revision") == 3, requests
+        page.evaluate("releaseFirstRevision()")
+        expect(frame.locator("body")).to_contain_text("Revision 3")
         assert page.evaluate(
             "document.querySelector('.visualize-block').dataset.visualizeRevision"
         ) == "3"

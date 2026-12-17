@@ -36,6 +36,7 @@ function createHarness(existingRoot, { respondToInterrupts = false, clearGoogleC
       getLoginItemSettings: () => ({ openAtLogin: false, wasOpenedAtLogin: false }), setLoginItemSettings() {},
       getName: () => 'camellia-desktop', setName() {}, setAppUserModelId() {}, commandLine: { appendSwitch() {} }, getVersion: () => '0.3.0', requestSingleInstanceLock: () => true, on() {}, exit(code) { this.exitCode = code; }, whenReady: () => ({ then() {} }) },
     nativeTheme: { themeSource: 'system' },
+    protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     Menu: { buildFromTemplate: template => template, setApplicationMenu(menu) { this.current = menu; } },
     ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
     dialog: { showOpenDialog: async (...args) => dialogBehavior.open(...args), showSaveDialog: async (...args) => dialogBehavior.save(...args),

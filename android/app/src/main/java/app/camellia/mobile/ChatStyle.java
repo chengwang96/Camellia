@@ -3,6 +3,7 @@ package app.camellia.mobile;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -116,7 +117,7 @@ final class ChatStyle {
     }
 
     ImageButton lineButton(String icon, String label, Runnable action) {
-        ImageButton button = new ImageButton(context); button.setImageDrawable(new LineIcon(icon, accent));
+        ImageButton button = new ImageButton(context); button.setImageDrawable(new LineIcon(icon, ink));
         button.setContentDescription(label); button.setTooltipText(label); button.setPadding(dp(12), dp(12), dp(12), dp(12));
         button.setMinimumWidth(dp(48)); button.setMinimumHeight(dp(48));
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_PAGE),
@@ -168,15 +169,15 @@ final class ChatStyle {
         LinearLayout header = new LinearLayout(context); header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(0, dp(12), 0, 0);
         TextView heading = new TextView(context); heading.setText(title); heading.setTextSize(Palette.TEXT_CARD); heading.setTextColor(ink);
-        heading.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
+        ChatFonts.apply(context, heading, Typeface.BOLD);
         header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-        ImageButton create = composerToolButton("add", label, accent, action); create.setTag(tag);
+        ImageButton create = composerToolButton("add", label, ink, action); create.setTag(tag);
         header.addView(create, new LinearLayout.LayoutParams(dp(48), dp(48)));
         return header;
     }
 
     ImageButton backButton(String label, Runnable action) {
-        ImageButton button = new ImageButton(context); button.setImageDrawable(new LineIcon("back", accent));
+        ImageButton button = new ImageButton(context); button.setImageDrawable(new LineIcon("back", ink));
         button.setContentDescription(label); button.setTooltipText(label); button.setTag("pageBack");
         button.setPadding(dp(14), dp(14), dp(14), dp(14)); button.setMinimumWidth(dp(48)); button.setMinimumHeight(dp(48));
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_PAGE),
@@ -232,6 +233,7 @@ final class ChatStyle {
             ? android.util.TypedValue.deriveDimension(android.util.TypedValue.COMPLEX_UNIT_SP, view.getTextSize(), metrics)
             : view.getTextSize() / metrics.scaledDensity;
         view.setTextSize(MobilePreferences.chatTextSize(context, base));
+        ChatFonts.apply(context, view, Typeface.NORMAL);
         view.setLineSpacing(dp(7), 1);
     }
 

@@ -149,10 +149,10 @@ public class RemoteSettingsTest extends InstrumentationTestCase {
                     settings.put("editable", false); snapshot.put("cursor", 2); apply.invoke(activity, snapshot);
                     assertFalse(root.findViewWithTag("remoteModelPicker").isEnabled());
                     settings.put("editable", true); snapshot.put("cursor", 3); apply.invoke(activity, snapshot);
-                    var card = MainActivity.class.getDeclaredMethod("conversationCard", JSONObject.class); card.setAccessible(true);
+                    var card = MainActivity.class.getDeclaredMethod("conversationCard", JSONObject.class, boolean.class); card.setAccessible(true);
                     JSONObject conversation = new JSONObject().put("title", "Same title").put("activity", "running");
-                    LinearLayout running = (LinearLayout) card.invoke(activity, conversation);
-                    conversation.put("activity", "idle"); LinearLayout idle = (LinearLayout) card.invoke(activity, conversation);
+                    LinearLayout running = (LinearLayout) card.invoke(activity, conversation, false);
+                    conversation.put("activity", "idle"); LinearLayout idle = (LinearLayout) card.invoke(activity, conversation, false);
                     assertEquals(((TextView) idle.findViewWithTag("conversationRowTitle")).getCurrentTextColor(),
                         ((TextView) running.findViewWithTag("conversationRowTitle")).getCurrentTextColor());
                 } catch (Exception error) { throw new AssertionError(error); }

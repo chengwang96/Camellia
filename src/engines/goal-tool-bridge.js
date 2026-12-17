@@ -8,7 +8,12 @@ const { randomUUID, randomBytes } = require('node:crypto');
 const { tools, instructions, validateTool } = require('./goal-tools');
 
 const LONG_TOOL_TIMEOUT_MS = 15 * 60 * 1000;
-const LONG_TOOLS = new Set(['camellia_update_goal', 'camellia_review_start', 'camellia_review_cancel']);
+// Incoming socket requests carry tool arguments only. Screenshot payloads
+// travel back on the response channel and are bounded by the stdio
+// formatter's inline-image and response limits.
+const MAX_SOCKET_LINE = 2300 * 1024;
+const LONG_TOOLS = new Set(['camellia_update_goal', 'camellia_review_start', 'camellia_review_cancel',
+  'camellia_computer_use_start', 'camellia_computer_use_observe', 'camellia_computer_use_act']);
 
 async function createGoalToolBridge({ node, call, webTools = false, portableWebTools = webTools,
   baseTools = true, extraTools = [], extraInstructions = '', extraKey = '' }) {
@@ -36,7 +41,7 @@ async function createGoalToolBridge({ node, call, webTools = false, portableWebT
     socket.setEncoding('utf8');
     socket.on('data', chunk => {
       buffer += chunk;
-      if (Buffer.byteLength(buffer) > 65536) { socket.destroy(); return; }
+      if (Buffer.byteLength(buffer) > MAX_SOCKET_LINE) { socket.destroy(); return; }
       if (!buffer.includes('\n')) return;
       socket.removeAllListeners('data');
       void (async () => {
@@ -50,7 +55,10 @@ async function createGoalToolBridge({ node, call, webTools = false, portableWebT
             socket.setTimeout(65000);
           }
           const result = await call(request.name, request.arguments, { signal: abort.signal });
-          socket.end(JSON.stringify(result) + '\n');
+          const images = request.name.startsWith('camellia_computer_use_') && Array.isArray(result?.images)
+            ? result.images.slice(0, 1) : [];
+          const text = JSON.stringify(images.length ? { ...result, images: undefined } : result);
+          socket.end(JSON.stringify(images.length ? { result: text, images } : { result: text }) + '\n');
         } catch (error) { socket.end(JSON.stringify({ ok: false, error: error.message }) + '\n'); }
       })();
     });

@@ -118,14 +118,38 @@ because Word represents each as a control character and replacing that row
 would delete the picture. The UI, the main process and the COM bridge all refuse
 such a save.
 
-DOCX uses the local `docx-preview` renderer for document styles, tables, pictures,
-headers/footers, footnotes/endnotes and explicit or saved page breaks. It does not
-implement Word's automatic pagination engine, all fields or all floating layouts.
-Embedded fonts and HTML altChunks are disabled. The archive is size-checked and
-rebuilt without external relationships or active payloads. Rendering runs in an
-opaque-origin sandbox: only nonce-authorized bundled scripts may run, network
-access and nested frames are blocked, and document links cannot navigate.
-Rendering errors provide a system-app fallback message.
+When Microsoft Word and the COM bridge are available on Windows, DOCX opens from
+a read-only PDF snapshot exported by Word. That preserves Word's fonts, automatic
+pagination, line breaking and page count. The snapshot is cached per file
+version in the system temp directory, served through the same tokenized preview
+scheme as other local preview assets, and removed on quit; the original document
+is never modified. Without Word, the local `docx-preview` renderer supplies
+document styles, tables, pictures, headers/footers, footnotes/endnotes and
+explicit or saved page breaks. It does not implement Word's automatic pagination
+engine, all fields or all floating layouts, and a document whose fonts are only
+aliases recognized by Word can reflow differently. Embedded fonts and HTML
+altChunks are disabled. The archive is size-checked and rebuilt without external
+relationships or active payloads. HTML rendering runs in an opaque-origin
+sandbox: only nonce-authorized bundled scripts may run, network access and nested
+frames are blocked, and document links cannot navigate. Rendering errors provide
+a system-app fallback message.
+
+Comments remain available through a separate, on-demand local render. The panel
+shows a comment count when `word/comments.xml` contains annotations, and the
+toggle renders the document with `docx-preview` comment popovers while leaving
+the Word PDF snapshot intact. This keeps the default view layout-exact and
+avoids Word's reviewed-print layout, which reduces the page to make room for
+balloons. The comment view is a reading aid, not a second pagination engine:
+line breaks and automatic pagination can differ from the Word snapshot.
+
+Saving a DOCX also invalidates its PDF snapshot; the panel recreates it before
+returning to Preview. Paragraphs carrying a comment anchor are read-only in the
+text editor: replacing a whole paragraph's direct text runs would leave the
+comment range in place but empty, silently detaching the review note from the
+text it refers to. Edit other paragraphs, then reopen the document to review
+the refreshed snapshot. The packaged app serves the Python bridge from
+`app.asar.unpacked`; the ASAR rule must keep matching it or installed builds
+silently fall back to HTML.
 
 XLSX now provides a worksheet selector, merged cells, row heights, column widths,
 hidden rows/columns, basic alignment and frozen row/column positioning. Number
@@ -149,7 +173,7 @@ PPTX slides are rendered as positioned HTML without scripts or network access.
 The previewer resolves the theme colour scheme and master colour map, then applies
 the layout and master decoration that a slide inherits, skipping the empty
 placeholder prompts that PowerPoint stores for editing. Group shapes, connectors,
-tables, charts (rendered as their cached data) and pictures are drawn with their
+tables, charts and pictures are drawn with their
 own relationship set, so a master or layout picture can never borrow a slide's
 image. Placeholder geometry, text styles and bullet levels cascade from master to
 layout to shape, font autofit scaling is honored, and theme fills, gradients,
@@ -162,6 +186,32 @@ precise text metrics remain unsupported. PowerPoint equations stored as OMML are
 converted to native MathML; PowerPoint's plain-text fallback is used when an
 equation cannot be rendered.
 
+PPTX charts use the embedded chart cache to draw local SVG columns, bars,
+stacked and percent-stacked bars and columns, lines, scatter plots, pies and
+single-ring doughnuts. The preview never opens a linked workbook. Cartesian
+plots support linear and logarithmic axes, calendar spacing and tick intervals,
+formatted ticks, axis crossings, major gridlines, axis titles, automatic and
+explicit series markers, dashed lines and error bars
+(fixed, percentage, custom cached ranges, standard deviation and standard error).
+Stacked bars anchor error intervals to the cumulative endpoint. Smooth line
+and scatter segments use cubic interpolation and respect missing-data gaps.
+Segments are clipped to the plot while visible edge markers stay whole.
+Side legends wrap when space permits. Shortened labels keep both ends of
+the name and expose the full name on hover. Cached data supports linear,
+logarithmic, exponential, power, polynomial and moving average trendlines
+on unstacked Cartesian charts. Mixed chart types, unsupported fits and charts above 12 series
+use a scrollable data table. The table preserves missing values by index and
+reports truncation above 32 series or 256 points per series. Axis intervals,
+curve interpolation, legend placement, number formats and data labels are approximate.
+
+The chart checks are manual. Run `node --test tests/slide-chart-manual.cjs`
+and `python tests/slide-reference-ui.py` to check the 18-slide reference at two
+viewport widths. The optional native comparison uses PowerPoint on Windows
+and writes a standalone HTML report and regional measurements. The last
+five slides check crossings, legends, marker shapes, mirrored text,
+date columns, stacked errors, smooth curves, wrapped Chinese paragraphs,
+display units, point labels, minor gridlines and linear regression.
+
 ## HTML previews
 
 HTML/HTM opens as an interactive preview with a selector for static preview or
@@ -170,10 +220,14 @@ in-page controls run in an opaque-origin iframe sandbox. The iframe has no app
 bridge or parent DOM access; top navigation, popups, downloads and form submission
 are not granted. API requests, external scripts, workers and nested frames are
 blocked by CSP. External images/styles/fonts are also blocked; self-contained
-HTML is recommended. Local relative resources remain subject to browser file URL
-restrictions. Pages needing a development server, CDN scripts, authentication or
-backend APIs are not equivalent to a full browser. Switching to static/source or
-closing the preview discards the current iframe. Static mode disables scripts.
+HTML is recommended. Relative stylesheets, images, fonts and classic scripts load
+through a bounded local preview protocol. Each preview receives an unguessable
+token scoped to the opened page's folder and its subfolders; an existing page
+`<base>` is preserved and rebased onto that token. This keeps an opaque sandbox
+from inheriting Chromium's file-URL cross-origin restrictions. Pages needing a
+development server, CDN scripts, authentication or backend APIs are not
+equivalent to a full browser. Switching to static/source or closing the preview
+discards the current iframe. Static mode disables scripts.
 
 This aligns interactive HTML and source switching with the official file-preview
 description at https://developers.openai.com/codex/artifacts-viewer; the public

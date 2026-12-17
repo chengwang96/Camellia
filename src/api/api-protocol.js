@@ -3,43 +3,139 @@
 const { StringDecoder } = require('node:string_decoder');
 const { randomUUID } = require('node:crypto');
 const unsupported = type => { throw new Error(`Protocol conversion for this route does not support ${type}. Configure a native protocol route for the same model.`); };
-const list = content => typeof content === 'string' ? [{ type: 'text', text: content }] : (content || []);
+const list = content => typeof content === 'string' ? [{ type: 'text', text: content }]
+  : Array.isArray(content) ? content : content == null ? [] : [content];
 const textOnly = content => list(content).map(b => b.type === 'text' ? b.text : unsupported(b.type)).join('\n');
+
+function imageUrlPart(part) {
+  if (!part || typeof part !== 'object') return null;
+  if (part.type === 'image_url') {
+    const value = part.image_url;
+    const url = typeof value === 'string' ? value : value?.url;
+    if (typeof url !== 'string' || !url) return null;
+    const detail = typeof value === 'object' ? value.detail : part.detail;
+    return { type: 'image_url', image_url: { url, ...(detail ? { detail } : {}) } };
+  }
+  if (part.type === 'input_image') {
+    const value = part.image_url;
+    const url = typeof value === 'string' ? value : value?.url;
+    if (typeof url !== 'string' || !url) return null;
+    const detail = part.detail || value?.detail;
+    return { type: 'image_url', image_url: { url, ...(detail ? { detail } : {}) } };
+  }
+  if (part.type === 'image') {
+    const source = part.source;
+    if (source?.type === 'base64' && source.data) {
+      const mediaType = source.media_type || source.mediaType || part.mimeType || 'image/png';
+      return { type: 'image_url', image_url: { url: `data:${mediaType};base64,${source.data}` } };
+    }
+    if (source?.type === 'url' && source.url) return { type: 'image_url', image_url: { url: source.url } };
+    if (typeof part.data === 'string' && part.data) {
+      const mediaType = part.mimeType || part.media_type || 'image/png';
+      return { type: 'image_url', image_url: { url: `data:${mediaType};base64,${part.data}` } };
+    }
+  }
+  return null;
+}
 
 function toOpenAIContent(content) {
   if (typeof content === 'string') return content;
   const parts = list(content).map(b => {
-    if (b.type === 'text') return { type: 'text', text: b.text };
-    if (b.type === 'image' && b.source?.type === 'base64') return { type: 'image_url', image_url: { url: `data:${b.source.media_type};base64,${b.source.data}` } };
-    if (b.type === 'image' && b.source?.type === 'url') return { type: 'image_url', image_url: { url: b.source.url } };
+    if (!b || typeof b !== 'object') return unsupported(String(b));
+    if (['text', 'input_text', 'output_text'].includes(b.type)) return { type: 'text', text: b.text || '' };
+    if (b.type === 'refusal') return { type: 'text', text: b.refusal || '' };
+    const image = imageUrlPart(b);
+    if (image) return image;
     return unsupported(b.type);
   });
   return parts.every(p => p.type === 'text') ? parts.map(p => p.text).join('\n') : parts;
 }
 function toAnthropicContent(content) {
-  return list(content).map(b => {
-    if (b.type === 'text') return { type: 'text', text: b.text };
-    if (b.type === 'image_url') {
-      const url = b.image_url?.url || b.image_url;
+  const parts = typeof content === 'string' ? [{ type: 'text', text: content }]
+    : Array.isArray(content) ? content
+    : content == null ? []
+    : typeof content === 'object' && typeof content.type === 'string' ? [content]
+    : [{ type: 'text', text: JSON.stringify(content) }];
+  return parts.map(b => {
+    if (typeof b === 'string') return { type: 'text', text: b };
+    if (!b || typeof b !== 'object') return { type: 'text', text: String(b ?? '') };
+    if (['text', 'input_text', 'output_text'].includes(b.type)) return { type: 'text', text: b.text || '' };
+    if (b.type === 'refusal') return { type: 'text', text: b.refusal || '' };
+    if (b.type === 'image' && b.source && typeof b.source === 'object') {
+      if ((b.source.type === 'base64' && b.source.data)
+        || (b.source.type === 'url' && b.source.url) || b.source.type === 'file') {
+        return { type: 'image', source: { ...b.source } };
+      }
+    }
+    const image = imageUrlPart(b);
+    if (image) {
+      const url = image.image_url.url;
       const match = /^data:([^;]+);base64,(.*)$/s.exec(url);
       return { type: 'image', source: match ? { type: 'base64', media_type: match[1], data: match[2] } : { type: 'url', url } };
     }
     return unsupported(b.type);
   });
 }
-// OpenAI Chat Completions requires tool content to be text. Image tool results
-// belong only in a following user message; never leak their part arrays here.
-function toolResultText(content) {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return content == null ? '' : JSON.stringify(content);
-  return content.map(part => {
+// OpenAI Chat Completions requires tool content to be text. Keep a textual
+// trace in the tool message and deliver the actual image parts in a following
+// user message. Unknown image shapes remain textual instead of being dropped.
+function toolResultParts(content) {
+  if (typeof content === 'string') return { text: content, images: [] };
+  if (!Array.isArray(content)) return { text: content == null ? '' : JSON.stringify(content), images: [] };
+  const images = [];
+  const text = content.map(part => {
     if (typeof part === 'string') return part;
     if (!part || typeof part !== 'object') return String(part ?? '');
     if (['text', 'input_text', 'output_text'].includes(part.type)) return part.text || '';
-    if (['image', 'image_url', 'input_image'].includes(part.type)) return '[Image: attached]';
+    if (['image', 'image_url', 'input_image'].includes(part.type)) {
+      const image = imageUrlPart(part);
+      if (image) images.push(image);
+      return '[Image: attached]';
+    }
     if (part.type === 'refusal') return part.refusal || '';
     return JSON.stringify(part);
   }).join('\n');
+  return { text, images };
+}
+
+function contentWithImages(images, regular) {
+  if (!images.length) return regular;
+  const parts = regular == null ? []
+    : typeof regular === 'string' ? (regular ? [{ type: 'text', text: regular }] : [])
+    : regular;
+  return [...images, ...parts];
+}
+
+function normalizeOpenAIMessages(messages) {
+  const output = [];
+  let pendingImages = [];
+  const flushImages = () => {
+    if (!pendingImages.length) return;
+    output.push({ role: 'user', content: pendingImages });
+    pendingImages = [];
+  };
+  for (const message of messages) {
+    if (message.role === 'tool') {
+      const { text, images } = toolResultParts(message.content);
+      message.content = text;
+      if (images.length) pendingImages.push(...images);
+      output.push(message);
+      continue;
+    }
+    if (pendingImages.length) {
+      if (message.role === 'user') {
+        const content = message.content;
+        if (Array.isArray(content)) message.content = [...pendingImages, ...content];
+        else if (typeof content === 'string') message.content = content ? [...pendingImages, { type: 'text', text: content }] : [...pendingImages];
+        else if (content == null) message.content = [...pendingImages];
+        else message.content = [...pendingImages, { type: 'text', text: JSON.stringify(content) }];
+        pendingImages = [];
+      } else flushImages();
+    }
+    output.push(message);
+  }
+  flushImages();
+  return output;
 }
 
 function anthropicToOpenAI(body) {
@@ -53,14 +149,22 @@ function anthropicToOpenAI(body) {
       const content = toOpenAIContent(blocks.filter(b => !['tool_use', 'thinking'].includes(b.type)));
       messages.push({ role: 'assistant', content, ...(reasoning ? { reasoning_content: reasoning } : {}), ...(tools.length ? { tool_calls: tools } : {}) });
     } else {
-      let pending = [];
-      const flush = () => { if (pending.length) messages.push({ role: m.role, content: toOpenAIContent(pending) }); pending = []; };
+      let pending = [], toolImages = [];
+      const flush = () => {
+        if (!pending.length && !toolImages.length) return;
+        const regular = pending.length ? toOpenAIContent(pending) : null;
+        const content = contentWithImages(toolImages, regular);
+        if (content !== null && content !== undefined) messages.push({ role: m.role, content });
+        pending = []; toolImages = [];
+      };
       for (const b of list(m.content)) {
         if (b.type === 'tool_result') {
-          flush();
-          let content = toolResultText(b.content || '');
+          if (pending.length) flush();
+          const result = toolResultParts(b.content || '');
+          let content = result.text;
           if (b.is_error) content = 'Tool error: ' + content;
           messages.push({ role: 'tool', tool_call_id: b.tool_use_id, content });
+          toolImages.push(...result.images);
         } else pending.push(b);
       }
       flush();
@@ -88,9 +192,29 @@ function anthropicToOpenAI(body) {
 function openAIToAnthropic(body) {
   const out = { model: body.model, messages: [], max_tokens: body.max_tokens ?? body.max_completion_tokens ?? 8192, stream: !!body.stream };
   const system = [];
+  let pendingToolResults = [];
+  const flushToolResults = () => {
+    if (!pendingToolResults.length) return;
+    out.messages.push({ role: 'user', content: pendingToolResults });
+    pendingToolResults = [];
+  };
   for (const m of body.messages || []) {
-    if (['developer', 'system'].includes(m.role)) { system.push(...toAnthropicContent(m.content)); continue; }
-    if (m.role === 'tool') { out.messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: m.tool_call_id, content: toAnthropicContent(m.content) }] }); continue; }
+    if (['developer', 'system'].includes(m.role)) {
+      flushToolResults();
+      system.push(...toAnthropicContent(m.content));
+      continue;
+    }
+    if (m.role === 'tool') {
+      pendingToolResults.push({ type: 'tool_result', tool_use_id: m.tool_call_id, content: toAnthropicContent(m.content) });
+      continue;
+    }
+    if (m.role === 'user' && pendingToolResults.length) {
+      const content = [...pendingToolResults, ...toAnthropicContent(m.content)];
+      pendingToolResults = [];
+      out.messages.push({ role: 'user', content });
+      continue;
+    }
+    flushToolResults();
     const content = toAnthropicContent(m.content);
     if (m.reasoning_content) content.unshift({ type: 'thinking', thinking: m.reasoning_content, signature: '' });
     for (const t of m.tool_calls || []) {
@@ -99,6 +223,7 @@ function openAIToAnthropic(body) {
     }
     out.messages.push({ role: m.role, content });
   }
+  flushToolResults();
   if (system.length) out.system = system;
   for (const k of ['temperature', 'top_p']) if (body[k] !== undefined) out[k] = body[k];
   if (body.stop) out.stop_sequences = Array.isArray(body.stop) ? body.stop : [body.stop];
@@ -122,7 +247,7 @@ function convertRequest(body, from, to) {
   const result = structuredClone(body);
   if (to === 'openai') {
     for (const m of result.messages || []) if (m.role === 'developer') m.role = 'system';
-    for (const m of result.messages || []) if (m.role === 'tool') m.content = toolResultText(m.content);
+    if (Array.isArray(result.messages)) result.messages = normalizeOpenAIMessages(result.messages);
     if (result.stream) result.stream_options = { ...result.stream_options, include_usage: true };
   }
   return result;

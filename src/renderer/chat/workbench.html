@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="../shared/window-chrome.css">
 <link rel="stylesheet" href="../shared/network-notice.css">
 <link rel="stylesheet" href="../shared/engine-brand.css">
+<link rel="stylesheet" href="../shared/conversation-bubble.css">
 <link rel="stylesheet" href="./workbench.css">
 <link rel="stylesheet" href="../shared/calendar-ui.css">
 <link rel="stylesheet" href="./git-panel.css">
@@ -124,6 +125,15 @@
               <label><input id="reviewAgentConsent" type="checkbox"> <span data-i18n>Allow agents to request reviews in this conversation</span></label>
               <label><input id="reviewSameEngine" type="checkbox"> <span data-i18n>Allow the current engine to review itself with an explicit warning</span></label>
             </div>
+            <div class="review-defaults">
+              <div class="review-defaults-head"><strong data-i18n>Defaults for new conversations</strong><span class="hint" data-i18n>Applies when a conversation has no saved review settings.</span></div>
+              <div class="review-fields review-defaults-fields">
+                <label><span data-i18n>Default reviewer engine</span><select id="reviewDefaultEngine"><option value="" data-i18n>Choose automatically</option><option value="claude">Claude Code</option><option value="codex">Codex</option><option value="kimi">Kimi Code</option><option value="grok">Grok Build</option><option value="antigravity">Antigravity</option><option value="dsh">DSH</option></select></label>
+                <label><span data-i18n>Default review mode</span><select id="reviewDefaultMode"><option value="standard" data-i18n>Standard review</option><option value="adversarial" data-i18n>Adversarial review</option></select></label>
+              </div>
+              <label class="review-default-consent"><input id="reviewDefaultAgentConsent" type="checkbox"> <span data-i18n>Allow agents to request reviews by default</span></label>
+              <p id="reviewDefaultsStatus" class="hint" role="status" aria-live="polite"></p>
+            </div>
           </details>
           <div id="reviewStatus" class="review-status" role="status" aria-live="polite"></div>
           <div class="review-actions"><button id="reviewCancel" type="button" class="btn-secondary" hidden data-i18n>Cancel review</button><button id="reviewStart" type="submit" class="btn-primary" data-i18n>Start review</button></div>
@@ -157,7 +167,7 @@
           <div class="goal-chip-row" id="goalChipRow" hidden></div>
           <div class="goal-chip-row" id="findRow" hidden></div>
           <div class="message-queue" id="messageQueue" hidden></div>
-          <div class="attach-row" id="attachRow"></div>
+          <div class="text-quote-row" id="quoteRow" hidden></div>
           <textarea id="input" placeholder="Message Claude Code" rows="2" data-i18n-attrs="placeholder"></textarea>
           <div class="input-row">
             <button class="btn-attach" id="attachBtn" type="button" title="Add attachments" aria-label="Add attachments" aria-haspopup="dialog" aria-expanded="false" data-i18n-attrs="title aria-label">
@@ -188,7 +198,6 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>
               <span data-i18n>Goal</span>
             </button>
-            <button class="ctx-ring" id="ctxRing" hidden aria-label="Context usage" data-i18n-attrs="aria-label"><svg viewBox="0 0 36 36"><circle class="ctx-track" cx="18" cy="18" r="15.5"/><circle class="ctx-fill" id="ctxFill" cx="18" cy="18" r="15.5"/></svg></button>
             <button class="fast-mode-toggle" id="fastModeToggle" type="button" hidden aria-label="Fast mode" aria-pressed="false" data-i18n-attrs="aria-label">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13 2-9 12h7l-1 8 10-12h-7l1-8z"/></svg>
             </button>
@@ -204,7 +213,20 @@
             </div>
           </div>
         </div>
-        <div class="status-row"><div class="status-line" id="statusLine" data-i18n>Ready</div></div>
+        <footer class="composer-metrics" id="composerMetrics">
+          <div class="composer-metrics-summary">
+            <div class="composer-metric composer-metric-speed" id="composerSpeed" role="status" aria-label="Generation speed" data-i18n-attrs="aria-label">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg>
+              <span id="composerSpeedText">Calculating…</span>
+            </div>
+            <button type="button" class="composer-metric composer-metric-tokens" id="composerTokens" aria-haspopup="dialog" aria-expanded="false" aria-label="Conversation tokens" data-i18n-attrs="aria-label">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><ellipse cx="12" cy="5" rx="7.5" ry="2.8"/><path d="M4.5 5v7c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8V5"/><path d="M4.5 12v7c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8v-7"/></svg>
+              <span id="composerTokensText">Calculating…</span>
+            </button>
+            <button class="ctx-ring" id="ctxRing" hidden aria-label="Context usage" data-i18n-attrs="aria-label"><svg viewBox="0 0 36 36"><circle class="ctx-track" cx="18" cy="18" r="15.5"/><circle class="ctx-fill" id="ctxFill" cx="18" cy="18" r="15.5"/></svg><span class="ctx-ring-label" id="ctxRingLabel"></span></button>
+          </div>
+          <div class="sr-only" id="statusLine" role="status" aria-live="polite">Ready</div>
+        </footer>
       </div>
     </div>
   </main>
@@ -236,6 +258,28 @@
 <!-- Task questions wait for an explicit answer, independently of tool permissions. -->
 <dialog id="questionDialog" class="question-dialog" aria-labelledby="questionTitle" aria-describedby="questionHint"></dialog>
 <dialog id="textChoiceDialog" class="question-dialog" aria-labelledby="textChoiceTitle" aria-describedby="textChoiceHint"></dialog>
+<dialog id="computerUseApprovalDialog" class="question-dialog computer-use-approval-dialog"
+  aria-labelledby="computerUseApprovalTitle"
+  aria-describedby="computerUseApprovalTarget computerUseApprovalDetail computerUseApprovalGoal computerUseApprovalNote">
+  <div class="question-card">
+    <header class="question-header">
+      <span id="computerUseApprovalKind" class="computer-use-approval-kind"></span>
+      <h3 id="computerUseApprovalTitle" data-i18n>Allow background computer use?</h3>
+    </header>
+    <div class="question-fields computer-use-approval-body">
+      <p id="computerUseApprovalTarget" class="computer-use-approval-target"></p>
+      <p id="computerUseApprovalDetail" class="computer-use-approval-detail"></p>
+      <p id="computerUseApprovalGoal" class="computer-use-approval-goal"></p>
+      <p id="computerUseApprovalNote" class="computer-use-approval-note" data-i18n>Nothing has been opened yet. Allow once approves this task; Allow for this session also skips approval for later tasks in this conversation. Web tasks use Camellia's dedicated browser profile and can use sites you signed in to there.</p>
+    </div>
+    <div id="computerUseApprovalStatus" class="question-status" role="alert"></div>
+    <div class="question-actions computer-use-approval-actions">
+      <button type="button" id="computerUseApprovalDeny" class="btn-secondary question-later" data-i18n>Deny</button>
+      <button type="button" id="computerUseApprovalSession" class="btn-secondary" data-i18n>Allow for this session</button>
+      <button type="button" id="computerUseApprovalOnce" class="btn-primary" data-i18n>Allow once</button>
+    </div>
+  </div>
+</dialog>
 
 <!-- Permission modal (P3): answers can_use_tool control requests -->
 <dialog id="permissionBlockedDialog" class="switch-dialog" aria-labelledby="permissionBlockedTitle">
@@ -404,6 +448,9 @@
 <script src="../../../node_modules/markdown-it-footnote/dist/markdown-it-footnote.min.js"></script>
 <script src="../../../node_modules/katex/dist/katex.min.js"></script>
 <script src="../shared/markdown-math.js"></script>
+<script src="../shared/markdown-paths.js"></script>
+<script src="../shared/attachment-references.js"></script>
+<script src="./attachment-editor.js"></script>
 <script src="../../../node_modules/@highlightjs/cdn-assets/highlight.min.js"></script>
 <script src="../../../node_modules/papaparse/papaparse.min.js"></script>
 <script src="./markdown-preview.js"></script>
@@ -430,6 +477,8 @@
 <script src="./review-panel.js"></script>
 <script src="./conversation-navigator.js"></script>
 <script src="./message-selection.js"></script>
+<script src="./text-quote.js"></script>
+<script src="../../shared/composer-speed.js"></script>
 <script src="./chat.js"></script>
 <script src="./web-surface.js"></script>
 <script src="../shared/window-chrome.js"></script>

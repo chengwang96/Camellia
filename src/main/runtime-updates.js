@@ -412,7 +412,7 @@ function createRuntimeUpdates({ manager, engines, node, npm, run, downloadSettin
   }
 
   async function upgradeNpmRuntime(engine, dir, connection, latest) {
-    if (!node || !npm) throw new Error('Node.js/npm not found. Install Node.js 22.19+ and retry.');
+    if (!node || !npm) throw new Error('Node.js/npm not found. Install Node.js 22.19+ (or 24.22.3+ for DSH 0.3) and retry.');
     // npm 11 can reject a valid prefix containing a symlink (including macOS
     // /var -> /private/var). Install from the physical path, as the initial
     // runtime installation does.

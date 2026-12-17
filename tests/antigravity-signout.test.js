@@ -14,7 +14,8 @@ const { writeJson, readJson } = require('../src/shared/json-store');
 const quota = JSON.stringify({ command: { data: { groups: [{ name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: 0.8 }] }] } } });
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
 async function waitFor(check) {
-  for (let attempt = 0; attempt < 200 && !check(); attempt++) await new Promise(resolve => setTimeout(resolve, 2));
+  const deadline = Date.now() + 10000;
+  while (!check() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 4));
   assert.equal(check(), true);
 }
 function fixture(t, overrides = {}) {

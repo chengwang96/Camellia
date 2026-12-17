@@ -85,7 +85,8 @@ with sync_playwright() as playwright:
         page.evaluate('resolveCompact({ok:true,durationMs:1000})')
         expect(editor).to_have_count(0)
         expect(page.locator('.msg-user').last).to_contain_text('Check the experiment and record the next steps.')
-        expect(page.locator('.msg-user').last).to_contain_text('source.csv')
+        # A message without an inline reference no longer draws a transcript tray.
+        assert page.evaluate('[...document.querySelectorAll(".msg-user")].at(-1).messageData.attachments[0].name') == 'source.csv'
         expect(page.locator('#input')).to_have_value('Independent composer draft')
         page.locator('.msg-user').last.hover()
         page.locator('.msg-user').last.locator('.message-edit').click()
@@ -130,8 +131,8 @@ with sync_playwright() as playwright:
             'Context ready. Send your message again.' if language == 'en' else '上下文已准备好，可以重新发送消息。')
         assert page.evaluate('editingMessage.div.messageData.attachments[0].path') == 'D:/review/source.csv'
         expect(page.locator('#input')).to_have_value('Independent composer draft')
-        expect(page.locator('#attachRow')).to_contain_text('notes.md')
-        editor.locator('button[type="button"]').click()
+        expect(page.locator('#inputCard .attachment-ref-chip')).to_contain_text('notes.md')
+        editor.locator('.message-edit-buttons button[type="button"]').click()
 
         # An uncommitted failed send and its attachment survive the same reload.
         page.evaluate('''() => {
@@ -144,7 +145,7 @@ with sync_playwright() as playwright:
         page.evaluate('resolveSwitch({ok:true})')
         page.wait_for_function('!handoffSessions.has("shared-fixture") && !loadingSession')
         expect(page.locator('.msg-user').last).to_contain_text('Uncommitted review')
-        expect(page.locator('.msg-user').last).to_contain_text('figure.svg')
+        assert page.evaluate('[...document.querySelectorAll(".msg-user")].at(-1).messageData.attachments[0].name') == 'figure.svg'
         expect(page.locator('#input')).to_have_value('Independent composer draft')
 
         # A pending handoff stays cancellable after navigating to another

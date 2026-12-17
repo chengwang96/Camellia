@@ -376,10 +376,12 @@ final class RemoteSession {
     /// fallback/range request succeeds. The receipt preserves retry ordering
     /// without putting the blocking stream on the one-shot request queue.
     func watchList(headOnly: Bool = false, workbench: Bool = false,
+                   onFirstBytes: (() -> Void)? = nil,
                    onEvent: @escaping (RemoteSnapshot, Bool, @escaping (Result<Void, Error>) -> Void) -> Void,
                    onState: @escaping (RemoteStreamState) -> Void) {
         watch(conversationId: nil, onSnapshot: { _ in },
-               onState: onState, onListEvent: onEvent, headOnly: headOnly, workbench: workbench)
+               onState: onState, onListEvent: onEvent, headOnly: headOnly, workbench: workbench,
+               onFirstBytes: onFirstBytes)
     }
 
     private func watch(conversationId: String?,
@@ -388,7 +390,8 @@ final class RemoteSession {
                        onListEvent: ((RemoteSnapshot, Bool, @escaping (Result<Void, Error>) -> Void) -> Void)?,
                        incremental: Bool = false, delta: Bool = false,
                        resume: Bool = false, cached: JSONObject? = nil,
-                       headOnly: Bool = false, workbench: Bool = false) {
+                       headOnly: Bool = false, workbench: Bool = false,
+                       onFirstBytes: (() -> Void)? = nil) {
         invalidate()
         lock.lock()
         watching = true
@@ -435,7 +438,14 @@ final class RemoteSession {
                     let handle = try self.transport.stream(path)
                     guard self.adopt(handle, ticket: ticket) else { handle.cancel(); return }
                     var reader = SseReader()
+                    var firstBytes = true
                     try handle.run { chunk in
+                        if firstBytes, !chunk.isEmpty, let onFirstBytes {
+                            firstBytes = false
+                            DispatchQueue.main.async {
+                                if self.isWatching(ticket) { onFirstBytes() }
+                            }
+                        }
                         let payloads = try reader.consume(chunk)
                         for payload in payloads {
                             guard let body = try? JSONBody.object(Data(payload.utf8)) else {

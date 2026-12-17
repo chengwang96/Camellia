@@ -117,7 +117,9 @@ final class AttachmentImages {
         BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
         if (options.outWidth <= 0 || options.outHeight <= 0) return null;
         options.inJustDecodeBounds = false; options.inSampleSize = 1;
-        while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > side) options.inSampleSize *= 2;
+        // Half-step sampling bound: two times the edge decoded far more pixels
+        // than the tile can show.
+        while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > side * 3 / 2) options.inSampleSize *= 2;
         Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
         if (bitmap == null) return null;
         float scale = Math.min(1f, (float) side / Math.max(bitmap.getWidth(), bitmap.getHeight()));

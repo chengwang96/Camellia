@@ -115,6 +115,9 @@ async function main() {
     await create();
     let result = await turn('SMOKE write written.txt');
     assert.equal(result.subtype, 'success', JSON.stringify(result) + '\n' + logs.join('\n'));
+    assert.equal(result.usage.input_tokens, 100, 'The reply includes both model calls around the tool');
+    assert.equal(result.usage.output_tokens, 20);
+    assert.equal(events.findLast(event => event.type === 'gui:usage').usage.input_tokens, 50, 'Context uses one model call');
     assert.equal(fs.readFileSync(marker, 'utf8').trim(), 'codex-wrote-7391');
     assert.deepEqual(requests.slice(0, 2).map(r => r.key), ['Bearer exhausted', 'Bearer working']);
     assert.ok(events.some(e => e.type === 'gui:tool' && e.status === 'completed'));
@@ -134,6 +137,7 @@ async function main() {
     const sourceId = session.sessionId;
     await create({ sessionId: sourceId }); result = await turn('SMOKE resume');
     assert.equal(result.subtype, 'success', logs.join('\n')); assert.equal(session.sessionId, sourceId);
+    assert.equal(result.usage.input_tokens, 50, 'A resumed thread excludes earlier replies from turn usage');
     await create({ sessionId: sourceId, fork: true }); result = await turn('SMOKE fork');
     assert.equal(result.subtype, 'success', logs.join('\n')); assert.notEqual(session.sessionId, sourceId);
     assert.ok((await history.transcript(session.sessionId)).messages.length >= 4);

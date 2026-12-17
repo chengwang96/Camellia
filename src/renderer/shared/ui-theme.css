@@ -27,6 +27,7 @@
   --dsw-alias-label-inverted: light-dark(#fff, #0f1115);
   --dsw-alias-state-business-primary: light-dark(#4176e6, #679efe);
   --dsw-alias-state-business-tertiary: light-dark(#edf3fe, #283142);
+  --dsw-alias-user-bubble: light-dark(#f2f2f2, #2b2b2d);
   --dsw-alias-state-success-primary: light-dark(#15803d, #4ed17e);
   --dsw-alias-state-success-tertiary: light-dark(#e6faed, #233c2c);
   --dsw-alias-state-error-primary: light-dark(#ec1313, #f25a5a);

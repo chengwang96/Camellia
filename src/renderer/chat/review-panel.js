@@ -11,12 +11,17 @@ window.createReviewPanel = ({ context, getEngine, setStatus, onOpen }) => {
   const focusInput = document.getElementById('reviewFocus');
   const agentConsent = document.getElementById('reviewAgentConsent');
   const sameEngineToggle = document.getElementById('reviewSameEngine');
+  const defaultEngine = document.getElementById('reviewDefaultEngine');
+  const defaultMode = document.getElementById('reviewDefaultMode');
+  const defaultAgentConsent = document.getElementById('reviewDefaultAgentConsent');
+  const defaultsStatus = document.getElementById('reviewDefaultsStatus');
   const status = document.getElementById('reviewStatus');
   const startButton = document.getElementById('reviewStart');
   const cancelButton = document.getElementById('reviewCancel');
   const closeButton = document.getElementById('reviewClose');
   const main = panel?.closest('.main');
   if (!toggle || !panel || !form || !engineSelect || !modelSelect || !modeSelect || !agentConsent || !sameEngineToggle
+      || !defaultEngine || !defaultMode || !defaultAgentConsent
       || !status || !startButton) return null;
   const t = value => window.CamelliaI18n?.t(value) || value;
   const shortcutBindings = window.CamelliaShortcuts?.watchBindings(window.dshDesktop);
@@ -24,6 +29,9 @@ window.createReviewPanel = ({ context, getEngine, setStatus, onOpen }) => {
   let review = null;
   let pollTimer = null;
   let contextTicket = 0;
+  let defaults = null;
+  let defaultsTicket = 0;
+  let savingDefaults = false;
 
   const panelIsOpen = () => window.CamelliaPanelMotion?.isOpen(panel)
     ?? (!panel.hidden && !panel.classList.contains('is-closing'));
@@ -178,6 +186,44 @@ window.createReviewPanel = ({ context, getEngine, setStatus, onOpen }) => {
       }
     }
   }
+  function renderDefaults() {
+    if (!defaults) return;
+    defaultEngine.value = defaults.reviewerEngine || '';
+    defaultMode.value = defaults.mode === 'adversarial' ? 'adversarial' : 'standard';
+    defaultAgentConsent.checked = defaults.allowAgentReviews === true;
+  }
+  async function loadDefaults() {
+    const ticket = ++defaultsTicket;
+    try {
+      const value = await window.dshDesktop.workbenchSettings();
+      if (ticket !== defaultsTicket) return;
+      if (!value?.ok) throw new Error(value?.error || 'Could not load review defaults');
+      defaults = value.reviewDefaults || {};
+      renderDefaults();
+    } catch (error) {
+      defaultsStatus.textContent = error.message;
+    }
+  }
+  async function saveDefaults(patch) {
+    // Serialize writes so three rapid changes persist instead of the second
+    // and third being dropped while the first request is in flight.
+    while (savingDefaults) await new Promise(resolve => setTimeout(resolve, 20));
+    savingDefaults = true;
+    defaultsStatus.textContent = t('Saving…');
+    try {
+      const value = await window.dshDesktop.workbenchSaveSettings({ reviewDefaults: patch });
+      if (!value?.ok) throw new Error(value?.error || 'Could not save review defaults');
+      defaults = { ...(defaults || {}), ...patch };
+      defaultsStatus.textContent = t('Defaults saved. New conversations use them.');
+      return true;
+    } catch (error) {
+      defaultsStatus.textContent = error.message;
+      renderDefaults();
+      return false;
+    } finally {
+      savingDefaults = false;
+    }
+  }
   function renderReport(report) {
     clearReport();
     if (!report) return;
@@ -270,6 +316,7 @@ window.createReviewPanel = ({ context, getEngine, setStatus, onOpen }) => {
     review = null;
     status.textContent = t('Loading review options…');
     clearReport();
+    if (!defaults) void loadDefaults();
     try {
       setBusy(true);
       await loadOptions();
@@ -351,6 +398,7 @@ window.createReviewPanel = ({ context, getEngine, setStatus, onOpen }) => {
     clearReport();
     setStatusText('');
     setBusy(false);
+    void refreshContext();
   }
   function receive(value) {
     if (!value || value.parentConversationId !== context.sessionId) return;
@@ -364,6 +412,9 @@ window.createReviewPanel = ({ context, getEngine, setStatus, onOpen }) => {
 
   engineSelect.onchange = () => modelOptions();
   agentConsent.onchange = () => void savePolicy({ allowAgentReviews: agentConsent.checked });
+  defaultEngine.onchange = () => void saveDefaults({ reviewerEngine: defaultEngine.value });
+  defaultMode.onchange = () => void saveDefaults({ mode: defaultMode.value });
+  defaultAgentConsent.onchange = () => void saveDefaults({ allowAgentReviews: defaultAgentConsent.checked });
   sameEngineToggle.onchange = async () => {
     if (await savePolicy({ allowSameEngine: sameEngineToggle.checked })) await loadOptions();
   };
@@ -387,7 +438,8 @@ window.createReviewPanel = ({ context, getEngine, setStatus, onOpen }) => {
     event.preventDefault();
     void open();
   });
-  window.addEventListener('camellia:language', () => { render(review); void refreshContext(); });
+  window.addEventListener('camellia:language', () => { render(review); renderDefaults(); void refreshContext(); });
+  void loadDefaults();
   setTimeout(refreshContext, 0);
   return { reset, open, setOpen, isOpen: panelIsOpen, render, receive, receiveConsent, refreshContext };
 };

@@ -19,6 +19,8 @@ final class ChatDockLayout {
                        LinearLayout dock, ChatStyle style, String tag) {
         int index = root.indexOfChild(scroll);
         LinearLayout.LayoutParams placement = (LinearLayout.LayoutParams) scroll.getLayoutParams();
+        View composerAnchor = dock.findViewWithTag(tag);
+        View composer = composerAnchor == null ? dock : composerAnchor;
         root.removeView(scroll);
         FrameLayout stage = new FrameLayout(root.getContext()); stage.setTag(tag + "Stage");
         stage.setClipChildren(false); stage.setClipToPadding(false);
@@ -43,20 +45,22 @@ final class ChatDockLayout {
             });
             final android.view.View.OnLayoutChangeListener positionLatest = (view, left, top, right, bottom,
                                                                               oldLeft, oldTop, oldRight, oldBottom) -> {
-                int[] dockOrigin = new int[2], stageOrigin = new int[2];
-                dock.getLocationInWindow(dockOrigin);
-                stage.getLocationInWindow(stageOrigin);
-                int target = Math.max(style.dp(8), dockOrigin[1] - stageOrigin[1] + style.dp(12));
+                int target = Math.max(style.dp(8), stage.getHeight() - dock.getTop()
+                    - latestAnchorTop(dock, composer) + style.dp(8));
                 if (latestParams.bottomMargin != target) {
                     latestParams.bottomMargin = target;
                     latest.setLayoutParams(latestParams);
                 }
             };
+            stage.addOnLayoutChangeListener(positionLatest);
             dock.addOnLayoutChangeListener(positionLatest);
+            composer.addOnLayoutChangeListener(positionLatest);
             latest.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
                 @Override public void onViewAttachedToWindow(View view) {}
                 @Override public void onViewDetachedFromWindow(View view) {
+                    stage.removeOnLayoutChangeListener(positionLatest);
                     dock.removeOnLayoutChangeListener(positionLatest);
+                    composer.removeOnLayoutChangeListener(positionLatest);
                     chats.clearOnOverflowChanged();
                 }
             });
@@ -66,6 +70,17 @@ final class ChatDockLayout {
             });
         }
         root.addView(stage, index, placement);
+    }
+
+    private static int latestAnchorTop(android.view.ViewGroup dock, View composer) {
+        for (int childIndex = dock.indexOfChild(composer) - 1; childIndex >= 0; childIndex--) {
+            View child = dock.getChildAt(childIndex);
+            if (child.getVisibility() != View.VISIBLE || child.getHeight() == 0) continue;
+            Object tag = child.getTag();
+            if (tag instanceof String && ((String) tag).endsWith("Fade")) continue;
+            return child.getTop();
+        }
+        return composer.getTop();
     }
 
     private static String contentDescription(android.content.Context context) {

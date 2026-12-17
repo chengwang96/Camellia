@@ -6,7 +6,7 @@ Camellia is an Electron application with plain JavaScript, HTML, and CSS rendere
 
 ## Local setup
 
-Use Node.js 22.19+ within the 22.x series, or Node.js 24+, and Git. Windows requires Git for Windows with Bash; macOS uses its native shell. Use ARM64 Node.js on Apple Silicon, including when building the application.
+Use Node.js 22.19+ within the 22.x series, or Node.js 24.22.3+, and Git. DSH 0.3 requires Node.js 24.22.3+ or Node.js 26.13.1+, and Kimi 2.10 requires Node.js 24.15+. The Node.js 22.19 line remains valid for Claude, Codex, Antigravity and Grok. Windows requires Git for Windows with Bash; macOS uses its native shell. Use ARM64 Node.js on Apple Silicon, including when building the application.
 
 ```powershell
 npm ci
@@ -42,15 +42,15 @@ The entry point is `src/main/main.js`; `src/main/preload.js` exposes the rendere
 
 | Component | Pinned package | Interface |
 | --- | --- | --- |
-| Claude Code | `@anthropic-ai/claude-code@2.1.337` | stream-json |
-| Codex CLI | `@openai/codex@0.175.0` | app-server over stdin/stdout |
-| DSH | `@deepseek-ai/dsh@0.2.2-rc.5` | Local web backend and embedded UI; ACP with native Host fork bridge |
-| Kimi Code | `@moonshot-ai/kimi-code@2.9.1` | ACP over stdin/stdout with native undo and mid-turn steering bridges |
-| Antigravity | CLI 1.5.27 on desktop; `google-antigravity==0.1.24`, Python 3.13.14, uv 0.12.15 | CLI connection for Google subscriptions; Python SDK for API routing |
-| Grok Build | `@xai-official/grok@1.0.106` | ACP over stdin/stdout; OAuth subscription or shared API routes |
-| DSH plugin package manager | `pnpm@11.7.0` | Runtime tooling |
+| Claude Code | `@anthropic-ai/claude-code@2.1.351` | stream-json |
+| Codex CLI | `@openai/codex@0.178.0` | app-server over stdin/stdout |
+| DSH | `@deepseek-ai/dsh@0.3.0-rc.3` | Local web backend and embedded UI; ACP with native Host fork bridge |
+| Kimi Code | `@moonshot-ai/kimi-code@2.10.1` | ACP over stdin/stdout with native undo and mid-turn steering bridges |
+| Antigravity | CLI 1.5.32 on desktop; `google-antigravity==0.1.24`, Python 3.13.14, uv 0.12.15 | CLI connection for Google subscriptions; Python SDK for API routing |
+| Grok Build | `@xai-official/grok@1.0.112` | ACP over stdin/stdout; OAuth subscription or shared API routes |
+| DSH plugin package manager | `pnpm@11.29.0` | Runtime tooling |
 
-The per-engine manifests and lockfiles are authoritative. The patched DSH settings, client-modules and locale packages are pinned to `0.2.2-rc.5`; review patch compatibility before changing upstream pins. [Native conversation history](design/native-conversation-history.md) records editing/fork support and local runtime verification.
+The per-engine manifests and lockfiles are authoritative. The patched DSH settings, client-modules and locale packages are pinned to `0.3.0-rc.3`; review patch compatibility before changing upstream pins. [Native conversation history](design/native-conversation-history.md) records editing/fork support and local runtime verification.
 
 `scripts/prepare-runtimes.cjs` prepares explicitly selected development runtimes. `scripts/prepare-package.cjs` bundles only the pinned official Node.js distribution, npm, and the Node license into generated `build/runtime-assets/`; it does not install any harness.
 

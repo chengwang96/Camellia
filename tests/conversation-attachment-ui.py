@@ -46,8 +46,10 @@ with sync_playwright() as playwright:
     expect(page.locator('.attach-pop')).to_contain_text('Artifacts')
     expect(page.locator('.attach-pop')).to_contain_text('Conversation')
     page.locator('.attach-option', has_text='Files').click()
-    expect(page.locator('#attachRow .attchip')).to_contain_text('notes.txt')
-    page.locator('#attachRow .attchip-x').click()
+    expect(page.locator('#inputCard .attachment-ref-chip')).to_contain_text('notes.txt')
+    chip = page.locator('#inputCard .attachment-ref-chip').first
+    chip.hover()
+    chip.locator('.attachment-ref-remove').click()
     # /attach opens the current-artifact source first.
     page.locator('#input').fill('/attach')
     expect(page.locator('.slash-pop')).to_contain_text('/attach')
@@ -70,8 +72,10 @@ with sync_playwright() as playwright:
     preview.mkdir(parents=True, exist_ok=True)
     page.screenshot(path=str(preview / 'attachment-sources.png'), animations='disabled')
     page.locator('.attach-artifact-option').click()
-    expect(page.locator('#attachRow .attchip')).to_contain_text('report.pdf')
-    page.locator('#attachRow .attchip-x').click()
+    expect(page.locator('#inputCard .attachment-ref-chip')).to_contain_text('report.pdf')
+    chip = page.locator('#inputCard .attachment-ref-chip').first
+    chip.hover()
+    chip.locator('.attachment-ref-remove').click()
 
     page.locator('#input').fill('/attach')
     page.locator('.slash-pop .slash-row', has_text='/attach').click()
@@ -80,18 +84,18 @@ with sync_playwright() as playwright:
     expect(page.locator('.attach-conversation-option')).to_have_count(1)
     page.screenshot(path=str(preview / 'conversation-picker.png'), animations='disabled')
     page.locator('.attach-conversation-option').click()
-    expect(page.locator('#attachRow .attchip')).to_contain_text('Electron migration.md')
-    expect(page.locator('#attachRow .attchip-conversation-icon')).to_have_count(1)
+    expect(page.locator('#inputCard .attachment-ref-chip')).to_contain_text('Electron migration.md')
+    expect(page.locator('#inputCard .attachment-ref-glyph.attchip-file-conversation')).to_have_count(1)
     page.locator('#attachBtn').click()
     page.locator('.attach-option', has_text='Conversation').click()
     page.locator('.attach-conversation-option', has_text='Electron migration').click()
-    expect(page.locator('#attachRow .attchip')).to_have_count(1)
+    expect(page.locator('#inputCard .attachment-ref-chip')).to_have_count(1)
     assert page.evaluate('window.attachCount') == 1
     page.locator('#send').click()
     page.wait_for_function('Boolean(window.sentPayload)')
     sent = page.evaluate('sentPayload')
     assert sent['attachments'][0]['sourceSessionId'] == 'older'
-    assert 'Continue the attached Camellia conversation' in sent['prompt']
+    assert '[Attachment #1]' in sent['prompt']
     assert 'C:/Camellia/older.md' in sent['prompt']
     page.screenshot(path=str(preview / 'conversation-attachment.png'), animations='disabled')
     page.close()

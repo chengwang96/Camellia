@@ -22,4 +22,21 @@ public class LineIconTest extends InstrumentationTestCase {
             assertTrue("Folder remains vertically centered", Math.abs((top + bottom) / 2f - 119.5f) <= 1);
         } finally { bitmap.recycle(); }
     }
+
+    public void testPrimaryGlyphsUseSharedHairlineWeight() {
+        String[] kinds = {"home", "sessions", "computer", "settings", "search", "folder", "new"};
+        for (String kind : kinds) {
+            Bitmap bitmap = Bitmap.createBitmap(240, 240, Bitmap.Config.ARGB_8888);
+            try {
+                LineIcon icon = new LineIcon(kind, Color.BLACK);
+                icon.setBounds(0, 0, 240, 240); icon.draw(new Canvas(bitmap));
+                int inked = 0;
+                for (int row = 0; row < 240; row++) for (int column = 0; column < 240; column++)
+                    if (Color.alpha(bitmap.getPixel(column, row)) >= 128) inked++;
+                assertTrue(kind + " must draw a visible glyph", inked > 250);
+                assertTrue(kind + " must stay lighter than a filled symbol", inked < 14_000);
+            } finally { bitmap.recycle(); }
+        }
+    }
+
 }

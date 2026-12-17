@@ -8,7 +8,7 @@
 
 Camellia brings **Claude Code, Codex CLI, DeepSeek Harness, Kimi Code, Antigravity, and Grok Build** into a shared desktop workbench. Use a provider API key or a supported subscription, switch engines within a conversation, and keep settings, usage, and account visibility in one place. A paired mobile client extends the same workflow beyond the desktop.
 
-![Current Camellia home screen showing six engines and the discussion, mobile access, and settings entries](docs/images/home.png)
+![Current Camellia home screen with running work, recent conversations, and compact engine choices](docs/images/home.png)
 
 ## What makes Camellia useful
 
@@ -35,7 +35,7 @@ Download the latest app from [GitHub Releases](https://github.com/chengwang96/Ca
 
 Install the Windows setup package, or launch the portable executable. Desktop downloads include Node.js and npm. On Windows, also install [Git for Windows](https://gitforwindows.org/) with Git Bash. The macOS app is ad-hoc signed and not notarized, so its first launch needs Gatekeeper approval; local setup is described in [source setup and packaging](docs/development.md).
 
-On desktop, choose an engine on the home screen and install it when prompted. Then configure an API provider under **Settings → Providers & Keys**, or connect a supported subscription in **Settings → Engine Settings**. Camellia downloads only the runtimes you choose. Connection validation sends a short model request and may incur provider usage.
+On desktop, Home lists running work and recent conversations first; choose an engine there to start a new conversation, and install it when prompted. Then configure an API provider under **Settings → Providers & Keys**, or connect a supported subscription in **Settings → Engine Settings**. Camellia downloads only the runtimes you choose. Connection validation sends a short model request and may incur provider usage.
 
 For Android installation and desktop pairing, see the [Android guide](android/README.md) and [remote access guide](docs/remote-access.md). For iOS sideloading, see the [iOS guide](ios/README.md).
 

@@ -28,11 +28,17 @@ final class AttachmentImporter {
             return thread;
         });
         List<Future<T>> futures = new ArrayList<>(count);
+        java.util.concurrent.atomic.AtomicInteger finished = new java.util.concurrent.atomic.AtomicInteger();
         for (int index = 0; index < count; index++) {
             final int position = index;
             futures.add(pool.submit(() -> {
                 try (AttachmentMaintenance.Import scope = lease.captureImports()) {
-                    return work.read(position);
+                    T value = work.read(position);
+                    // Report each item as it lands. Waiting for items in pick
+                    // order used to hold the visible count at zero whenever the
+                    // first photo was the slowest one.
+                    if (progress != null) progress.update(finished.incrementAndGet(), count);
+                    return value;
                 }
             }));
         }
@@ -50,7 +56,6 @@ final class AttachmentImporter {
                     // not keep the user waiting for the entire batch.
                     T value = future.get(Math.min(remaining, ITEM_TIMEOUT_MS), TimeUnit.MILLISECONDS);
                     result.set(index, value);
-                    if (progress != null) progress.update(index + 1, count);
                 } catch (TimeoutException error) {
                     throw new IOException("Attachment read timed out; try fewer photos or copy them to this phone first", error);
                 } catch (ExecutionException error) {

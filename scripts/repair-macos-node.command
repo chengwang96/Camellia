@@ -49,7 +49,7 @@ check_runtime() {
   local directory="$1"
   /usr/bin/env -u NODE_OPTIONS -u NODE_PATH -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH \
     PATH=/usr/bin:/bin:/usr/sbin:/sbin "$directory/node" -e \
-    "if(process.platform!=='darwin'||process.arch!=='arm64'||process.version!=='v24.16.0')throw new Error('Unexpected Node runtime');require('node:sqlite');console.log('Node '+process.version+' / '+process.arch)"
+    "if(process.platform!=='darwin'||process.arch!=='arm64'||process.version!=='v24.24.0')throw new Error('Unexpected Node runtime');require('node:sqlite');console.log('Node '+process.version+' / '+process.arch)"
   /usr/bin/env -u NODE_OPTIONS -u NODE_PATH -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH \
     PATH=/usr/bin:/bin:/usr/sbin:/sbin "$directory/node" "$directory/npm/bin/npm-cli.js" --version
 }

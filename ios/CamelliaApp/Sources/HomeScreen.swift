@@ -16,6 +16,7 @@ struct HomeView: View {
         Group {
             if model.startupAnimationPending {
                 StartupView(stage: model.startupStage,
+                            workbench: model.startupWorkbench,
                             chinese: model.usesChinese,
                             onSkip: model.finishStartupAnimation,
                             onNetwork: {
@@ -28,6 +29,17 @@ struct HomeView: View {
                     }
                     .task(id: model.startupStage) {
                         guard !model.startupStage.waiting else { return }
+                        guard model.startupWorkbench != .loaded else {
+                            await finishLaunch(after: 500_000_000)
+                            return
+                        }
+                        try? await Task.sleep(nanoseconds: 12_000_000_000)
+                        guard !Task.isCancelled else { return }
+                        model.reachStartupWorkbenchDeadline()
+                        await finishLaunch(after: 500_000_000)
+                    }
+                    .task(id: model.startupWorkbench) {
+                        guard model.startupWorkbench == .loaded && !model.startupStage.waiting else { return }
                         await finishLaunch(after: 500_000_000)
                     }
                     .onDisappear(perform: model.finishStartupAnimation)
@@ -232,6 +244,7 @@ struct HomeView: View {
 /// and an exit to the ordinary Home screen.
 struct StartupView: View {
     let stage: StartupStage
+    let workbench: StartupWorkbenchProgress
     let chinese: Bool
     let onSkip: () -> Void
     var onNetwork: () -> Void = {}
@@ -347,7 +360,7 @@ struct StartupView: View {
 
     @ViewBuilder
     private var progressMark: some View {
-        if stage == .ready || stage == .failed {
+        if stage == .failed || stage == .ready && workbench == .loaded {
             ZStack {
                 Circle().fill(stage == .failed ? Palette.error : Palette.success)
                 Text(stage == .failed ? "!" : "✓")
@@ -366,13 +379,15 @@ struct StartupView: View {
     }
 
     private var stepTitles: [String] {
-        chinese ? ["准备网络组件", "连接内置网络"] : ["Prepare network", "Connect network"]
+        chinese ? ["准备网络组件", "连接内置网络", "连接电脑", "载入工作台"]
+                : ["Prepare network", "Connect network", "Connect computer", "Load workbench"]
     }
 
     private var stepIndex: Int {
         switch stage {
         case .preparing, .failed: return 0
-        case .starting, .signIn, .offline, .ready: return 1
+        case .starting, .signIn, .offline: return 1
+        case .ready: return workbench == .connecting ? 2 : 3
         }
     }
 
@@ -380,7 +395,12 @@ struct StartupView: View {
         switch stage {
         case .preparing, .failed: return 0.30
         case .starting, .signIn, .offline: return 0.55
-        case .ready: return 1
+        case .ready:
+            switch workbench {
+            case .connecting: return 0.76
+            case .loading: return 0.88
+            case .loaded: return 1
+            }
         }
     }
 
@@ -391,7 +411,7 @@ struct StartupView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(stepTitles[index])
                     .font(.system(size: Palette.textInput, weight: .medium))
-                    .foregroundColor(index > stepIndex && stage != .ready ? Palette.muted : Palette.ink)
+                    .foregroundColor(index > stepIndex ? Palette.muted : Palette.ink)
                 Text(stepNote(index))
                     .font(.system(size: Palette.textNote))
                     .foregroundColor(stepFailed(index) ? Palette.error : Palette.muted)
@@ -399,7 +419,7 @@ struct StartupView: View {
             Spacer(minLength: 0)
         }
         .padding(.vertical, 8)
-        .animation(.easeOut(duration: 0.18), value: stage)
+        .animation(.easeOut(duration: 0.18), value: progress)
     }
 
     private func stepFailed(_ index: Int) -> Bool {
@@ -407,7 +427,7 @@ struct StartupView: View {
     }
 
     private func stepDone(_ index: Int) -> Bool {
-        stage == .ready || index < stepIndex
+        (stage == .ready && workbench == .loaded) || index < stepIndex
     }
 
     @ViewBuilder
@@ -434,6 +454,7 @@ struct StartupView: View {
         if index > stepIndex { return chinese ? "等待" : "Waiting" }
         if stage == .signIn && index == 1 { return chinese ? "等待登录…" : "Waiting for sign-in…" }
         if stage == .offline && index == 1 { return chinese ? "等待网络连接…" : "Waiting for the network…" }
+        if index >= 2 { return chinese ? "后台进行中…" : "Continuing in the background…" }
         return chinese ? "正在进行…" : "In progress…"
     }
 
@@ -462,7 +483,9 @@ struct StartupView: View {
             return chinese ? "请打开手机访问检查网络，或重新打开 Camellia。"
                            : "Open mobile access to check the network, or reopen Camellia."
         case .ready:
-            return chinese ? "正在进入工作台…" : "Opening Home…"
+            if workbench == .loaded { return chinese ? "正在进入工作台…" : "Opening Home…" }
+            return chinese ? "马上进入工作台，电脑同步在后台继续。"
+                           : "Home opens shortly while computer sync continues in the background."
         }
     }
 }

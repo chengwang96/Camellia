@@ -97,9 +97,10 @@ window.renderSubscriptionCards = ({
   const failureReason = message => {
     const text = String(message || '');
     if (/timeout|timed out|ETIMEDOUT|deadline/i.test(text)) return t('Connection timed out');
+    if (/\baccount ineligible\b|\bnot eligible for Antigravity\b/i.test(text)) return t('Not eligible');
     if (/unauthor|\b40[13]\b|sign in|login required/i.test(text)) return t('Sign in again');
     if (/ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|fetch failed|network|socket|proxy/i.test(text)) return t('Network error');
-    const line = text.replace(/^[A-Za-z]*Error:\s*/, '').split(/[\n。]/)[0].trim();
+    const line = text.replace(/^(?:[A-Za-z]*Error|error):\s*/i, '').split(/[\n。]/)[0].trim();
     return line ? line.length > 32 ? line.slice(0, 32) + '…' : line : t('Unknown error');
   };
   const level = remaining => remaining < 10 ? 'critical' : remaining < 25 ? 'low' : 'ok';
@@ -333,14 +334,14 @@ window.renderSubscriptionCards = ({
   container.innerHTML = `<div class="subscription-overview">
     <section class="subscription-route-section" aria-label="${esc(t('Current account route'))}">
       <div class="subscription-section-head">
-        <span class="subscription-section-title">${esc(t('Current account route'))}</span>
+        <span class="settings-group-heading"><h2 data-i18n>Current account route</h2></span>
         ${checkedStamp(active) ? `<span class="subscription-checked">${esc(checkedStamp(active))}</span>` : ''}
       </div>
       ${activeMarkup}
       ${handoff}
     </section>
     ${spares.length ? `<section class="subscription-spares" aria-label="${esc(t('Backup accounts'))}">
-      <div class="subscription-section-head"><span class="subscription-section-title">${esc(t('Backup accounts'))}</span><span class="subscription-spare-count">${esc(spareCount)}</span></div>
+      <div class="subscription-section-head"><span class="settings-group-heading"><h2 data-i18n>Backup accounts</h2></span><span class="subscription-spare-count">${esc(spareCount)}</span></div>
       <div class="subscription-spare-list">${spares.map(spareMarkup).join('')}</div>
     </section>` : ''}
   </div>`;

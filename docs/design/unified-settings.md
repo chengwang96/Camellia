@@ -1,6 +1,6 @@
 # Unified settings and optional runtimes
 
-Implemented beginning 2026-09-16. Home and every desktop harness open the same settings window. **Engine Settings** manages installation, updates, effective paths, account connection, and native configuration for the six engines. **Model Settings** holds quick-switch defaults and native-session retention; **General** holds the shared Python interpreter. Providers, usage, balances, and networking keep their own pages.
+Implemented beginning 2026-09-16. Home and every desktop harness open the same settings window. **Engine Settings** manages installation, updates, effective paths, account connection, and native configuration for the six engines. **Model Settings** holds only quick-switch defaults and native-session retention; **General** holds the shared Python interpreter and startup resource behavior. Providers, usage, balances, and networking keep their own pages. Subscription model visibility belongs to Subscription accounts, API key routing to API access, computer use to Third-party integrations, and global review defaults to the Review panel.
 
 | Engine | Native configuration scope | Default location |
 | --- | --- | --- |

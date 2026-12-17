@@ -21,7 +21,9 @@ final class ChatImage {
         try (var input = context.getContentResolver().openInputStream(uri)) { BitmapFactory.decodeStream(input, null, options); }
         if (options.outWidth <= 0 || options.outHeight <= 0) throw new IOException("Unreadable image");
         options.inJustDecodeBounds = false; options.inSampleSize = 1;
-        while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > maxSide * 2) options.inSampleSize *= 2;
+        // Decode at most 1.5x the target edge. The old 2x bound decoded a
+        // 8000 px photo into a ~48 MB bitmap before scaling it down to 3072.
+        while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > maxSide * 3 / 2) options.inSampleSize *= 2;
         Bitmap bitmap;
         try (var input = context.getContentResolver().openInputStream(uri)) { bitmap = BitmapFactory.decodeStream(input, null, options); }
         if (bitmap == null) throw new IOException("Unreadable image");

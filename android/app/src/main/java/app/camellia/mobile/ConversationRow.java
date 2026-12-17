@@ -13,8 +13,10 @@ import android.widget.TextView;
 @android.annotation.SuppressLint("ViewConstructor")
 final class ConversationRow extends LinearLayout {
     private android.graphics.drawable.GradientDrawable face;
+    private android.graphics.drawable.GradientDrawable selectedFace;
     private final Palette palette;
     private boolean selecting;
+    private final boolean sectioned;
     ConversationRow(Context context, ChatStyle style, boolean grouped, String title, String state,
                     String tag, String stateTag, Runnable open, Runnable actions) {
         this(context, style, grouped, "", title, "", state, style.accent, "", tag, stateTag, open, actions);
@@ -27,26 +29,45 @@ final class ConversationRow extends LinearLayout {
 
     ConversationRow(Context context, ChatStyle style, boolean grouped, String engine, String title, String subtitle,
                     String state, int statusColor, String time, String tag, String stateTag, Runnable open, Runnable actions) {
+        this(context, style, grouped, false, engine, title, subtitle, state, statusColor, time, tag, stateTag, open, actions);
+    }
+
+    ConversationRow(Context context, ChatStyle style, boolean grouped, boolean sectioned, String engine, String title, String subtitle,
+                    String state, int statusColor, String time, String tag, String stateTag, Runnable open, Runnable actions) {
         super(context);
+        this.sectioned = sectioned;
         palette = Palette.of(context);
         setOrientation(HORIZONTAL); setGravity(Gravity.CENTER_VERTICAL);
+        // A grouped row keeps the same reading metrics as a standalone card.
+        // The section removes the per-row outline and spacing, not the room
+        // around its two lines of text; compressing those made titles and
+        // metadata touch the row edges at larger font scales.
         setMinimumHeight(dp(68));
         setPadding(dp(14), dp(8), dp(12), dp(8));
         face = rounded(palette.card, Palette.RADIUS_CARD);
         face.setStroke(dp(1), palette.cardBorder);
-        setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_CARD), face, rounded(Color.WHITE, Palette.RADIUS_CARD)));
-        setElevation(dp(1));
+        if (sectioned) {
+            // A selected row keeps a quiet inset face, but the section owns
+            // the outer outline and the hairlines between rows.
+            selectedFace = rounded(Color.TRANSPARENT, Palette.RADIUS_FIELD);
+            setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_CARD), selectedFace,
+                rounded(Color.WHITE, Palette.RADIUS_FIELD)));
+        } else {
+            setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_CARD), face, rounded(Color.WHITE, Palette.RADIUS_CARD)));
+        }
+        setElevation(sectioned ? 0f : dp(1));
         setOutlineProvider(new android.view.ViewOutlineProvider() {
             @Override public void getOutline(View view, android.graphics.Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(Palette.RADIUS_CARD));
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(sectioned ? Palette.RADIUS_FIELD : Palette.RADIUS_CARD));
             }
         });
+        if (sectioned) setOutlineProvider(null);
         if (android.os.Build.VERSION.SDK_INT >= 28) {
             setOutlineAmbientShadowColor(0x10000000); setOutlineSpotShadowColor(0x1c000000);
         }
         setTag(tag); setFocusable(true); setContentDescription(title + (state.isEmpty() ? "" : " · " + state));
         LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
-        rowParams.setMargins(0, 0, 0, dp(6));
+        rowParams.setMargins(0, 0, 0, sectioned ? 0 : dp(6));
         setLayoutParams(rowParams);
         AgentBadge badge = new AgentBadge(context, engine, 28);
         LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(dp(28), dp(28));
@@ -57,7 +78,8 @@ final class ConversationRow extends LinearLayout {
         LinearLayout headline = new LinearLayout(context); headline.setOrientation(HORIZONTAL);
         headline.setGravity(Gravity.CENTER_VERTICAL); headline.setBaselineAligned(false);
         copy.addView(headline, new LayoutParams(-1, -2));
-        TextView name = new TextView(context); name.setText(title); name.setTextSize(Palette.TEXT_ROW); name.setTextColor(style.ink);
+        TextView name = new TextView(context); name.setText(title);
+        name.setTextSize(Palette.TEXT_ROW); name.setTextColor(style.ink);
         name.setTag("conversationRowTitle");
         name.setSingleLine(true); name.setGravity(Gravity.CENTER_VERTICAL);
         name.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
@@ -113,8 +135,11 @@ final class ConversationRow extends LinearLayout {
 
     void activeConversation(boolean selected) {
         if (selecting) return; // The checked selection owns this state during bulk actions.
+        boolean changed = isSelected() != selected;
         setSelected(selected);
-        face.setStroke(dp(1), selected ? palette.accent : palette.cardBorder);
+        if (sectioned) {
+            if (changed) selectedFace.setColor(selected ? palette.controlFill : Color.TRANSPARENT);
+        } else face.setStroke(dp(1), selected ? palette.accent : palette.cardBorder);
     }
 
     private android.graphics.drawable.GradientDrawable rounded(int color, int radiusDp) {

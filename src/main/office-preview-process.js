@@ -29,14 +29,22 @@ async function renderOfficePreview(payload, signal = null) {
 
 async function execute(payload) {
   const { readOfficePreview } = require('./office-preview');
-  if (payload.type === 'office') return readOfficePreview(payload.filePath, payload.kind, payload.language);
+  if (payload.type === 'office') return readOfficePreview(payload.filePath, payload.kind, payload.language,
+    { comments: Boolean(payload.comments), html: payload.html !== false });
   if (payload.type === 'word') {
     if ((await fs.promises.stat(payload.filePath)).size > 100 * 1024 * 1024) throw new Error('This Office file is too large to preview.');
     const source = await fs.promises.readFile(payload.filePath), wordSource = {};
-    const office = await readOfficePreview(payload.filePath, 'word', payload.language, { source, wordSource });
+    const office = await readOfficePreview(payload.filePath, 'word', payload.language,
+      { source, wordSource, comments: Boolean(payload.comments), html: payload.html !== false });
     const { readDocxEdit } = require('./docx-edit');
-    try { return { office, snapshot: await readDocxEdit(payload.filePath, { source, content: wordSource.content }), editError: '' }; }
-    catch (error) { return { office, snapshot: null, editError: error?.message || String(error) }; }
+    try {
+      return {
+        office,
+        snapshot: await readDocxEdit(payload.filePath, { source, content: wordSource.content }),
+        commentCount: office.commentCount || 0,
+        editError: '',
+      };
+    } catch (error) { return { office, snapshot: null, commentCount: 0, editError: error?.message || String(error) }; }
   }
   if (payload.type === 'legacy') {
     const { isWordDocument, readDocPreview } = require('./doc-preview');

@@ -210,7 +210,7 @@ function createRuntimeManager({ root, installRoot, node, npm, onChange = () => {
         update({ status: 'ready', message: 'Ready' });
         return found;
       }
-      if (!node || !npm) throw new Error("Node.js/npm not found. Install Node.js 22.19+ and retry.");
+      if (!node || !npm) throw new Error("Node.js/npm not found. Install Node.js 22.19+ (or 24.22.3+ for DSH 0.3) and retry.");
       // Build in a sibling staging directory instead of in place. `npm ci`
       // deletes node_modules before it installs, so an interrupted run
       // (antivirus, a cancelled download, or quitting mid-install) would
@@ -402,7 +402,7 @@ function createRuntimeManager({ root, installRoot, node, npm, onChange = () => {
           await installAntigravityCli({ source, dir: staging, connection, run: runCommand,
             report: message => report(engine, plan.mode, { status: 'installing', message }) });
         } else {
-          if (!node || !npm) throw new Error('Node.js/npm not found. Install Node.js 22.19+ and retry.');
+          if (!node || !npm) throw new Error('Node.js/npm not found. Install Node.js 22.19+ (or 24.22.3+ for DSH 0.3) and retry.');
           for (const name of ['package.json', 'package-lock.json']) fs.copyFileSync(path.join(source, name), path.join(staging, name));
           const installDir = fs.realpathSync.native(staging);
           const args = [npm, 'ci', '--prefix', installDir, '--no-audit', '--no-fund'];

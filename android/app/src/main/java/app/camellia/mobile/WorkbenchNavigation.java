@@ -94,16 +94,18 @@ final class WorkbenchNavigation extends FrameLayout {
         item.setSelected(active);
         item.setContentDescription(chinese() ? zh : en);
         GradientDrawable selectedFace = new GradientDrawable();
-        // A light tonal overlay lets the shared glass remain visible rather
-        // than replacing it with a nearly opaque grey tile.
-        selectedFace.setColor(active ? (palette.dark ? 0x24ffffff : 0x1c000000) : Color.TRANSPARENT);
+        // Selection is a quiet paper surface with one hairline, not a blue
+        // pill. The glass remains visible around it, while the icon keeps the
+        // same ink weight as the rest of the app.
+        selectedFace.setColor(active ? (palette.dark ? 0x2affffff : 0x16000000) : Color.TRANSPARENT);
+        if (active) selectedFace.setStroke(Math.max(1, dp(.5f)), palette.dark ? 0x30ffffff : 0x26000000);
         selectedFace.setCornerRadius(dp(rail ? 20 : Palette.RADIUS_NAVIGATION_ITEM));
         GradientDrawable rippleMask = new GradientDrawable();
         rippleMask.setColor(Color.WHITE);
         rippleMask.setCornerRadius(dp(rail ? 20 : Palette.RADIUS_NAVIGATION_ITEM));
         item.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_CARD), selectedFace,
             rippleMask));
-        int color = active ? palette.accent : (palette.dark ? 0xffe1e3e8 : 0xff292c32);
+        int color = active ? palette.ink : (palette.dark ? 0xff9fa6b2 : 0xff7b828c);
         ImageView image = new ImageView(getContext());
         image.setImageDrawable(new LineIcon(icon, color));
         image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);

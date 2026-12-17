@@ -87,6 +87,8 @@ with sync_playwright() as p:
         page.wait_for_timeout(1200)
         during = stage(page)
         assert during['presenting'], during
+        assert page.locator('.visualize-head').is_hidden(), 'Header covers the fullscreen document'
+        assert page.locator('.visualize-stale').is_hidden()
         # The stage scales by min(viewport/1280, viewport/720); forcing the deck
         # to width:100% used to change its layout width first, so the painted
         # result overflowed the viewport.
@@ -102,6 +104,7 @@ with sync_playwright() as p:
         after = stage(page)
         restored = frame_size(page)
         assert not after['presenting'], after
+        assert page.locator('.visualize-head').is_visible()
         assert abs(after['width'] - before['width']) <= 4, (before, after)
         assert abs(after['height'] - before['height']) <= 4, (before, after)
         assert abs(restored['block'][0] - inline['block'][0]) <= 4, (inline, restored)

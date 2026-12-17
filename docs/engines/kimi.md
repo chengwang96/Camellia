@@ -1,13 +1,13 @@
 # Kimi Code runtime
 
 Official runtime: [MoonshotAI/kimi-code](https://github.com/MoonshotAI/kimi-code), MIT.
-This workbench pins `@moonshot-ai/kimi-code` to **2.9.1** and talks to its ACP stdio server.
+This workbench pins `@moonshot-ai/kimi-code` to **2.10.1** and talks to its ACP stdio server.
 The shared conversation adapter adds version-checked bridges to native undo and mid-turn steering;
 see [native conversation history](../design/native-conversation-history.md). Steering uses the same image conversion as a normal ACP prompt, confirms the native turn before acknowledging the instruction, and records accepted instructions in both native and portable history.
 
 Kimi is an optional download. Choose it on the home screen or in Settings → Engine Settings,
 or run `npm run setup:kimi` from source. Root dependency installation does not download it.
-Use Node.js 22.19+ in the 22.x series, or Node.js 24+, with Git Bash on Windows or
+Use Node.js 24.15+ with Git Bash on Windows or
 the native shell on macOS. Apple Silicon builds use ARM64 Node.js. Optional TUI clipboard/PTY
 packages are omitted; ACP uses the runtime's own filesystem and shell tools.
 No global npm install is needed. Desktop packages include only the download manifest;

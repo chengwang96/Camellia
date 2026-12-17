@@ -155,7 +155,8 @@ function validateDiscussion(state, id) {
   for (const d of state.deliveries) {
     shape(d, ['id', 'requestId', 'participantId', 'status', 'inputThroughSeq', 'generation', 'resultId'],
       ['profile', 'configVersion', 'runtimeId', 'bindingFingerprint', 'inputPlan', 'nativeId', 'nativeStorage', 'phase', 'identityPrompt', 'permissionMode', 'tools',
-        'partialText', 'settlement', 'unavailableReason', 'failureReason', 'serialResolution', 'resolutionActionId', 'retryDeliveryId', 'retryOf']);
+        'partialText', 'settlement', 'unavailableReason', 'failureReason', 'serialResolution', 'resolutionActionId', 'retryDeliveryId', 'retryOf',
+        'usage']);
     const p = members.get(d.participantId), r = requests.get(d.requestId), m = messages.get(r?.messageId);
     if (d.identityPrompt !== undefined) validateIdentityPrompt(d.identityPrompt);
     if (d.permissionMode !== undefined) check(['ask', 'auto', 'full'].includes(d.permissionMode), 'delivery permission');
@@ -213,6 +214,11 @@ function validateDiscussion(state, id) {
     if (d.phase !== undefined) check((d.status === 'preparing' ? ['context', 'summary'] : d.status === 'running' ? ['answer', 'approval'] : d.status === 'stopping' ? ['stopping'] : []).includes(d.phase), 'activity phase');
     if (d.unavailableReason !== undefined) { text(d.unavailableReason); profile(d.profile); check(d.status === 'failed' && d.generation === null, 'unavailable delivery'); }
     if (d.failureReason !== undefined) { text(d.failureReason); check(d.status === 'failed' && d.generation !== null, 'failure reason'); }
+    if (d.usage !== undefined) {
+      shape(d.usage, [], ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'context_window', 'duration_ms']);
+      for (const key of ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'context_window', 'duration_ms'])
+        if (d.usage[key] !== undefined) integer(d.usage[key], 0);
+    }
     if (d.settlement !== undefined) {
       const s = d.settlement;
       check(s && ['completed', 'failed', 'cancelled'].includes(s.status), 'settlement status');

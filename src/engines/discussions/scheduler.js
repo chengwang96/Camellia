@@ -216,8 +216,16 @@ class DiscussionScheduler {
     // Freeze once. A stop/drain/commit retry must never rewrite success as a
     // cancellation, even when saving this intent itself fails on disk.
     run.outcome = Object.freeze(run.cancelled ? { status: 'cancelled' }
-      : run.failure ? { status: 'failed' } : { status: 'completed', text: result.text });
-    try { await this.settle(run); }
+      : run.failure ? { status: 'failed' } : { status: 'completed', text: result.text,
+        ...(result.usage ? { usage: structuredClone(result.usage) } : {}),
+        ...(Number.isFinite(result.durationMs) ? { durationMs: result.durationMs } : {}) });
+    try {
+      if (run.outcome.usage) {
+        try { this.manager.recordUsage(id, deliveryId, generation, run.outcome.usage, run.outcome.durationMs); }
+        catch (error) { this.report(error); }
+      }
+      await this.settle(run);
+    }
     finally { run.finished = true; }
   }
   interrupt(run) {

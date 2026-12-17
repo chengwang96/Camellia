@@ -1,10 +1,30 @@
 /* Settings surface inspired by DeepSeek Harness's open-source settings chrome.
    See docs/design/settings-surface.md for the source revision and adaptation. */
 body {
-  --settings-control-fill: light-dark(#f5f6f7, #292a2d);
-  --settings-selected-stroke: light-dark(#adb2b8, #737981);
-  --settings-card-stroke: light-dark(#d6d6d8, #424448);
+  /* One material vocabulary for every settings category. Pages may change
+     layout and information density, but they share these surfaces, strokes,
+     radii, text roles and the single interaction accent. */
+  --settings-accent: light-dark(#2563eb, #9cc0ff);
+  --settings-accent-strong: light-dark(#1d4ed8, #b5d1ff);
+  --settings-accent-soft: light-dark(#eff4ff, #233149);
+  --settings-accent-ink: light-dark(#fff, #0f172a);
+  --settings-surface: var(--dsw-alias-bg-layer-1);
+  --settings-surface-soft: var(--dsw-alias-bg-soft);
+  --settings-control-fill: light-dark(#f3f4f6, #2b2c2f);
+  --settings-selected-stroke: light-dark(#c5c9cf, #565a61);
+  --settings-card-stroke: light-dark(#e0e1e4, #3b3d42);
+  --settings-card-radius: 16px;
+  --settings-control-radius: 10px;
   --settings-select-max: 280px;
+  /* A compact settings scale with a 12px floor. Features may choose a role,
+     but should not introduce new micro-sizes between these steps. */
+  --settings-text-caption: 12px;
+  --settings-text-body: 14px;
+  --settings-text-title: 18px;
+  /* Controls and section labels share the body size; hierarchy comes from
+     weight and color instead of another font-size step. */
+  --settings-text-control: var(--settings-text-body);
+  --settings-text-section: var(--settings-text-body);
 }
 .settings-shell { display: contents; }
 html[data-settings-window], html[data-settings-window] body { background: transparent; }
@@ -39,7 +59,7 @@ html[data-settings-window] :is(.page-head, .settings-brand) { -webkit-app-region
 .settings-nav nav button.active { font-weight: 400; }
 .nav-divider { margin: 6px 12px; }
 .page-head { padding: 30px 36px 24px; }
-.page-head h1 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; letter-spacing: 0; }
+.page-head h1 { margin: 0; font-size: var(--settings-text-title); line-height: 26px; font-weight: 600; letter-spacing: 0; }
 /* Keep content clear of the rounded frame without adding an empty scroll tail. */
 .settings-main { padding-bottom: 24px; }
 .scroll-content { padding: 0 36px; scrollbar-width: none; }
@@ -49,7 +69,7 @@ html[data-settings-window] :is(.page-head, .settings-brand) { -webkit-app-region
 .settings-main .page > :nth-last-child(1 of :not([hidden])) { margin-bottom: 0; }
 #generalPage, #shortcutsPage, #dataPage { max-width: 1080px; }
 .settings-main h2 { font-weight: 500; }
-.settings-main .hint { color: var(--dsw-alias-label-tertiary); }
+.settings-main .hint { color: var(--dsw-alias-label-tertiary); font-size: var(--settings-text-body); }
 .sr-only {
   position: absolute;
   width: 1px;
@@ -62,9 +82,9 @@ html[data-settings-window] :is(.page-head, .settings-brand) { -webkit-app-region
   white-space: nowrap;
   border: 0;
 }
-button, .device-settings button { border-radius: 10px; }
-select { min-height: 36px; padding: 7px 14px; border-color: transparent; border-radius: 10px; background: var(--settings-control-fill); }
-input:not([type=checkbox]), textarea { border-radius: 10px; }
+button, .device-settings button { border-radius: var(--settings-control-radius); }
+select { min-height: 36px; padding: 7px 14px; border-color: transparent; border-radius: var(--settings-control-radius); background: var(--settings-control-fill); }
+input:not([type=checkbox]), textarea { border-radius: var(--settings-control-radius); }
 .settings-main .setting-row { gap: 24px; }
 .settings-main .setting-row h2 { margin-bottom: 0; font-size: 14px; line-height: 22px; font-weight: 400; }
 .settings-main .setting-row .hint { margin: 4px 0 0; }
@@ -75,8 +95,8 @@ input:not([type=checkbox]), textarea { border-radius: 10px; }
 /* Related rows remain grouped; appearance is the one expansive visual choice. */
 .appearance-setting { align-items: stretch; }
 .theme-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
-.theme-choices button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 84px; padding: 16px 8px; border: 1px solid var(--settings-card-stroke); border-radius: 16px; font-weight: 400; white-space: normal; }
-.theme-choices button[aria-pressed=true] { background: var(--settings-control-fill); border-color: var(--settings-selected-stroke); }
+.theme-choices button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 84px; padding: 16px 8px; border: 1px solid var(--settings-card-stroke); border-radius: var(--settings-card-radius); font-weight: 400; white-space: normal; }
+.theme-choices button[aria-pressed=true] { border-color: var(--settings-accent); background: var(--settings-accent-soft); color: var(--settings-accent); }
 .theme-choices svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .vscode-setting { align-items: flex-start; flex-wrap: wrap; }
 .vscode-setting > div:first-child { flex: 1 1 280px; }
@@ -96,17 +116,17 @@ input:not([type=checkbox]), textarea { border-radius: 10px; }
 }
 #shortcutsPage.settings-groups > .settings-group {
   margin-bottom: 14px; padding: 0;
-  border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px;
-  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--settings-card-stroke); border-radius: var(--settings-card-radius);
+  background: var(--settings-surface);
 }
 #shortcutsPage .shortcut-group-title {
-  margin: 0; padding: 9px 14px; border-radius: 11px 11px 0 0;
-  background: var(--settings-control-fill); font-size: 12px; color: var(--dsw-alias-label-secondary);
+  margin: 0; padding: 9px 14px; border-radius: var(--settings-card-radius) var(--settings-card-radius) 0 0;
+  background: var(--settings-surface-soft); font-size: 13px; color: var(--dsw-alias-label-primary); font-weight: 600;
 }
 #shortcutsPage .shortcut-row {
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 254px);
   gap: 10px; min-height: 54px; padding: 8px 14px;
-  border-top: 1px solid var(--dsw-alias-border-l2);
+  border-top: 1px solid var(--settings-card-stroke);
 }
 #shortcutsPage .shortcut-row .hint { font-size: 11.5px; color: var(--dsw-alias-label-secondary); }
 .shortcut-field { display: grid; grid-template-columns: minmax(0, 1fr) 58px; align-items: center; gap: 8px; }
@@ -119,8 +139,8 @@ input:not([type=checkbox]), textarea { border-radius: 10px; }
 .shortcut-record.is-unset { border-style: dashed; border-color: var(--settings-card-stroke); }
 .shortcut-record:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .shortcut-record.is-recording {
-  border-color: var(--dsw-alias-state-business-primary);
-  background: var(--dsw-alias-state-business-tertiary); color: var(--dsw-alias-state-business-primary);
+  border-color: var(--settings-accent);
+  background: var(--settings-accent-soft); color: var(--settings-accent);
 }
 .shortcut-record kbd {
   min-width: 22px; padding: 2px 5px;
@@ -167,13 +187,13 @@ input[type=checkbox]:disabled { cursor: default; opacity: .45; }
   border: 0; border-radius: 50%; background: #fff; opacity: 1; transform: none; transition: transform .12s ease;
 }
 :is(.setting-row, .engine-field) > input[type=checkbox]:checked,
-.subscription-rotation input[type=checkbox]:checked, .key-row input[type=checkbox]:checked, input.settings-switch[type=checkbox]:checked, #enabled:checked, #pEnabled:checked { background: var(--dsw-alias-label-primary); }
+.subscription-rotation input[type=checkbox]:checked, .key-row input[type=checkbox]:checked, input.settings-switch[type=checkbox]:checked, #enabled:checked, #pEnabled:checked { background: var(--settings-accent); }
 :is(.setting-row, .engine-field) > input[type=checkbox]:checked::before,
 .subscription-rotation input[type=checkbox]:checked::before, .key-row input[type=checkbox]:checked::before, input.settings-switch[type=checkbox]:checked::before, #enabled:checked::before, #pEnabled:checked::before { transform: translateX(15px); background: var(--dsw-alias-bg-base); }
 /* Download, transfer and legacy quota meters share the settings material.
    The archive activity and subscription cards supply their own semantic colors. */
 progress {
-  --settings-progress-fill: var(--dsw-alias-state-business-primary);
+  --settings-progress-fill: var(--settings-accent);
   appearance: none; display: block; width: 100%; height: 6px; overflow: hidden;
   border: 0; border-radius: 6px; background: var(--dsw-alias-bg-muted); color: var(--settings-progress-fill);
 }
@@ -195,14 +215,15 @@ dialog::backdrop { background: var(--dsw-alias-bg-mask-1); }
 .dialog-head { gap: 16px; }
 .dialog-head h2 { min-width: 0; overflow-wrap: anywhere; }
 .dialog-head button { display: grid; place-items: center; flex: none; width: 30px; height: 30px; min-height: 30px; padding: 0; border-radius: 8px; color: var(--dsw-alias-label-secondary); }
-.balance-card, .chart-panel, .subscription-model-group { border-radius: 16px; }
-.device-settings .device-card, .device-settings .device-row { border-radius: 16px; box-shadow: none; }
-/* Subscription accounts keep their quota colors, with the same quiet material
-   as the provider and engine cards instead of blue raised surfaces. */
+.balance-card, .chart-panel { border-radius: var(--settings-card-radius); }
+.device-settings .device-card, .device-settings .device-row { border-radius: var(--settings-card-radius); box-shadow: none; }
+/* Subscription accounts keep semantic quota colors, while their cards, tabs,
+   controls and focus treatment use the shared settings material. */
 #subscriptionsPage, .subscription-card, #codexResetDialog {
   --subscription-ink: var(--dsw-alias-label-primary);
   --subscription-muted: var(--dsw-alias-label-tertiary);
-  --subscription-surface: var(--dsw-alias-bg-base);
+  --subscription-blue: var(--settings-accent);
+  --subscription-surface: var(--settings-surface);
   --subscription-border: var(--settings-card-stroke);
   --subscription-tool-bg: var(--settings-control-fill);
   --subscription-shadow: none;

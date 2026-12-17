@@ -108,14 +108,15 @@ with sync_playwright() as playwright:
         expect(menu.get_by_text('Account model', exact=True)).to_have_count(0)
         expect(menu.locator('.pop-manage')).to_have_text('Manage subscription models')
         menu.locator('.pop-manage').click()
-        assert page.evaluate("settingsTarget?.page") == 'models'
+        assert page.evaluate('settingsTarget') == {'page': 'subscriptions', 'engine': engine}
         if engine == 'antigravity':
             reads = page.evaluate('visibilityReads')
             page.evaluate("engine => { hiddenModels = {[engine]: ['account-only', 'shared-model']}; refreshSettings({engine}); }", engine)
             page.wait_for_function('before => visibilityReads > before', arg=reads)
             menu = model_menu()
-            expect(menu.locator('.pop-opt')).to_have_count(0)
-            expect(menu).to_contain_text('No visible models')
+            expect(menu.locator('.pop-opt[data-connection=subscription]')).to_have_count(0)
+            # An Antigravity draft still offers API routes when its account models are hidden.
+            expect(menu.locator('.pop-opt[data-connection=api]')).to_have_text(['route-only', 'shared-model'])
             page.locator('#modelPill').click()
         reads = page.evaluate('visibilityReads')
         page.evaluate("engine => { hiddenModels = {}; refreshSettings({engine}); }", engine)
@@ -137,15 +138,6 @@ with sync_playwright() as playwright:
             page.wait_for_function('before => visibilityReads > before', arg=reads)
 
         menu = model_menu()
-        if engine == 'antigravity':
-            # Google subscription mode owns its native model list. Returning
-            # to API routes is a settings change, not a subscription-model pick.
-            expect(menu.locator('.pop-opt')).to_have_count(2)
-            expect(menu).not_to_contain_text('route-only')
-            page.locator('#modelPill').click()
-            page.evaluate("settings.connection = 'api'; settings.model = 'route-only'; refreshSettings({engine: 'antigravity'})")
-            expect(page.locator('#modelPillName')).to_have_text('route-only')
-            menu = model_menu()
         expect(menu.locator('.pop-opt')).to_have_count(4)
         expect(menu.locator('.pop-opt', has_text='Shared account model')).to_have_count(1)
         menu.locator('.pop-opt', has_text='route-only').click()

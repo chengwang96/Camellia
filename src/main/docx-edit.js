@@ -163,6 +163,19 @@ function hasDirectPageBreak(inner) {
   return false;
 }
 
+function hasDirectComment(inner) {
+  if (!inner || !/<w:comment(?:RangeStart|RangeEnd|Reference)\b/.test(inner)) return false;
+  const nested = rangesOfNestedParagraphs(inner);
+  // A comment anchor may be self-closing or a paired range. Match either form
+  // so a paragraph whose annotation wraps only part of a run is protected too.
+  const pattern = /<w:comment(?:RangeStart|RangeEnd|Reference)\b[^>]*(?:\/>|>[\s\S]*?<\/w:comment(?:RangeStart|RangeEnd|Reference)>)/g;
+  let match;
+  while ((match = pattern.exec(inner))) {
+    if (!nested.some(([start, end]) => match.index >= start && match.index < end)) return true;
+  }
+  return false;
+}
+
 function encodedText(value) {
   const text = String(value ?? '').replace(/\r\n?/g, '\n');
   let output = '', buffer = '';
@@ -237,14 +250,40 @@ async function readDocxEdit(filePath, { source = null, content = null } = {}) {
   const { blocks, truncated } = scanParagraphs(content);
   return {
     blocks: blocks.map(block => block.text),
-    editability: blocks.map(block => !block.locked
+    // A paragraph carrying a comment anchor cannot be saved by replacing its
+    // direct text runs: that leaves commentRangeStart/End in place but removes
+    // the text they annotate, so Word shows an empty comment. Make those
+    // paragraphs read-only until the editor can rewrite only the changed
+    // characters inside the existing runs.
+    editability: blocks.map(block => !block.locked && !hasDirectComment(block.inner)
       && (!block.inner || /<w:t\b/.test(block.inner) || /<(?:w:tab|w:br|w:cr)\b/.test(block.inner))),
+    commented: blocks.map(block => hasDirectComment(block.inner)),
     cells: blocks.map(block => ({ index: block.index, parent: block.parent, canMove: block.canMove })),
     truncated,
     revision: revision(source),
     sourceRevision: revision(Buffer.from(content, 'utf8')),
     path: filePath,
   };
+}
+
+async function readDocxComments(filePath, { source = null } = {}) {
+  if (!source) {
+    if (fs.statSync(filePath).size > MAX_FILE_BYTES) throw new Error('This Word document is too large to preview.');
+    source = fs.readFileSync(filePath);
+  }
+  let archive;
+  try { archive = await JSZip.loadAsync(source); }
+  catch { throw new Error('This Word document is not a valid DOCX package.'); }
+  const part = archive.file('word/comments.xml');
+  if (!part) return 0;
+  let content;
+  try { content = await part.async('string'); }
+  catch { return 0; }
+  // Comments are only counted here; the renderer parses their content. A
+  // package that cannot be parsed must not turn the whole preview into an
+  // error just because its optional comment part is malformed.
+  const count = (content.match(/<w:comment\b/g) || []).length;
+  return Number.isSafeInteger(count) ? count : 0;
 }
 
 function snapshotContent(snapshot, current, content) {
@@ -304,7 +343,22 @@ async function persistDocxContent(snapshot, current, archive, content, updated) 
       fs.fsyncSync(handle);
     } finally { fs.closeSync(handle); }
     if (revision(fs.readFileSync(target)) !== snapshot.revision) throw new Error('The file changed on disk. Reopen the document before saving.');
-    fs.renameSync(temporary, target);
+    // Windows can briefly hold the destination open after antivirus/indexing
+    // opens the freshly written file. Retry the atomic rename a few times
+    // instead of failing a valid save; the file revision is rechecked below.
+    let renameError;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try {
+        fs.renameSync(temporary, target);
+        renameError = null;
+        break;
+      } catch (error) {
+        renameError = error;
+        if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+        await new Promise(resolve => setTimeout(resolve, 25 * (attempt + 1)));
+      }
+    }
+    if (renameError) throw renameError;
     replaced = true;
     const saved = fs.statSync(target);
     const next = await readDocxEdit(target);
@@ -366,6 +420,7 @@ async function saveDocxEdit(snapshot, edits) {
     if (!Number.isInteger(edit.index) || edit.index < 0 || edit.index >= blocks.length) throw new Error('The Word paragraph layout changed on disk.');
     const block = blocks[edit.index];
     if (edit.text === block.text) continue;
+    if (hasDirectComment(block.inner)) throw new Error('This paragraph contains a comment and is read-only in the text editor.');
     if (block.locked) throw new Error('This paragraph contains a page break and cannot be edited.');
     if (snapshot.editability?.[edit.index] === false) throw new Error('This paragraph contains a page break and cannot be edited.');
     // A paragraph that only holds a picture has no text tokens to replace.
@@ -430,4 +485,4 @@ async function readDocxCellPreview(snapshot, index) {
   return renderWordParagraph(paragraph, context);
 }
 
-module.exports = { isDocx, readDocxEdit, saveDocxEdit, saveDocxStructure, readDocxCellPreview, DOCUMENT_PART };
+module.exports = { isDocx, readDocxEdit, readDocxComments, saveDocxEdit, saveDocxStructure, readDocxCellPreview, DOCUMENT_PART };

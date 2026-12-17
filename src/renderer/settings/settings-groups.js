@@ -14,7 +14,7 @@
       'quota-refresh': ['Balance refresh', 'Control subscription and quota updates.'],
       'workspace-tools': ['Workspace tools', 'Editor and Python paths used by workspace features.'],
       'shared-resources': ['Shared resources', 'Memory folders and skills available to every engine.'],
-      'background-routing': ['Background behavior', 'Keep routing and tray behavior running when the window closes.'],
+      'background-routing': ['Background behavior', 'Startup resources and routing behavior that stay active in the background.'],
       'local-data': ['Local data', 'Data folder controls from older installations.'],
       'data-transfer': ['Data transfer', 'Export or import settings and conversations.'],
       version: ['About', 'Application version.'],
@@ -28,6 +28,10 @@
     enginesPage: {
       'engine-installation': ['Installation', 'Runtime version, update status, and executable path.'],
       'engine-configuration': ['Engine behavior', 'Accounts, defaults, and advanced configuration.'],
+    },
+    modelsPage: {
+      'quick-switch': ['Quick-switch defaults', 'The model and reasoning level used when you double-click the composer model menu.'],
+      'model-sessions': ['Model sessions', 'How long loaded sessions stay ready and how many each engine keeps.'],
     },
     engineCommon: {
       permissions: ['Permissions', 'Approval and sandbox behavior.'],
@@ -162,7 +166,7 @@
       ['quota-refresh', ['#autoRefreshBalances', '#accountRefreshMinutes', '#antigravityAutoRefresh']],
       ['workspace-tools', ['#vscodeChoice', '#pythonCard']],
       ['shared-resources', ['#memoryDirectory', '#contextMemoryEnabled', '#portableSkills']],
-      ['background-routing', ['#closeToTray']],
+      ['background-routing', ['#preloadWebProviders', '#closeToTray']],
       // Older installed releases keep data controls on General/Archived.
       ['local-data', ['#dataPath']],
       ['data-transfer', ['#dataMigrationSection']],
@@ -200,13 +204,8 @@
       group(storage, 'unused-files', range(storage, 'unused-files', get('scanStorage')?.closest('.setting-row'), get('cleanStorage'), true));
     }
     arrange('modelsPage', [
-      ['web-tools', ['#webToolsSection']],
-      ['api-routing', [() => get('multiKeyConcurrency')?.closest('.section')]],
-      ['subscription-visibility', ['.subscription-models-section']],
       ['quick-switch', [() => get('quickSwitchModels')?.previousElementSibling, '#quickSwitchModels']],
       ['model-sessions', [() => get('conversationSessionTtl')?.closest('.section')]],
-      ['review-defaults', ['#reviewDefaultsHeading', '#reviewDefaultEngine', '#reviewDefaultMode',
-        '#reviewDefaultAgentConsent']],
     ]);
     providerEditor();
     // Usage owns its overview, trend, and detail layout so the summary can keep

@@ -10,8 +10,7 @@ const source = fs.readFileSync(path.join(__dirname, '../src/renderer/chat/chat.j
   .replace(/\r\n/g, '\n');
 const setRunningSource = source.slice(source.indexOf('  function setRunning(v) {'), source.indexOf('  // ---------- event handling ----------'));
 
-// Only the in-turn run-status row proves an agent reply is on its way; the
-// status line under the composer is easy to miss and is not part of a turn.
+// Only the in-turn run-status row proves an agent reply is on its way.
 function fixture() {
   const state = {
     running: false, startTicker: 0, stopTicker: 0, controls: 0, labels: 0, sendEnabled: 0,

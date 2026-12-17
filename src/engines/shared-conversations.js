@@ -314,7 +314,7 @@ const contextBodyLimit = event => Boolean(event?.is_error) && requestBodyLimit({
 // The logical ID belongs to Camellia. Native IDs and synchronization cursors
 // are private to each engine. Original native histories are never rewritten.
 class SharedConversations {
-  constructor({ dir, skillsDir, portableSkills = false, visualize = true, loadConfig, saveConfig, drivers, onEvent = () => {}, onGoal = () => {}, onStatus = () => {}, prepare = async () => {}, assertAvailable = () => {}, generateTitle = async () => '', summarize, log = () => {}, modelContextWindow = () => undefined, contextRoute = () => '', contextCapacity, conversationModels = () => [], createGoalBridge, webTools, activateSkillInstallation, deactivateSkillInstallation, saveOverflowText, stopTimeoutMs = 12000 }) {
+  constructor({ dir, skillsDir, portableSkills = false, visualize = true, computerUse = null, loadConfig, saveConfig, drivers, onEvent = () => {}, onGoal = () => {}, onStatus = () => {}, prepare = async () => {}, assertAvailable = () => {}, generateTitle = async () => '', summarize, log = () => {}, modelContextWindow = () => undefined, contextRoute = () => '', contextCapacity, conversationModels = () => [], createGoalBridge, webTools, activateSkillInstallation, deactivateSkillInstallation, saveOverflowText, stopTimeoutMs = 12000 }) {
     Object.assign(this, { dir, loadConfig, saveConfig, drivers, onEvent, onStatus, prepare, assertAvailable, generateTitle, summarize, log, modelContextWindow, contextRoute, contextCapacity, conversationModels, activateSkillInstallation, deactivateSkillInstallation, saveOverflowText });
     this.runtimeId = randomUUID();
     // Pools own native-session lifetimes. This routing index must not keep a
@@ -329,6 +329,7 @@ class SharedConversations {
     this.onGoal = onGoal;
     this.createGoalBridge = createGoalBridge;
     this.webTools = webTools;
+    this.computerUse = computerUse;
     this.goalBridges = new Map();
     this.controlStarts = new Map();
     this.backgroundWork = new Map();
@@ -428,6 +429,10 @@ class SharedConversations {
     if (this.goals.has(id)) return this.goals.get(id);
     const goal = new ClaudeGoal({ file: () => path.join(this.dir, 'goals', id + '.json'),
       getSession: () => this.facades.get(id),
+      isBusy: () => {
+        const engine = goal.goal?.engine || this.get(id).currentEngine;
+        return Boolean(this.drivers[engine]?.sessions?.get?.({ conversationId: id })?.running);
+      },
       ensureSession: opts => {
         const c = this.get(id), engine = goal.goal.engine || c.currentEngine;
         const facade = { gen: ++this.sequence, sessionId: id, opts: { workspaceId: c.workspaceId }, running: false,
@@ -441,6 +446,16 @@ class SharedConversations {
             active.cancelled = true; active.session?.interrupt();
           },
           sendUserMessage: (prompt, instruction) => {
+            const native = this.drivers[engine]?.sessions?.get?.({ conversationId: id });
+            const busy = () => {
+              const error = new Error('Wait for this conversation to finish or stop it first.');
+              error.code = 'session-busy';
+              return error;
+            };
+            if (native?.running) {
+              if (instruction) throw busy();
+              return false;
+            }
             const objective = goal.goal.objective;
             const displayPrompt = goal.goal.roundsStarted === 1 ? objective : 'Continue working toward the goal: ' + objective;
             facade.running = true;
@@ -450,7 +465,9 @@ class SharedConversations {
             });
             const failed = error => {
               if (this.active.get(id)?.facade !== facade) facade.running = false;
-              if (goal.armed && goal.ownedSession() === facade) goal.block('session-unavailable', error.message);
+              if (!goal.armed || goal.ownedSession() !== facade) return;
+              if (error.code === 'session-busy' || /Wait for (?:this conversation|the response)/.test(error.message)) goal.retryBusy();
+              else goal.block('session-unavailable', error.message);
             };
             if (instruction) return operation.catch(error => { failed(error); throw error; });
             operation.catch(failed);
@@ -561,6 +578,7 @@ class SharedConversations {
   pauseGoals() { for (const goal of this.goals.values()) { if (goal.armed) goal.setPhase('paused'); else goal.cancelTimer(); } }
 
   closeGoalTools() {
+    void this.computerUse?.close();
     managedSubagents.flush(this);
     for (const controller of this.findControllers.values()) controller.abort();
     this.findControllers.clear();
@@ -604,10 +622,13 @@ class SharedConversations {
     const agentReviews = Boolean(reviewTools && this.reviews.settings(c.id).allowAgentReviews);
     const visualizeTools = this.visualizeEnabled && c && !c.controlParentId
       ? require('./visualize-tools') : null;
+    const computerUseTools = this.computerUse && this.loadConfig().computerUse?.enabled === true && c && !c.controlParentId
+      ? this.computerUse.tools : [];
     return [
       ...(this.portableSkills ? require('./skill-tools').tools : []),
       ...(agentReviews ? reviewTools.tools : reviewTools ? [reviewTools.startTool] : []),
       ...(visualizeTools ? visualizeTools.tools : []),
+      ...computerUseTools,
     ];
   }
 
@@ -618,10 +639,13 @@ class SharedConversations {
     const agentReviews = Boolean(reviewTools && this.reviews.settings(c.id).allowAgentReviews);
     const visualizeTools = this.visualizeEnabled && c && !c.controlParentId
       ? require('./visualize-tools') : null;
+    const computerUseInstructions = this.computerUse && this.loadConfig().computerUse?.enabled === true && c && !c.controlParentId
+      ? [this.computerUse.instructions] : [];
     return [
       ...(this.portableSkills ? [require('./skill-tools').instructions] : []),
       ...(agentReviews ? [reviewTools.instructions] : reviewTools ? [reviewTools.consentInstructions] : []),
       ...(visualizeTools ? [visualizeTools.instructions] : []),
+      ...computerUseInstructions,
     ].join('\n');
   }
 
@@ -644,6 +668,7 @@ class SharedConversations {
       if (name.startsWith('camellia_memory_')) return this.callMemoryTool(id, name, args, active);
       if (name.startsWith('camellia_skill_')) return this.callSkillTool(name, args);
       if (name === 'camellia_visualize') return this.callVisualizeTool(id, args, active);
+      if (name.startsWith('camellia_computer_use_')) return this.callComputerUseTool(name, args, active);
       if (name.startsWith('camellia_review_') && name !== 'camellia_review_report')
         return this.callReviewTool(id, name, args, active);
       if (name === 'camellia_review_report') return this.reviews.report(id, args);
@@ -783,43 +808,59 @@ class SharedConversations {
     throw new Error('Unknown Camellia skill tool');
   }
 
-  callVisualizeTool(id, args = {}, active = {}) {
+  callComputerUseTool(name, args, active) {
+    const computerUse = this.computerUse;
+    if (!computerUse) throw new Error('Computer use is disabled');
+    if (this.loadConfig().computerUse?.enabled !== true) throw new Error('Computer use is disabled in Settings');
+    if (active.goalRunToken !== args.run_token)
+      throw new Error('This computer-use request does not belong to the current turn');
+    if (name === 'camellia_computer_use_start') return computerUse.start(active, args);
+    if (name === 'camellia_computer_use_observe') return computerUse.observe(active, args);
+    if (name === 'camellia_computer_use_act') return computerUse.act(active, args);
+    if (name === 'camellia_computer_use_finish') return computerUse.finish(active, args);
+    throw new Error('Unknown Camellia computer-use tool');
+  }
+
+  callVisualizeTool(id, args, active) {
     if (!this.visualizeEnabled) throw new Error('Interactive visualizations are disabled');
-    if (active.c?.controlParentId || active.c?.controlReviewId || active.scheduledTaskId)
+    if (active.c.controlParentId || active.c.controlReviewId || active.scheduledTaskId)
       throw new Error('Interactive visualizations are available only in ordinary parent conversations');
-    const c = this.get(id);
-    const action = args.action === 'update' ? 'update' : 'create';
-    let embedded = { fragment: args.fragment, assets: [], videos: [], data: [] };
-    if (action === 'create' || args.fragment !== undefined) {
-      const images = embedWorkspaceImages(args.fragment, c.cwd);
-      const videos = embedWorkspaceVideos(images.fragment, c.cwd);
-      const data = embedWorkspaceData(videos.fragment, c.cwd);
-      embedded = { fragment: data.fragment, assets: images.assets, videos: videos.assets, data: data.assets };
-    } else if (args.new_str !== undefined) {
-      const images = embedWorkspaceImages(args.new_str, c.cwd);
-      const videos = embedWorkspaceVideos(images.fragment, c.cwd);
-      const data = embedWorkspaceData(videos.fragment, c.cwd);
-      embedded = { newStr: data.fragment, assets: images.assets, videos: videos.assets, data: data.assets };
+    const { action, card_id: cardId, revision } = args;
+    if (action !== 'create' && !cardId) throw new Error('card_id is required for ' + action);
+    if (revision !== undefined && action !== 'show') throw new Error('revision is only used with action:"show"');
+    const expectedRevision = active.editableVisualizations?.get(cardId);
+    if (action === 'update' && expectedRevision === undefined) {
+      throw new Error('This card has no editable version in the current reply. Use action:"publish" to deliver a new version in this reply, or action:"show" to display a saved version.');
     }
-    const card = action === 'update'
-      ? this.visualize.update(id, args.card_id, {
-        title: args.title,
-        summary: args.summary,
-        mode: args.mode,
-        style: args.style,
+    let card;
+    let embedded = { assets: [], videos: [], data: [] };
+    if (action === 'show') {
+      const allowed = new Set(['action', 'card_id', 'revision', 'run_token']);
+      if (Object.keys(args).some(key => !allowed.has(key)))
+        throw new Error('Use action:"publish" with changes, or action:"show" with just the card_id and optional revision.');
+      card = this.visualize.getAt(id, cardId, revision);
+    } else {
+      const { cwd } = active.c;
+      const unbound = args.fragment ?? args.new_str;
+      if (unbound !== undefined) {
+        const images = embedWorkspaceImages(unbound, cwd);
+        const videos = embedWorkspaceVideos(images.fragment, cwd);
+        const data = embedWorkspaceData(videos.fragment, cwd);
+        embedded = { fragment: data.fragment, assets: images.assets, videos: videos.assets, data: data.assets };
+      }
+      const options = {
+        title: args.title, summary: args.summary, mode: args.mode, style: args.style,
         networkOrigins: args.network_origins,
         fragment: args.fragment === undefined ? undefined : embedded.fragment,
-        oldStr: args.old_str,
-        newStr: args.new_str === undefined ? undefined : embedded.newStr,
-      })
-      : this.visualize.create(id, {
-        title: args.title,
-        summary: args.summary,
-        mode: args.mode,
-        style: args.style,
-        networkOrigins: args.network_origins,
-        fragment: embedded.fragment,
+      };
+      // Publishing appends a new revision. Only a version delivered by this
+      // reply through create or publish can be edited with update.
+      card = action === 'create' ? this.visualize.create(id, options) : this.visualize.update(id, cardId, {
+        ...options, oldStr: args.old_str, newStr: args.fragment === undefined ? embedded.fragment : undefined,
+        expectedRevision: action === 'update' ? expectedRevision : undefined,
       });
+      (active.editableVisualizations ||= new Map()).set(card.cardId, card.revision);
+    }
     return { ok: true, action, visualize: {
       cardId: card.cardId, title: card.title, mode: card.mode,
       style: card.style, summary: card.summary, revision: card.revision,
@@ -1142,6 +1183,7 @@ class SharedConversations {
     const files = c ? this.handoffFiles(c) : new Set();
     this.goalBridges.get(id)?.close(); this.goalBridges.delete(id);
     this.tasks.removeSession(id);
+    this.computerUse?.clearSession(id);
     this.remoteQueue?.discard(id);
     this.goals.get(id)?.cancelTimer();
     this.items.delete(id); this.facades.delete(id); this.goals.delete(id); this.backgroundWork.delete(id);
@@ -1374,6 +1416,9 @@ class SharedConversations {
     const conversation = this.create(engine, source.workspaceId, forkTitle, source.cwd);
     conversation.apiModel = source.apiModel;
     conversation.engineSettings = JSON.parse(JSON.stringify(source.engineSettings || {}));
+    // A fork starts a new native session. The source's decode totals describe
+    // steps the child does not own, so the composer cannot reuse them.
+    delete conversation.sessionStats;
     if (source.hasGlobalMemory) conversation.hasGlobalMemory = true;
     // Native IDs belong to their original conversation. Reusing parked IDs in
     // a branch would let a later model switch modify the source conversation.
@@ -1519,8 +1564,15 @@ class SharedConversations {
         native: last.route === 'native', error: last.error || '',
         ...(Number.isFinite(last.startedAt) ? { startedAt: last.startedAt, durationMs: last.totalMs } : {}) } : null);
     return { ok: true, ...c, requestUsage, subagents: this.subagentView(id), activity: this.activity(id), backgroundWork: this.backgroundStatus(id), compaction, live, preferences: prefs, messages, settings: this.settings(engine, id), truncated: false,
+      sessionStats: this.sessionStatsView(c),
+      computerUse: this.computerUse?.view(id) || null,
       ...(page ? { historyPage: { nextBefore: page.nextBefore, version: page.version } } : {}),
       remoteQueue: this.remoteQueue?.snapshot(id) };
+  }
+  sessionStatsView(c) {
+    const stats = c?.sessionStats;
+    if (!stats || !Number.isFinite(stats.decodeMs) || !Number.isFinite(stats.decodeTokens) || !(stats.decodeMs > 0)) return null;
+    return { decodeMs: Math.max(0, stats.decodeMs), decodeTokens: Math.max(0, stats.decodeTokens) };
   }
   settings(engine, id) {
     this.validateEngine(engine);
@@ -2148,6 +2200,11 @@ class SharedConversations {
     this.assertAvailable(engine);
     if (payload.editSeq !== undefined && (internal || payload.fork || !payload.sessionId)) throw new Error('Choose an existing conversation to edit; editing cannot be combined with a handoff or fork');
     let c = payload.sessionId ? this.get(payload.sessionId) : this.create(engine, payload.workspaceId);
+    if (facade && !continuation) {
+      const native = this.drivers[engine].sessions?.get?.({ conversationId: c.id });
+      if (native?.running) throw Object.assign(new Error('Wait for this conversation to finish or stop it first.'),
+        { code: 'session-busy' });
+    }
     if (payload.fork) {
       const source = c;
       c = this.fork(engine, { sessionId: source.id });
@@ -2161,7 +2218,8 @@ class SharedConversations {
       if (controlStart && (controlStart.cancelled || this.goalToolsClosed || this.items.get(c.id) !== c || this.controlStarts.get(c.id) !== controlStart)) throw new Error('Child start was cancelled');
       if (!internal && !continuation && this.controlStarts.has(c.id) && this.controlStarts.get(c.id) !== controlStart) throw new Error('Child response is starting');
       if (this.active.has(c.id) || this.switching.has(c.id) && !internal || this.recovering.has(c.id) && !internal && !continuation || this.goals.get(c.id)?.armed && !facade && !internal)
-        throw new Error('Wait for this conversation to finish or stop it first.');
+        throw Object.assign(new Error('Wait for this conversation to finish or stop it first.'),
+          { code: facade ? 'session-busy' : 'conversation-busy' });
     };
     assertAvailable();
     this.findControllers.get(c.id)?.abort(new Error('Conversation changed while searching. Run the search again.'));
@@ -2621,7 +2679,11 @@ class SharedConversations {
       const segment = c.segments[engine];
       const nativeHistoryCheckpoint = engine === 'antigravity' && settings.connection === 'subscription'
         && !fresh && segment?.nativeId && segment.cursor > 0 ? segment.nativeHistoryCheckpoint || {} : undefined;
-      if (!a.session.sendUserMessage(prompt, payload.attachments || [], nativeHistoryCheckpoint)) throw new Error('Engine did not accept the message');
+      if (!a.session.sendUserMessage(prompt, payload.attachments || [], nativeHistoryCheckpoint)) {
+        const native = this.drivers[engine].sessions?.get?.({ conversationId: a.activeKey || c.id });
+        throw Object.assign(new Error('Engine did not accept the message'),
+          { code: a.session.running || native?.running ? 'session-busy' : 'engine-unavailable' });
+      }
       if (a.titleDeferred && this.drivers[engine]?.titleDuringTurn)
         void this.titleFromFirstMessage(c, { engine, settings: a.contextSettings, duringTurn: true });
       return { ok: true, runId: a.facade.gen, sessionId: c.id, userSeq: a.userSeq, done: a.done,
@@ -2632,9 +2694,13 @@ class SharedConversations {
         return { ok: true, runId: a.facade.gen, sessionId: c.id, userSeq: a.userSeq, done: a.done };
       }
       const goal = this.goals.get(c.id);
-      if (goal?.armed && goal.ownedSession() === a.facade) goal.block('session-unavailable', error.message);
+      if (goal?.armed && goal.ownedSession() === a.facade) {
+        if (error.code === 'session-busy') goal.retryBusy();
+        else goal.block('session-unavailable', error.message);
+      }
       const failure = { type: 'result', subtype: 'error', is_error: true,
-        conversationId: a.activeKey || c.id, runId: a.session?.gen, result: error.message };
+        conversationId: a.activeKey || c.id, runId: a.session?.gen, result: error.message,
+        ...(error.code === 'session-busy' ? { transientBusy: true } : {}) };
       if (this.active.get(a.activeKey || c.id) === a) this.capture(engine, failure);
       // A committed revision is a real turn, including startup errors. Render
       // its error event so it can be edited and retried without a stale ID.
@@ -2652,12 +2718,18 @@ class SharedConversations {
       const c = this.items.get(event.conversationId);
       const session = this.drivers[engine]?.sessions?.get?.({ conversationId: c?.id });
       if (!c || !session || session.dead || session.gen !== event.runId || session.sessionId !== event.session_id
-          || this.busy(c.id) || c.currentEngine !== engine || this.stopping.has(c.id) || this.deleting.has(c.id)) return false;
+          || this.active.has(c.id) || this.switching.has(c.id) || this.recovering.has(c.id) || this.controlStarts.has(c.id)
+          || c.currentEngine !== engine || this.stopping.has(c.id) || this.deleting.has(c.id)) return false;
       const rows = this.rows(c);
       const userRow = seq => Number.isSafeInteger(seq) && rows.find(row => row.seq === seq && row.role === 'user' && !row.internal) || null;
       // Prefer the request that actually launched the background task. The
       // latest user row is only a fallback for older adapters that cannot
       // identify their native task.
+      // A native background turn belongs to the real request that launched its
+      // task, never to a failed Goal round that appended a row before dispatch
+      // lost the busy race.
+      const goal = this.goals.get(c.id);
+      const goalOwnsSession = Boolean(goal?.armed);
       let user = userRow(event.originUserSeq);
       if (!user && event.taskId) user = userRow((c.subagents || []).find(task => task.engine === engine
         && (task.id === event.taskId || task.turnId === event.taskId))?.userSeq);
@@ -2672,6 +2744,7 @@ class SharedConversations {
       session.subagentUserSeq = user.seq;
       run.done = new Promise(resolve => { run.resolve = resolve; });
       this.active.set(c.id, run); this.facades.set(c.id, facade);
+      if (goalOwnsSession) goal.observeBackgroundTurn();
       c.pending = { engine, at: run.startedAt, internal: false }; c.updatedAt = this.stamp();
       this.save(c); this.publishActivity(c.id);
       this.onEvent({ type: 'conversation:started', session_id: c.id, engine, runId: facade.gen,
@@ -2810,6 +2883,18 @@ class SharedConversations {
     if (event.type === 'result' && a.cancelled) event = { ...event, subtype: 'stopped', is_error: false };
     if (event.type === 'result' && event.subtype === 'stopped' && a.apiRouteFailure)
       event = { ...event, apiRouteFailure: a.apiRouteFailure };
+    if (event.type === 'result' && engine === 'codex' && !a.internal && !a.ephemeral) {
+      // An overflow or account switch can replace the native run before the reply settles.
+      const previous = a.codexUsage, next = event.usage;
+      if (previous && next) {
+        a.codexUsage = {};
+        for (const key of USAGE_KEYS) {
+          if (previous[key] !== undefined || next[key] !== undefined)
+            a.codexUsage[key] = (previous[key] || 0) + (next[key] || 0);
+        }
+      } else if (next) a.codexUsage = next;
+      if (a.codexUsage && a.codexUsage !== event.usage) event = { ...event, usage: a.codexUsage };
+    }
     const c = a.c;
     if (event.type === 'result') for (const id of a.tools) {
       const latest = a.events.findLast(item => item.type === 'gui:tool' && item.id === id);
@@ -2999,7 +3084,14 @@ class SharedConversations {
         this.append(c, { role: 'tool', engine, text: JSON.stringify(tool), userSeq: a.userSeq, internal: a.internal });
       }
     }
-    if (event.type === 'gui:usage') a.lastCallUsage = event.usage;
+    if (event.type === 'gui:usage') {
+      const stats = event.usage?.session_stats;
+      if (!stats) a.lastCallUsage = event.usage;
+      else if (!a.internal && !a.ephemeral && Number.isFinite(stats.decodeMs) && Number.isFinite(stats.decodeTokens)) {
+        c.sessionStats = { decodeMs: Math.max(0, stats.decodeMs), decodeTokens: Math.max(0, stats.decodeTokens) };
+        this.saveSoon(c);
+      }
+    }
     if (!a.internal && (event.type === 'gui:usage' || event.type === 'assistant' && event.message?.usage)) {
       const usage = a.lastCallUsage;
       const used = (usage?.input_tokens || usage?.prompt_tokens || 0) + (usage?.cache_read_input_tokens || 0) + (usage?.cache_creation_input_tokens || 0);
@@ -3043,6 +3135,10 @@ class SharedConversations {
       duration_ms: Number.isFinite(event.duration_ms) ? event.duration_ms : Date.now() - a.startedAt,
       ...(a.contextSettings?.model ? { model: a.contextSettings.model } : {}),
       ...(event.total_cost_usd != null ? { total_cost_usd: event.total_cost_usd } : {}),
+      ...(Number.isFinite(event.speedStats?.decodeMs) && Number.isFinite(event.speedStats?.decodeTokens)
+        && event.speedStats.decodeMs > 0 ? { speedStats: {
+          decodeMs: event.speedStats.decodeMs, decodeTokens: event.speedStats.decodeTokens,
+        } } : {}),
     } : null;
     const out = { ...event, session_id: c.id, workspaceId: c.workspaceId, engine, runId: a.facade.gen, eventSeq: ++a.eventSeq,
       ...(turnMetrics ? { turnMetrics } : {}),
@@ -3062,6 +3158,8 @@ class SharedConversations {
       if (event.type !== 'result') { this.onEvent(out); managedSubagents.notify(this, c.id, event); }
     } else if (event.type === 'gui:permission') this.onEvent({ ...out, handoff: true });
     if (event.type === 'result') {
+      const lastCallUsage = a.lastCallUsage || (a.codexUsage && a.events.findLast(item => item.type === 'gui:usage')?.usage);
+      if (engine === 'codex' && lastCallUsage) out.lastCallUsage = lastCallUsage;
       const output = Array.isArray(event.outputBlocks) ? { outputBlocks: event.outputBlocks } : {};
       const text = output.outputBlocks ? output.outputBlocks.filter(block => block.phase === 'final_answer').map(block => block.text).join('\n\n')
         : a.assistant.length ? a.assistant.join('\n\n') : a.text || String(event.result || '');
@@ -3079,12 +3177,12 @@ class SharedConversations {
       const mobileText = terminal ? [visibleText, ...(runResult.result && runResult.result !== visibleText ? [runResult.result] : [])].filter(Boolean).join('\n\n')
         : mobileOutput.text || (!process.some(block => block.type === 'text') ? text : '');
       const turnSources = sourceSnapshot(process);
-      const assistant = (text || output.outputBlocks?.length || process.length || event.usage || a.lastCallUsage || event.artifacts?.length || terminal) ? this.append(c, { role: 'assistant', engine, text, ...output,
+      const assistant = (text || output.outputBlocks?.length || process.length || event.usage || lastCallUsage || event.artifacts?.length || terminal) ? this.append(c, { role: 'assistant', engine, text, ...output,
         ...(turnSources.length ? { sources: turnSources } : {}),
         ...(process.length ? { process } : {}), ...(terminal || process.length ? { mobileText } : {}),
         ...(runResult ? { runResult } : {}), ...(!a.internal && Number.isSafeInteger(a.userSeq) ? { userSeq: a.userSeq } : {}),
         turnMetrics, internal: a.internal, artifacts: event.artifacts,
-        ...(event.usage ? { usage: event.usage } : {}), ...(a.lastCallUsage ? { lastCallUsage: a.lastCallUsage } : {}) }) : null;
+        ...(event.usage ? { usage: event.usage } : {}), ...(lastCallUsage ? { lastCallUsage } : {}) }) : null;
       if (assistant && !a.internal) out.assistantSeq = assistant.seq;
       const requestUsage = this.recordRunUsage(c, a, event.usage, assistant?.seq);
       if (requestUsage) { out.requestUsage = requestUsage; out.requestUsageLead = requestUsage.leadSeq === assistant?.seq; }
@@ -3330,6 +3428,10 @@ class SharedConversations {
     }
   }
   async stopConversation(id, { scheduledTaskId } = {}) {
+    if (this.computerUse?.view(id)) {
+      try { await this.computerUse.stop(id, null, 'conversation'); }
+      catch (error) { this.log('Computer-use stop failed: ' + error.message); }
+    }
     if (!scheduledTaskId) this.remoteQueue?.pause(id);
     const reservation = this.controlStarts.get(id);
     if (reservation) {
@@ -3479,6 +3581,7 @@ class SharedConversations {
         this.append(c, { role: 'notice', engine: target, text: 'Markdown handoff: ' + source + ' → ' + target, file, fullPath });
         c.segments[target].cursor = c.seq;
       }
+      if (target !== 'dsh' || mode === 'markdown') delete c.sessionStats;
       c.currentEngine = target; c.updatedAt = this.stamp(); this.save(c);
       return { ok: true, sessionId: id, engine: target };
     } finally { this.switching.delete(id); status(''); this.publishActivity(id); }
@@ -3777,9 +3880,8 @@ class SharedConversations {
   /**
    * Cards live outside the message rows, so compacting the conversation used
    * to remove them from the assistant's context entirely: it could no longer
-   * see which cards exist, and would create a duplicate instead of updating
-   * one. The catalogue is tiny compared to the transcript and keeps the
-   * cardId/revision needed for an update.
+   * see which cards exist. The catalogue keeps the cardId and revision needed
+   * to publish or show a card in a later reply.
    */
   visualizationCatalogue(c) {
     let cards = [];
@@ -3790,8 +3892,8 @@ class SharedConversations {
       + (Number.isSafeInteger(card.revision) ? card.revision : 1) + ' · '
       + String(card.title || '').replace(/[\r\n]+/g, ' ').slice(0, 120));
     return '\n\n## Interactive cards in this conversation\n\n'
-      + 'Reuse a card here with `camellia_visualize` `action:"update"` and its `card_id`; '
-      + 'do not create a duplicate for the same topic.\n\n' + lines.join('\n') + '\n';
+      + 'For these earlier cards, use `camellia_visualize` with `action:"publish"` to deliver a new revision '
+      + 'or `action:"show"` to display a saved revision in the current reply.\n\n' + lines.join('\n') + '\n';
   }
   manualFallbackContext(c, engine, sourceRows, settings, maxTokens = Infinity, pinnedFirstUser = '') {
     const cap = this.contextPressure(c, engine, settings).cap;
@@ -4698,21 +4800,18 @@ class SharedConversations {
       case 'skill-doctor': return { ok: true, ...this.skills.doctor() };
       case 'visualize-get': {
         this.get(payload?.sessionId);
-        const revision = payload?.revision;
-        const card = Number.isSafeInteger(revision) && revision >= 1
-          ? this.visualize.getAt(payload.sessionId, payload.cardId, revision)
-          : this.visualize.get(payload.sessionId, payload?.cardId);
+        const card = this.visualize.getAt(payload.sessionId, payload.cardId, payload.revision);
         return { ok: true, card };
       }
       case 'visualize-state': {
         this.get(payload?.sessionId);
         return { ok: true, ...this.visualize.setState(payload?.sessionId, payload?.cardId,
-          payload?.state, { clear: payload?.clear === true }) };
+          payload?.state, { clear: payload?.clear === true, revision: payload?.revision }) };
       }
       case 'visualize-network': {
         this.get(payload?.sessionId);
         return { ok: true, card: this.visualize.setNetworkApproval(payload?.sessionId,
-          payload?.cardId, payload?.approved === true) };
+          payload?.cardId, payload?.approved === true, { revision: payload?.revision }) };
       }
       case 'skill-load': {
         const skill = this.skills.load(payload?.name);

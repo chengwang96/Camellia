@@ -1,5 +1,5 @@
 'use strict';
-window.createEngineSettingsUI = ({ api, status, navigate }) => {
+window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, onAccountPanelShown }) => {
   const $ = id => document.getElementById(id);
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const t = text => window.CamelliaI18n.t(text);
@@ -32,7 +32,7 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     const automation = document.createElement('section');
     automation.className = 'subscription-automation';
     automation.hidden = true;
-    automation.innerHTML = '<div class="subscription-section-head"><span class="subscription-section-title" data-i18n>Automation</span></div>';
+    automation.innerHTML = '<div class="subscription-section-head"><span class="settings-group-heading"><h2 data-i18n>Automation</h2></span></div>';
     panel.append(automation);
     const rotation = document.createElement('label'); rotation.className = 'subscription-rotation'; rotation.hidden = true;
     rotation.innerHTML = '<input type="checkbox" id="' + id + 'AutoSwitchQuota"><span class="subscription-toggle-copy"><span data-i18n>Switch automatically when quota runs out</span><small class="subscription-toggle-hint" data-i18n>Uses another account from this provider; reset credits stay manual.</small></span>';
@@ -120,7 +120,9 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
       tab.setAttribute('aria-selected', String(active));
       tab.tabIndex = active ? 0 : -1;
     }
+    dismissHiddenStatus();
     updateAccountTabCounts();
+    if (!$('subscriptionsPage').hidden) onAccountPanelShown(next, $(accountPanelPrefix(next) + 'AccountPanel'));
   }
   function updateAccountTabCounts() {
     const states = { codex: codexAccount, kimi: kimiAccount, grok: grokAccount, antigravity: googleAccount };
@@ -179,6 +181,12 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     const requested = accountViewIds.includes(focus) ? focus
       : accountViewIds.includes(engine) ? engine : accountView;
     showAccountPanel(requested);
+    if (focus === requested) void window.CamelliaI18n.ready.then(() => {
+      if (accountView !== requested || $('subscriptionsPage').hidden) return;
+      const tab = accountTabFor(requested);
+      tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      tab.focus({ preventScroll: true });
+    });
     if (!accountsLoaded) {
       try {
         const results = await Promise.all(['codex', 'kimi', 'antigravity', 'grok'].map(async id => {
@@ -192,20 +200,6 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     }
     await Promise.all([loadCodexAccount(), loadKimiAccount(), loadGrokAccount(), loadAccount()].map(task => task.catch(error => status(error.message, true))));
     updateAccountTabCounts();
-    if (!$('subscriptionsPage').hidden && ['codex', 'kimi', 'antigravity', 'grok'].includes(focus)) {
-      const panel = $(accountPanelPrefix(requested) + 'AccountPanel');
-      panel.scrollIntoView({ block: 'start' });
-      let target = requested === 'antigravity' ? panel.querySelector(googleAccount?.verification === 'verified'
-        ? '[data-card-action="refresh"]:not(:disabled)' : '[data-card-action="verify"]:not(:disabled)')
-        || panel.querySelector('[data-card-action="login"]:not(:disabled), #googleAccountActions:not([hidden]) button:not([hidden]):not(:disabled)') || $('googleUseCredits') : $(requested + 'SignIn');
-      if (target && !target.disabled) {
-        // An action inside a closed menu is not focusable. Focus its trigger
-        // rather than opening the menu just because the account tab changed.
-        const menu = target.closest('.subscription-menu');
-        if (menu) target = menu.querySelector('summary');
-        target?.focus({ preventScroll: true });
-      }
-    }
   }
   // One row per signed-in account. Selecting a row makes it the account used
   // for the next message; every engine keeps its own list.
@@ -299,7 +293,12 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     $('kimiOpenLogin').disabled = !kimiAccount?.login?.verificationUrl;
     renderAccountList({ containerId: 'kimiAccountList', state: kimiAccount && { ...kimiAccount, accounts: kimiAccount.accounts?.filter(account => account.signedIn) },
       busy: id => Boolean(busy || accountBusyFor('kimi', id)),
-      onRefresh: id => accountAction('kimi', id, () => api.kimiAccountRefresh(id), result => { kimiAccount = result; }),
+      onRefresh: id => accountAction('kimi', id, async () => {
+        const result = await api.providerRefresh({ subscriptionId: `kimi:${id}` });
+        if (!result.ok) throw new Error(result.error);
+        return api.kimiAccountState({ id });
+      }, result => { kimiAccount = result; }),
+      onVerify: id => accountAction('kimi', id, () => api.kimiAccountRefresh(id), result => { kimiAccount = result; }),
       onWake: id => accountAction('kimi', id, () => api.kimiAccountWake(id), result => { kimiAccount = result; status(t(result.warning || 'Greeting sent. Quota refreshed; reset time follows the provider.')); }),
       onSignIn: id => accountAction('kimi', id, async () => { const selected = await api.kimiAccountSelect(id); if (!selected.ok) throw new Error(selected.error); await flushLoginPreferences('kimi'); return api.kimiSignIn(); }, result => { kimiAccount = result; }),
       onSelect: id => accountAction('kimi', id, () => api.kimiAccountSelect(id), result => { kimiAccount = result; renderKimiAccount(); }),
@@ -413,6 +412,22 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     if (/\b(EOF|ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT)\b|timed?\s*out|network|connection|fetch failed/i.test(raw)) return t('Could not connect to Google. Check your network or proxy settings and retry.');
     return t('Could not refresh Google quota. Try again later or expand the error details.');
   }
+  function googleAccountMessage(error) {
+    // Account refreshes run the official CLI, whose diagnostics can embed the
+    // complete browser continuation URL. Keep the status line stable and
+    // concise; a raw URL here otherwise widens the whole Settings page.
+    const raw = String(error || '');
+    if (/not currently available in your location/i.test(raw))
+      return t('Google reports that Antigravity is unavailable for this account in its current location.');
+    if (/\baccount ineligible\b|\bnot eligible for Antigravity\b/i.test(raw))
+      return t('Google reports that this account is not eligible for Antigravity. Sign in with another account.');
+    if (/\b(invalid_grant|unauthenticated|unauthorized)\b|sign-in has expired|headless auth|no valid auth|(?:token|credentials?|session).*(?:expired|invalid)/i.test(raw))
+      return t('Google sign-in has expired or is invalid. Sign in again and retry.');
+    if (/\b(EOF|ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN)\b|timed?\s*out|timeout|deadline|fetch failed|network|connection|socket|proxy/i.test(raw))
+      return t('Could not connect to Google. Check your network or proxy settings and retry.');
+    const line = raw.replace(/^(?:[A-Za-z]*Error|error):\s*/i, '').split(/[\n。]/)[0].trim();
+    return line ? line.length > 120 ? line.slice(0, 120) + '…' : line : t('Could not verify the Google account. Try again.');
+  }
   const isGoogleAvatarFailure = error => /profile picture/i.test(String(error || ''));
   function googleSignInPending() {
     return Boolean(googleAccount?.loginPending || googleAccount?.awaitingVerification || googleAccount?.verification === 'pending'
@@ -432,7 +447,7 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
     $('googleAccountStatus').textContent = googleSigningOut || googleAccount?.signingOut ? 'Signing out of Google…' : accountBusy ? 'Connecting to Google…' : waitingForSignIn ? t(googleSignInMessage())
       : googleAccount?.addError ? t(googleAccount.addError)
       : googleAccount?.verification === 'stale-error' ? t('The last model refresh failed. Showing the previous model list; refresh the account to update it.')
-      : googleAccount?.error ? t(googleAccount.error)
+      : googleAccount?.error ? googleAccountMessage(googleAccount.error)
       : googleAccount?.verification === 'unverified' || googleAccount?.verification === 'error' || !googleAccount?.installed
         ? t(profiles ? 'Sign in with Google to load your models and quota.' : 'Sign in or refresh an existing CLI sign-in. The required runtime is downloaded on demand.') : '';
     const rawQuotaError = googleAccount?.usage?.error || '';
@@ -810,8 +825,10 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
       if (!result.canceled) {
         await loadAccount(version);
         if (version !== googleActionVersion) return;
-        if (message === 'Account status updated.' && googleAccount.usage?.error && !isGoogleAvatarFailure(googleAccount.usage.error)) status(googleQuotaMessage(googleAccount.usage.error), true);
-        else status(message);
+        const quotaError = googleAccount.usage?.error;
+        if (message === 'Account status updated.' && quotaError && !isGoogleAvatarFailure(quotaError)) {
+          status(googleQuotaMessage(quotaError), true, { scope: $('googleAccountPanel'), timeoutMs: 5000 });
+        } else status(message);
       }
       return result;
     } catch (error) {
@@ -993,5 +1010,6 @@ window.createEngineSettingsUI = ({ api, status, navigate }) => {
       if (records.some(({ target }) => target instanceof HTMLDialogElement)) void placeNative();
     }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] });
   }
-  return { select, openAccount, accountsPage, runtimePage, checkRuntimeUpdates, pythonPage, selected: () => engine, setVisible };
+  return { select, openAccount, accountsPage, runtimePage, checkRuntimeUpdates, pythonPage,
+    selected: () => engine, selectedAccount: () => accountView, setVisible };
 };

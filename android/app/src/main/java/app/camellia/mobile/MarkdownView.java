@@ -144,10 +144,15 @@ final class MarkdownView {
                 Binding binding = index < bindings.size() ? bindings.get(index) : null;
                 String language = chunk.node instanceof FencedCodeBlock ? ((FencedCodeBlock) chunk.node).getInfo() : "";
                 int columns = chunk.node instanceof TableBlock ? tableColumns((TableBlock) chunk.node) : 0;
-                if (binding == null || !binding.kind.equals(chunk.node.getClass()) || !binding.language.equals(language) || binding.columns != columns) {
+                boolean listNode = chunk.node instanceof BulletList || chunk.node instanceof OrderedList;
+                boolean proseList = chunk.proseList;
+                boolean changed = binding == null || !binding.kind.equals(chunk.node.getClass())
+                    || !binding.language.equals(language) || binding.columns != columns || binding.proseList != proseList;
+                if (changed) {
                     if (binding != null) for (View view : binding.views) target.removeView(view);
-                    binding = new Binding(chunk.node.getClass(), language, columns);
-                    if (chunk.node instanceof BulletList || chunk.node instanceof OrderedList) patchList(binding, chunk, position);
+                    binding = new Binding(chunk.node.getClass(), language, columns, proseList);
+                    if (proseList) { TextView view = text(listProse(chunk.node), 15); target.addView(view, position); binding.views.add(view); createdRoots++; }
+                    else if (listNode) patchList(binding, chunk, position);
                     else if (chunk.node instanceof BlockQuote) {
                         LinearLayout quote = new LinearLayout(context); quote.setTag("markdownQuote");
                         View line = new View(context); line.setBackgroundColor(accent); quote.addView(line, new LinearLayout.LayoutParams(dp(3), -1));
@@ -163,7 +168,12 @@ final class MarkdownView {
                     }
                     if (index < bindings.size()) bindings.set(index, binding); else bindings.add(binding);
                 } else if (binding.signature != chunk.signature) {
-                    if (chunk.node instanceof BulletList || chunk.node instanceof OrderedList) patchList(binding, chunk, position);
+                    if (proseList) {
+                        for (View view : binding.views) target.removeView(view);
+                        binding.views.clear();
+                        TextView view = text(listProse(chunk.node), 15);
+                        target.addView(view, position); binding.views.add(view); createdRoots++;
+                    } else if (listNode) patchList(binding, chunk, position);
                     else if (chunk.node instanceof BlockQuote) patchQuote(binding, chunk);
                     else if (chunk.node instanceof FencedCodeBlock || chunk.node instanceof IndentedCodeBlock) {
                         String value = chunk.node instanceof FencedCodeBlock ? ((FencedCodeBlock) chunk.node).getLiteral() : ((IndentedCodeBlock) chunk.node).getLiteral();
@@ -227,9 +237,12 @@ final class MarkdownView {
         final Class<?> kind;
         final String language;
         final int columns;
+        final boolean proseList;
         final List<View> views = new ArrayList<>();
         long signature;
-        Binding(Class<?> kind, String language, int columns) { this.kind = kind; this.language = language; this.columns = columns; }
+        Binding(Class<?> kind, String language, int columns, boolean proseList) {
+            this.kind = kind; this.language = language; this.columns = columns; this.proseList = proseList;
+        }
     }
     private static final class CodeContent {
         final TextView text;
@@ -243,7 +256,7 @@ final class MarkdownView {
         boolean preserve = start >= 0 && end >= 0 && selectedEnd <= value.length() && TextUtils.regionMatches(view.getText(), 0, value, 0, selectedEnd);
         view.setText(value, TextView.BufferType.SPANNABLE);
         boolean links = value instanceof Spanned && ((Spanned) value).getSpans(0, value.length(), URLSpan.class).length > 0;
-        view.setTextIsSelectable(true);
+        SelectionColors.prepare(view, accent, true);
         view.setMovementMethod(links ? LinkMovementMethod.getInstance() : android.text.method.ArrowKeyMovementMethod.getInstance());
         if (preserve && view.getText() instanceof Spannable)
             Selection.setSelection((Spannable) view.getText(), Math.min(start, value.length()), Math.min(end, value.length()));
@@ -261,8 +274,11 @@ final class MarkdownView {
 
     private TextView text(CharSequence content, int size) {
         TextView view = new TextView(context); view.setTextColor(ink); view.setTextSize(MobilePreferences.chatTextSize(context, size));
+        ChatFonts.apply(context, view, Typeface.NORMAL);
+        view.setTag("markdownText");
         view.setLineSpacing(dp(7), 1); view.setPadding(0, dp(4), 0, dp(6));
-        view.setText(content, TextView.BufferType.SPANNABLE); view.setTextIsSelectable(true);
+        view.setText(content, TextView.BufferType.SPANNABLE);
+        SelectionColors.prepare(view, accent, true);
         mathCopy(view);
         if (content instanceof Spanned && ((Spanned) content).getSpans(0, content.length(), URLSpan.class).length > 0) view.setMovementMethod(LinkMovementMethod.getInstance());
         view.setLinkTextColor(accent); return view;
@@ -287,6 +303,11 @@ final class MarkdownView {
         }
         if (node instanceof IndentedCodeBlock) { code(((IndentedCodeBlock) node).getLiteral(), "", target); return; }
         if (node instanceof BulletList || node instanceof OrderedList) {
+            SpannableStringBuilder listProse = listProse(node);
+            if (listProse != null) {
+                target.addView(text(listProse, 15));
+                return;
+            }
             int number = node instanceof OrderedList ? ((OrderedList) node).getStartNumber() : 0;
             for (Node item = node.getFirstChild(); item != null; item = item.getNext()) {
                 LinearLayout row = new LinearLayout(context); row.setGravity(Gravity.TOP);
@@ -313,7 +334,7 @@ final class MarkdownView {
         if (node instanceof Paragraph && imageLoader != null && imageParagraph(node, target)) return;
         TextView view = text(inline(node), node instanceof Heading ? Math.max(16, 25 - ((Heading) node).getLevel() * 2) : 15);
         if (node instanceof Heading) {
-            view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL)); view.setPadding(0, dp(12), 0, dp(6));
+            ChatFonts.apply(context, view, Typeface.BOLD); view.setPadding(0, dp(12), 0, dp(6));
             if (android.os.Build.VERSION.SDK_INT >= 28) view.setAccessibilityHeading(true);
         } else if (node instanceof Paragraph && !(node.getParent() instanceof ListItem)) {
             view.setPadding(0, dp(4), 0, dp(12));
@@ -345,6 +366,27 @@ final class MarkdownView {
     private SpannableStringBuilder imageText(Image image) {
         SpannableStringBuilder value = new SpannableStringBuilder(tr("[图片：", "[Image: "));
         appendChildren(image, value, 1); value.append(']'); return value;
+    }
+
+    /**
+     * A flat list whose items are all plain prose is one selectable passage,
+     * not one text widget per item. Android's selection handles cannot span
+     * adjacent TextViews, so per-row widgets make a drag across list lines
+     * highlight one row while the handles land on another.
+     */
+    private SpannableStringBuilder listProse(Node list) {
+        if (!MarkdownStream.flatProseList(list)) return null;
+        OrderedList ordered = list instanceof OrderedList ? (OrderedList) list : null;
+        int number = ordered == null ? 0 : ordered.getStartNumber();
+        SpannableStringBuilder value = new SpannableStringBuilder();
+        for (Node item = list.getFirstChild(); item != null; item = item.getNext()) {
+            Node child = item.getFirstChild();
+            if (value.length() > 0) value.append('\n');
+            if (ordered != null) value.append(String.valueOf(number++)).append(". ");
+            else value.append("• ");
+            appendChildren(child, value, 1);
+        }
+        return value.length() > 0 ? value : null;
     }
 
     private SpannableStringBuilder inline(Node parent) {
@@ -542,7 +584,7 @@ final class MarkdownView {
             setInline(view, inline(cell)); view.setTag(R.id.markdown_cell_fingerprint, signature);
             GradientDrawable fill = new GradientDrawable(); fill.setColor(cell.isHeader() ? surface : android.graphics.Color.TRANSPARENT);
             fill.setStroke(dp(0.5f), (muted & 0x00ffffff) | 0x55000000); view.setBackground(fill);
-            view.setTypeface(Typeface.DEFAULT, cell.isHeader() ? Typeface.BOLD : Typeface.NORMAL);
+            ChatFonts.apply(context, view, cell.isHeader() ? Typeface.BOLD : Typeface.NORMAL);
             view.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
             view.setGravity(Gravity.TOP | (cell.getAlignment() == TableCell.Alignment.CENTER ? Gravity.CENTER_HORIZONTAL : cell.getAlignment() == TableCell.Alignment.RIGHT ? Gravity.END : Gravity.START));
         }

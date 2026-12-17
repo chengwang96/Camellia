@@ -5,7 +5,7 @@ const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { previewKind } = require('./file-preview');
 
-function attachImageContextMenu(contents, { showMenu, dialog, BrowserWindow, uiText }) {
+function attachImageContextMenu(contents, { showMenu, dialog, BrowserWindow, uiText, log = () => {} }) {
   contents.on('context-menu', (_event, params) => {
     if (params.isEditable || params.mediaType !== 'image') return;
     let sourcePath;
@@ -13,7 +13,10 @@ function attachImageContextMenu(contents, { showMenu, dialog, BrowserWindow, uiT
     catch { return; }
     if (previewKind(sourcePath) !== 'image') return;
 
-    const reportError = error => dialog.showErrorBox(uiText('Image action failed'), error?.message || String(error));
+    // Context-menu work runs against files the user already chose. A save or
+    // clipboard failure must stay inside the menu's own result path: a native
+    // error box would interrupt a background desktop with no dismissible UI.
+    const reportError = error => log('Image action failed: ' + (error?.message || String(error)));
     showMenu(params, [
       {
         label: uiText('Copy image to clipboard'),

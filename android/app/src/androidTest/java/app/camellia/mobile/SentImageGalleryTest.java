@@ -117,11 +117,18 @@ public class SentImageGalleryTest extends InstrumentationTestCase {
         ui(() -> {
             LinearLayout root = new LinearLayout(activity); root.setOrientation(LinearLayout.VERTICAL);
             LinearLayout sent = new LinearLayout(activity), pending = new LinearLayout(activity);
-            ChatImageTray.fill(activity, sent, List.of(first, second), Color.WHITE, false, null);
-            ChatImageTray.fill(activity, pending, List.of(first), Color.WHITE, false, index -> fail("Opening sent images must not remove a pending attachment"));
+            ChatImageTray.fill(activity, sent, List.of(first, second), false, null);
+            ChatImageTray.fill(activity, pending, List.of(first), false, index -> fail("Opening sent images must not remove a pending attachment"));
             root.addView(sent); root.addView(pending); activity.setContentView(root);
             AttachmentImageView tile = (AttachmentImageView) ((android.view.ViewGroup) sent.getChildAt(1)).getChildAt(0);
             assertTrue(tile.performClick()); assertEquals(2, gallery().images.size()); assertEquals("2 / 2", gallery().counter.getText().toString());
+            // A pending attachment is not a gallery source: the gallery collects
+            // visible ImageSources, so the pending row must stay out of it.
+            android.view.View waiting = ((android.view.ViewGroup) pending.getChildAt(0)).getChildAt(0);
+            assertFalse(waiting instanceof InlineImageGallery.ImageSource);
+            // Tapping it must not open a gallery or remove the pending file.
+            waiting.performClick();
+            assertEquals(1, pending.getChildCount());
         });
         ready("Image 2");
         ui(() -> { assertTrue(gallery().current().bitmap().getHeight() > 288); assertTrue(gallery().save.isEnabled()); assertTrue(gallery().share.isEnabled()); });

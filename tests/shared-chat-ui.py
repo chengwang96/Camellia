@@ -18,6 +18,7 @@ bridge = r"""(() => {
   window.fixturePreferences = {mode:'direct',warnOnSwitch:false,showOrigin:false};
   window.switches = [];
   window.currentGoal = null;
+  window.fixtureConversation = null;
   const engine = new URLSearchParams(location.search).get('harness');
   const fixtureEngine = new URLSearchParams(location.search).get('fixtureHarness') || engine;
   const settings = {model:'fixture-model',permissionMode:'default',connection:'api'};
@@ -25,9 +26,17 @@ bridge = r"""(() => {
     sharedConversations:true,
     onLanguageChanged:fn=>{window.changeLanguage=fn;return()=>{};},
     conversationCommand:async ({action,payload}) => {
-      if(action==='list-sessions') return {ok:true,sessions:[{...fixture,currentEngine:fixtureEngine,mtimeMs:Date.now(),showOrigin:window.fixturePreferences.showOrigin},{...fixture,currentEngine:fixtureEngine,id:'another-session',title:'Another task',mtimeMs:Date.now()}],workspaces:[],pagination:{}};
+      const conversation = window.fixtureConversation || {...fixture,currentEngine:fixtureEngine};
+      if(action==='list-sessions') return {ok:true,sessions:[{...conversation,mtimeMs:Date.now(),showOrigin:window.fixturePreferences.showOrigin},{...fixture,currentEngine:fixtureEngine,id:'another-session',title:'Another task',mtimeMs:Date.now()}],workspaces:[],pagination:{}};
       if(action==='get-live') return {ok:true,live:null};
-      if(action==='load-session') return {ok:true,...fixture,currentEngine:fixtureEngine,preferences:window.fixturePreferences,settings};
+      if(action==='task-list') return {ok:true,tasks:[]};
+      if(action==='load-session') return {ok:true,...conversation,preferences:window.fixturePreferences,settings};
+      if(action==='mark-reply-read') {
+        const at = Math.max(conversation.replyReadAt || 0, Math.min(payload.at, conversation.lastReplyAt || 0));
+        window.fixtureConversation = {...conversation,replyReadAt:at};
+        window.fixtureRead?.({id:payload.id,at});
+        return {ok:true,replyReadAt:at};
+      }
       if(action==='get-settings') return settings;
       if(action==='goal-get') return {ok:true,goal:window.currentGoal};
       if(action==='goal-start') {
@@ -64,11 +73,25 @@ with sync_playwright() as p:
             page.add_init_script(bridge)
             page.goto((repo/'src/renderer/chat/workbench.html').as_uri()+f'?harness={engine}', wait_until='networkidle')
             page.wait_for_function('uiReady')
+            expect(page.locator('#composerSpeedText')).to_have_text('Calculating…')
+            expect(page.locator('#composerTokensText')).to_have_text('Calculating…')
             expect(page.locator('#handoffBtn')).to_have_count(0)
             assert page.locator('.logo-icon img').evaluate('(img) => img.complete && img.naturalWidth > 0'), engine
             empty = page.locator('#inputCard').bounding_box()
+            page.evaluate("""engine => {
+              const fixtureEngine = new URLSearchParams(location.search).get('fixtureHarness') || engine;
+              window.fixtureRead = read => window.fixtureReads.push(read);
+              window.fixtureReads = [];
+              window.fixtureConversation = {id:'shared-fixture',title:'Unread reply',origin:'claude',
+                currentEngine:fixtureEngine,workspaceId:null,lastReplyAt:2000,replyReadAt:0,mtimeMs:2000,
+                messages:[{role:'user',seq:1,text:'Check the experiment.'},
+                  {role:'assistant',seq:2,engine:fixtureEngine,text:'Experiment review'}]};
+            }""", engine)
             page.locator('[data-sid="shared-fixture"]').click()
             expect(page.locator('#chat')).to_contain_text('Experiment review')
+            page.wait_for_function('fixtureReads.length === 1')
+            assert page.evaluate('fixtureReads[0]') == {'id': 'shared-fixture', 'at': 2000}
+            expect(page.locator('[data-sid="shared-fixture"] .session-item-time')).not_to_contain_text('Unread reply')
             assert page.locator('.turn-avatar img').evaluate_all('(images) => images.every(img => img.complete && img.naturalWidth > 0)'), engine
             expect(page.locator('#conversationOrigin')).to_be_hidden()
             expect(page.locator('#handoffStop')).to_be_hidden()
@@ -131,17 +154,17 @@ with sync_playwright() as p:
             expect(page.locator('#input')).to_have_value('')
             page.locator('#input').fill('A different draft')
             page.locator('[data-sid="shared-fixture"]').click()
-            expect(page.locator('#input')).to_have_value('Unsent notes for the shared task')
-            expect(page.locator('#attachRow')).to_contain_text('README.md')
+            expect(page.locator('#input')).to_have_value('Unsent notes for the shared task[Attachment #1]')
+            expect(page.locator('#inputCard .attachment-ref-chip')).to_contain_text('README.md')
             target = 'dsh' if engine != 'dsh' else 'kimi'
             page.goto((repo/'src/renderer/chat/workbench.html').as_uri()+f'?harness={target}', wait_until='networkidle')
             page.wait_for_function('uiReady')
             expect(page.locator('#chat')).to_contain_text('Experiment review')
-            expect(page.locator('#input')).to_have_value('Unsent notes for the shared task')
-            expect(page.locator('#attachRow')).to_contain_text('README.md')
+            expect(page.locator('#input')).to_have_value('Unsent notes for the shared task[Attachment #1]')
+            expect(page.locator('#inputCard .attachment-ref-chip')).to_contain_text('README.md')
             page.reload(wait_until='networkidle')
             page.wait_for_function('uiReady')
-            expect(page.locator('#input')).to_have_value('Unsent notes for the shared task')
+            expect(page.locator('#input')).to_have_value('Unsent notes for the shared task[Attachment #1]')
             page.close()
         for pair in rects:
             for state in (0,1):
@@ -203,7 +226,8 @@ with sync_playwright() as p:
         onLanguageChanged:()=>()=>{}, onEngineSettingsChanged:()=>{}, onApiRouterState:()=>{}, onNetworkHealth:()=>{},
         onConversationEvent:fn=>window.receiveEvent=fn, onConversationGoal:fn=>window.receiveGoal=fn,
         onConversationStatus:fn=>window.receiveStatus=fn,onHarnessNavigate:fn=>window.navigateHarness=fn,
-        previewFile:async()=>({ok:false,error:'fixture'}),openFileExternally:async()=>({ok:true}),
+        previewFile:async path=>({ok:true,file:{path,name:path.split(/[\\\\/]/).pop(),kind:'text',text:'Fixture attachment bytes'}}),
+        openFileExternally:async()=>({ok:true}),
         apiRouterGetState:async()=>({enabled:true,models:['fixture-model']}),
         workbenchSettings:async()=>({ok:true,conversations:{mode:'direct'}}),
         conversationSwitch:async payload=>{actions.push({action:'switch',payload});return {ok:true};},
@@ -257,7 +281,8 @@ with sync_playwright() as p:
             const live={sessionId:id,workspaceId:null,engine,runId,userSeq,prompt:payload.prompt,displayText:payload.displayText,attachments:payload.attachments,messages:history,events:[],eventSeq:0};
             const s={id,title:payload.displayText||payload.prompt,mtimeMs:Date.now(),currentEngine:engine,activity:'running',messages:[...history,{role:'user',seq:userSeq,text:payload.prompt,displayText:payload.displayText,attachments:payload.attachments}],live};
             sessions.set(id,s);
-            receiveEvent({type:'conversation:started',session_id:id,engine,runId,prompt:payload.prompt});
+            receiveEvent({type:'conversation:started',session_id:id,engine,runId,prompt:payload.prompt,
+              displayText:payload.displayText,attachments:payload.attachments,userSeq});
             pushEvent({type:'system',subtype:'init',session_id:id,engine,runId});
             pushEvent({type:'stream_event',session_id:id,engine,runId,event:{type:'message_start'}});
             pushEvent({type:'stream_event',session_id:id,engine,runId,event:{type:'content_block_start',index:0,content_block:{type:'text',text:''}}});
@@ -309,6 +334,28 @@ with sync_playwright() as p:
     page.locator('.queue-resume').click()
     page.wait_for_function('actions.filter(entry=>entry.action==="send").length === 2 && running && !sending')
     assert page.evaluate('actions.filter(entry=>entry.action==="send").at(-1).payload.displayText') == 'Keep this queued message'
+    page.close()
+    # A remote phone send arrives through the desktop's own live event. It must
+    # stay visible in the transcript without drawing a duplicate file tray.
+    page = browser.new_page(viewport={'width': 1200, 'height': 720})
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.add_init_script(concurrent_bridge)
+    page.goto((repo/'src/renderer/chat/workbench.html').as_uri()+'?harness=codex&conversation=mobile-remote', wait_until='networkidle')
+    page.wait_for_function('uiReady')
+    page.evaluate("""() => {
+      const attachments = [
+        {name:'mobile-photo.png', path:'D:/Fixture/remote/device-attachments/photo.png', isImage:true, size:12},
+        {name:'mobile-notes.txt', path:'D:/Fixture/remote/device-attachments/notes.txt', isImage:false, size:18},
+      ];
+      window.openedRemote = [];
+      const preview = window.dshDesktop.previewFile;
+      window.dshDesktop.previewFile = async path => { window.openedRemote.push(path); return preview(path); };
+      receiveEvent({type:'conversation:started', session_id:'mobile-remote', engine:'codex', runId:91,
+        displayText:'Please review these attachments.', prompt:'Please review these attachments.', attachments, userSeq:1});
+    }""")
+    remote = page.locator('#chat .msg-user').last
+    expect(remote.locator('.attchips, .attchip-inline')).to_have_count(0)
+    assert page.evaluate('document.querySelector("#chat .msg-user").messageData.attachments.length') == 2
     page.close()
     # Long live snapshots reveal saved history before replay finishes, preserve
     # deliberate reading and cannot repaint a session opened after cancellation.
@@ -552,7 +599,7 @@ with sync_playwright() as p:
         page.wait_for_function('uiReady')
         page.locator('#input').fill('Queue leader'); page.locator('#send').click()
         page.wait_for_function('running && !sending')
-        page.evaluate('attachments=[{name:"queued.csv",path:"D:/Fixture/queued.csv",isImage:false}];renderAttachments()')
+        page.evaluate('attachments=[{name:"queued.csv",path:"D:/Fixture/queued.csv",isImage:false}]; renderAttachments({preserve:true}); composerEditor.sync(true)')
         page.locator('#input').fill('Queued first'); page.locator('#input').press('Enter')
         page.locator('#input').fill('Queued second'); page.locator('#send').click()
         page.locator('#input').fill('Keep this unsent draft')
@@ -568,12 +615,12 @@ with sync_playwright() as p:
         expect(page.locator('.queue-text')).to_have_text(['Queued first', 'Queued second'])
         page.locator('.queue-edit').first.click()
         expect(page.locator('#input')).to_have_value('Keep this unsent draft\n\nQueued first')
-        expect(page.locator('.attchip-name')).to_have_text(['queued.csv'])
+        assert page.evaluate('attachments.map(file => file.name).includes("queued.csv")')
         expect(page.locator('.queue-text')).to_have_text(['Queued second'])
         page.evaluate('(id) => openHistorySession(id)', other_queue_session)
         page.evaluate('(id) => openHistorySession(id)', queue_session)
         expect(page.locator('#input')).to_have_value('Keep this unsent draft\n\nQueued first')
-        expect(page.locator('.attchip-name')).to_have_text(['queued.csv'])
+        assert page.evaluate('attachments.map(file => file.name).includes("queued.csv")')
         page.locator('#input').fill('Queued first')
         page.locator('#input').press('Alt+Enter')
         expect(page.locator('.queue-text')).to_have_text(['Queued second', 'Queued first'])
@@ -772,7 +819,7 @@ with sync_playwright() as p:
             {'id':'scope','question':'Which files should be included?','options':[{'label':'Main workflow','description':'Only maintained experiment code'},{'label':'All files','description':'Include older exploration'}],'multiSelect':False},
             {'id':'outputs','question':'Which outputs should be generated?','options':[{'label':'CSV'},{'label':'JSON'}],'multiSelect':True}]}
         page.evaluate('(event)=>pushEvent(event)',question_event)
-        card=page.locator('.question-card').last
+        card=page.locator('#questionDialog .question-card')
         expect(card).to_be_visible()
         expect(page.get_by_role('dialog',name='Your input is needed')).to_be_visible()
         expect(page.locator('#questionTitle')).to_be_focused()
@@ -801,9 +848,9 @@ with sync_playwright() as p:
         expect(page.locator('#questionDialog')).not_to_be_visible()
         assert page.evaluate('actions.filter(a=>a.action==="control-respond").length')==before
         page.locator(f'[data-sid="{b}"]').click(); page.wait_for_function('!loadingSession')
-        expect(page.locator('.question-card')).to_have_count(0)
+        expect(page.locator('#questionDialog .question-card')).to_have_count(0)
         page.locator(f'[data-sid="{a}"]').click(); page.wait_for_function('!loadingSession')
-        card=page.locator('.question-card').last
+        card=page.locator('#questionDialog .question-card')
         expect(page.locator('#questionDialog')).to_be_visible()
         expect(card.get_by_role('radio',name='Main workflow')).to_be_checked()
         expect(card.get_by_role('checkbox',name='CSV',exact=True)).to_be_checked()
@@ -818,6 +865,7 @@ with sync_playwright() as p:
         card.get_by_role('button',name='Submit answers').click()
         expect(card.get_by_role('button',name='Submit answers')).to_be_disabled()
         page.evaluate('window.releaseAnswer()')
+        card=page.locator('#chat .question-card').last
         expect(card.locator('.question-status')).to_have_text('Answers sent')
         expect(page.locator('#questionDialog')).not_to_be_visible()
         expect(page.locator('.question-pending')).to_have_count(0)
@@ -832,9 +880,10 @@ with sync_playwright() as p:
         assert page.evaluate('actions.filter(a=>a.action==="control-respond").length')==before+2
         page.evaluate('window.holdAnswer=false')
         page.evaluate('(event)=>pushEvent(event)',{**question_event,'requestId':'question-2'})
-        card=page.locator('.question-card').last
+        card=page.locator('#questionDialog .question-card')
         card.get_by_role('radio',name='All files').check()
         card.get_by_role('button',name='Skip questions').click()
+        card=page.locator('#chat .question-card').last
         expect(card.locator('.question-status')).to_have_text('Questions skipped')
         expect(card.locator('.question-answers')).not_to_contain_text('All files')
         skipped=page.evaluate('actions.filter(a=>a.action==="control-respond").at(-1).payload')
@@ -1231,7 +1280,8 @@ with sync_playwright() as p:
     expect(page.locator('#statusLine')).to_contain_text('Start a conversation first')
     expect(page.locator('#input')).to_have_value('')
     page.close()
-    # The context ring appears after a turn reports usage, with exact numbers on hover.
+    # The ring needs a real context window. Unknown windows keep it hidden while
+    # token totals remain available.
     page = browser.new_page(viewport={'width':1200,'height':820})
     page.on('pageerror',lambda e:errors.append(str(e)))
     page.add_init_script(bridge.replace("onConversationEvent:()=>{},onConversationGoal:","onConversationEvent:fn=>window.receiveEvent=fn,onConversationGoal:"))
@@ -1240,17 +1290,18 @@ with sync_playwright() as p:
     expect(page.locator('#ctxRing')).to_be_hidden()
     expect(page.locator('#usageDot')).to_have_count(0)
     page.evaluate("receiveEvent({type:'result',subtype:'success',session_id:'shared-fixture',engine:'claude',result:'done',usage:{input_tokens:100000,cache_read_input_tokens:5000,output_tokens:500}})")
-    expect(page.locator('#ctxRing')).to_be_visible()
-    tip = page.evaluate("document.querySelector('#ctxRing').dataset.tip")
-    assert '105.0K tokens' in tip and 'Window unknown' in tip and 'Model maximum: unknown' in tip, tip
-    page.locator('#ctxRing').hover()
-    expect(page.locator('.ctx-tip')).to_contain_text('tokens')
+    expect(page.locator('#composerTokens')).to_be_visible()
+    assert page.locator('#composerTokensText').inner_text() == '105.5K tok'
+    expect(page.locator('#composerSpeed')).to_be_visible()
+    expect(page.locator('#composerSpeedText')).to_have_text('Calculating…')
+    expect(page.locator('#ctxRing')).to_be_hidden()
     # The last API call's own usage wins over the turn's summed result usage.
-    page.evaluate("receiveEvent({type:'assistant',session_id:'shared-fixture',engine:'claude',message:{role:'assistant',content:[{type:'text',text:'partial'}],usage:{input_tokens:40000,cache_read_input_tokens:5000,output_tokens:100}}})")
+    page.evaluate("receiveEvent({type:'conversation:started',session_id:'shared-fixture',engine:'claude',runId:41,prompt:'Continue'});receiveEvent({type:'assistant',session_id:'shared-fixture',engine:'claude',message:{role:'assistant',content:[{type:'text',text:'partial'}],usage:{input_tokens:40000,cache_read_input_tokens:5000,output_tokens:100}}})")
+    expect(page.locator('#composerSpeed')).to_be_visible()
+    text = page.locator('#composerSpeedText').inner_text()
+    assert 'tok/s' in text or text == 'Calculating…'
     page.evaluate("receiveEvent({type:'result',subtype:'success',session_id:'shared-fixture',engine:'claude',result:'done',usage:{input_tokens:1300000,cache_read_input_tokens:0,output_tokens:500}})")
-    tip = page.evaluate("document.querySelector('#ctxRing').dataset.tip")
-    assert '45.0K tokens' in tip and 'Window unknown' in tip, tip
-    expect(page.locator('.ctx-tip')).to_contain_text('45.0K tokens')
+    expect(page.locator('#ctxRing')).to_be_hidden()
     page.close()
     page = browser.new_page(viewport={'width':1200,'height':820})
     page.on('pageerror',lambda e:errors.append(str(e)))
@@ -1271,9 +1322,12 @@ with sync_playwright() as p:
     assert '64.0K / 128.0K' in page.locator('#ctxRing').get_attribute('data-tip')
     page.evaluate("changeLanguage('zh-CN')")
     expect(page.locator('.ctx-tip')).to_contain_text('已用上下文')
+    assert page.locator('#ctxRingLabel').inner_text() == '50%'
     page.evaluate("document.querySelector('#newSessionBtn').click()")
     expect(page.locator('.ctx-tip')).to_have_count(0)
     assert page.locator('#ctxRing').get_attribute('data-tip') is None
+    expect(page.locator('#composerTokensText')).to_have_text('正在计算…')
+    expect(page.locator('#composerSpeedText')).to_have_text('正在计算…')
     page.evaluate("changeLanguage('en')")
     page.locator('#newSessionBtn').click()
     expect(page.locator('#ctxRing')).to_be_hidden()
@@ -1286,11 +1340,11 @@ with sync_playwright() as p:
     page.goto((repo/'src/renderer/chat/workbench.html').as_uri()+'?harness=claude&conversation=shared-fixture',wait_until='networkidle')
     page.wait_for_function('uiReady')
     page.evaluate("receiveEvent({type:'gui:usage',session_id:'shared-fixture',engine:'claude',usage:{input_tokens:40000}})")
-    assert 'Window unknown' in page.locator('#ctxRing').get_attribute('data-tip')
+    expect(page.locator('#ctxRing')).to_be_hidden()
     page.evaluate("updateRouter({enabled:true,models:['fixture-model'],providers:[{models:[{id:'fixture-model',contextWindow:128000}]}]})")
     assert '40.0K / 128.0K' in page.locator('#ctxRing').get_attribute('data-tip')
     page.evaluate("updateRouter({enabled:true,models:['fixture-model'],providers:[{models:[{id:'fixture-model'}]}]})")
-    assert 'Window unknown' in page.locator('#ctxRing').get_attribute('data-tip')
+    expect(page.locator('#ctxRing')).to_be_hidden()
     page.evaluate("updateRouter({enabled:true,models:['fixture-model'],providers:[{models:[{id:'fixture-model',maxContext:1000000}]}]})")
     assert '40.0K / 1.0M' in page.locator('#ctxRing').get_attribute('data-tip')
     page.evaluate("receiveEvent({type:'gui:usage',session_id:'shared-fixture',engine:'claude',usage:{input_tokens:40000,context_window:258400}})")

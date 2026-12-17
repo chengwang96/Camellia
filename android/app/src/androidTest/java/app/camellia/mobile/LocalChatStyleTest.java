@@ -45,6 +45,8 @@ public class LocalChatStyleTest extends InstrumentationTestCase {
             getInstrumentation().runOnMainSync(() -> {
                 View root = activity.getWindow().getDecorView();
                 View group = root.findViewWithTag("localGroup:" + workspaceId);
+                View section = root.findViewWithTag("conversationSection:local:" + workspaceId);
+                assertTrue(section instanceof ConversationSection);
                 LinearLayout header = (LinearLayout) group.getParent();
                 assertTrue(header.getChildAt(0) instanceof ImageView);
                 assertTrue(group instanceof DisclosureHeader);

@@ -78,6 +78,12 @@ public enum StartupStage: String, Sendable, Equatable {
     }
 }
 
+public enum StartupWorkbenchProgress: Equatable {
+    case connecting
+    case loading
+    case loaded
+}
+
 /// Drives `RemoteEntryGate` from node probes. The clock is supplied by the
 /// caller so the thirty-second rule is testable without waiting for a tunnel.
 public struct EntryGateTracker {

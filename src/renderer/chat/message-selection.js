@@ -5,7 +5,7 @@
 // the backend for immutable export/delete operations.
 window.CamelliaMessageSelection = (() => {
   const ROW_SELECTOR = '.msg-user[data-seq], .turn[data-seq]';
-  const MESSAGE_CONTENT = '.msg-user > :is(.bubble, .attchips), .turn > :is(.turn-body, .turn-artifacts)';
+  const MESSAGE_CONTENT = '.msg-user > .bubble, .turn > :is(.turn-body, .turn-artifacts)';
   const INTERACTIVE = 'button, a, input, textarea, select, [contenteditable], summary, video, audio';
   const SEQUENCE = row => {
     const raw = row?.dataset?.seq;
@@ -301,7 +301,7 @@ window.CamelliaMessageSelection = (() => {
       const text = selectedRows(seqs).map(row => {
         const time = row.querySelector('.message-actions time, .turn-actions time')?.textContent?.trim();
         const body = row.classList.contains('msg-user')
-          ? row.querySelector('.bubble')?.innerText || row.querySelector('.attchips')?.innerText || ''
+          ? row.querySelector('.bubble')?.innerText || row.messageData?.text || ''
           : row.querySelector('.turn-body')?.innerText || '';
         return (time ? '[' + time + '] ' : '') + body.trim();
       }).filter(Boolean).join('\n\n');

@@ -81,6 +81,8 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
   let textEditor = null;
   let wordEditor = null;
   let markdownRender = null;
+  let commentsLoading = false;
+  let commentsHtml = '';
   let focusRequest = 0;
   const attachmentDragType = 'application/x-camellia-attachment-path';
   function formatFileSize(bytes) {
@@ -99,9 +101,25 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
     if (file.office) {
       const summary = document.createElement('span');
       summary.className = 'file-preview-meta-summary';
-      summary.textContent = [formatFileSize(file.size), t('Document preview · Complex layouts may differ from the original.')].filter(Boolean).join('  ·  ');
+      summary.textContent = [formatFileSize(file.size), t(file.office.pdfUrl
+        ? 'Word PDF preview · Read-only snapshot of the original layout.'
+        : 'Document preview · Complex layouts may differ from the original.')].filter(Boolean).join('  ·  ');
       summary.title = filePath || '';
-      meta.replaceChildren(summary);
+      const actions = document.createElement('span');
+      actions.className = 'file-preview-meta-actions';
+      if (file.office.commentCount) {
+        const comments = document.createElement('button');
+        comments.type = 'button';
+        comments.className = 'file-preview-comments-toggle';
+        comments.dataset.i18n = '';
+        comments.textContent = commentsLoading ? t('Rendering comments…')
+          : commentsHtml ? t('Hide comments') : t('Show comments') + ' (' + file.office.commentCount + ')';
+        comments.disabled = commentsLoading;
+        comments.setAttribute('aria-pressed', String(Boolean(commentsHtml)));
+        comments.onclick = () => void toggleWordComments();
+        actions.appendChild(comments);
+      }
+      meta.replaceChildren(summary, actions);
       return;
     }
     meta.textContent = [formatFileSize(file.size), filePath].filter(Boolean).join('  ·  ');
@@ -258,7 +276,23 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
         reason.textContent = 'Showing text only: ' + file.office.richError;
         stage.appendChild(reason);
       }
-      if (file.office.wordHtml) {
+      if (commentsHtml) {
+        const commentsNote = document.createElement('p');
+        commentsNote.className = 'file-preview-notice';
+        commentsNote.dataset.i18n = '';
+        commentsNote.textContent = 'Comments use the local renderer; the Word PDF snapshot remains the reference for page layout.';
+        stage.appendChild(commentsNote);
+      }
+      if (commentsHtml) {
+        const frame = document.createElement('iframe'); frame.title = file.name;
+        frame.className = 'file-preview-office-document'; frame.setAttribute('sandbox', 'allow-scripts');
+        frame.referrerPolicy = 'no-referrer'; frame.srcdoc = commentsHtml;
+        stage.appendChild(frame);
+      } else if (file.office.pdfUrl) {
+        const frame = document.createElement('iframe'); frame.src = file.office.pdfUrl; frame.title = file.name;
+        frame.className = 'file-preview-office-document';
+        stage.appendChild(frame);
+      } else if (file.office.wordHtml) {
         const frame = document.createElement('iframe'); frame.title = file.name;
         frame.className = 'file-preview-office-document'; frame.setAttribute('sandbox', 'allow-scripts');
         frame.referrerPolicy = 'no-referrer'; frame.srcdoc = file.office.wordHtml;
@@ -300,6 +334,42 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
       body.appendChild(stage);
     } else renderUnsupportedPreview();
     fileViewer.hidden = false;
+  }
+  // Comments need a second, local HTML rendering because a PDF intentionally
+  // contains no live annotation UI. Keep the original PDF and edit token in
+  // the panel, and use the toggle only as a view switch.
+  async function toggleWordComments() {
+    const file = previewedFile;
+    if (!file?.office?.commentCount || commentsLoading) return;
+    if (commentsHtml) {
+      commentsHtml = '';
+      renderFilePreview(file);
+      return;
+    }
+    if (typeof window.dshDesktop.previewWordComments !== 'function' || !file.wordEditToken) {
+      setPreviewMessage(t('Word comments are unavailable. Reopen the document and try again.'));
+      return;
+    }
+    commentsLoading = true;
+    updatePreviewMeta(file);
+    try {
+      const result = await window.dshDesktop.previewWordComments(file.wordEditToken);
+      if (!result?.ok) throw new Error(result?.error || 'Could not render comments.');
+      if (previewedFile !== file) return;
+      commentsHtml = result.wordHtml || '';
+      if (!commentsHtml) throw new Error('Could not render comments.');
+      // Keep the user's scroll position: a comment is usually opened to read
+      // an annotation after finding it in the page, not to jump to the top.
+      const scrollTop = body.scrollTop;
+      renderFilePreview(file);
+      body.scrollTop = scrollTop;
+    } catch (error) {
+      setPreviewMessage(error.message || t('Could not render comments.'));
+      setStatus(error.message || t('Could not render comments.'));
+    } finally {
+      commentsLoading = false;
+      if (previewedFile === file) updatePreviewMeta(file);
+    }
   }
   function lineOffset(text, line) {
     let offset = 0;
@@ -424,6 +494,7 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
       return file.wordCells.map(cell => ({
         index: cell.index, text: file.paragraphs[cell.index] || '',
         locked: file.paragraphEditability?.[cell.index] === false,
+        commented: file.officeCommented?.[cell.index] === true,
         parent: cell.parent, canMove: Boolean(cell.canMove), notebook: true,
       }));
     }
@@ -433,7 +504,8 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
       // deliberately dropped rather than shown as a row that a save would
       // overwrite.
       if (!text.trim() || /[\u0000-\u0008\u000e-\u001f]/.test(text)) return;
-      blocks.push({ index, text, locked: file.paragraphEditability?.[index] === false, notebook: false });
+      blocks.push({ index, text, locked: file.paragraphEditability?.[index] === false,
+        commented: file.officeCommented?.[index] === true, notebook: false });
     });
     return blocks;
   }
@@ -466,11 +538,27 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
     }
   }
   function updateWordFile(editor, result) {
+    // Any save or structure edit invalidates both the PDF and the comment
+    // rendering. The main process refreshes the PDF in the background; an
+    // explicit preview waits for that exact revision instead of showing the
+    // previous page snapshot.
+    commentsHtml = '';
+    commentsLoading = false;
+    const office = { ...editor.file.office };
+    if (result.pdfPreparing) delete office.pdfUrl;
     editor.file = previewedFile = {
       ...editor.file, ...result.file, paragraphs: result.paragraphs,
       ...(Array.isArray(result.editable) ? { paragraphEditability: result.editable } : {}),
+      ...(Array.isArray(result.commented) ? { officeCommented: result.commented } : {}),
       ...(Array.isArray(result.cells) ? { wordCells: result.cells } : {}),
+      office,
     };
+  }
+  async function refreshWordPdf(file) {
+    if (!file?.wordEditToken || typeof window.dshDesktop.previewWordPdf !== 'function') return file;
+    const result = await window.dshDesktop.previewWordPdf(file.wordEditToken);
+    if (!result?.ok) throw new Error(result?.error || 'Could not prepare the Word preview.');
+    return { ...file, office: { ...file.office, pdfUrl: result.pdfUrl } };
   }
   function saveWordEdit(editor, onlyBlock = null) {
     if (editor.pending) return editor.pending;
@@ -531,6 +619,9 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
     updateWordEditor(editor);
     try {
       if (!await flushWordEdit(editor) && !window.confirm(t(editor.error || 'Could not save the document.') + '\n\n' + t('Discard unsaved changes to this file?'))) return false;
+      if (!editor.discarded && previewedFile?.path === editor.file.path) {
+        previewedFile = editor.file;
+      }
       wordPreviewClosers.delete(closeFilePreview);
       editor.resizeObserver?.disconnect();
       editor.resizeObserver = null;
@@ -671,7 +762,9 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
       if (data.locked) {
         input.readOnly = true;
         row.classList.add('locked');
-        input.title = t('This paragraph contains a picture or page break and is read-only.');
+        input.title = t(data.commented
+          ? 'This paragraph contains a comment and is read-only.'
+          : 'This paragraph contains a picture or page break and is read-only.');
       } else if (file.wordFormat === 'doc') {
         // The legacy preview is Word's own rendering, so the editor rows must
         // say which part of that page they change. They are not a paginated
@@ -787,24 +880,37 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
     save.onclick = () => void saveWordEdit(editor);
     preview.onclick = async () => {
       if (!await finishWordEdit()) return;
-      await openFilePreview(file.path, previewLocation);
-      if (!editButton.hidden) editButton.focus();
+      await showWordPreview(file);
     };
     updateWordEditor(editor);
     editor.blocks[0]?.input.focus();
   }
   async function showRenderedPreview() {
     if (wordEditor) {
-      const path = wordEditor.file.path;
+      const file = wordEditor.file;
       if (!await finishWordEdit()) return;
-      await openFilePreview(path, previewLocation);
-      if (!editButton.hidden) editButton.focus();
+      if (file.office?.pdfUrl) renderFilePreview(file);
+      else await showWordPreview(file);
       return;
     }
     const editor = textEditor;
     if (!editor || !await finishTextEdit()) return;
     if (editor.discarded) await openFilePreview(editor.file.path, previewLocation);
     else renderSavedPreview();
+    if (!editButton.hidden) editButton.focus();
+  }
+  // Saving deliberately returns before Word finishes the PDF snapshot. The
+  // Preview transition waits for that exact revision so it never shows the
+  // previous page layout; if the export fails, keep the saved document usable
+  // through the local HTML renderer instead of trapping the user in the editor.
+  async function showWordPreview(file) {
+    try {
+      const ready = await refreshWordPdf(file);
+      renderFilePreview(ready);
+    } catch (error) {
+      setStatus(error.message || t('Could not prepare the Word preview.'));
+      if (file.office?.wordHtml) renderFilePreview({ ...file, office: { ...file.office, pdfUrl: '' } });
+    }
     if (!editButton.hidden) editButton.focus();
   }
   async function startTextEdit() {
@@ -875,12 +981,15 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
   }
   async function openFilePreview(filePath, location = {}) {
     if (!filePath) return;
+    const visibleBeforeRequest = !fileViewer.hidden && previewedFile?.path === filePath;
     if (wordEditor) {
       const editing = wordEditor;
       if (!await finishWordEdit()) return;
-      if (editing.file.path === filePath) {
+      // A save now returns before Word regenerates its PDF. Reopening the same
+      // path must await that revision instead of reusing the stale preview.
+      if (editing.file.path === filePath && !editing.file.office?.pdfUrl) {
         previewLocation = location;
-        renderSavedPreview();
+        await showWordPreview(editing.file);
         return;
       }
     }
@@ -890,6 +999,28 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
     }
     beforeOpen();
     cancelPendingPreview();
+    // Reveal the panel and show the filename immediately. The Word PDF
+    // export is synchronous from the user's perspective and can take several
+    // seconds; an empty hidden aside makes that wait look like a failed click.
+    if (!visibleBeforeRequest) {
+      commentsHtml = '';
+      commentsLoading = false;
+      previewedFile = null;
+      fileViewer.dataset.mode = 'preview';
+      $('fileViewerTitle').textContent = String(filePath).split(/[\\/]/).pop() || '';
+      $('fileViewerType').textContent = t('Preview');
+      $('fileViewerMeta').textContent = filePath;
+      body.replaceChildren();
+      const loading = document.createElement('p');
+      loading.className = 'file-preview-notice file-preview-loading';
+      loading.setAttribute('role', 'status');
+      const extension = String(filePath).split(/[\\/]/).pop().split('.').pop().toLowerCase();
+      loading.textContent = t(['doc', 'docx'].includes(extension)
+        ? extension === 'doc' ? 'Opening Word document…' : 'Opening Word preview…'
+        : 'Loading preview…');
+      body.appendChild(loading);
+      fileViewer.hidden = false;
+    }
     const requestId = window.crypto?.randomUUID?.() || 'preview-' + Date.now() + '-' + Math.random().toString(36).slice(2);
     pendingPreviewId = requestId;
     fileViewer.dataset.mode = 'preview';
@@ -953,6 +1084,8 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
     cancelPendingPreview();
     markdownRender?.controller?.abort();
     markdownRender = null;
+    commentsLoading = false;
+    commentsHtml = '';
     finishPreviewResize();
     fileViewer.hidden = true;
     editButton.hidden = true;

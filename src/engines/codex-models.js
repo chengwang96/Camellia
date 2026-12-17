@@ -68,4 +68,4 @@ function configureApiModel(config, home, model, contextWindow) {
   config.model_catalog_json = target;
 }
 
-module.exports = { configureApiModel, needsApiToolProfile, apiContextWindow, writeModelCatalog, CODEX_API_TOOL_PROFILE };
+module.exports = { configureApiModel, needsApiToolProfile, apiContextWindow, writeModelCatalog, nativeModel, CODEX_API_TOOL_PROFILE };

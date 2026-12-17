@@ -5,6 +5,7 @@
 // text autofit, so those are resolved locally instead of dropping the content.
 
 const path = require('node:path');
+const { chartSvg } = require('./slide-chart');
 const { renderOmml } = require('./omml');
 
 const MAX_SLIDES = 100;
@@ -191,7 +192,7 @@ function rectOf(transform) {
     x: number(attr(offset, 'x')), y: number(attr(offset, 'y')),
     w: number(attr(extent, 'cx')), h: number(attr(extent, 'cy')),
     rot: number(attr(transform, 'rot')) / 60000,
-    flipH: attr(transform, 'flipH') === '1', flipV: attr(transform, 'flipV') === '1',
+    flipH: flag(attr(transform, 'flipH')), flipV: flag(attr(transform, 'flipV')),
   };
 }
 
@@ -237,12 +238,9 @@ function roundRectRadius(geometry, rect) {
 
 const CLR_MAP_KEYS = ['bg1', 'tx1', 'bg2', 'tx2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hlink', 'folHlink'];
 
-async function loadTheme(reader) {
+async function loadTheme(reader, masterTarget, master) {
   const theme = { clrMap: {}, scheme: {}, majorFont: '', minorFont: '', fonts: { major: {}, minor: {} }, fills: [], backgroundFills: [], lines: [] };
-  const presentationRelations = await reader.relationships('ppt/presentation.xml', true);
-  const masterTarget = [...presentationRelations.values()].find(value => /slideMasters\/[^/]+\.xml$/.test(value));
   if (!masterTarget) return theme;
-  const master = rootOf(await reader.xml(masterTarget, true));
   const clrMap = child(master, 'clrMap');
   for (const key of CLR_MAP_KEYS) if (clrMap && has(clrMap, key)) theme.clrMap[key] = attr(clrMap, key);
   const masterRelations = await reader.relationships(masterTarget, true);
@@ -259,18 +257,30 @@ async function loadTheme(reader) {
     const node = first(fonts, bucket + 'Font');
     if (!node) continue;
     for (const script of ['latin', 'ea', 'cs']) theme.fonts[bucket][script] = attr(first(node, script), 'typeface');
+    for (const font of children(node, 'font')) {
+      const script = attr(font, 'script');
+      if (['Hans', 'Hant', 'Jpan', 'Hang'].includes(script)) theme.fonts[bucket][script] = attr(font, 'typeface');
+    }
   }
   const format = first(document, 'fmtScheme');
   theme.fills = children(first(format, 'fillStyleLst'));
   theme.backgroundFills = children(first(format, 'bgFillStyleLst'));
+  theme.effects = children(first(format, 'effectStyleLst'), 'effectStyle');
   theme.lines = children(first(format, 'lnStyleLst'));
   return theme;
 }
 
-function fontFamily(typeface, ctx) {
+function fontFamily(typeface, ctx, language) {
   if (!typeface) return '';
   const alias = /^\+(mj|mn)-(lt|ea|cs)$/.exec(typeface);
-  if (alias) return ctx.theme.fonts[alias[1] === 'mj' ? 'major' : 'minor'][alias[2]] || '';
+  if (alias) {
+    const fonts = ctx.theme.fonts[alias[1] === 'mj' ? 'major' : 'minor'];
+    if (alias[2] === 'lt') return fonts.latin;
+    if (alias[2] === 'cs') return fonts.cs;
+    const script = /^ja/i.test(language) ? 'Jpan' : /^ko/i.test(language) ? 'Hang'
+      : /^zh-(TW|HK|MO|Hant)/i.test(language) ? 'Hant' : 'Hans';
+    return fonts.ea || fonts[script] || '';
+  }
   return typeface;
 }
 
@@ -292,11 +302,17 @@ function mergeRunProperties(target, source, ctx) {
   if (has(source, 'u')) target.underline = !['none', '0', 'false'].includes(String(attr(source, 'u')).toLowerCase());
   if (has(source, 'strike')) target.strike = !['noStrike', 'none', '0'].includes(attr(source, 'strike'));
   if (has(source, 'spc')) target.spacing = number(attr(source, 'spc')) / 100;
-  const color = colorOf(first(source, 'solidFill'), ctx);
+  if (has(source, 'baseline')) target.baseline = number(attr(source, 'baseline')) / 100000;
+  if (has(source, 'lang')) target.language = attr(source, 'lang');
+  const highlight = colorOf(child(source, 'highlight'), ctx);
+  if (highlight) target.highlight = cssColor(highlight);
+  const shadow = outerShadow(source, ctx);
+  if (shadow) target.shadow = shadow;
+  const color = colorOf(child(source, 'solidFill'), ctx);
   if (color) target.color = cssColor(color);
   const fonts = {};
   for (const script of ['latin', 'ea', 'cs']) {
-    const font = fontFamily(attr(first(source, script), 'typeface'), ctx);
+    const font = attr(child(source, script), 'typeface');
     if (font) fonts[script] = font;
   }
   if (Object.keys(fonts).length) target.fonts = { ...target.fonts, ...fonts };
@@ -308,23 +324,26 @@ function mergeParagraphProperties(target, source, ctx) {
   if (has(source, 'algn')) target.align = attr(source, 'algn');
   if (has(source, 'marL')) target.margin = number(attr(source, 'marL'));
   if (has(source, 'indent')) target.indent = number(attr(source, 'indent'));
+  if (child(source, 'buFont')) target.bulletFont = attr(child(source, 'buFont'), 'typeface');
+  if (child(source, 'buFontTx')) target.bulletFont = '';
+  if (has(source, 'defTabSz')) target.tabSize = number(attr(source, 'defTabSz'));
+  if (child(source, 'tabLst')) target.tabs = children(child(source, 'tabLst'), 'tab').slice(0, 32)
+    .map(tab => ({ pos: number(attr(tab, 'pos')), align: attr(tab, 'algn') }));
   if (first(source, 'buNone')) target.bullet = null;
   else if (first(source, 'buChar')) target.bullet = attr(first(source, 'buChar'), 'char') || '•';
-  else if (first(source, 'buAutoNum')) target.bullet = 'auto';
-  const lineSpacing = first(source, 'lnSpc');
-  const percent = number(attr(child(lineSpacing, 'spcPct'), 'val'), null);
-  if (percent !== null) target.lineHeight = percent / 100000;
-  const points = number(attr(child(lineSpacing, 'spcPts'), 'val'), null);
-  if (points !== null) target.lineHeightPoints = points / 100;
-  const before = first(source, 'spcBef'), after = first(source, 'spcAft');
-  const beforePercent = number(attr(child(before, 'spcPct'), 'val'), null);
-  if (beforePercent !== null) target.spaceBeforePercent = beforePercent;
-  const beforePoints = number(attr(child(before, 'spcPts'), 'val'), null);
-  if (beforePoints !== null) target.spaceBeforePoints = beforePoints / 100;
-  const afterPercent = number(attr(child(after, 'spcPct'), 'val'), null);
-  if (afterPercent !== null) target.spaceAfterPercent = afterPercent;
-  const afterPoints = number(attr(child(after, 'spcPts'), 'val'), null);
-  if (afterPoints !== null) target.spaceAfterPoints = afterPoints / 100;
+  else if (child(source, 'buAutoNum')) {
+    const auto = child(source, 'buAutoNum');
+    target.bullet = { type: attr(auto, 'type'), start: number(attr(auto, 'startAt'), null) };
+  }
+  // A local value replaces inherited spacing even across units or at zero.
+  for (const [tag, key] of [['lnSpc', 'lineHeight'], ['spcBef', 'spaceBefore'], ['spcAft', 'spaceAfter']]) {
+    const spacing = child(source, tag);
+    if (!spacing) continue;
+    const percent = number(attr(child(spacing, 'spcPct'), 'val'), null);
+    const points = number(attr(child(spacing, 'spcPts'), 'val'), null);
+    if (percent !== null) target[key] = { ratio: percent / 100000 };
+    else if (points !== null) target[key] = { points: points / 100 };
+  }
   if (has(source, 'lvl')) target.level = number(attr(source, 'lvl'), 0);
   return mergeRunProperties(target, child(source, 'defRPr'), ctx);
 }
@@ -335,17 +354,51 @@ function textDefaults(ctx, shape, level) {
   const defaults = { size: null, bold: false, italic: false, underline: false, color: '', fonts: {}, align: '', bullet: undefined, margin: null, indent: null, level };
   const placeholder = first(shape, 'ph');
   const bucket = /^(title|ctrTitle)$/.test(attr(placeholder, 'type') || '') ? 'titleStyle' : /^(body|subTitle|obj)$/.test(attr(placeholder, 'type') || '') ? 'bodyStyle' : 'otherStyle';
+  mergeParagraphProperties(defaults, child(ctx.defaultText, 'defPPr'), ctx);
+  mergeParagraphProperties(defaults, child(ctx.defaultText, levelName), ctx);
   const masterStyles = first(ctx.masterSheet, bucket);
   mergeParagraphProperties(defaults, child(masterStyles, levelName), ctx);
+  const ref = child(child(shape, 'style'), 'fontRef');
+  const family = attr(ref, 'idx');
+  if (family === 'major' || family === 'minor') {
+    const prefix = family === 'major' ? '+mj-' : '+mn-';
+    defaults.fonts = { latin: prefix + 'lt', ea: prefix + 'ea', cs: prefix + 'cs' };
+  }
+  const ink = colorOf(ref, ctx);
+  if (ink) defaults.color = cssColor(ink);
+  if (ctx.tableText) Object.assign(defaults, ctx.tableText);
   const layoutShape = ctx.placeholder(ctx.layout, placeholder);
   if (layoutShape) mergeParagraphProperties(defaults, child(first(first(layoutShape, 'txBody'), 'lstStyle'), levelName), ctx);
   mergeParagraphProperties(defaults, child(first(first(shape, 'txBody'), 'lstStyle'), levelName), ctx);
   return defaults;
 }
 
-function bulletText(bullet, index) {
-  if (!bullet) return '';
-  return bullet === 'auto' ? (index + 1) + '. ' : bullet + ' ';
+function bulletText(bullet, level, counters) {
+  counters.length = level + 1;
+  if (!bullet || typeof bullet === 'string') {
+    counters[level] = null;
+    return bullet ? bullet + ' ' : '';
+  }
+  const { type, start } = bullet;
+  const previous = counters[level];
+  // A changed startAt restarts numbering. Repeated list styles continue.
+  const seed = Math.max(1, Math.min(32767, Math.trunc(start ?? 1)));
+  const n = previous?.type === type && previous.seed === seed ? previous.n + 1 : seed;
+  counters[level] = { type, seed, n };
+  let label = String(n);
+  if (/^alpha/.test(type)) {
+    label = String.fromCharCode(65 + (n - 1) % 26).repeat(Math.min(8, Math.ceil(n / 26)));
+  } else if (/^roman/.test(type) && n <= 3999) {
+    let left = n;
+    label = '';
+    for (const [value, token] of [[1000,'M'],[900,'CM'],[500,'D'],[400,'CD'],[100,'C'],[90,'XC'],
+      [50,'L'],[40,'XL'],[10,'X'],[9,'IX'],[5,'V'],[4,'IV'],[1,'I']]) {
+      while (left >= value) { label += token; left -= value; }
+    }
+  }
+  if (type.includes('Lc')) label = label.toLowerCase();
+  if (type.endsWith('ParenBoth')) return '(' + label + ') ';
+  return label + (type.endsWith('ParenR') ? ') ' : type.endsWith('Plain') ? ' ' : '. ');
 }
 
 function alignment(value, fallback) {
@@ -356,14 +409,44 @@ function inlineRunStyles(run, ctx) {
   const styles = [];
   if (run.bold) styles.push('font-weight:700');
   if (run.italic) styles.push('font-style:italic');
-  if (run.underline) styles.push('text-decoration:underline');
-  if (run.strike) styles.push('text-decoration:line-through');
-  if (run.size > 0) styles.push(`font-size:${round(Math.min(run.size, 400) * ctx.autofit * 100 / ctx.widthPoints)}cqw`);
+  const decorations = [run.underline && 'underline', run.strike && 'line-through'].filter(Boolean);
+  if (decorations.length) styles.push('text-decoration:' + decorations.join(' '));
+  if (run.size > 0) styles.push(`font-size:${round(Math.min(run.size, 400) * (run.baseline ? 0.65 : 1) * ctx.autofit * 100 / ctx.widthPoints)}cqw`);
   if (run.color) styles.push(`color:${run.color}`);
-  const fonts = fontStack(run.fonts);
+  if (run.highlight) styles.push('background-color:' + run.highlight);
+  if (run.shadow) styles.push('text-shadow:' + run.shadow);
+  if (run.baseline) {
+    styles.push('vertical-align:' + round(run.baseline / 0.65) + 'em', 'line-height:0');
+    if (!run.size) styles.push('font-size:65%');
+  }
+  const fonts = fontStack(Object.fromEntries(Object.entries(run.fonts || {}).map(([key, value]) =>
+    [key, fontFamily(value, ctx, run.language)])));
   if (fonts) styles.push(`font-family:${fonts},Arial,sans-serif`);
   if (run.spacing) styles.push(`letter-spacing:${round(run.spacing * 100 / ctx.widthPoints)}cqw`);
   return styles;
+}
+
+// Office datetime1..13 are live fields. Keep the stored text for fixed dates
+// and unknown field formats. Use one timestamp for the whole presentation.
+function dateField(type, language, now) {
+  const match = /^datetime(1[0-3]|[1-9])$/i.exec(type);
+  if (!match) return null;
+  const id = Number(match[1]);
+  const options = {};
+  if (id <= 9) {
+    if (id !== 6 && id !== 7) options.day = 'numeric';
+    options.month = [1,8,9].includes(id) ? 'numeric' : [5,7].includes(id) ? 'short' : 'long';
+    options.year = 'numeric';
+    if (id === 2) options.weekday = 'long';
+  }
+  if (id >= 8) {
+    options.hour = 'numeric';
+    options.minute = '2-digit';
+    if ([9,11,13].includes(id)) options.second = '2-digit';
+    options.hour12 = id >= 12;
+  }
+  try { return now.toLocaleString(language || undefined, options); }
+  catch { return null; }
 }
 
 function inlineRunHtml(node, ctx, defaults) {
@@ -371,13 +454,20 @@ function inlineRunHtml(node, ctx, defaults) {
   let content = '';
   for (const text of children(node)) {
     if (text.localName === 't') content += escape(text.textContent);
-    else if (text.localName === 'tab') content += '&#8195;';
+    else if (text.localName === 'tab') content += '&#9;';
     else if (text.localName === 'br') content += '<br>';
   }
   if (node.localName === 'fld') {
     const type = attr(node, 'type');
     if (type === 'slidenum') content = String(ctx.slideNumber);
+    else if (type.startsWith('datetime')) content = escape(dateField(type, run.language, ctx.now)) || content;
     else content = content.replace(/[‹«]?#[›»]?/g, '');
+  }
+  // Preserve explicit fonts and locale-specific aliases. An English theme run
+  // with Han characters otherwise inherits the generic Hans serif mapping.
+  if (/\p{Script=Han}/u.test(content) && !/^(zh|ja|ko)/i.test(run.language || '')
+      && (!run.fonts.ea || /^\+m[jn]-ea$/.test(run.fonts.ea))) {
+    run.fonts = { ...run.fonts, ea: 'Microsoft YaHei' };
   }
   return `<span style="${inlineRunStyles(run, ctx).join(';')}">${content}</span>`;
 }
@@ -397,20 +487,36 @@ function paragraphHtml(node, ctx, defaults, index, widthEmu) {
   const level = has(properties, 'lvl') ? number(attr(properties, 'lvl'), 0) : (defaults.level || 0);
   const levelDefaults = level === defaults.level ? merged : mergeParagraphProperties(textDefaults(ctx, ctx.shape, level), properties, ctx);
   const styles = [`text-align:${alignment(levelDefaults.align)}`];
+  if (ctx.noWrap) styles.push('white-space:pre', 'overflow-wrap:normal');
+  else if (!levelDefaults.lineHeight && ctx.paragraphCount > 1 && /[\u3400-\u9fff]/.test(node.textContent)) styles.push('line-height:1.16');
   if (levelDefaults.margin !== null && levelDefaults.margin !== undefined) styles.push(`margin-left:${round(levelDefaults.margin / widthEmu * 100)}cqw`);
   if (levelDefaults.indent) styles.push(`text-indent:${round(levelDefaults.indent / widthEmu * 100)}cqw`);
-  if (levelDefaults.lineHeight) styles.push(`line-height:${round(levelDefaults.lineHeight * 100) / 100}`);
-  else if (levelDefaults.lineHeightPoints) styles.push(`line-height:${round(levelDefaults.lineHeightPoints)}pt`);
-  // Percent spacing is relative to the font size, so it must stay em-based.
-  if (levelDefaults.spaceBeforePercent) styles.push(`margin-top:${round(levelDefaults.spaceBeforePercent / 100000 * 100) / 100}em`);
-  else if (levelDefaults.spaceBeforePoints) styles.push(`margin-top:${round(levelDefaults.spaceBeforePoints)}pt`);
-  if (levelDefaults.spaceAfterPercent) styles.push(`margin-bottom:${round(levelDefaults.spaceAfterPercent / 100000 * 100) / 100}em`);
-  else if (levelDefaults.spaceAfterPoints) styles.push(`margin-bottom:${round(levelDefaults.spaceAfterPoints)}pt`);
+  // The paragraph's own line box otherwise has a 15px minimum from the page,
+  // even when every run has been scaled down for a narrow preview.
+  const firstRun = child(node, 'r') || child(node, 'fld');
+  const size = number(attr(child(firstRun, 'rPr'), 'sz')) / 100
+    || levelDefaults.size || number(attr(child(node, 'endParaRPr'), 'sz')) / 100 || 18;
+  const scaled = points => round(points * ctx.autofit * 100 / ctx.widthPoints) + 'cqw';
+  styles.push('font-size:' + scaled(Math.min(size, 400)));
+  for (const [property, spacing] of [['line-height', levelDefaults.lineHeight],
+    ['margin-top', levelDefaults.spaceBefore], ['margin-bottom', levelDefaults.spaceAfter]]) {
+    if (!ctx.outerSpacing && ((property === 'margin-top' && index === 0)
+      || (property === 'margin-bottom' && index === ctx.paragraphCount - 1))) continue;
+    if (property === 'line-height' && ctx.reduction && spacing?.points === undefined) {
+      styles.push('line-height:' + round((spacing?.ratio ?? 1.25) * (1 - ctx.reduction)));
+      continue;
+    }
+    if (!spacing) continue;
+    const value = spacing.points !== undefined ? scaled(spacing.points)
+      : spacing.ratio + (property === 'line-height' ? '' : 'em');
+    styles.push(property + ':' + value);
+  }
 
+  styles.push('tab-size:' + round((levelDefaults.tabSize || 914400) / widthEmu * 100) + 'cqw');
   const parts = [];
   for (const item of children(node)) {
     if (item.localName === 'br') { parts.push('<br>'); continue; }
-    if (item.localName === 'tab') { parts.push('&#8195;'); continue; }
+    if (item.localName === 'tab') { parts.push('&#9;'); continue; }
     if (item.localName === 'r' || item.localName === 'fld') {
       parts.push(inlineRunHtml(item, ctx, levelDefaults));
       continue;
@@ -429,8 +535,39 @@ function paragraphHtml(node, ctx, defaults, index, widthEmu) {
     if (item.localName === 'endParaRPr') continue;
   }
   const bullet = levelDefaults.bullet === undefined ? null : levelDefaults.bullet;
-  const prefix = parts.length ? bulletText(bullet, index) : '';
-  return `<p style="${styles.join(';')}">${prefix ? escape(prefix) : ''}${parts.join('') || '<br>'}</p>`;
+  const prefix = parts.length ? bulletText(bullet, Math.min(8, Math.max(0, Math.trunc(level))), ctx.counters) : '';
+  let marker = escape(typeof bullet === 'object' && !levelDefaults.indent ? prefix.trimEnd() : prefix);
+  const font = fontStack({ latin: levelDefaults.bulletFont });
+  if (font && typeof bullet === 'string') {
+    const symbol = /^(Wingdings|Symbol|Webdings)/i.test(font) && bullet.charCodeAt(0) < 256
+      ? String.fromCharCode(0xf000 + bullet.charCodeAt(0)) : bullet;
+    marker = '<span style="font-family:' + font + '">' + escape(symbol) + '</span> ';
+  }
+  let content = parts.join('') || '<br>';
+  const tabs = levelDefaults.tabs;
+  if (tabs?.length && /[\t]|&#9;/.test(content) && !content.includes('<br>')) {
+    // Split runs at tab boundaries, preserving the run's formatting on both sides.
+    const cells = [''];
+    for (const part of parts) {
+      const run = /^(<span style="[^"]*">)([^<]*)<\/span>$/.exec(part);
+      const pieces = run || part === '&#9;' ? (run?.[2] ?? part).split(/\t|&#9;/) : [part];
+      pieces.forEach((piece, i) => {
+        if (i) cells.push('');
+        if (piece) cells[cells.length-1] += run ? run[1] + piece + '</span>' : piece;
+      });
+    }
+    if (cells.length === tabs.length + 1) {
+      styles.push('display:grid', 'grid-template-columns:' + tabs.map((t,i) =>
+        round(Math.max(0,t.pos - (tabs[i-1]?.pos ?? levelDefaults.margin ?? 0)) / widthEmu * 100) + 'cqw').join(' ') + ' 1fr');
+      cells[0] = marker + cells[0];
+      marker = '';
+      content = cells.map((v,i) => {
+        const shift = { ctr: -50, r: -100, dec: -100 }[tabs[i-1]?.align] || 0;
+        return '<span style="width:max-content;transform:translateX(' + shift + '%)">' + v + '</span>';
+      }).join('');
+    }
+  }
+  return '<p style="' + styles.join(';') + '">' + marker + content + '</p>';
 }
 
 function shapeText(shape, ctx, inherited) {
@@ -439,27 +576,57 @@ function shapeText(shape, ctx, inherited) {
   const body = first(shape, 'txBody');
   if (!body) return '';
   const paragraphs = children(body, 'p').slice(0, MAX_PARAGRAPHS_PER_SHAPE);
-  if (!paragraphs.some(paragraph => descendants(paragraph, 't').some(text => text.textContent.trim()) || first(paragraph, 'fld'))) return '';
-  const bodyProperties = first(body, 'bodyPr');
-  ctx.autofit = 1;
-  const autofit = first(bodyProperties, 'normAutofit');
-  if (autofit) ctx.autofit = Math.max(0.1, Math.min(1, number(attr(autofit, 'fontScale'), 100000) / 100000));
-  const previous = ctx.shape;
-  ctx.shape = shape;
-  const html = paragraphs.map((paragraph, index) => paragraphHtml(paragraph, ctx, textDefaults(ctx, shape, number(attr(child(paragraph, 'pPr'), 'lvl'), 0)), index, ctx.widthEmu)).join('');
-  ctx.shape = previous;
-  const anchor = { t: 'flex-start', ctr: 'center', b: 'flex-end' }[attr(bodyProperties, 'anchor')] || 'flex-start';
-  const vertical = { t: 'flex-start', ctr: 'center', b: 'flex-end' }[attr(bodyProperties, 'anchorCtr') === '1' ? 'ctr' : ''] || anchor;
-  const padding = ['lIns', 'tIns', 'rIns', 'bIns'].map(key => number(attr(bodyProperties, key), 91440));
-  return {
-    html,
-    css: `display:flex;flex-direction:column;justify-content:${vertical};padding:${round(padding[1] / ctx.widthEmu * 100)}cqw ${round(padding[2] / ctx.widthEmu * 100)}cqw ${round(padding[3] / ctx.widthEmu * 100)}cqw ${round(padding[0] / ctx.widthEmu * 100)}cqw;`,
+  if (shape.localName !== 'tc' && !paragraphs.some(paragraph => descendants(paragraph, 't').some(text => text.textContent.trim()) || first(paragraph, 'fld'))) return '';
+  const placeholder = first(shape, 'ph');
+  const sources = [shape, inherited, ctx.placeholder(ctx.master, placeholder)]
+    .map(item => child(child(item, 'txBody'), 'bodyPr')).filter(Boolean);
+  const value = key => attr(sources.find(item => has(item, key)), key);
+  const fit = sources.flatMap(item => children(item)).find(item =>
+    ['normAutofit', 'noAutofit', 'spAutoFit'].includes(item.localName));
+  const autofit = fit?.localName === 'normAutofit' ? fit : null;
+  // Keep text metrics local to this body, including when a table follows it.
+  const local = {
+    ...ctx, shape, counters: [], paragraphCount: paragraphs.length, noWrap: value('wrap') === 'none',
+    outerSpacing: flag(value('spcFirstLastPara')),
+    autofit: Math.max(0.1, Math.min(1, number(attr(autofit, 'fontScale'), 100000) / 100000)),
+    reduction: Math.min(0.2, Math.max(0, number(attr(autofit, 'lnSpcReduction')) / 100000)),
   };
+  const html = paragraphs.map((paragraph, index) => paragraphHtml(paragraph, local,
+    textDefaults(local, shape, number(attr(child(paragraph, 'pPr'), 'lvl'), 0)), index, ctx.widthEmu)).join('');
+  const angle = round(number(value('rot')) / 60000);
+  const anchor = { t: 'flex-start', ctr: 'center', b: 'flex-end' }[value('anchor')] || 'flex-start';
+  const direction = value('vert');
+  const writing = ['vert', 'eaVert', 'mongolianVert', 'wordArtVert', 'wordArtVertRtl'].includes(direction)
+    ? 'writing-mode:vertical-rl;' + (direction === 'vert' ? 'text-orientation:sideways;' : 'text-orientation:upright;')
+    : direction === 'vert270' ? 'writing-mode:sideways-lr;' : '';
+  const padding = ['lIns', 'tIns', 'rIns', 'bIns'].map((key, i) =>
+    number(value(key), i % 2 ? 45720 : 91440));
+  const css = `${writing}display:flex;flex-direction:column;justify-content:${anchor};padding:${round(padding[1] / ctx.widthEmu * 100)}cqw ${round(padding[2] / ctx.widthEmu * 100)}cqw ${round(padding[3] / ctx.widthEmu * 100)}cqw ${round(padding[0] / ctx.widthEmu * 100)}cqw;`;
+  if (angle) return { html: '<div style="position:absolute;inset:0;transform:rotate(' + angle + 'deg);' + css + '">' + html + '</div>', css: '' };
+  return { html, css, grow: fit?.localName === 'spAutoFit' && !writing };
 }
 
 // ---------------------------------------------------------------------------
 // Fills, lines and pictures
 // ---------------------------------------------------------------------------
+
+function shapeShadow(owner, properties, ctx, filter = false) {
+  if (child(properties, 'effectLst') || child(properties, 'effectDag')) return outerShadow(properties, ctx, filter);
+  const ref = child(child(owner, 'style'), 'effectRef');
+  const effect = ctx.theme.effects?.[number(attr(ref, 'idx')) - 1];
+  return effect ? withPhColor(ctx, ref, () => outerShadow(effect, ctx, filter)) : '';
+}
+
+function outerShadow(properties, ctx, filter = false) {
+  const shadow = child(child(properties, 'effectLst'), 'outerShdw');
+  const color = colorOf(shadow, ctx);
+  if (!color) return '';
+  const radians = number(attr(shadow, 'dir')) * Math.PI / 10800000;
+  const distance = number(attr(shadow, 'dist'));
+  const lengths = [Math.cos(radians) * distance, Math.sin(radians) * distance,
+    Math.max(0, number(attr(shadow, 'blurRad'))) / (filter ? 2 : 1)];
+  return lengths.map(n => round(n * 100 / ctx.widthEmu) + 'cqw').join(' ') + ' ' + cssColor(color);
+}
 
 function fillValue(properties, owner, ctx) {
   if (properties) {
@@ -503,8 +670,7 @@ function lineValue(properties, owner, ctx) {
       if (entry && first(entry, 'noFill')) return null;
       const styleColor = colorOf(first(entry, 'solidFill'), ctx) || colorElement(children(reference)[0], ctx);
       if (!styleColor) return null;
-      const styleLine = first(entry, 'ln');
-      return { color: cssColor(styleColor), emu: number(attr(styleLine, 'w'), 12700), dash: dash || dashValue(styleLine) };
+      return { color: cssColor(styleColor), emu: width || number(attr(entry, 'w'), 12700), dash: dash || dashValue(entry) };
     });
   }
   return { color: cssColor(color), emu: width || 12700, dash };
@@ -536,60 +702,143 @@ function cropStyles(srcRect) {
   return `width:${round(scaleX * 100)}%;height:${round(scaleY * 100)}%;left:${round(-left * scaleX * 100)}%;top:${round(-top * scaleY * 100)}%;position:absolute;`;
 }
 
+function decorate(styles, node, properties, stroke, ctx) {
+  const shadow = shapeShadow(node, properties, ctx);
+  if (shadow) styles.push('box-shadow:' + shadow);
+  if (stroke) {
+    const width = stroke.emu / ctx.widthEmu * 100;
+    styles.push('outline:' + round(width) + 'cqw ' + (stroke.dash ? 'dashed ' : 'solid ') + stroke.color,
+      'outline-offset:' + round(-width / 2) + 'cqw');
+  }
+}
+
+function pictureImage(source, blipFill) {
+  const crop = cropStyles(child(blipFill, 'srcRect'));
+  const opacity = children(child(blipFill, 'blip'), 'alphaModFix')
+    .reduce((a, mod) => a * Math.min(1, Math.max(0, number(attr(mod, 'amt'), 100000) / 100000)), 1);
+  const fit = crop || child(blipFill, 'stretch') ? 'fill' : 'contain';
+  const style = crop || 'width:100%;height:100%;';
+  return `<img src="${source}" alt="" style="max-width:none;object-fit:${fit};opacity:${round(opacity)};${style}">`;
+}
+
 async function pictureHtml(node, ctx, frame) {
   const properties = first(node, 'spPr');
   const rect = rectOf(first(properties, 'xfrm'));
-  const geometry = attr(first(properties, 'prstGeom'), 'prst');
+  const preset = child(properties, 'prstGeom');
+  const geometry = attr(preset, 'prst');
   const blipFill = first(node, 'blipFill');
   const { source, target } = await pictureSource(blipFill, ctx);
-  const shape = geometry === 'ellipse' ? 'border-radius:50%;' : '';
-  const box = `${positionStyle(rect, frame)};overflow:hidden;${shape}`;
+  const styles = [positionStyle(rect, frame), 'overflow:hidden'];
+  const mask = presetOutline(geometry, preset, rect);
+  if (mask) styles.push('clip-path:polygon(' + polygonClip(mask) + ')');
+  if (geometry === 'ellipse') styles.push('border-radius:50%');
+  if (geometry === 'roundRect') styles.push('border-radius:' + round(roundRectRadius(preset, rect) / ctx.widthEmu * 100) + 'cqw');
+  decorate(styles, node, properties, lineValue(properties, node, ctx), ctx);
+  const box = styles.join(';');
   if (!source) {
     const label = target ? path.posix.basename(target) : 'image';
     return `<div class="picture missing" style="${box}"><span>${escape(label)}</span></div>`;
   }
-  const crop = cropStyles(first(blipFill, 'srcRect'));
-  const image = crop
-    ? `<img src="${source}" alt="" style="${crop}">`
-    : '<img src="' + source + '" alt="" style="width:100%;height:100%;object-fit:contain">';
-  return `<div class="picture" style="${box}">${image}</div>`;
+  return `<div class="picture" style="${box}">${pictureImage(source, blipFill)}</div>`;
 }
 
 // ---------------------------------------------------------------------------
 // Tables, charts and connectors
 // ---------------------------------------------------------------------------
 
+// Office's built-in Medium Style 2 family is referenced by ID only.
+const mediumTableAccents = [
+  '{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}', '{21E4AEA4-8DFA-4A89-87EB-49C32662AFE0}',
+  '{F5AB1C69-6EDB-4FF4-983F-18BD219EF322}', '{00A15C55-8517-42AA-B614-E9B94910E393}',
+  '{7DF18680-E054-41AD-8BC1-D1AEF772440D}', '{93296810-A885-4BE3-A3E7-6D5BEEA58F35}',
+];
+
+function tableTheme(table, ctx, rowCount, colCount) {
+  const props = child(table, 'tblPr');
+  const id = (child(props, 'tableStyleId')?.textContent || attr(ctx.tableStyles, 'def')).trim().toUpperCase();
+  const definition = child(props, 'tableStyle') || children(ctx.tableStyles, 'tblStyle')
+    .find(item => attr(item, 'styleId').toUpperCase() === id);
+  const accent = rgbFromHex(ctx.theme.scheme['accent' + (mediumTableAccents.indexOf(id) + 1)] || '');
+  const enabled = key => flag(attr(props, key));
+  return (r, c) => {
+    const parts = ['wholeTbl'];
+    const band = (i, header) => (i - Number(enabled(header))) % 2 === 0;
+    if (enabled('bandRow')) parts.push(band(r, 'firstRow') ? 'band1H' : 'band2H');
+    if (enabled('bandCol')) parts.push(band(c, 'firstCol') ? 'band1V' : 'band2V');
+    if (enabled('firstCol') && !c) parts.push('firstCol');
+    if (enabled('lastCol') && c === colCount - 1) parts.push('lastCol');
+    if (enabled('lastRow') && r === rowCount - 1) parts.push('lastRow');
+    if (enabled('firstRow') && !r) parts.push('firstRow');
+    const result = { text: {}, borders: {} };
+    if (!definition && accent) {
+      const strong = parts.some(name => ['firstRow', 'firstCol', 'lastCol'].includes(name));
+      const tint = parts.includes('band1H') || parts.includes('band1V') ? .4 : .2;
+      // DrawingML tint mixes with white in linear RGB.
+      const mix = n => {
+        const linear = n <= 10 ? n / 3294.6 : ((n / 255 + .055) / 1.055) ** 2.4;
+        return 255 * (1.055 * (1 - tint + tint * linear) ** (1 / 2.4) - .055);
+      };
+      result.fill = strong ? cssColor(accent) : hexFromRgb({ r: mix(accent.r), g: mix(accent.g), b: mix(accent.b) });
+      result.text = { bold: strong || parts.includes('lastRow'), color: strong ? '#ffffff' : '#000000' };
+      result.border = '0.1cqw solid #ffffff';
+      if (parts.includes('firstRow')) result.header = true;
+    }
+    for (const name of parts) {
+      const part = child(definition, name);
+      if (!part) continue;
+      const text = child(part, 'tcTxStyle'), cell = child(part, 'tcStyle');
+      const ink = children(text).map(node => colorElement(node, ctx)).find(Boolean);
+      if (ink) result.text.color = cssColor(ink);
+      if (has(text, 'b') && attr(text, 'b') !== 'def') result.text.bold = flag(attr(text, 'b'));
+      const fill = child(cell, 'fill');
+      const bg = colorOf(child(fill, 'solidFill'), ctx);
+      if (bg) result.fill = cssColor(bg);
+      if (child(fill, 'noFill')) result.fill = 'transparent';
+      for (const edge of children(child(cell, 'tcBdr'))) {
+        const line = child(edge, 'ln');
+        if (line) result.borders[edge.localName] = line;
+      }
+    }
+    return result;
+  };
+}
+
 function slideTableHtml(table, ctx, frame, rect) {
   const grid = children(first(table, 'tblGrid'), 'gridCol').slice(0, MAX_TABLE_COLUMNS);
   const total = grid.reduce((sum, column) => sum + number(attr(column, 'w')), 0) || 1;
   const columns = grid.map(column => `<col style="width:${round(number(attr(column, 'w')) / total * 100)}%">`).join('');
   const rows = [];
-  for (const row of children(table, 'tr').slice(0, MAX_TABLE_ROWS)) {
+  const records = children(table, 'tr').slice(0, MAX_TABLE_ROWS);
+  const themeAt = tableTheme(table, ctx, records.length, grid.length);
+  for (const [r, row] of records.entries()) {
     const cells = [];
-    for (const cell of children(row, 'tc').slice(0, MAX_TABLE_COLUMNS)) {
-      if (attr(cell, 'hMerge') === '1' || attr(cell, 'vMerge') === '1') continue;
+    for (const [c, cell] of children(row, 'tc').slice(0, MAX_TABLE_COLUMNS).entries()) {
+      if (flag(attr(cell, 'hMerge')) || flag(attr(cell, 'vMerge'))) continue;
       const properties = first(cell, 'tcPr');
-      const styles = [];
+      const theme = themeAt(r, c);
+      const styles = ['border:' + (theme.border || 'none')];
+      if (theme.header) styles.push('border-bottom:0.3cqw solid #ffffff');
       const fill = colorOf(child(properties, 'solidFill'), ctx);
       if (fill) styles.push(`background:${cssColor(fill)}`);
+      else if (theme.fill && !child(properties, 'noFill')) styles.push('background:' + theme.fill);
       const borders = [['lnL', 'left'], ['lnR', 'right'], ['lnT', 'top'], ['lnB', 'bottom']];
       for (const [name, side] of borders) {
-        const line = first(properties, name);
+        const inside = { left: c, right: grid.length - c - 1, top: r, bottom: records.length - r - 1 };
+        const key = side === 'left' || side === 'right' ? 'insideV' : 'insideH';
+        const line = child(properties, name) || (inside[side] ? theme.borders[key] : theme.borders[side]);
+        if (child(line, 'noFill')) { styles.push('border-' + side + ':none'); continue; }
         if (!line) continue;
         const color = colorOf(child(line, 'solidFill'), ctx);
         if (!color) continue;
-        styles.push(`border-${side}:1px solid ${cssColor(color)}`);
+        const width = has(line, 'w') ? round(number(attr(line, 'w')) * 100 / ctx.widthEmu) + 'cqw' : '1px';
+        styles.push('border-' + side + ':' + width + (dashValue(line) ? ' dashed ' : ' solid ') + cssColor(color));
       }
       const span = number(attr(cell, 'gridSpan'), 1), rowSpan = number(attr(cell, 'rowSpan'), 1);
       const anchor = { t: 'top', ctr: 'middle', b: 'bottom' }[attr(properties, 'anchor')] || 'top';
       styles.push(`vertical-align:${anchor}`);
-      const padding = ['marL', 'marT', 'marR', 'marB'].map(key => number(attr(properties, key), 45720));
+      const padding = ['marL', 'marT', 'marR', 'marB'].map((key, i) => number(attr(properties, key), i % 2 ? 45720 : 91440));
       styles.push(`padding:${round(padding[1] / ctx.widthEmu * 100)}cqw ${round(padding[2] / ctx.widthEmu * 100)}cqw ${round(padding[3] / ctx.widthEmu * 100)}cqw ${round(padding[0] / ctx.widthEmu * 100)}cqw`);
-      const previous = ctx.shape;
-      ctx.shape = cell;
-      const textHtml = children(first(cell, 'txBody'), 'p').slice(0, MAX_PARAGRAPHS_PER_SHAPE)
-        .map((paragraph, index) => paragraphHtml(paragraph, ctx, textDefaults(ctx, cell, number(attr(child(paragraph, 'pPr'), 'lvl'), 0)), index, ctx.widthEmu)).join('');
-      ctx.shape = previous;
+      const textHtml = shapeText(cell, { ...ctx, tableText: theme.text })?.html || '';
       const spanAttribute = span > 1 ? ` colspan="${Math.min(span, MAX_TABLE_COLUMNS)}"` : '';
       const rowAttribute = rowSpan > 1 ? ` rowspan="${Math.min(rowSpan, MAX_TABLE_ROWS)}"` : '';
       cells.push(`<td${spanAttribute}${rowAttribute} style="${styles.join(';')}">${textHtml}</td>`);
@@ -604,21 +853,164 @@ async function chartHtml(node, ctx, frame, rect) {
   const target = chartId ? ctx.relations.get(chartId) : '';
   const document = target ? rootOf(await ctx.xml(target, true)) : null;
   if (!document) return '';
-  const titleNode = first(document, 'title');
+  const chart = child(document, 'chart') || document;
+  const titleNode = child(chart, 'title');
   const title = descendants(titleNode, 't').map(item => item.textContent).join('').trim()
     || descendants(first(titleNode, 'strCache'), 'v').map(item => item.textContent).join('').trim();
-  const categories = descendants(first(document, 'cat'), 'pt').map(point => descendants(point, 'v').map(item => item.textContent).join(''));
-  const series = [];
-  for (const entry of descendants(document, 'ser').slice(0, 8)) {
-    const name = descendants(first(first(entry, 'tx'), 'strCache'), 'v').map(item => item.textContent).join('')
-      || descendants(first(first(entry, 'tx'), 'v'), 'v').map(item => item.textContent).join('');
-    const values = descendants(first(entry, 'val'), 'pt').map(point => descendants(point, 'v').map(item => item.textContent).join(''));
-    series.push({ name: name || 'Series', values });
+  // Cache indices can skip missing values. Never shift later points to the left.
+  let count = 0, limited = false;
+  function points(container) {
+    const data = new Map();
+    const declared = Math.trunc(number(attr(first(container, 'ptCount'), 'val')));
+    if (declared > 256) limited = true;
+    count = Math.max(count, Math.min(256, declared));
+    for (const [i, point] of descendants(container, 'pt').entries()) {
+      const index = number(attr(point, 'idx'), i);
+      if (!Number.isInteger(index) || index < 0 || index >= 256) { limited = true; continue; }
+      data.set(index, child(point, 'v')?.textContent || '');
+      count = Math.max(count, index + 1);
+    }
+    return data;
+  }
+  const categories = points(first(document, 'cat'));
+  const plot = first(document, 'plotArea');
+  const groups = children(plot).filter(n => n.localName.endsWith('Chart'));
+  const group = groups[0], kind = group?.localName;
+  const val = (n, key) => attr(child(n, key), 'val');
+  const entries = descendants(plot, 'ser');
+  if (entries.length > 32) limited = true;
+  const series = [], datasets = [];
+  const styleColor = props => cssColor(colorOf(child(props, 'solidFill'), ctx));
+  const lineStyle = line => ({
+    color: styleColor(line), hidden: !!child(line, 'noFill'),
+    width: number(attr(line, 'w')) * 600 / (rect?.w || 1), dash: dashValue(line),
+  });
+  function readAxis(axis) {
+    const scaling = child(axis, 'scaling'), title = child(axis, 'title');
+    const grid = child(axis, 'majorGridlines');
+    const minor = child(axis,'minorGridlines'), units = child(axis,'dispUnits');
+    const unit = val(units,'builtInUnit');
+    const divisor = number(val(units,'custUnit')) || ({
+      hundreds:100, thousands:1e3, tenThousands:1e4, hundredThousands:1e5,
+      millions:1e6, tenMillions:1e7, hundredMillions:1e8, billions:1e9, trillions:1e12,
+    })[unit];
+    return {
+      hidden: flag(val(axis,'delete')), minor: minor && lineStyle(child(minor,'ln')),
+      minorStep: number(val(axis,'minorUnit')), divisor: divisor > 0 ? divisor : 1,
+      unitLabel: child(units,'dispUnitsLbl') && (descendants(units,'t').map(n=>n.textContent).join('') || unit.replace(/([A-Z])/g,' $1') || '×'+divisor),
+      title: descendants(title, 't').map(t => t.textContent).join('') || first(title, 'v')?.textContent || '',
+      grid: grid ? lineStyle(first(grid, 'ln')) : null,
+      log: number(val(scaling, 'logBase')), reverse: val(scaling, 'orientation') === 'maxMin',
+      crosses: val(axis, 'crosses'), crossesAt: number(val(axis, 'crossesAt'), null),
+      tickPosition: val(axis, 'tickLblPos'), crossBetween: val(axis, 'crossBetween'),
+      baseUnit: val(axis, 'baseTimeUnit'), timeUnit: val(axis, 'majorTimeUnit'),
+      min: number(val(scaling, 'min'), null), max: number(val(scaling, 'max'), null),
+      step: number(val(axis, 'majorUnit')), format: attr(child(axis, 'numFmt'), 'formatCode'),
+    };
+  }
+  for (const entry of entries.slice(0, 32)) {
+    const name = first(child(entry, 'tx'), 'v')?.textContent || 'Series';
+    const xy = child(entry, 'xVal') || child(entry, 'yVal');
+    const source = child(entry, xy ? 'yVal' : 'val');
+    const x = xy ? points(child(entry, 'xVal')) : null;
+    const values = points(source);
+    if (val(first(document, 'chart'), 'dispBlanksAs') === 'zero') {
+      for (let i = 0; i < count; i++) if (!values.get(i)?.trim()) values.set(i, '0');
+    }
+    if (xy) series.push({ name: name + ' X', values: x });
+    series.push({ name: name + (xy ? ' Y' : ''), values });
+    const props = child(entry, 'spPr'), line = child(props, 'ln');
+    const labels = child(entry, 'dLbls') || child(group, 'dLbls');
+    const labelSettings = n => {
+      const opts = {};
+      for (const key of ['showVal','showCatName','showSerName','showPercent','delete']) {
+        if (child(n,key)) opts[key] = flag(val(n,key),true);
+      }
+      if (child(n,'separator')) opts.separator = child(n,'separator').textContent;
+      if (child(n,'dLblPos')) opts.pos = val(n,'dLblPos');
+      if (child(n,'numFmt')) opts.format = attr(child(n,'numFmt'),'formatCode');
+      if (child(n,'tx')) opts.text = descendants(child(n,'tx'),'t').map(t=>t.textContent).join('') || first(child(n,'tx'),'v')?.textContent;
+      return opts;
+    };
+    const layers = [child(group,'dLbls'),child(entry,'dLbls')];
+    const overrides = new Map();
+    for (const n of layers.flatMap(layer=>children(layer,'dLbl'))) {
+      const i = number(val(n,'idx'));
+      overrides.set(i,{...overrides.get(i),...labelSettings(n)});
+    }
+    const trends = children(entry,'trendline').slice(0,8).map(n=>({
+      type: val(n,'trendlineType') || 'linear', order:number(val(n,'order'),2), period:number(val(n,'period'),2),
+      intercept:number(val(n,'intercept'),null), forward:number(val(n,'forward')), backward:number(val(n,'backward')),
+      equation:flag(val(n,'dispEq')), r2:flag(val(n,'dispRSqr')), style:lineStyle(first(child(n,'spPr'),'ln')),
+    }));
+    const colors = new Map();
+    for (const point of children(entry, 'dPt')) {
+      const color = styleColor(child(point, 'spPr'));
+      if (color) colors.set(number(val(point, 'idx')), color);
+    }
+    const scatter = val(group, 'scatterStyle');
+    const marker = val(child(entry, 'marker'), 'symbol');
+    const smooth = child(entry, 'smooth') || child(group, 'smooth');
+    const errors = children(entry, 'errBars').slice(0, 2).map(err => ({
+      direction: val(err, 'errDir'), side: val(err, 'errBarType'), type: val(err, 'errValType'),
+      amount: number(val(err, 'val'), 1), capped: !!child(err,'noEndCap') && !flag(val(err,'noEndCap'),true),
+      plus: points(child(err, 'plus')), minus: points(child(err, 'minus')),
+      style: lineStyle(child(child(err, 'spPr'), 'ln')),
+    }));
+    datasets.push({
+      name, x, values, colors, index: datasets.length,
+      trends, overrides, labelOptions:Object.assign({},...layers.map(labelSettings)),
+      invert:flag(val(entry,'invertIfNegative'),true), inverseColor:styleColor(first(entry,'invertSolidFillFmt') && first(first(entry,'invertSolidFillFmt'),'spPr')),
+      errors, stroke: lineStyle(line), symbol: marker,
+      markerSize: number(val(child(entry, 'marker'), 'size')) * 600 * 12700 / (rect?.w || 1),
+      markerColor: styleColor(child(child(entry, 'marker'), 'spPr')),
+      sourceFormat: first(source, 'formatCode')?.textContent,
+      color: styleColor(props) || styleColor(line) || styleColor(child(child(entry, 'marker'), 'spPr')),
+      line: !child(line, 'noFill') && (kind !== 'scatterChart' || !['marker','none'].includes(scatter)),
+      smooth: smooth ? flag(attr(smooth, 'val'), true) : ['smooth', 'smoothMarker'].includes(scatter),
+      marker: marker ? marker !== 'none' : kind === 'scatterChart' ? !['line','smooth'].includes(scatter) : flag(val(group, 'marker'), true),
+      format: attr(child(labels, 'numFmt'), 'formatCode') || first(source, 'formatCode')?.textContent,
+      labels: flag(val(labels, 'showVal')), category: flag(val(labels, 'showCatName')), percent: flag(val(labels, 'showPercent')),
+    });
   }
   if (!series.length) return '';
-  const header = categories.length ? '<tr><th></th>' + categories.map(category => `<th>${escape(category)}</th>`).join('') + '</tr>' : '';
-  const body = series.map(entry => `<tr><th>${escape(entry.name)}</th>${entry.values.map(value => `<td>${escape(value)}</td>`).join('')}</tr>`).join('');
-  return `<div class="chart" style="${positionStyle(rect, frame)}"><strong>${escape(title || 'Chart')}</strong><table>${header}${body}</table></div>`;
+  const valueAxes = children(plot, 'valAx');
+  if (kind === 'scatterChart' && ['l','r'].includes(val(valueAxes[0], 'axPos'))) valueAxes.reverse();
+  const axes = valueAxes.map(readAxis);
+  const dateAxis = child(plot, 'dateAx');
+  const category = readAxis(dateAxis || child(plot, 'catAx'));
+  category.date = !!dateAxis;
+  category.format ||= first(first(group, 'cat'), 'formatCode')?.textContent;
+  if (dateAxis && (!category.format || category.format === 'General')) category.format = 'yyyy-mm-dd';
+  const palette = ['4f81bd','c0504d','9bbb59','8064a2','4bacc6','f79646'].map((hex, i) =>
+    ctx.theme.scheme['accent' + (i+1)] || '#' + hex);
+  const legend = first(document, 'legend');
+  const supported = ['barChart','lineChart','scatterChart','pieChart','doughnutChart'].includes(kind)
+    && groups.length === 1 && (!first(plot,'trendline') || ['lineChart','scatterChart','barChart'].includes(kind) && !/stacked/i.test(val(group,'grouping')))
+    && !limited && datasets.length <= 12 && rect?.w && rect?.h;
+  const svg = supported && chartSvg({
+    kind, series: datasets, title, categories, count, palette, axes, aspect: rect.h / rect.w,
+    category, date1904: flag(val(document, 'date1904')),
+    font: 600 * 16 * 12700 / rect?.w,
+    noTitle: flag(val(first(document, 'chart'), 'autoTitleDeleted'), kind === 'scatterChart'),
+    overlay: flag(val(legend,'overlay'), kind === 'pieChart'),
+    legend: legend && !flag(val(legend, 'delete')) ? val(legend, 'legendPos') || 'r' : '',
+    span: val(first(document, 'chart'), 'dispBlanksAs') === 'span',
+    grouping: val(group, 'grouping'), horizontal: val(group,'barDir') === 'bar',
+    gap: Math.max(0, number(val(group, 'gapWidth'), 150)),
+    vary: flag(val(group,'varyColors'), kind === 'barChart' && entries.length === 1),
+    reverse: category.reverse,
+    angle: number(val(group,'firstSliceAng')), hole: number(val(group,'holeSize'), 50),
+  });
+  if (limited) ctx.truncated = true;
+  const cells = (data, tag) => Array.from({ length: count }, (_, i) =>
+    '<' + tag + '>' + escape(data.get(i) || '') + '</' + tag + '>').join('');
+  const header = categories.size ? '<tr><th></th>' + cells(categories, 'th') + '</tr>' : '';
+  const body = series.map(entry => '<tr><th>' + escape(entry.name) + '</th>' + cells(entry.values, 'td') + '</tr>').join('');
+  const table = '<table' + (svg ? ' hidden' : '') + '>' + header + body + '</table>';
+  const fallback = '<strong>' + escape(title || 'Chart') + (limited ? ' (partial data)' : '') + '</strong>';
+  const style = svg ? ';padding:0;border:none;background:transparent' : ';overflow:auto';
+  return '<div class="chart" style="' + positionStyle(rect, frame) + style + '">' + (svg || fallback) + table + '</div>';
 }
 
 function connectorHtml(node, ctx, frame) {
@@ -630,21 +1022,29 @@ function connectorHtml(node, ctx, frame) {
   const x1 = rect.flipH ? 100 : 0, x2 = rect.flipH ? 0 : 100;
   const y1 = rect.flipV ? 100 : 0, y2 = rect.flipV ? 0 : 100;
   const lineProperties = child(properties, 'ln');
-  const head = attr(child(lineProperties, 'headEnd'), 'type');
-  const tail = attr(child(lineProperties, 'tailEnd'), 'type');
+  const head = child(lineProperties, 'headEnd');
+  const tail = child(lineProperties, 'tailEnd');
   const id = `line-${ctx.slideNumber}-${String(attr(first(node, 'cNvPr'), 'id') || ctx.count).replace(/[^\w-]/g, '')}`;
-  const marker = (name, path, reference) => head || tail
-    ? `<marker id="${id}-${name}" viewBox="0 0 10 10" refX="${reference}" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto" markerUnits="strokeWidth"><path d="${path}" fill="${line.color}"/></marker>`
-    : '';
-  const defs = head || tail ? `<defs>${marker('head', 'M10 0 L0 5 L10 10 Z', 0)}${marker('tail', 'M0 0 L10 5 L0 10 Z', 10)}</defs>` : '';
-  const markerStart = head ? ` marker-start="url(#${id}-head)"` : '';
-  const markerEnd = tail ? ` marker-end="url(#${id}-tail)"` : '';
+  // Use the viewport directly so short, wide connectors do not squash markers.
+  function marker(name, end) {
+    const type = attr(end, 'type');
+    const path = new Map([
+      ['triangle', 'M0 0 L10 5 L0 10 Z'], ['arrow', 'M1 1 L9 5 L1 9'],
+      ['stealth', 'M0 0 L10 5 L0 10 L3 5 Z'], ['diamond', 'M0 5 L5 0 L10 5 L5 10 Z'],
+      ['oval', 'M0 5 A5 5 0 1 1 10 5 A5 5 0 1 1 0 5 Z'],
+    ]).get(type);
+    if (!path) return '';
+    const size = key => attr(end, key) === 'sm' ? 2 : attr(end, key) === 'lg' ? 5 : 3;
+    const paint = type === 'arrow' ? 'fill="none" stroke="' + line.color + '" stroke-width="2"' : 'fill="' + line.color + '"';
+    return `<marker id="${id}-${name}" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="${size('len')}" markerHeight="${size('w')}" preserveAspectRatio="none" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="${path}" ${paint}/></marker>`;
+  }
+  const start = marker('head', head), end = marker('tail', tail);
+  const defs = start || end ? '<defs>' + start + end + '</defs>' : '';
+  const markerStart = start ? ` marker-start="url(#${id}-head)"` : '';
+  const markerEnd = end ? ` marker-end="url(#${id}-tail)"` : '';
   const strokeWidth = Math.max(0.05, line.emu / ctx.widthEmu * 100);
-  // PowerPoint defines preset dashes as multiples of the stroke width. The
-  // SVG uses a 0..100 viewBox stretched to the frame, so convert EMU to those
-  // viewBox units before scaling by the pattern.
-  const dash = line.dash ? dashArray(line.dash, Math.max(0.05, line.emu / Math.min(rect.w || frame.w, frame.w) * 100)) : '';
-  const stroke = `stroke="${line.color}" stroke-width="${round(strokeWidth)}cqw"${dash ? ` stroke-dasharray="${dash}"` : ''} vector-effect="non-scaling-stroke"`;
+  const dash = line.dash?.map(n => round(n * strokeWidth) + 'cqw').join(' ');
+  const stroke = `stroke="${line.color}" stroke-width="${round(strokeWidth)}cqw"${dash ? ' stroke-dasharray="' + dash + '"' : ''}`;
   const styles = [`left:${percent(rect.x, frame.x, frame.w)}`, `top:${percent(rect.y, frame.y, frame.h)}`];
   let startX = x1, startY = y1, endX = x2, endY = y2;
   if (rect.h === 0 && rect.w > 0) {
@@ -660,7 +1060,27 @@ function connectorHtml(node, ctx, frame) {
   } else {
     return '';
   }
-  const svg = `<svg viewBox="0 0 100 100" preserveAspectRatio="none" style="width:100%;height:100%;overflow:visible">${defs}<line x1="${startX}" y1="${startY}" x2="${endX}" y2="${endY}" ${stroke}${markerStart}${markerEnd}/></svg>`;
+  let svg = `<svg style="display:block;width:100%;height:100%;overflow:visible">${defs}<line x1="${startX}%" y1="${startY}%" x2="${endX}%" y2="${endY}%" ${stroke}${markerStart}${markerEnd}/></svg>`;
+  const preset = child(properties, 'prstGeom');
+  const route = /^(bent|curved)Connector([2-5])$/.exec(attr(preset, 'prst'));
+  if (route && rect.w && rect.h) {
+    const guides = children(child(preset, 'avLst'), 'gd');
+    const adj = i => number(attr(guides.find(g => attr(g, 'name') === 'adj' + i), 'fmla').replace(/^val +/, ''), 50000) / 1000;
+    const x = adj(1), y = adj(2), z = adj(3);
+    const bends = {
+      2: 'H100 V100', 3: 'H' + x + ' V100 H100',
+      4: 'H' + x + ' V' + y + ' H100 V100', 5: 'H' + x + ' V' + y + ' H' + z + ' V100 H100',
+    };
+    const path = route[1] === 'bent' ? bends[route[2]]
+      : route[2] === '2' ? 'C50 0 100 50 100 100'
+      : route[2] === '3' ? `C${x / 2} 0 ${x} 25 ${x} 50 S${(100 + x) / 2} 100 100 100`
+      : 'C' + x + ' 0 ' + x + ' 100 100 100';
+    const flip = 'translate(' + x1 + ' ' + y1 + ') scale(' + (rect.flipH ? -1 : 1) + ' ' + (rect.flipV ? -1 : 1) + ')';
+    svg = `<svg viewBox="0 0 100 100" preserveAspectRatio="none" style="display:block;width:100%;height:100%;overflow:visible">${defs}<path transform="${flip}" d="M0 0 ${path}" fill="none" vector-effect="non-scaling-stroke" ${stroke}${markerStart}${markerEnd}/></svg>`;
+  }
+  const shadow = shapeShadow(node, properties, ctx, true);
+  if (shadow) styles.push('filter:drop-shadow(' + shadow + ')');
+  if (rect.rot) styles.push('rotate:' + round(rect.rot) + 'deg');
   return `<div class="connector" style="${styles.join(';')}">${svg}</div>`;
 }
 
@@ -719,6 +1139,69 @@ function customGeometryHtml(geometry, text, fill, stroke, rect, frame) {
 // Shapes
 // ---------------------------------------------------------------------------
 
+// Normalized outlines keep text independent of the SVG viewport.
+const presetPaths = new Map(Object.entries({
+  triangle: '50,0 100,100 0,100', rtTriangle: '0,0 100,100 0,100',
+  diamond: '50,0 100,50 50,100 0,50',
+  pentagon: '50,0 100,38 81,100 19,100 0,38',
+}));
+
+function polygonClip(points) {
+  return points.split(' ').map(pair => pair.replace(',', '% ') + '%').join(', ');
+}
+
+function polygonTextInset(kind, points) {
+  const vertices = points.split(' ').map(pair => pair.split(',').map(Number));
+  if (kind === 'triangle') return '50% 25% 0';
+  if (kind === 'rtTriangle') return '50% 50% 0 0';
+  if (kind === 'diamond' || kind === 'flowChartDecision') return '25%';
+  if (kind === 'pentagon') return '38% 19% 10%';
+  if (kind === 'chevron') return '0 ' + vertices[5][0] + '%';
+  if (kind.endsWith('Arrow')) {
+    const [x,y] = vertices[0];
+    // The text box extends into the head up to the slanted edge at shaft height.
+    if (kind === 'rightArrow') return y + '% ' + (100-x)*(1-y/50) + '% ' + y + '% 0';
+    if (kind === 'leftArrow') return y + '% 0 ' + y + '% ' + x*(1-y/50) + '%';
+    if (kind === 'upArrow') return y + '% ' + x + '% 0';
+    if (kind === 'downArrow') return '0 ' + x + '% ' + (100-y) + '%';
+    if (kind === 'leftRightArrow') return y + '% ' + (100-x) + '%';
+    return (100-y) + '% ' + x + '%';
+  }
+  return '0 ' + vertices[0][0] + '%';
+}
+
+function presetOutline(kind, preset, rect) {
+  if (!rect?.w || !rect.h) return null;
+  const guides = children(child(preset, 'avLst'), 'gd');
+  const adjust = (name, fallback) => {
+    const formula = attr(guides.find(g => attr(g, 'name') === name), 'fmla');
+    const value = /^val\s+(-?\d+)$/.exec(formula);
+    return value ? Math.max(0, Number(value[1]) / 100000) : fallback;
+  };
+  // DrawingML bevels and arrowhead lengths use the shorter side as their unit.
+  const short = Math.min(rect.w, rect.h);
+  const inset = round(Math.min(50, 100 * short / rect.w * adjust('adj', kind === 'chevron' ? .5 : .25)));
+  const far = round(100 - inset);
+  if (kind === 'hexagon') return `${inset},0 ${far},0 100,50 ${far},100 ${inset},100 0,50`;
+  if (kind === 'trapezoid') return `${inset},0 ${far},0 100,100 0,100`;
+  if (kind === 'parallelogram') return `${inset},0 100,0 ${far},100 0,100`;
+  if (kind === 'chevron') return `0,0 ${far},0 100,50 ${far},100 0,100 ${inset},50`;
+  if (!/^(right|left|up|down|leftRight|upDown)Arrow$/.test(kind)) {
+    return presetPaths.get(kind === 'flowChartDecision' ? 'diamond' : kind);
+  }
+  const vertical = /^(up|down)/.test(kind);
+  const double = kind === 'leftRightArrow' || kind === 'upDownArrow';
+  const length = Math.min(double ? 50 : 100, 100 * short / (vertical ? rect.h : rect.w) * adjust('adj2', .5));
+  const x = 100 - length, y = 50 * (1 - Math.min(1, adjust('adj1', .5)));
+  const points = [[x,y],[x,0],[100,50],[x,100],[x,100-y]];
+  if (double) points.push([length,100-y],[length,100],[0,50],[length,0],[length,y]);
+  else points.push([0,100-y],[0,y]);
+  return points.map(([a,b]) => {
+    if (kind === 'leftArrow' || kind === 'upArrow') a = 100 - a;
+    return (vertical ? [b,a] : [a,b]).map(round).join(',');
+  }).join(' ');
+}
+
 async function shapeHtml(node, ctx, frame, depth = 0) {
   if (!node || depth > MAX_GROUP_DEPTH) return '';
   if (ctx.count > MAX_SHAPES_PER_SLIDE) { ctx.truncated = true; return ''; }
@@ -732,17 +1215,21 @@ async function shapeHtml(node, ctx, frame, depth = 0) {
     }
     return '';
   }
+  const nonVisual = children(node).find(item => item.localName.startsWith('nv'));
+  if (flag(attr(child(nonVisual, 'cNvPr'), 'hidden'))) return '';
   ctx.count++;
   if (node.localName === 'grpSp') {
     const rect = groupRect(first(first(node, 'grpSpPr'), 'xfrm'));
     if (!rect) return '';
-    const nested = { x: rect.childX, y: rect.childY, w: rect.childW, h: rect.childH };
+    const nested = { x: rect.childX, y: rect.childY, w: rect.childW, h: rect.childH,
+      mirrored: !!frame.mirrored !== (rect.flipH !== rect.flipV) };
     const inner = [];
     for (const item of children(node)) {
       if (item.localName === 'nvGrpSpPr' || item.localName === 'grpSpPr') continue;
       inner.push(await shapeHtml(item, ctx, nested, depth + 1));
     }
-    return `<div class="group" style="${positionStyle(rect, frame)}">${inner.join('')}</div>`;
+    // Child percentages already map the source frame. Keep font sizes in points.
+    return '<div class="group" style="' + positionStyle(rect, frame) + '">' + inner.join('') + '</div>';
   }
   if (node.localName === 'pic') { ctx.images++; return pictureHtml(node, ctx, frame); }
   if (node.localName === 'cxnSp') return connectorHtml(node, ctx, frame);
@@ -768,14 +1255,41 @@ async function shapeHtml(node, ctx, frame, depth = 0) {
   const fill = fillValue(properties, node, ctx) || fillValue(first(inherited, 'spPr'), inherited, ctx);
   const stroke = lineValue(properties, node, ctx) || lineValue(first(inherited, 'spPr'), inherited, ctx);
   const text = shapeText(node, ctx, inherited);
+  // Office mirrors the outline but preserves glyph handedness. A vertical
+  // reflection thus rotates text by 180 degrees. Two reflections cancel.
+  if (text?.html && rect && (!!frame.mirrored !== (rect.flipH !== rect.flipV))) {
+    const layout = text.css ? 'min-width:0' : 'position:absolute;inset:0';
+    text.html = '<div style="transform:scaleX(-1);' + layout + '">' + text.html + '</div>';
+  }
+  let image = '';
+  const blip = child(properties, 'blipFill');
+  if (blip && ++ctx.images <= 80) {
+    const { source } = await pictureSource(blip, ctx);
+    if (source) image = '<div style="position:absolute;inset:0;overflow:hidden;border-radius:inherit">' + pictureImage(source, blip) + '</div>';
+  }
   const custom = first(properties, 'custGeom') || first(first(inherited, 'spPr'), 'custGeom');
   const customShape = custom && rect ? customGeometryHtml(custom, text, fill, stroke, rect, frame) : '';
   if (customShape) return customShape;
+  const points = presetOutline(geometry, child(properties, 'prstGeom') || first(inherited, 'prstGeom'), rect);
+  if (points && rect) {
+    const clip = polygonClip(points);
+    const dash = stroke?.dash ? ' stroke-dasharray="' + stroke.dash.map(n => round(n * stroke.emu / ctx.widthEmu * 100) + 'cqw').join(' ') + '"' : '';
+    const shadow = shapeShadow(node, properties, ctx, true);
+    const filter = shadow ? 'filter:drop-shadow(' + shadow + ');' : '';
+    const background = fill?.background || 'transparent';
+    const edge = stroke ? `<svg viewBox="0 0 100 100" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%;overflow:visible"><polygon points="${points}"${dash} fill="none" stroke="${stroke.color}" stroke-width="${round(stroke.emu / ctx.widthEmu * 100)}cqw" vector-effect="non-scaling-stroke"/></svg>` : '';
+    return `<div class="shape" style="${positionStyle(rect, frame)};${filter}"><div style="position:absolute;inset:0;background:${background};clip-path:polygon(${clip})">${image}</div>${edge}<div style="position:absolute;inset:${polygonTextInset(geometry, points)};${text?.css || ''}">${text?.html || ''}</div></div>`;
+  }
   const styles = [positionStyle(rect, frame).replace(/;$/, ''), 'overflow:visible'];
   if (fill?.background) styles.push(`background:${fill.background}`);
-  if (stroke) styles.push(`border:${Math.max(0.4, round(stroke.emu / ctx.widthEmu * 100))}cqw ${stroke.dash ? 'dashed' : 'solid'} ${stroke.color}`);
+  decorate(styles, node, properties, stroke, ctx);
   if (geometry === 'ellipse') styles.push('border-radius:50%');
   else if (geometry === 'roundRect') styles.push(`border-radius:${round(roundRectRadius(first(properties, 'prstGeom') || first(first(inherited, 'spPr'), 'prstGeom'), rect) / ctx.widthEmu * 100)}cqw`);
+  if (image) {
+    const label = text ? '<div style="position:absolute;inset:0;' + text.css + '">' + text.html + '</div>' : '';
+    return '<div class="shape" style="' + styles.join(';') + '">' + image + label + '</div>';
+  }
+  if (text?.grow && rect) styles.push('min-height:' + round(rect.h / frame.h * 100) + '%', 'height:auto');
   if (text?.css) styles.push(text.css.replace(/;$/, ''));
   return `<div class="shape" style="${styles.join(';')}">${text?.html || ''}</div>`;
 }
@@ -853,20 +1367,25 @@ async function slideBackground(ctx, content, layout, master) {
 }
 
 async function renderSlides(reader, sections) {
-  const theme = await loadTheme(reader);
   const presentation = await reader.xml('ppt/presentation.xml');
   const relations = await reader.relationships('ppt/presentation.xml');
+  const stylePath = [...relations.values()].find(path => /\/tableStyles\.xml$/.test(path));
+  const tableStyles = stylePath ? rootOf(await reader.xml(stylePath, true)) : null;
+  const now = new Date();
+  const firstNumber = number(attr(rootOf(presentation), 'firstSlideNum'), 1);
+  const defaultMaster = [...relations.values()].find(value => /slideMasters\/[^/]+\.xml$/.test(value));
   const size = first(presentation, 'sldSz');
   const widthEmu = Math.max(1, number(attr(size, 'cx'), 9144000));
   const heightEmu = Math.max(1, number(attr(size, 'cy'), 5143500));
   const slideIds = descendants(presentation, 'sldId');
 
   const layoutCache = new Map(), masterCache = new Map();
+  const emptyTheme = await loadTheme(reader);
   async function loadMaster(target) {
-    if (!target) return { sheet: null, placeholders: null, target: '' };
+    if (!target) return { sheet: null, placeholders: null, target: '', theme: emptyTheme };
     if (!masterCache.has(target)) {
       const sheet = rootOf(await reader.xml(target, true));
-      masterCache.set(target, { sheet, placeholders: placeholderLookup(sheet), target });
+      masterCache.set(target, { theme: await loadTheme(reader, target, sheet), sheet, placeholders: placeholderLookup(sheet), target });
     }
     return masterCache.get(target);
   }
@@ -891,11 +1410,13 @@ async function renderSlides(reader, sections) {
     const slideRelations = await reader.relationships(target, true);
     const layoutTarget = [...slideRelations.values()].find(value => /slideLayouts\/[^/]+\.xml$/.test(value));
     const layout = await loadLayout(layoutTarget);
-    const master = layout.master || await loadMaster(null);
+    const master = layout.master;
 
     const state = { count: 0, images: 0, truncated: false };
     const ctx = {
-      theme, widthEmu, heightEmu, widthPoints: widthEmu / 12700, slideNumber: index + 1,
+      theme: master.target ? master.theme : (await loadMaster(defaultMaster)).theme,
+      now, tableStyles, defaultText: child(rootOf(presentation), 'defaultTextStyle'),
+      widthEmu, heightEmu, widthPoints: widthEmu / 12700, slideNumber: index + firstNumber,
       relations: new Map(), image: reader.image, xml: reader.xml,
       layout: layout.placeholders, master: master.placeholders, masterSheet: master.sheet,
       placeholder: findPlaceholder, autofit: 1, shape: null, phColor: '', ...state,
@@ -904,11 +1425,9 @@ async function renderSlides(reader, sections) {
     // must never borrow the slide's picture targets or counters.
     const layer = relations => Object.assign(ctx, { relations, count: state.count, images: state.images, truncated: state.truncated });
     const slideKeys = new Set(children(first(content, 'spTree'), 'sp').map(placeholderKey).filter(Boolean));
-    const layoutKeys = new Set(children(first(layout.sheet, 'spTree'), 'sp').map(placeholderKey).filter(Boolean));
     // Inheritance is by placeholder type: a slide's ctrTitle fills the layout's
     // title slot, and a layout's date slot replaces the master's even when the
     // two use different indices.
-    const layoutTypes = new Set([...layoutKeys].map(key => key.split(':')[0]));
     const pieces = [];
     const showMasterShapes = flag(attr(content, 'showMasterSp'), true) && flag(attr(layout.sheet, 'showMasterSp'), true);
     const frame = { x: 0, y: 0, w: widthEmu, h: heightEmu };
@@ -931,6 +1450,8 @@ async function renderSlides(reader, sections) {
       for (const shape of children(first(layout.sheet, 'spTree'))) {
         if (shape.localName === 'nvGrpSpPr' || shape.localName === 'grpSpPr') continue;
         const key = placeholderKey(shape);
+        // Layout date and number fields are examples until instantiated on a slide.
+        if (key && /^(dt|sldNum|ftr):/.test(key) && first(shape, 'fld')) continue;
         if (key && (slideKeys.has(key) || isPromptPlaceholder(shape))) continue;
         pieces.push(await shapeHtml(shape, ctx, frame));
         state.count = ctx.count; state.images = ctx.images; state.truncated ||= ctx.truncated;

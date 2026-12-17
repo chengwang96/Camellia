@@ -15,7 +15,7 @@ enum Palette {
     /// Tertiary labels and placeholders have distinct contrast.
     static let faint = dynamic(light: 0x858C95, dark: 0xADB2B8)
     static let caption = dynamic(light: 0x9AA1A9, dark: 0x81858C)
-    static let userBubble = dynamic(light: 0xEEF2FF, dark: 0x283142)
+    static let userBubble = dynamic(light: 0xF2F2F2, dark: 0x2B2B2D)
     static let cardBorder = dynamic(light: 0xE2E6EA, dark: 0x393B40)
     static let controlFill = dynamic(light: 0xF5F6F7, dark: 0x292A2D)
     static let selectedBorder = dynamic(light: 0xADB2B8, dark: 0x737981)

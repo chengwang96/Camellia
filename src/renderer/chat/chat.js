@@ -14,6 +14,7 @@ function setConversationSessionId(id) {
 watchConversation();
 let discussionVisible = false, discussionOpening = false, discussionSurface, discussionNavigationSeq = 0;
   const chat = $('chat');
+  const attachmentReferences = window.CamelliaAttachmentReferences;
   const emptyStateTemplate = $('emptyState').cloneNode(true);
   const chatScroll = $('chatScroll');
   const inputCard = $('inputCard');
@@ -36,6 +37,16 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       const session = context.sessionId;
       await openHistorySession(session);
     },
+  });
+  const textQuotes = window.CamelliaTextQuotes?.create({
+    chat,
+    chatScroll,
+    inputCard,
+    input: { focus: () => composerEditor.focus() },
+    quoteRow: $('quoteRow'),
+    isSelectionMode: () => messageSelection?.isSelecting(),
+    setStatus: text => setStatus(text),
+    onChange: () => { saveDraft(); updateSendEnabled(); },
   });
 
 
@@ -73,6 +84,17 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   let lastUsage = null;       // usage object from the last result event
   let lastCallUsage = null;   // usage of the latest single API call in the turn
   let contextUsage = null;
+  let conversationTokenTotal = 0;
+  // Durable per-request totals keep the composer panel exact across background
+  // replies, child agents and cache buckets instead of only a running sum.
+  let conversationUsageRequests = [];
+  // DSH-compatible session decode throughput. Each settled assistant message
+  // contributes its provider output tokens over first-token -> completion; the
+  // reading deliberately ignores prompt time, tool time and idle between steps.
+  let composerSpeedStats = { decodeMs: 0, decodeTokens: 0 };
+  let speedStepStartedAt = 0;
+  let speedFirstTokenAt = 0;
+  let speedSessionStats = null;
   let attachments = [];       // [{ path, name, isImage }]
   let cardActionDraft = null;
   let messageQueue = [];
@@ -105,6 +127,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   const seenPermissionBlocks = new Set();
   let pendingQuestion = null, permissionSubmission = null;
   let textChoice = null, textChoiceTimer = null;
+  let computerUseApprovalTaskId = '', computerUseApprovalBusy = false;
+  let computerUseApprovalMode = 'start', computerUseApprovalConfirmationId = '', computerUseApprovalSignature = '';
+  let computerUseEventVersion = 0;
   const questionDrafts = new Map();
   const selfDeletedIds = new Set();
   let sidebarLoadTimer = 0;
@@ -165,7 +190,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     try {
       localStorage.setItem(uiPrefix + 'pending-send:' + sendContext.sessionId, JSON.stringify({
         id: sendContext.id, text: sendContext.text, displayText: sendContext.displayText,
-        promptText: sendContext.promptText,
+        promptText: sendContext.promptText, basePrompt: sendContext.basePrompt, quotes: sendContext.quotes || [],
         attachments: sendContext.attachments || [],
         at: sendContext.at, baselineSeq: sendContext.baselineSeq }));
     } catch {}
@@ -176,6 +201,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     return { ...saved, text: typeof saved.text === 'string' ? saved.text : '',
       displayText: typeof saved.displayText === 'string' ? saved.displayText : undefined,
       promptText: typeof saved.promptText === 'string' ? saved.promptText : undefined,
+      basePrompt: typeof saved.basePrompt === 'string' ? saved.basePrompt : undefined,
+      quotes: Array.isArray(saved.quotes) ? saved.quotes : [],
       attachments: Array.isArray(saved.attachments) ? saved.attachments : [], sessionId };
   }
   function clearPendingSend(sessionId, id) {
@@ -189,7 +216,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   // A new composer already uses the ID its saved conversation will have.
   const draftKey = (id = context.sessionId) => id || context.draftId;
   function draftValuePresent(value) {
-    return Boolean(value && (typeof value.text === 'string' && value.text.trim() || value.attachments?.length));
+    return Boolean(value && (typeof value.text === 'string' && value.text.trim() || value.attachments?.length || value.quotes?.length));
   }
   function cachedDraftPresence(id) {
     const key = 'draft:' + draftKey(id);
@@ -236,7 +263,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     draftSaveTimer = 0;
     if (discussionVisible || !uiReady || loadingSession || (sending && !pendingConversationSend())) return true;
     const key = 'draft:' + draftKey();
-    const draft = { text: input.value, attachments, pendingForkId,
+    const draft = { text: input.value, attachments, quotes: textQuotes?.getQuotes() || [], pendingForkId,
       codexFastMode: harnessId === 'codex' ? currentFastMode : readUi(key)?.codexFastMode === true };
     const keep = context.sessionId || draftValuePresent(draft) || draft.codexFastMode || pendingForkId;
     return writeUi(key, keep ? draft : null) && saveConversationLocation();
@@ -293,6 +320,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     const saved = readUi('draft:' + draftKey());
     input.value = typeof saved?.text === 'string' ? saved.text : '';
     attachments = Array.isArray(saved?.attachments) ? saved.attachments : [];
+    textQuotes?.setQuotes(saved?.quotes);
     pendingForkId = saved?.pendingForkId || null;
     if (harnessId === 'codex' && !context.sessionId) { currentFastMode = saved?.codexFastMode === true; renderFastMode(); }
     restoreMessageQueue();
@@ -322,6 +350,14 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   }
   window.addEventListener('beforeunload', saveDraft);
   let lastChatScrollTop = chatScroll.scrollTop;
+  let lastChatScrollHeight = chatScroll.scrollHeight;
+  let lastChatClientHeight = chatScroll.clientHeight;
+  function rememberChatScroll() {
+    lastChatScrollTop = chatScroll.scrollTop;
+    lastChatScrollHeight = chatScroll.scrollHeight;
+    lastChatClientHeight = chatScroll.clientHeight;
+  }
+  rememberChatScroll();
   function enterHistoryReading() {
     followRunOutput = false;
     userScrollIntentUntil = 0;
@@ -334,7 +370,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       if (chatScroll.scrollTop < lastChatScrollTop) followRunOutput = false;
       else if (chatScroll.scrollTop > lastChatScrollTop && chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight <= 2) followRunOutput = true;
     }
-    lastChatScrollTop = chatScroll.scrollTop;
+    rememberChatScroll();
   });
   chatScroll.addEventListener('wheel', event => {
     userScrollIntentUntil = performance.now() + 250;
@@ -814,9 +850,36 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     void openFilePreview(link.dataset.chatFile, { line: Number(link.dataset.chatLine) || 0, anchor: link.dataset.chatAnchor || '' });
   });
   chat.addEventListener('keydown', event => {
-    if (!event.target.matches('.chat-inline-image') || !['Enter', ' '].includes(event.key)) return;
+    if (!['Enter', ' '].includes(event.key)) return;
+    if (event.target.matches('.chat-inline-image')) {
+      event.preventDefault();
+      void openFilePreview(event.target.dataset.chatFile);
+      return;
+    }
+    if (event.target.matches('.msg-user .chat-inline-video')) return;
+    const chip = event.target.closest('.bubble .attachment-ref-chip');
+    if (!chip) return;
     event.preventDefault();
-    void openFilePreview(event.target.dataset.chatFile);
+    const message = chip.closest('.msg-user')?.messageData;
+    const number = Number(chip.dataset.attachmentNumber);
+    const item = attachmentReferences.numbered(message?.attachments).find(item => item.number === number);
+    if (item?.file.path) void openFilePreview(item.file.path);
+  });
+  chat.addEventListener('click', event => {
+    if (event.target.closest('video')) return;
+    const link = event.target.closest('.md [data-chat-file]');
+    if (link) {
+      event.preventDefault();
+      void openFilePreview(link.dataset.chatFile, { line: Number(link.dataset.chatLine) || 0, anchor: link.dataset.chatAnchor || '' });
+      return;
+    }
+    const chip = event.target.closest('.bubble .attachment-ref-chip');
+    if (!chip) return;
+    event.preventDefault();
+    const message = chip.closest('.msg-user')?.messageData;
+    const number = Number(chip.dataset.attachmentNumber);
+    const item = attachmentReferences.numbered(message?.attachments).find(item => item.number === number);
+    if (item?.file.path) void openFilePreview(item.file.path);
   });
   // Resource errors do not bubble. Keep a useful preview link when media was
   // moved, removed, or is unsupported, rather than a broken player or image.
@@ -844,6 +907,78 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (s < 60) return s + 's';
     return Math.floor(s / 60) + 'm' + (s % 60) + 's';
   }
+  function usageTotal(usage) {
+    if (!usage) return 0;
+    return (usage.input_tokens || 0) + (usage.output_tokens || 0)
+      + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0);
+  }
+  function recordConversationUsage(usage) {
+    if (usage && typeof usage === 'object' && !Array.isArray(usage)) conversationUsageRequests.push(usage);
+    const total = usageTotal(usage);
+    if (total > 0) conversationTokenTotal += total;
+    renderComposerMetrics();
+  }
+  function renderComposerMetrics() {
+    const speed = $('composerSpeed');
+    const speedText = $('composerSpeedText');
+    // A sessionStats reading is authoritative for engines that report it; the
+    // local fold is only the fallback for engines that do not.
+    const reading = window.CamelliaComposerSpeed?.composerSpeed(
+      speedSessionStats || (composerSpeedStats.decodeMs > 0 ? composerSpeedStats : null));
+    // Keep both meters in the composer from the first frame. Before provider
+    // usage arrives they explicitly say they are still calculating, rather
+    // than disappearing or claiming zero.
+    const speedLabel = window.CamelliaComposerSpeed?.composerSpeedText(reading)
+      || window.CamelliaI18n.t('Calculating…');
+    speed.hidden = false;
+    speedText.textContent = speedLabel;
+    speed.setAttribute('aria-label', reading
+      ? `${window.CamelliaI18n.t('Generation speed')}: ${speedText.textContent}. `
+        + `${Math.round(reading.tokens)} ${window.CamelliaI18n.t('output tokens in')} ${fmtDuration(reading.elapsedMs)}`
+      : `${window.CamelliaI18n.t('Generation speed')}: ${window.CamelliaI18n.t('Calculating…')}`);
+    speed.title = reading ? '' : window.CamelliaI18n.t('Generation speed is calculated after the reply settles.');
+    const total = $('composerTokens');
+    const totalText = $('composerTokensText');
+    const count = Math.max(0, Number(conversationTokenTotal) || 0);
+    total.hidden = false;
+    total.title = '';
+    if (count > 0) {
+      totalText.textContent = fmtTokens(count) + ' tok';
+      total.setAttribute('aria-label', `${window.CamelliaI18n.t('Conversation tokens')}: ${fmtTokens(count)}`);
+      window.CamelliaTurnDetails?.conversationUsage?.(total, conversationUsageRequests);
+      total.disabled = false;
+    } else {
+      totalText.textContent = window.CamelliaI18n.t('Calculating…');
+      total.setAttribute('aria-label', `${window.CamelliaI18n.t('Conversation tokens')}: ${window.CamelliaI18n.t('Calculating…')}`);
+      total.disabled = false;
+      total.title = window.CamelliaI18n.t('Token usage is calculated after the reply settles.');
+    }
+    if (ctxTip) ctxTip.textContent = $('ctxRing').dataset.tip || '';
+  }
+  function resetComposerMetrics() {
+    conversationTokenTotal = 0;
+    conversationUsageRequests = [];
+    composerSpeedStats = { decodeMs: 0, decodeTokens: 0 };
+    speedStepStartedAt = 0;
+    speedFirstTokenAt = 0;
+    speedSessionStats = null;
+    renderComposerMetrics();
+  }
+  function startSpeedStep(at = Date.now()) {
+    speedStepStartedAt = at;
+    speedFirstTokenAt = 0;
+  }
+  function noteSpeedToken(at = Date.now()) {
+    if (speedStepStartedAt && !speedFirstTokenAt) speedFirstTokenAt = at;
+  }
+  function settleSpeedStep(usage, at = Date.now()) {
+    if (!usage) return;
+    const step = { startedAt: speedStepStartedAt, firstTokenAt: speedFirstTokenAt || at, completedAt: at, usage };
+    composerSpeedStats = window.CamelliaComposerSpeed?.addStep(composerSpeedStats, step) || composerSpeedStats;
+    speedStepStartedAt = 0;
+    speedFirstTokenAt = 0;
+    renderComposerMetrics();
+  }
 
   function nearBottom() {
     if (replayingLiveSnapshot) return true;
@@ -854,12 +989,12 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     const scrollIntent = userScrollIntentUntil;
     followRunOutput = true;
     chatScroll.scrollTop = chatScroll.scrollHeight;
-    lastChatScrollTop = chatScroll.scrollTop;
+    rememberChatScroll();
     if (followScrollFrame !== null) cancelAnimationFrame(followScrollFrame);
     followScrollFrame = requestAnimationFrame(() => {
       followScrollFrame = null;
       if (seq !== sessionOpenSeq || userScrollActive || scrollIntent !== userScrollIntentUntil) return;
-      if (followRunOutput) { chatScroll.scrollTop = chatScroll.scrollHeight; lastChatScrollTop = chatScroll.scrollTop; }
+      if (followRunOutput) { chatScroll.scrollTop = chatScroll.scrollHeight; rememberChatScroll(); }
     });
   }
   function scheduleScrollToLatest() {
@@ -874,10 +1009,23 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   function maybeScroll(was) {
     if (!replayingLiveSnapshot && followRunOutput && !userScrollActive && (was || running)) scheduleScrollToLatest();
   }
+  let chatResizeFrame = null;
+  let chatResizeBottom = false;
   new ResizeObserver(() => {
     // History media can finish loading after the reply and entry scroll have
-    // settled. Keep the reader's follow intent across those layout changes.
-    if (!replayingLiveSnapshot && followRunOutput && !userScrollActive) scheduleScrollToLatest();
+    // settled. A card can also change its own height while the user reads an
+    // earlier message. Only preserve bottom pinning when the pane was already
+    // there before the resize; otherwise the layout change must not move the
+    // reader.
+    const distance = lastChatScrollHeight - lastChatScrollTop - (lastChatClientHeight || chatScroll.clientHeight);
+    chatResizeBottom ||= distance >= 0 && distance < 2;
+    if (chatResizeFrame !== null) return;
+    chatResizeFrame = requestAnimationFrame(() => {
+      chatResizeFrame = null;
+      const wasAtBottom = chatResizeBottom;
+      chatResizeBottom = false;
+      if (!replayingLiveSnapshot && followRunOutput && !userScrollActive && wasAtBottom) scrollToLatest();
+    });
   }).observe(chat);
 
   function clearEmpty() {
@@ -1128,7 +1276,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       const button = document.createElement('button'); button.type = 'button'; button.className = 'pop-manage';
       button.textContent = window.CamelliaI18n.t('Manage subscription models');
       button.addEventListener('click', () => {
-        closePops(); void window.dshDesktop.openSettingsWindow({ page: 'models', focus: 'subscriptionModels' });
+        closePops(); void window.dshDesktop.openSettingsWindow({ page: 'subscriptions', engine: harnessId });
       });
       sub.appendChild(button);
     }
@@ -1214,7 +1362,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   });
 
   // ---------- attachments ----------
-  const { isImagePath, attachmentGlyph, fileUrl } = window.CamelliaChatControls;
+  const { isImagePath } = window.CamelliaChatControls;
+  const { isVideoPath } = window.CamelliaChatControls;
 
   const fileViewer = $('fileViewer');
   const fileViewerResize = $('fileViewerResize');
@@ -1385,30 +1534,95 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   const { openFilePreview, closeFilePreview, openPreviewExternally, revealFile, revealLabel, formatFileSize, attachmentDragType } = window.CamelliaFilePreview.create({ fileViewer, inputCard, mdRender, setStatus, finishPreviewResize,
     beforeOpen: () => { gitUI?.markClosed(); fileViewer.dataset.mode = 'preview'; updatePreviewWidth(); }, onClose: () => gitUI?.markClosed() });
 
-  function addAttachments(paths) {
+  let pendingImagePastes = [];
+  const removedHandoffs = new Set();
+  const composerEditor = window.CamelliaAttachmentEditor.create(input, {
+    files: () => attachments,
+    preview: path => void openFilePreview(path),
+    removeComposerAttachments,
+    restoreFiles(files) {
+      for (const file of files) removedHandoffs.delete(file.path);
+      attachments = files;
+      renderAttachments({ preserve: true });
+    },
+  });
+
+  function removeComposerAttachments(numbers, removeText = false) {
+    const indexes = [...new Set(numbers.map(Number))].map(number => number - 1)
+      .filter(index => index >= 0 && index < attachments.length);
+    if (!indexes.length) return;
+    composerEditor.remember(true);
+    const removed = indexes.map(index => attachments[index]);
+    const next = attachments.filter((_, index) => !indexes.includes(index));
+    const rebase = text => attachmentReferences.rebase(text, attachments, next);
+    const before = input.value;
+    input.value = removeText ? '' : rebase(before);
+    const caret = removeText ? 0 : Math.min(String(before).length, input.value.length);
+    input.setSelectionRange(caret, caret);
+    attachments = next.map((file, i) => ({ ...file, attachmentNumber: i + 1 }));
+    for (const file of removed) if (file.kind === 'conversation') removedHandoffs.add(file.path);
+    renderAttachments({ preserve: true });
+    composerEditor.focus(caret, caret);
+  }
+
+  // Every attachment a user adds should also become an editable label at the
+  // caret. Keeping it only in the collapsed list made drag/drop and the file
+  // picker behave differently from a pasted image.
+  function addAttachments(paths, { inline = true, slot } = {}) {
+    if (!Array.isArray(paths)) paths = paths ? [paths] : [];
+    // The picker opens above a textarea that loses focus. Capture the user's
+    // caret before the native file dialog can move the document selection.
+    const insertSlot = slot || composerEditor.selection();
     let unsupportedImage = false;
-    for (const p of paths || []) {
+    const added = [];
+    const next = attachments.slice();
+    for (const p of paths) {
       if (!p) continue;
       if (chatProfile.supportsImages === false && isImagePath(p)) { unsupportedImage = true; continue; }
-      if (attachments.some((a) => a.path === p)) continue;
-      attachments.push({ path: p, name: String(p).split(/[\\/]/).pop(), isImage: isImagePath(p) });
+      let file = next.find(a => a.path === p);
+      if (!file) {
+        file = { path: p, name: String(p).split(/[\\/]/).pop(), isImage: isImagePath(p), isVideo: isVideoPath(p),
+          attachmentNumber: next.length + 1, attachmentId: crypto.randomUUID() };
+        next.push(file);
+      }
+      if (!added.includes(file)) added.push(file);
     }
-    renderAttachments();
+    if (added.length && (inline || next.length !== attachments.length)) {
+      composerEditor.remember();
+      attachments = next;
+      if (inline) {
+        const text = added.map(file => attachmentReferences.promptReference(file.attachmentNumber)).join('');
+        composerEditor.insert(text, insertSlot, false);
+      }
+      renderAttachments({ preserve: true });
+    }
     if (unsupportedImage) setStatus('Antigravity currently supports text and code attachments. Use Claude or Kimi for images.');
   }
 
-  function renderAttachments() {
-    window.CamelliaChatControls.renderAttachments($('attachRow'), attachments, {
-      collapsible: true,
-      preview: openFilePreview,
-      remove: index => {
-        const [removed] = attachments.splice(index, 1);
-        renderAttachments();
-        if (removed?.kind === 'conversation') void window.dshDesktop.conversationCommand({ engine: harnessId,
-          action: 'discard-conversation-attachment', payload: { path: removed.path } }).catch(error => setStatus(error.message));
-      },
+  function renderAttachments({ preserve = false } = {}) {
+    if (!preserve) {
+      pendingImagePastes = [];
+      composerEditor.reset();
+      for (const path of removedHandoffs) {
+        if (!attachments.some(a => a.path === path)) void window.dshDesktop.conversationCommand({ engine: harnessId,
+          action: 'discard-conversation-attachment', payload: { path } }).catch(error => setStatus(error.message));
+      }
+      removedHandoffs.clear();
+    }
+    // A restored pre-upgrade draft can have gaps. Resolve its old numbers
+    // before compacting and never mutate files owned by a queue or transcript.
+    const items = attachmentReferences.numbered(attachments);
+    if (items.some(({ number }, index) => number !== index + 1)) {
+      input.value = attachmentReferences.rebase(input.value, attachments, attachments);
+    }
+    const ids = new Set();
+    attachments = items.map(({ file }, index) => {
+      const attachmentId = file.attachmentId && !ids.has(file.attachmentId) ? file.attachmentId : crypto.randomUUID();
+      ids.add(attachmentId);
+      return { ...file, attachmentId, attachmentNumber: index + 1 };
     });
-    saveDraft(); updateSendEnabled();
+    composerEditor.sync(true);
+    autoResize(); saveDraft(); updateSendEnabled();
   }
 
   function queuedRows() {
@@ -1534,19 +1748,27 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         || handoffSessions.has(context.sessionId)) return false;
     const index = messageQueue.indexOf(message);
     if (index === -1) return false;
-    const displayText = message.displayText || message.text || '';
-    const emptyComposer = !input.value.trim();
+    const returningQuotes = textQuotes?.normalize(message.quotes) || [];
+    const quoted = returningQuotes.length > 0;
+    const incoming = message.attachments || [];
+    const original = quoted ? message.composerText || '' : message.displayText || message.text || '';
+    const rebind = text => attachmentReferences.rebase(text, incoming, incoming, attachments.length);
+    const displayText = rebind(original);
+    const emptyComposer = !input.value.trim() && !textQuotes?.hasQuotes();
     input.value += (input.value && displayText ? '\n\n' : '') + displayText;
+    if (quoted) textQuotes?.setQuotes([...textQuotes.getQuotes(), ...returningQuotes]);
     if (typeof clearCardActionDraft === 'function') clearCardActionDraft();
-    if (emptyComposer && message.displayText && message.text !== message.displayText)
-      cardActionDraft = { action: null, text: message.text, displayText };
-    attachments = attachments.concat(message.attachments);
+    if (quoted && emptyComposer && message.basePrompt && message.basePrompt !== message.composerText) {
+      cardActionDraft = { action: null, text: rebind(message.basePrompt), displayText };
+    } else if (!quoted && emptyComposer && message.displayText && message.text !== message.displayText) {
+      cardActionDraft = { action: null, text: rebind(message.text), displayText };
+    }
+    attachments = attachments.concat(incoming.map((file, i) => ({ ...file, attachmentNumber: attachments.length + i + 1 })));
     saveDraft();
     messageQueue.splice(index, 1);
     saveMessageQueue();
     renderAttachments(); autoResize(); renderMessageQueue(); updateSendEnabled();
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
+    composerEditor.focus(input.value.length);
     setStatus('Queued message and attachments returned to the editor.');
     return true;
   }
@@ -1623,8 +1845,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         editor.disabled = false; validate();
       }
     };
-    document.body.append(dialog); dialog.showModal(); editor.focus();
-    editor.setSelectionRange(editor.value.length, editor.value.length);
+    document.body.append(dialog);
+    const queueEditor = window.CamelliaAttachmentEditor.create(editor, { files: () => message.attachments || [] });
+    dialog.showModal(); queueEditor.focus(editor.value.length);
     return true;
   }
 
@@ -1689,18 +1912,22 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   async function queueComposerMessage() {
     if (!canQueueComposerMessage()) return false;
     const text = input.value.trim();
+    const quoteDraft = textQuotes?.getQuotes() || [];
     const actionDraft = typeof cardActionDraft !== 'undefined' ? cardActionDraft : null;
-    const actionPrompt = actionDraft && actionDraft.displayText === text ? actionDraft.text : text;
-    const displayText = text;
+    const basePrompt = actionDraft && actionDraft.displayText === text ? actionDraft.text : text;
+    const actionPrompt = textQuotes?.composePrompt(basePrompt, quoteDraft) ?? basePrompt;
+    const displayText = textQuotes?.composeDisplayText(text, quoteDraft) ?? text;
     const queuedAttachments = attachments.slice();
-    if (!text && !queuedAttachments.length) return false;
+    if (!actionPrompt && !queuedAttachments.length) return false;
     if (goalUI.isDraft() || typeof findUI !== 'undefined' && findUI.isDraft()) { setStatus('Finish this command before queueing messages.'); return false; }
-    const queued = { text: actionPrompt, attachments: queuedAttachments };
-    if (actionPrompt !== text) queued.displayText = text;
+    const queued = { text: actionPrompt, attachments: queuedAttachments,
+      ...(displayText !== actionPrompt ? { displayText } : {}),
+      ...(quoteDraft.length ? { quotes: quoteDraft, composerText: text, basePrompt } : {}) };
     if (canUseUnifiedQueue()) {
       const sessionId = context.sessionId, openSeq = sessionOpenSeq, key = draftKey(), queue = messageQueue;
       const waitingGoalId = goalUI.waitingId?.();
       input.value = ''; attachments = [];
+      textQuotes?.clear();
       if (typeof clearCardActionDraft === 'function') clearCardActionDraft();
       renderAttachments(); autoResize(); saveDraft();
       try {
@@ -1735,9 +1962,10 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         return true;
       } catch (error) {
         const visible = context.sessionId === sessionId && sessionOpenSeq === openSeq;
-        if (visible && !input.value && !attachments.length) {
+        if (visible && !input.value && !attachments.length && !textQuotes?.hasQuotes()) {
           input.value = text;
           attachments = queuedAttachments;
+          textQuotes?.setQuotes(quoteDraft);
           renderAttachments(); autoResize(); saveDraft();
         } else {
           // Keep the rejected message with its original conversation without
@@ -1757,6 +1985,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     messageQueue.push(queued);
     saveMessageQueue();
     input.value = ''; attachments = [];
+    textQuotes?.clear();
     if (typeof clearCardActionDraft === 'function') clearCardActionDraft();
     renderAttachments(); autoResize(); renderMessageQueue(); saveDraft();
     followRunOutput = true;
@@ -1900,15 +2129,18 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
             option.append(name, detail);
             option.onclick = async () => {
               const alreadyAttached = () => attachments.some(file => file.kind === 'conversation' && file.sourceSessionId === session.id);
-              if (alreadyAttached()) { closePops(); input.focus(); return; }
+              if (alreadyAttached()) { closePops(); composerEditor.focus(); return; }
               option.disabled = true;
               try {
                 const attached = await window.dshDesktop.conversationCommand({ engine: harnessId, action: 'attach-conversation', payload: { sessionId: session.id } });
                 if (!attached.ok) throw new Error(attached.error);
                 if (alreadyAttached()) await window.dshDesktop.conversationCommand({ engine: harnessId,
                   action: 'discard-conversation-attachment', payload: { path: attached.attachment.path } });
-                else attachments.push(attached.attachment);
-                renderAttachments(); closePops(); input.focus();
+                else {
+                  attachments.push(attached.attachment);
+                  composerEditor.insert(attachmentReferences.promptReference(attachments.length), undefined, false);
+                }
+                renderAttachments(); closePops(); composerEditor.focus();
               } catch (error) { option.disabled = false; setStatus(error.message || t('Could not attach conversation')); }
             };
             list.append(option);
@@ -1922,6 +2154,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     mainMenu();
   }
   attachBtn.addEventListener('click', attachmentMenu);
+
 
   // /attach and the Artifacts entry share this searchable two-source picker.
   // The paperclip keeps the native file picker alongside these sources.
@@ -2012,7 +2245,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       option.onclick = () => {
         addAttachments([file.path]);
         closePops();
-        input.focus();
+        composerEditor.focus();
       };
       return option;
     }
@@ -2079,7 +2312,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
           option.append(name, detail);
           option.onclick = async () => {
             const alreadyAttached = () => attachments.some(file => file.kind === 'conversation' && file.sourceSessionId === session.id);
-            if (alreadyAttached()) { closePops(); input.focus(); return; }
+            if (alreadyAttached()) { closePops(); composerEditor.focus(); return; }
             option.disabled = true;
             try {
               const attached = await window.dshDesktop.conversationCommand({ engine: harnessId,
@@ -2087,8 +2320,11 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
               if (!attached.ok) throw new Error(attached.error);
               if (alreadyAttached()) await window.dshDesktop.conversationCommand({ engine: harnessId,
                 action: 'discard-conversation-attachment', payload: { path: attached.attachment.path } });
-              else attachments.push(attached.attachment);
-              renderAttachments(); closePops(); input.focus();
+              else {
+                attachments.push(attached.attachment);
+                composerEditor.insert(attachmentReferences.promptReference(attachments.length), undefined, false);
+              }
+              renderAttachments(); closePops(); composerEditor.focus();
             } catch (error) { option.disabled = false; setStatus(error.message || t('Could not attach conversation')); }
           };
           list.append(option);
@@ -2142,7 +2378,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
 
   // Paste path-backed files directly; persist in-memory screenshots first.
   // Very long pasted text becomes a .txt attachment instead of a huge prompt.
-  input.addEventListener('paste', async (e) => {
+  for (const field of [input, composerEditor.surface]) field.addEventListener('paste', async (e) => {
     const files = Array.from(e.clipboardData?.files || []).filter(file => file.type.startsWith('image/'));
     if (!files.length) {
       await attachLongPastedText(e);
@@ -2153,6 +2389,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       setStatus('Antigravity currently supports text and code attachments. Use Claude or Kimi for images.');
       return;
     }
+    const pending = { ...composerEditor.selection(), original: input.value };
+    const queue = pendingImagePastes;
+    queue.push(pending);
     const paths = [];
     for (const f of files) {
       try {
@@ -2168,10 +2407,33 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         setStatus(error?.message || 'Could not attach the pasted image.');
       }
     }
-    if (paths.length) addAttachments(paths);
-  });
+    // Finish in paste order even if the second screenshot was saved first.
+    // A navigation or send discards the entire old draft's pending queue.
+    pending.paths = paths;
+    while (queue === pendingImagePastes && queue[0]?.paths) {
+      const { paths: ready, original, start, end } = queue.shift();
+      if (!ready.length) continue;
+      const live = input.value;
+      const caret = composerEditor.selection();
+      const offset = live.startsWith(original.slice(0, start)) ? start : caret.start;
+      const slot = { start: offset, end: live === original ? end : offset };
+      addAttachments(ready, { inline: true, slot });
+      const delta = input.value.length - live.length;
+      const advance = pos => pos < slot.start ? pos : Math.max(slot.end, pos) + delta;
+      if (live !== original || caret.start !== start || caret.end !== end) {
+        composerEditor.focus(advance(caret.start), advance(caret.end));
+      }
+      for (const later of queue) {
+        if (later.start < slot.start) continue;
+        later.start = advance(later.start);
+        later.end = later.start;
+        later.original = input.value;
+      }
+    }
+  }, true);
 
   async function attachLongPastedText(event) {
+    const origin = pendingImagePastes;
     const data = event.clipboardData;
     if (!data || Array.from(data.types || []).includes('Files')) return;
     // The goal starter accepts text only; keep its draft inline.
@@ -2186,6 +2448,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     } catch (error) {
       result = { ok: false, error: error?.message };
     }
+    if (pendingImagePastes !== origin) return;
     if (!result?.ok) { insertPlainText(text); setStatus(result?.error || 'Could not save the pasted text.'); return; }
     addAttachments([result.attachment.path]);
     setStatus('Pasted text is now a .txt attachment · ' + text.length + ' characters');
@@ -2193,12 +2456,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
 
   // Fall back to a normal insertion when the pasted block cannot be saved.
   function insertPlainText(text) {
-    const start = input.selectionStart ?? input.value.length;
-    const end = input.selectionEnd ?? start;
-    input.setRangeText(text, start, end, 'end');
-    autoResize();
-    updateSendEnabled();
-    renderSlash();
+    composerEditor.insert(text);
     saveDraft();
   }
 
@@ -2261,9 +2519,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (meta.seq) div.dataset.seq = String(meta.seq);
     // A prompt is rendered with the same rules as a reply so a pasted snippet
     // keeps its formatting; `textContent` stays the copy/edit source of truth.
-    // An attachment-only message has no body, so it renders no empty bubble.
-    renderUserBubble(div, text);
-    renderUserAttachments(div, atts);
+    // An attachment-only message keeps its body as empty copy/edit text but
+    // draws no bubble and no duplicate attachment tray.
+    renderUserBubble(div, text, atts || []);
     const actions = messageActions(meta.at, () => div.messageData.text || (div.messageData.attachments || [])
       .map(attachment => attachment.name).filter(Boolean).join(', '));
     const resend = document.createElement('button');
@@ -2286,30 +2544,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     return div;
   }
 
-  function renderUserAttachments(div, atts, footer) {
-    if (atts && atts.length) {
-      const chips = document.createElement('div');
-      chips.className = 'attchips';
-      for (const a of atts) {
-        const c = document.createElement('span');
-        c.className = 'attchip-inline';
-        c.innerHTML = attachmentGlyph(a.name, a.isImage, 'attchip-inline-icon') + '<span class="attchip-inline-name"></span>';
-        c.querySelector('.attchip-inline-name').textContent = a.name;
-        c.tabIndex = 0; c.role = 'button'; c.title = window.CamelliaI18n.t('Preview');
-        c.addEventListener('click', () => void openFilePreview(a.path));
-        c.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); void openFilePreview(a.path); } });
-        chips.appendChild(c);
-      }
-      if (footer) div.insertBefore(chips, footer);
-      else div.appendChild(chips);
-    }
-  }
-
   function syncOverflowAttachments(div, attachments) {
     if (!attachments?.some(item => item.autoOverflow) && !div.messageData.attachments?.some(item => item.autoOverflow)) return;
     div.messageData.attachments = attachments;
-    div.querySelector('.attchips')?.remove();
-    renderUserAttachments(div, attachments, div.querySelector('.message-actions'));
   }
 
   function showFailedSend(attempt, existing) {
@@ -2342,15 +2579,20 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         if (editingMessage?.div === div) { writeUi('failed-send:' + context.sessionId, null); controls.remove(); }
         return;
       }
-      const displayText = attempt.displayText ?? attempt.text;
+      const quoteDraft = textQuotes?.normalize(attempt.quotes) || [];
+      const displayText = quoteDraft.length ? attempt.composerText || '' : attempt.displayText ?? attempt.text;
       input.value = displayText;
+      textQuotes?.setQuotes(quoteDraft);
       if (typeof clearCardActionDraft === 'function') clearCardActionDraft();
-      if (attempt.displayText != null && attempt.text !== displayText)
+      if (quoteDraft.length && attempt.basePrompt && attempt.basePrompt !== attempt.composerText) {
+        cardActionDraft = { action: null, text: attempt.basePrompt, displayText };
+      } else if (!quoteDraft.length && attempt.displayText != null && attempt.text !== displayText) {
         cardActionDraft = { action: null, text: attempt.text, displayText };
+      }
       attachments = attempt.attachments || [];
       renderAttachments(); autoResize(); updateSendEnabled(); saveDraft();
       writeUi('failed-send:' + context.sessionId, null);
-      div.remove(); input.focus();
+      div.remove(); composerEditor.focus(input.value.length);
     };
     controls.append(error, edit);
     if (!cancelled) renderContextRecovery(controls, attempt.error);
@@ -2408,7 +2650,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     cancel.dataset.i18n = ''; submit.dataset.i18n = '';
     const status = document.createElement('div'); status.className = 'message-edit-status'; status.dataset.i18n = ''; status.hidden = true; status.setAttribute('role', 'status');
     controls.append(cancel, submit); form.append(textarea, hint, status, controls); div.appendChild(form); div.classList.add('editing');
-    const state = { div, form, textarea, submit, cancel, status, sessionId: context.sessionId }; editingMessage = state;
+    const editor = window.CamelliaAttachmentEditor.create(textarea, { files: () => div.messageData.attachments });
+    const state = { div, form, textarea, editor, submit, cancel, status, sessionId: context.sessionId }; editingMessage = state;
     const resize = () => {
       const previousHeight = textarea.offsetHeight;
       textarea.style.height = 'auto';
@@ -2419,12 +2662,13 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       });
     };
     textarea.oninput = resize;
-    textarea.onkeydown = event => {
+    textarea.onkeydown = editor.surface.onkeydown = event => {
+      if (event.defaultPrevented) return;
       if (event.key === 'Escape') { event.preventDefault(); cancelMessageEdit(); }
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void resendEditedMessage(state); }
     };
     form.onsubmit = event => { event.preventDefault(); void resendEditedMessage(state); };
-    updateConversationControls(); resize(); textarea.focus(); textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    updateConversationControls(); resize(); editor.focus(textarea.value.length);
     controls.scrollIntoView({ block: 'nearest' });
   }
 
@@ -2487,9 +2731,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     return display;
   }
 
-  // The transcript shows a resent message immediately. The editor stays in the
-  // DOM but hidden, so a rejected request can reopen it with the same draft.
-  function renderUserBubble(div, text) {
+
+  function renderUserBubble(div, text, atts = []) {
     const hasText = Boolean(String(text || '').trim());
     let bubble = div.querySelector('.bubble');
     if (!hasText) {
@@ -2503,13 +2746,14 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       div.prepend(bubble);
     }
     bubble.innerHTML = mdRender(text);
+    window.CamelliaAttachmentEditor.decorate(bubble, atts, path => void openFilePreview(path));
     div.classList.remove('attachment-only');
   }
 
   function setUserMessageContent(div, text, at) {
     div.messageData.text = text;
     div.messageData.at = at;
-    renderUserBubble(div, text);
+    renderUserBubble(div, text, div.messageData.attachments || []);
     const time = div.querySelector('.message-actions time');
     if (!time) return;
     if (!at) { time.textContent = ''; time.removeAttribute('datetime'); time.removeAttribute('title'); return; }
@@ -2547,7 +2791,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     editingMessage = edit.state;
     edit.state.textarea.value = edit.text;
     updateConversationControls();
-    edit.state.textarea.focus({ preventScroll: true });
+    edit.state.editor.sync(); edit.state.editor.focus(edit.text.length);
     return true;
   }
 
@@ -2593,7 +2837,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     state.textarea.value = text;
     const display = showMessageEditStatus(state, error, isError);
     updateConversationControls();
-    state.textarea.focus({ preventScroll: true });
+    state.editor.sync(); state.editor.focus(text.length);
     return display;
   }
 
@@ -2645,6 +2889,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (!saved) return false;
     clearPendingSend(sessionId, saved.id);
     const attempt = { text: saved.promptText ?? saved.text, displayText: saved.displayText ?? saved.text,
+      composerText: saved.text, basePrompt: saved.basePrompt, quotes: saved.quotes || [],
       attachments: saved.attachments || [], at: saved.at, error };
     writeUi('failed-send:' + sessionId, attempt);
     if (sessionId !== context.sessionId) return true;
@@ -2693,6 +2938,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     updateConversationControls();
     let res;
     try {
+      sendContext.dispatched = true;
       res = await chatApi.send({ sessionId: state.sessionId, workspaceId: context.workspaceId, editSeq: state.div.messageData.seq,
         prompt: buildPrompt(text, atts), displayText: text, attachments: atts });
     } catch (error) { res = { ok: false, error: error.message }; }
@@ -2703,7 +2949,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       void sidebar.load();
       if (!res?.ok) {
         const cancelled = res?.cancelled || window.CamelliaContextOverflow.requestCancelledText(res?.error);
-        failedMessageEdits.set(state.sessionId, { seq: state.div.messageData.seq, text,
+        failedMessageEdits.set(state.sessionId, { seq: state.div.messageData.seq, text: draftText,
           error: cancelled ? 'Cancelled' : 'Could not resend: ' + (res?.error || 'No response from the app'), isError: !cancelled });
       }
       if (context.sessionId === state.sessionId && !loadingSession && !sending) {
@@ -2757,6 +3003,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (!editingMessage) return;
     failedMessageEdits.delete(context.sessionId);
     editingMessage.textarea.value = failed.text;
+    editingMessage.editor.sync();
     showMessageEditStatus(editingMessage, failed.error, failed.isError !== false);
   }
 
@@ -3294,29 +3541,31 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     const live = !body || body === turnEl?.querySelector('.turn-body');
     const target = body || turnBody();
     if (!target) return false;
+    const id = String(card.cardId);
     if (defer) {
-      deferredVisualCards.set(String(card.cardId), card);
+      const previous = deferredVisualCards.get(id);
+      if (!previous || (card.revision || 0) >= (previous.revision || 0)) deferredVisualCards.set(id, card);
       return 'deferred';
     }
-    const cardRevision = Number(card.revision);
-    const selector = '.visualize-block[data-visualize-card-id="' + CSS.escape(String(card.cardId)) + '"]';
-    // Restored turns are painted while their body is still detached. Look in
-    // that turn as well as the mounted transcript so several tool results for
-    // the same card update one block instead of mounting one block each.
-    const mounted = [...new Set([...target.querySelectorAll(selector), ...chat.querySelectorAll(selector)])]
-      .filter(block => {
-        const shownRevision = Number(block.dataset.visualizeRevision);
-        return !Number.isSafeInteger(shownRevision)
-          || !Number.isSafeInteger(cardRevision)
-          || shownRevision <= cardRevision;
-      });
-    if (mounted.length) {
-      for (const block of mounted) block.updateVisualize?.(card);
+    const selector = '.visualize-block[data-visualize-card-id="' + CSS.escape(id) + '"]';
+    // Tool calls in one reply share a slot. A later reply gets its own slot
+    // pinned to the revision that reply delivered.
+    const mounted = target.querySelector(selector);
+    if (live) {
+      for (const previous of chat.querySelectorAll(selector)) {
+        if (previous !== mounted) previous.archiveVisualize?.(card.revision);
+      }
+    }
+    if (mounted) {
+      mounted.updateVisualize?.(card);
       return 'rendered';
     }
     const block = window.CamelliaVisualize.mount(card, {
-      sessionId: context.sessionId, engine: harnessId, pinned: !live,
+      sessionId: context.sessionId, engine: harnessId, pinned: true,
       onFill: applyVisualizeFill, onAction: applyVisualizeAction, onStatus: setStatus,
+      onDelete: () => {
+        for (const previous of chat.querySelectorAll(selector)) previous.showVisualizeDeleted?.();
+      },
     });
     noteCardAvailability(card);
     if (live) {
@@ -3865,14 +4114,22 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   }
   function startRunTicker() {
     runStartedAt = Date.now();
+    composerSpeedStats = { decodeMs: 0, decodeTokens: 0 };
+    startSpeedStep(runStartedAt);
+    speedSessionStats = null;
+    renderComposerMetrics();
     clearInterval(runTimer);
     runTimer = setInterval(() => {
+      renderComposerMetrics();
       if (statusText === 'Stopping…' || pendingQuestion) return;
       setStatus((conversationPhase || 'Running…') + " · Elapsed " + fmtDuration(Date.now() - runStartedAt));
     }, 1000);
     setStatus(conversationPhase || 'Running…');
   }
-  function stopRunTicker() { clearInterval(runTimer); runTimer = null; conversationPhase = ''; conversationPhaseSessionId = null; }
+  function stopRunTicker() {
+    clearInterval(runTimer); runTimer = null; conversationPhase = ''; conversationPhaseSessionId = null;
+    renderComposerMetrics();
+  }
 
   // ---------- context usage ring ----------
   let modelCtxCaps = new Map();
@@ -3883,28 +4140,44 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   function updateCtxRing() {
     const ring = $('ctxRing');
     if (contextTokens(lastCallUsage) > 0) contextUsage = lastCallUsage;
-    else if (!contextUsage && contextTokens(lastUsage) > 0) contextUsage = lastUsage;
+    else if (!contextUsage && !lastCallUsage && contextTokens(lastUsage) > 0) contextUsage = lastUsage;
     const usage = contextUsage;
     const limits = accountSubscription()
       ? { contextWindow: accountModels.find(model => model.id === currentModel)?.contextWindow }
       : modelCtxCaps.get(currentModel) || modelCtxCaps.get(currentModel.replace(/:cloud$/, ''));
     const cap = usage?.context_window || limits?.effectiveWindow || limits?.contextWindow || limits?.maxContext;
     const used = contextTokens(usage);
-    if (!used) {
+    // The ring only means something when the selected model has a known
+    // window. Unknown windows stay absent; a known window waits for usage.
+    if (!cap) {
       ring.hidden = true;
+      $('ctxRingLabel').textContent = '';
       delete ring.dataset.tip;
       ring.removeAttribute('title');
       ctxTip?.remove(); ctxTip = null;
       return;
     }
+    if (!used) {
+      ring.hidden = false;
+      $('ctxRingLabel').textContent = '';
+      ring.setAttribute('aria-label', window.CamelliaI18n.t('Context usage: {0}').replace('{0}', window.CamelliaI18n.t('Calculating…')));
+      $('ctxFill').style.strokeDasharray = '0 97.39';
+      $('ctxFill').classList.remove('hot');
+      $('ctxFill').classList.add('calculating');
+      ring.dataset.tip = window.CamelliaI18n.t('Context used: {0} / {1} tokens ({2}%)')
+        .replace('{0}', window.CamelliaI18n.t('Calculating…')).replace('{1}', fmtTokens(cap)).replace('{2}', '—');
+      return;
+    }
     const pct = cap ? Math.min(100, Math.round(used / cap * 100)) : 0;
     ring.hidden = false;
+    $('ctxRingLabel').textContent = pct + '%';
+    ring.setAttribute('aria-label', window.CamelliaI18n.t('Context usage: {0}%').replace('{0}', pct));
+    $('ctxFill').classList.remove('calculating');
     $('ctxFill').style.strokeDasharray = (97.39 * pct / 100) + ' 97.39';
     $('ctxFill').classList.toggle('hot', pct >= 80);
     const translate = window.CamelliaI18n.t;
-    const details = [cap
-      ? translate('Context used: {0} / {1} tokens ({2}%)').replace('{0}', fmtTokens(used)).replace('{1}', fmtTokens(cap)).replace('{2}', pct)
-      : translate('Context used: {0} tokens · Window unknown').replace('{0}', fmtTokens(used))];
+    const details = [
+      translate('Context used: {0} / {1} tokens ({2}%)').replace('{0}', fmtTokens(used)).replace('{1}', fmtTokens(cap)).replace('{2}', pct)];
     if (usage?.context_window) details.push(translate('Engine window: {0} tokens').replace('{0}', fmtTokens(usage.context_window)));
     else if (limits?.contextWindow) details.push(translate('Configured window: {0} tokens').replace('{0}', fmtTokens(limits.contextWindow)));
     details.push(limits?.maxContext
@@ -3935,6 +4208,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (u) {
       if (updateUsage) {
         lastUsage = u;
+        if (ev.lastCallUsage) lastCallUsage = ev.lastCallUsage;
         if (!lastCallUsage && contextTokens(u) > 0) contextUsage = u;
         updateCtxRing();
       }
@@ -4021,8 +4295,170 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   }
 
   // ---------- event handling ----------
+  function closeComputerUseApprovalDialog() {
+    const dialog = $('computerUseApprovalDialog');
+    if (dialog.open) dialog.close();
+    computerUseApprovalTaskId = '';
+    computerUseApprovalMode = 'start';
+    computerUseApprovalConfirmationId = '';
+    computerUseApprovalSignature = '';
+    computerUseApprovalBusy = false;
+    $('computerUseApprovalStatus').textContent = '';
+    $('computerUseApprovalStatus').classList.remove('error');
+    $('computerUseApprovalStatus').setAttribute('role', 'alert');
+    dialog.querySelectorAll('.question-actions button').forEach(button => { button.disabled = false; });
+  }
+  function setComputerUseApprovalBusy(busy) {
+    computerUseApprovalBusy = busy;
+    $('computerUseApprovalDialog').querySelectorAll('.question-actions button').forEach(button => {
+      button.disabled = busy;
+    });
+  }
+  function computerUseTargetText(task) {
+    const target = task?.target;
+    const t = window.CamelliaI18n.t;
+    if (!target) return '';
+    if (target.kind === 'web') return target.url || '';
+    const parts = [];
+    if (target.app) parts.push(String(target.app));
+    if (Number.isInteger(target.pid)) parts.push('PID ' + target.pid);
+    if (Number.isInteger(target.window_id)) parts.push(t('Window') + ' ' + target.window_id);
+    return parts.join(' · ');
+  }
+  function syncComputerUseApprovalDialog(task) {
+    const taskId = String(task?.task_id || '');
+    if (!taskId) {
+      closeComputerUseApprovalDialog();
+      return;
+    }
+    const confirmation = task.confirmation;
+    const awaitingApproval = task.status === 'awaiting_approval';
+    if (!awaitingApproval && !confirmation) {
+      if (computerUseApprovalTaskId === taskId) closeComputerUseApprovalDialog();
+      return;
+    }
+    if (!context.sessionId) return;
+    const dialog = $('computerUseApprovalDialog');
+    const signature = taskId + ':' + (confirmation ? 'confirm:' + confirmation.id : 'start');
+    if (dialog.open && computerUseApprovalSignature === signature) return;
+    if (dialog.open) closeComputerUseApprovalDialog();
+    const t = window.CamelliaI18n.t;
+    const once = $('computerUseApprovalOnce'), session = $('computerUseApprovalSession');
+    if (confirmation) {
+      computerUseApprovalMode = 'confirmation';
+      computerUseApprovalConfirmationId = String(confirmation.id || '');
+      session.hidden = true;
+      once.textContent = t('Allow once');
+      if (confirmation.kind === 'upload') {
+        $('computerUseApprovalKind').textContent = t('File upload');
+        $('computerUseApprovalTitle').textContent = t('Allow this file upload?');
+        $('computerUseApprovalTarget').textContent = (confirmation.filePaths || []).join('\n');
+        $('computerUseApprovalDetail').textContent = t('The website will receive these files. Allow only if you chose them for this task.');
+        $('computerUseApprovalGoal').textContent = confirmation.url ? t('Current site') + ': ' + confirmation.url : '';
+        $('computerUseApprovalNote').textContent = t('Camellia copies the selected files to a temporary folder for this upload and deletes it afterward.');
+      } else {
+        $('computerUseApprovalKind').textContent = t('Website access');
+        $('computerUseApprovalTitle').textContent = t('Allow access to this website?');
+        $('computerUseApprovalTarget').textContent = confirmation.url || confirmation.origin || '';
+        $('computerUseApprovalDetail').textContent = t('The task wants to open this website. It can read and act on it after you allow.');
+        $('computerUseApprovalGoal').textContent = task.lastObservation?.url ? t('Current site') + ': ' + task.lastObservation.url : '';
+        $('computerUseApprovalNote').textContent = t("This site can use logins saved in Camellia's web profile.");
+      }
+    } else {
+      computerUseApprovalMode = 'start';
+      computerUseApprovalConfirmationId = '';
+      session.hidden = false;
+      session.textContent = t('Allow for this session');
+      once.textContent = t('Allow once');
+      $('computerUseApprovalKind').textContent = t(task.kind === 'web' ? 'Web computer use' : 'Desktop computer use');
+      $('computerUseApprovalTitle').textContent = t('Allow background computer use?');
+      $('computerUseApprovalTarget').textContent = computerUseTargetText(task);
+      $('computerUseApprovalDetail').textContent = task.title || t('Background task');
+      $('computerUseApprovalGoal').textContent = task.goal || '';
+      $('computerUseApprovalNote').textContent = t("Nothing has been opened yet. Allow once approves this task; Allow for this session also skips approval for later tasks in this conversation. Web tasks use Camellia's dedicated browser profile and can use sites you signed in to there.");
+    }
+    $('computerUseApprovalStatus').textContent = '';
+    $('computerUseApprovalStatus').classList.remove('error');
+    $('computerUseApprovalStatus').setAttribute('role', 'alert');
+    setComputerUseApprovalBusy(false);
+    computerUseApprovalTaskId = taskId;
+    computerUseApprovalSignature = signature;
+    try { dialog.showModal(); } catch { try { dialog.show(); } catch { /* keep the task pending for its timeout */ } }
+    $('computerUseApprovalOnce').focus({ preventScroll: true });
+  }
+  async function decideComputerUseApproval(decision, scope = 'once') {
+    if (computerUseApprovalBusy || !computerUseApprovalTaskId || !context.sessionId) return;
+    const t = window.CamelliaI18n.t;
+    const taskId = computerUseApprovalTaskId, sessionId = context.sessionId;
+    const confirmationMode = computerUseApprovalMode === 'confirmation';
+    const confirmationId = computerUseApprovalConfirmationId;
+    const status = $('computerUseApprovalStatus');
+    setComputerUseApprovalBusy(true);
+    status.textContent = t('Updating…');
+    status.classList.remove('error');
+    status.setAttribute('role', 'status');
+    try {
+      if (!window.dshDesktop.computerUseCommand) throw new Error(t('The computer-use controls need the desktop application.'));
+      const result = confirmationMode
+        ? await window.dshDesktop.computerUseCommand('confirm', {
+          sessionId, taskId, confirmationId, allow: decision === 'approve' })
+        : await window.dshDesktop.computerUseCommand(decision, { sessionId, taskId, scope });
+      if (!result?.ok) throw new Error(result?.error || t('Could not update computer use'));
+      const stillCurrent = computerUseApprovalTaskId === taskId;
+      if (context.sessionId === sessionId && stillCurrent) closeComputerUseApprovalDialog();
+      const nextTask = result.task || result;
+      if (context.sessionId === sessionId && stillCurrent && nextTask?.task_id) workPanel.computerUse(nextTask);
+      if (context.sessionId === sessionId) setStatus(t(confirmationMode
+        ? decision === 'approve' ? 'Computer use action approved' : 'Computer use action denied'
+        : decision === 'approve'
+          ? scope === 'session' ? 'Computer use approved for this session' : 'Computer use approved'
+          : 'Computer use denied'));
+    } catch (error) {
+      if (context.sessionId !== sessionId || computerUseApprovalTaskId !== taskId) return;
+      setComputerUseApprovalBusy(false);
+      status.textContent = error.message;
+      status.classList.add('error');
+      status.setAttribute('role', 'alert');
+      setStatus(error.message);
+    }
+  }
+  $('computerUseApprovalOnce').onclick = () => void decideComputerUseApproval('approve');
+  $('computerUseApprovalSession').onclick = () => void decideComputerUseApproval('approve', 'session');
+  $('computerUseApprovalDeny').onclick = () => void decideComputerUseApproval('deny');
+  $('computerUseApprovalDialog').addEventListener('cancel', event => {
+    event.preventDefault();
+    if (!computerUseApprovalBusy) void decideComputerUseApproval('deny');
+  });
+  document.addEventListener('keydown', event => {
+    const dialog = $('computerUseApprovalDialog');
+    if (event.key !== 'Tab' || !dialog.open) return;
+    const focusable = [...dialog.querySelectorAll('.question-actions button:not([disabled])')]
+      .filter(button => button.getClientRects().length);
+    if (!focusable.length) return;
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (!dialog.contains(document.activeElement)) {
+      event.preventDefault();
+      first.focus();
+    } else if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
   function handleEvent(ev) {
     if (!ev) return;
+    if (ev.type === 'conversation:computer-use') {
+      if (ev.session_id === context.sessionId) {
+        computerUseEventVersion += 1;
+        // Approval is a dedicated decision dialog. The work panel opens only
+        // after a task starts and remains the place for progress and controls.
+        workPanel.computerUse(ev.task, { open: ev.status === 'started' || ev.status === 'confirmation' || ev.task?.status === 'needs_login' });
+        syncComputerUseApprovalDialog(ev.task);
+      }
+      return;
+    }
     if (ev.type === 'gui:subagent') {
       if (ev.session_id === context.sessionId) workPanel.update(ev.tasks);
       if (ev.session_id === context.sessionId && ev.requestUsage && Number.isSafeInteger(ev.userSeq)) {
@@ -4207,7 +4643,14 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     }
 
     if (ev.type === 'gui:usage') {
-      lastCallUsage = ev.usage;
+      if (ev.usage?.session_stats) {
+        const stats = ev.usage.session_stats;
+        if (Number.isFinite(stats.decodeMs) && Number.isFinite(stats.decodeTokens)) {
+          speedSessionStats = { decodeMs: Math.max(0, stats.decodeMs), decodeTokens: Math.max(0, stats.decodeTokens) };
+          renderComposerMetrics();
+        }
+      }
+      if (!ev.usage?.session_stats || contextTokens(ev.usage) > 0) lastCallUsage = ev.usage;
       updateCtxRing();
       contextPanel?.refresh();
       return;
@@ -4243,6 +4686,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       const e = ev.event;
       if (e.type === 'message_start') {
         if (!running) setRunning(true);
+        // setRunning(true) already opened this run's first step. Later message
+        // starts are tool-call or background sub-steps, not a fresh run.
+        if (!speedStepStartedAt) startSpeedStep(Date.now());
         const body = turnEl?.querySelector('.turn-body');
         if (body?.processBlocks) {
           body.processBoundary = body.processBlocks.length;
@@ -4253,12 +4699,18 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         setRunStatus("Working…");
       } else if (e.type === 'content_block_start') {
         const b = e.content_block || {};
+        // A step that settled earlier can continue with a new assistant block;
+        // open a fresh decode window before recording its first token.
+        if (!speedStepStartedAt) startSpeedStep(Date.now());
+        if (['text', 'thinking', 'tool_use'].includes(b.type)) noteSpeedToken(Date.now());
         if (conversationPhase === 'Background work in progress · request queued') handleConversationStatus({ sessionId: ev.session_id, text: '' });
         if (b.type === 'thinking') setRunStatus("Thinking…");
         else if (b.type === 'text') setRunStatus("Writing a response…");
         else if (b.type === 'tool_use') setRunStatus("Preparing tool " + (b.name || '') + '…');
         onBlockStart(b, e.index);
       } else if (e.type === 'content_block_delta' && e.delta) {
+        if (!speedStepStartedAt) startSpeedStep(Date.now());
+        noteSpeedToken(Date.now());
         onBlockDelta(e.delta, e.index);
       } else if (e.type === 'content_block_stop') {
         const b = blocks[e.index];
@@ -4276,7 +4728,16 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (ev.type === 'assistant' && ev.message) {
       // Per-call usage reflects the real context footprint of the latest API
       // request; the result event sums it across every call in the turn.
-      if (ev.message.usage) { lastCallUsage = ev.message.usage; updateCtxRing(); }
+      if (ev.message.usage) {
+        lastCallUsage = ev.message.usage;
+        settleSpeedStep(ev.message.usage, Date.now());
+        if (turnEl && composerSpeedStats.decodeMs > 0) {
+          const speedStats = { decodeMs: composerSpeedStats.decodeMs, decodeTokens: composerSpeedStats.decodeTokens };
+          turnEl.turnSpeedStats = speedStats;
+          ev.speedStats = speedStats;
+        }
+        updateCtxRing();
+      }
       rebuildTurn(ev.message.content || [], ev.message.id);
       return;
     }
@@ -4366,6 +4827,28 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       clearRunStatus();
       consolidateFinishedTurn();
       const { chip, stats, stopped, ok } = runResultChip(ev, true, ev.userSeq);
+      recordConversationUsage(ev.requestUsage?.total ?? ev.usage);
+      const speedBeforeSettle = composerSpeedStats.decodeMs;
+      // Engines that report only a request total have no per-step assistant
+      // usage. Close the open decode window with that total once; a step that
+      // already settled leaves no open window, so this cannot double count.
+      if (!speedSessionStats && (speedFirstTokenAt || speedStepStartedAt)) {
+        settleSpeedStep(ev.usage, Date.now());
+        // Keep the completed window on the stored turn so a restart can
+        // restore the same reading instead of falling back to "Not reported".
+        if (turnEl && composerSpeedStats.decodeMs > 0) {
+          const speedStats = { decodeMs: composerSpeedStats.decodeMs, decodeTokens: composerSpeedStats.decodeTokens };
+          turnEl.turnSpeedStats = speedStats;
+          // The shared main process persists this result event into the
+          // assistant row and therefore owns the durable copy.
+          ev.speedStats = speedStats;
+        }
+      }
+      // A result may not need settlement when the provider reported no
+      // usage, but the turn's window is still useful to persist when present.
+      if (!ev.speedStats && turnEl && speedBeforeSettle === composerSpeedStats.decodeMs
+          && turnEl.turnSpeedStats) ev.speedStats = turnEl.turnSpeedStats;
+      renderComposerMetrics();
       for (const card of Object.values(pendingTools)) if (!card.finished) card.setOutput(stopped ? 'Stopped before a tool result was received.' : 'No tool result was received before the response ended.', true);
       // A turn that ends without any visible block means its output was never
       // attached to the transcript. A detached turn cannot be repaired in
@@ -4433,12 +4916,14 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   // ---------- send ----------
   function buildPrompt(text, atts) {
     if (!atts.length) return text;
-    const lines = atts.map((a) => a.kind === 'conversation'
-      ? '[Attached Camellia conversation handoff; read this overview first and consult the linked full transcript in bounded sections only as needed] ' + a.path
-      : "[Attachment" + (a.isImage ? " (image; inspect its contents directly)" : '') + '] ' + a.path);
+    const lines = attachmentReferences.numbered(atts).map(({ file, number }) => {
+      const tag = attachmentReferences.promptReference(number);
+      if (file.kind === 'conversation') return tag + ' [Attached Camellia conversation handoff; read this overview first and consult the linked full transcript in bounded sections only as needed] ' + file.path;
+      return tag + (file.isImage ? ' (image; inspect its contents directly)' : '') + ' ' + file.path;
+    });
     const base = text || (atts.some(a => a.kind === 'conversation')
       ? 'Continue the attached Camellia conversation from where it stopped. Read its handoff overview, inspect current files and state, and consult the linked full transcript in bounded sections only when needed. Avoid repeating completed actions.'
-      : "Please review and process these attachments.");
+      : 'Please review and process these attachments.');
     return base + '\n\n' + lines.join('\n');
   }
 
@@ -4446,7 +4931,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     // In /find mode an empty composer is a real request, so the button stays
     // live instead of collapsing into the stop action.
     const findReady = typeof findUI !== 'undefined' && findUI.isDraft();
-    const hasMessage = Boolean(input.value.trim() || attachments.length || findReady);
+    const hasMessage = Boolean(input.value.trim() || attachments.length || textQuotes?.hasQuotes() || findReady);
     const pendingSend = pendingConversationSend();
     // Armed Goals keep the shared conversation busy while waiting, but have
     // no live reply to queue behind. New instructions can wake the same Goal.
@@ -4560,14 +5045,14 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   async function send(queuedMessage = null) {
     const pendingSend = pendingConversationSend();
     const handoffHere = handoffSessions.has(context.sessionId);
-    const composerHasMessage = Boolean(input.value.trim() || attachments.length);
+    const composerHasMessage = Boolean(input.value.trim() || attachments.length || textQuotes?.hasQuotes());
     if ((loadingSession && !((running || conversationActivity || pendingSend) && !queuedMessage && !composerHasMessage))
         || (sending && !(pendingSend && !queuedMessage))) return;
     const waitingGoalId = goalUI.waitingId?.();
     const active = running || Boolean(pendingSend) || (Boolean(conversationActivity) && !waitingGoalId);
     if (active && !queuedMessage) {
-      if ((input.value.trim() || attachments.length) && (editingMessage || switchingEngine || handoffHere)) return;
-      if (input.value.trim() || attachments.length) { void queueComposerMessage(); return; }
+      if ((input.value.trim() || attachments.length || textQuotes?.hasQuotes()) && (editingMessage || switchingEngine || handoffHere)) return;
+      if (input.value.trim() || attachments.length || textQuotes?.hasQuotes()) { void queueComposerMessage(); return; }
       const stopSessionId = context.sessionId, stopRunId = currentRunId, stopOpenSeq = sessionOpenSeq;
       if (messageQueue.length) setMessageQueuePaused(true);
       setStatus("Stopping…");
@@ -4591,9 +5076,15 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       return;
     }
     const text = queuedMessage ? queuedMessage.text : input.value.trim();
+    const quoteDraft = queuedMessage ? [] : textQuotes?.getQuotes() || [];
+    const sentQuotes = queuedMessage?.quotes || quoteDraft;
     const actionDraft = typeof cardActionDraft !== 'undefined' ? cardActionDraft : null;
-    const actionPrompt = !queuedMessage && actionDraft && actionDraft.displayText === text ? actionDraft.text : text;
-    const displayText = queuedMessage?.displayText || text;
+    const basePrompt = queuedMessage ? queuedMessage.basePrompt ?? text
+      : actionDraft && actionDraft.displayText === text ? actionDraft.text : text;
+    const actionPrompt = queuedMessage ? text
+      : textQuotes?.composePrompt(basePrompt, quoteDraft) ?? basePrompt;
+    const displayText = queuedMessage?.displayText
+      || (textQuotes?.composeDisplayText(text, quoteDraft) ?? text);
     if (!queuedMessage && typeof findUI !== 'undefined' && findUI.isDraft()) {
       // An empty composer is a valid search here: it lists the files recent
       // conversations produced, for a user who cannot name what they want.
@@ -4616,7 +5107,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       return;
     }
     const atts = queuedMessage ? queuedMessage.attachments : attachments.slice();
-    if (!text && !atts.length) return;
+    if (!actionPrompt && !atts.length) return;
     if (chatProfile.supportsImages === false && atts.some(a => a.isImage)) {
       setStatus('This engine cannot accept images. Your attachments are retained; switch engines or remove the images to continue.');
       return;
@@ -4634,7 +5125,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     const sentAt = Date.now();
     const baselineSeq = [...chat.querySelectorAll('.msg-user')].reduce((max, row) =>
       Number.isSafeInteger(row.messageData?.seq) ? Math.max(max, row.messageData.seq) : max, 0);
-    const sendContext = { id: newSendId(), text, displayText, promptText: actionPrompt,
+    const sendContext = { id: newSendId(), text, displayText, promptText: actionPrompt, basePrompt, quotes: sentQuotes,
       attachments: atts.slice(), at: sentAt, baselineSeq,
       sessionId: context.sessionId || null, workspaceId: context.workspaceId, engine: harnessId,
       fork: Boolean(pendingForkId), openSeq: sessionOpenSeq, dispatched: false, cancelled: false, fastMode: currentFastMode,
@@ -4650,6 +5141,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     restoringRun = true;
     if (!queuedMessage) {
       input.value = '';
+      textQuotes?.clear();
       if (typeof clearCardActionDraft === 'function') clearCardActionDraft();
       attachments = [];
       renderAttachments();
@@ -4687,7 +5179,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (pendingConversationSends.get(sendContext.sessionId) === sendContext) pendingConversationSends.delete(sendContext.sessionId);
     clearPendingSend(sendContext.sessionId, sendContext.id);
     const cancelled = !res.ok && (sendContext.cancelled || res.cancelled || window.CamelliaContextOverflow.requestCancelledText(res.error));
-    const attempt = { text: actionPrompt, displayText: text, attachments: atts, error: res.error || 'No response from the app',
+    const attempt = { text: actionPrompt, displayText, composerText: text, basePrompt, quotes: sentQuotes,
+      attachments: atts, error: res.error || 'No response from the app',
       at: userMessage.messageData.at, cancelled };
     if (sendContext.openSeq !== sessionOpenSeq) {
       void sidebar.load();
@@ -4697,7 +5190,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         if (saved?.text === text) writeUi('draft:' + sentDraftKey, { ...saved, text: '', attachments: [] });
       } else if (!res.ok && !queuedMessage) {
         const saved = readUi('draft:' + sentDraftKey);
-        if (!saved?.text && !saved?.attachments?.length) writeUi('draft:' + sentDraftKey, { ...saved, text, attachments: atts });
+        if (!saved?.text && !saved?.attachments?.length && !saved?.quotes?.length) writeUi('draft:' + sentDraftKey, { ...saved, text, attachments: atts, quotes: sentQuotes });
       } else if (res.ok) {
         const saved = readUi('draft:' + sentDraftKey);
         if (saved?.text === text) writeUi('draft:' + sentDraftKey, { ...saved, text: '', attachments: [] });
@@ -4731,12 +5224,12 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (!res.ok) {
       if (messageQueue.length) setMessageQueuePaused(true);
       const keepAttempt = sendContext.sessionId && !queuedMessage
-        && (sendContext.dispatched || cancelled && Boolean(input.value || attachments.length));
+        && (sendContext.dispatched || cancelled && Boolean(input.value || attachments.length || textQuotes?.hasQuotes()));
       if (keepAttempt) {
         writeUi('failed-send:' + sendContext.sessionId, attempt);
         showFailedSend(attempt, userMessage);
-      } else if (!queuedMessage && !input.value && !attachments.length) {
-        input.value = text; attachments = atts; renderAttachments(); autoResize();
+      } else if (!queuedMessage && !input.value && !attachments.length && !textQuotes?.hasQuotes()) {
+        input.value = text; attachments = atts; textQuotes?.setQuotes(sentQuotes); renderAttachments(); autoResize();
       }
       if (cancelled && !sendContext.dispatched && !keepAttempt) userMessage.remove();
       saveDraft();
@@ -4785,6 +5278,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   }
 
   function autoResize() {
+    composerEditor.sync();
+    if (input.hidden) return;
     input.style.height = 'auto';
     input.style.height = Math.min(Math.max(input.scrollHeight, 52), 180) + 'px';
   }
@@ -5030,7 +5525,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     }
     return result;
   }
-  input.addEventListener('keydown', (e) => {
+  for (const field of [input, composerEditor.surface]) field.addEventListener('keydown', (e) => {
+    if (e.defaultPrevented) return;
     if (slashPop) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const n = slashMatches().length; slashIndex = (((slashIndex + (e.key === 'ArrowDown' ? 1 : -1)) % n) + n) % n; renderSlash(); return; }
       if ((e.key === 'Enter' || e.key === 'Tab') && !e.isComposing) { e.preventDefault(); runSlashActive(); return; }
@@ -5076,7 +5572,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     blocks = {};
     pendingTools = {};
     contextUsage = null;
-    lastUsage = null; lastCallUsage = null; updateCtxRing();
+    lastUsage = null; lastCallUsage = null; resetComposerMetrics(); updateCtxRing();
     todoItems = null;
     if (todoPanelEl) { todoPanelEl.remove(); todoPanelEl = null; }
     $('headerTitle').textContent = window.CamelliaI18n.t("New session");
@@ -5097,7 +5593,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     await loadSettings();
     await goalUI.refresh();
     restoreDraft(); uiReady = wasReady; loadingSession = false; input.disabled = false; updateSendEnabled(); updateConversationControls(); sidebar.updateLabel(); saveDraft();
-    setStatus(navigation?.ok === false ? navigation.error : workspaceId ? "New workspace session created" : "Standalone session · No workspace");
+    if (navigation?.ok === false) setStatus(navigation.error);
     input.focus();
   }
   $('newSessionBtn').addEventListener('click', () => void newSession(null));
@@ -5289,7 +5785,6 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   }
   function renderQuestionResponse(response, parent, before = null) {
     const key = questionResponseKey(response);
-    if (Array.from(chat.querySelectorAll('.question-card')).some(card => card.dataset.questionKey === key)) return;
     const card = document.createElement('form'); card.className = 'question-card';
     const header = document.createElement('header'); header.className = 'question-header';
     const title = document.createElement('h3'); title.dataset.i18n = ''; header.append(title);
@@ -5546,6 +6041,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     currentFastMode = false;
     chatScroll.classList.remove('history-opening');
     workPanel.reset();
+    closeComputerUseApprovalDialog();
+    computerUseEventVersion = 0;
     contextPanel?.reset();
     reviewPanel?.reset();
     historyOpening = false;
@@ -5556,7 +6053,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     drainingQueue = false;
     closePops();
     contextUsage = null;
-    lastUsage = null; lastCallUsage = null; updateCtxRing();
+    lastUsage = null; lastCallUsage = null; resetComposerMetrics(); updateCtxRing();
     ctxTip?.remove(); ctxTip = null;
     closeSlash();
     cancelMessageEdit();
@@ -5596,7 +6093,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     closeWorkPanel: () => workPanel.setOpen(false), onUpdate: () => workPanel.render(),
   });
   const workPanel = window.createWorkPanel({ context, setStatus, openFilePreview,
-    shouldFollow: () => followRunOutput && !userScrollActive, gitPanel: gitUI });
+    shouldFollow: () => followRunOutput && !userScrollActive, gitPanel: gitUI,
+    onComputerUseSync: task => syncComputerUseApprovalDialog(task) });
   contextPanel = window.createContextPanel({
     context,
     getEngine: () => loadedEngine || harnessId,
@@ -5614,12 +6112,15 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   // Scrolls to a card and draws attention to it. A card may sit inside a
   // collapsed process disclosure, so opening that disclosure is part of the
   // reveal rather than an instruction to the user.
-  function revealCard(cardId) {
-    const id = String(cardId || '');
+  function revealCard(card) {
+    const id = String(card.cardId || '');
     if (!id) return;
-    const block = chat.querySelector('.visualize-block[data-visualize-card-id="' + CSS.escape(id) + '"]');
+    const selector = '.visualize-block[data-visualize-card-id="' + CSS.escape(id) + '"]';
+    const block = [...chat.querySelectorAll(selector)].findLast(
+      entry => !card.revision || Number(entry.dataset.visualizeRevision) === card.revision);
     if (!block) {
-      setStatus('That card is not in the loaded history. Load earlier messages and try again.');
+      $('cardSearchToggle').focus();
+      void window.CamelliaVisualize.previewRevision(card, context.sessionId, harnessId);
       return;
     }
     const process = block.closest('.execution-process');
@@ -5639,9 +6140,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     onOpen: card => {
       if (card.historical) {
         $('cardSearchToggle').focus();
-        void window.CamelliaVisualize.previewRevision(card, context.sessionId);
+        void window.CamelliaVisualize.previewRevision(card, context.sessionId, harnessId);
       } else {
-        revealCard(card.cardId);
+        revealCard(card);
       }
     },
   });
@@ -5865,6 +6366,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     followRunOutput = true;
     userScrollActive = false;
     userScrollIntentUntil = 0;
+    const computerUseVersion = computerUseEventVersion;
     chatScroll.classList.add('history-opening');
     loadingSession = true; input.disabled = true;
     historyOpening = true;
@@ -5886,7 +6388,6 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     updateConversationControls();
     updateSendEnabled();
     sidebar.updateLabel();
-    if (!keepStatus) setStatus("Loading history…");
     try {
       const res = await chatApi.loadSession(id);
       if (seq !== sessionOpenSeq) return false;
@@ -5950,7 +6451,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       // A failed compaction notice only offers recovery while the backend still
       // reports it as the current boundary (not after a successful handoff or
       // once the conversation moved on).
-      const historyOptions = { recoverFailure: Boolean(res.compaction), requestUsage: res.requestUsage || null };
+      const historyOptions = { recoverFailure: Boolean(res.compaction), requestUsage: res.requestUsage || null,
+        sessionStats: res.sessionStats || null };
       if (!res.live && !await renderHistoryMessages(res.messages, res.historyPage, historyOptions)) return false;
       if (!res.live) {
         const last = res.messages.findLast(message => ['user', 'assistant'].includes(message.role));
@@ -5961,12 +6463,22 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       showFailedSend(readUi('failed-send:' + id));
       if (!chat.childElementCount) chat.innerHTML = "<div class=\"empty-state\"><div class=\"empty-state-desc\" data-i18n>No messages to display. Send a message to continue this session.</div></div>";
       sidebar.render();
+      // The reply is now visible even if a later side panel fails to restore.
+      // Acknowledge it here so the unread label cannot outlive the transcript.
+      if (res.lastReplyAt) sidebar.markReplyRead(id, res.lastReplyAt);
       restoreDraft();
       if (canUseUnifiedQueue() && messageQueue.length) void migrateLocalQueueToUnified();
       draftRestored = true;
-      if (!keepStatus) setStatus(res.interrupted ? 'The last turn was interrupted. Review its result before continuing.' : res.truncated ? "Showing the latest 200 messages. Continuation uses the full history." : "History loaded. Your next message continues this session.");
+      // A completed history load needs no status line; keep the two cases that
+      // tell the user something they must act on.
+      if (!keepStatus) setStatus(res.interrupted ? 'The last turn was interrupted. Review its result before continuing.' : res.truncated ? "Showing the latest 200 messages. Continuation uses the full history." : '');
       if (!await applyLiveRun(res.live, historyOptions)) return false;
       workPanel.update(res.subagents);
+      if (computerUseEventVersion === computerUseVersion) {
+        workPanel.computerUse(res.computerUse || null);
+        syncComputerUseApprovalDialog(res.computerUse);
+      }
+      void workPanel.syncComputerUseState(id);
       void reviewPanel?.refreshContext();
       void refreshCardFinderAvailability();
       renderBackgroundWork();
@@ -5988,7 +6500,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         } else if (livePending || res.activity === 'running' || res.compaction?.state === 'running') {
           renderPendingSend(storedPending);
         } else if (['failed', 'cancelled'].includes(res.compaction?.state)) {
-          const attempt = { text: storedPending.text, displayText: storedPending.displayText,
+          const attempt = { text: storedPending.promptText ?? storedPending.text, displayText: storedPending.displayText,
+            composerText: storedPending.text, basePrompt: storedPending.basePrompt, quotes: storedPending.quotes || [],
             attachments: storedPending.attachments || [], at: storedPending.at,
             error: res.compaction.error || (res.compaction.state === 'cancelled' ? 'Compaction canceled' : 'Compaction failed') };
           clearPendingSend(id, storedPending.id);
@@ -6007,7 +6520,6 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         if (!conversationPhase) setStatus('Handoff in progress…');
       }
       void goalUI.refresh();
-      if (res.lastReplyAt) sidebar.markReplyRead(id, res.lastReplyAt);
       // Hidden Windows windows may never deliver an animation frame. Bound the
       // presentation wait and finish pending renders before the final scroll.
       await new Promise(resolve => {
@@ -6052,7 +6564,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     });
   }
 
-  async function renderHistoryMessages(messages, pagination, { recoverFailure = true, requestUsage = null } = {}) {
+  async function renderHistoryMessages(messages, pagination, { recoverFailure = true, requestUsage = null, sessionStats = null } = {}) {
       messages = attachRequestUsage(messages, requestUsage);
       const openSeq = sessionOpenSeq;
       const latest = messages.findLast(message => message.role === 'assistant'
@@ -6062,6 +6574,22 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       contextUsage = null;
       lastUsage = latest?.usage || null;
       lastCallUsage = latest?.lastCallUsage || null;
+      conversationTokenTotal = messages.reduce((sum, message) => sum + (message.role === 'assistant'
+        ? (message.requestUsage?.total || usageTotal(message.usage)) : 0), 0);
+      conversationUsageRequests = messages.filter(message => message.role === 'assistant')
+        .map(message => message.requestUsage || message.usage).filter(Boolean);
+      // A stored turn's decode window is exact; sum only those turns whose
+      // provider reported both a first token and a settled completion.
+      composerSpeedStats = messages.reduce((stats, message) => {
+        const value = message.turnMetrics?.speedStats;
+        if (!value || !Number.isFinite(value.decodeMs) || !Number.isFinite(value.decodeTokens) || !(value.decodeMs > 0)) return stats;
+        return { decodeMs: stats.decodeMs + value.decodeMs, decodeTokens: stats.decodeTokens + value.decodeTokens };
+      }, { decodeMs: 0, decodeTokens: 0 });
+      speedStepStartedAt = 0;
+      speedFirstTokenAt = 0;
+      speedSessionStats = sessionStats && Number.isFinite(sessionStats.decodeMs) && Number.isFinite(sessionStats.decodeTokens)
+        ? { decodeMs: Math.max(0, sessionStats.decodeMs), decodeTokens: Math.max(0, sessionStats.decodeTokens) } : null;
+      renderComposerMetrics();
       updateCtxRing();
       const pageSize = 100;
       let start = Math.max(0, messages.length - pageSize);
@@ -6118,7 +6646,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
             }
             if (!conversationPrefs.showOrigin) continue;
             const note = document.createElement('div'); note.className = 'handoff-notice'; note.textContent = m.text;
-            if (m.file) { const button = document.createElement('button'); button.textContent = 'Open Markdown'; button.onclick = () => window.dshDesktop.conversationOpenHandoff({ sessionId: context.sessionId, file: m.file }); note.appendChild(button); }
+            if (m.file) { const button = document.createElement('button'); button.dataset.i18n = ''; button.textContent = 'Open Markdown'; button.onclick = () => window.dshDesktop.conversationOpenHandoff({ sessionId: context.sessionId, file: m.file }); note.appendChild(button); }
             chat.insertBefore(note, before);
           }
           else if (m.role === 'user') {
@@ -6298,7 +6826,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     replayingLiveSnapshot = true;
   }
 
-  async function applyLiveRun(live, { recoverFailure = true, requestUsage = null } = {}) {
+  async function applyLiveRun(live, { recoverFailure = true, requestUsage = null, sessionStats = null } = {}) {
     if (!live) { acceptSessionEvents = true; return true; }
     const openSeq = sessionOpenSeq;
     setConversationSessionId(live.sessionId); context.workspaceId = live.workspaceId;
@@ -6308,9 +6836,18 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     followRunOutput = true;
     requestTurns.clear();
     chat.innerHTML = '';
-    if (!await renderHistoryMessages(live.messages, live.historyPage, { recoverFailure, requestUsage })) return false;
+    if (!await renderHistoryMessages(live.messages, live.historyPage, { recoverFailure, requestUsage, sessionStats })) return false;
     addUser(live.displayText ?? live.prompt, live.attachments || [], { seq: live.userSeq, at: live.startedAt });
+    const restoredStats = sessionStats && Number.isFinite(sessionStats.decodeMs) && Number.isFinite(sessionStats.decodeTokens)
+      ? { decodeMs: Math.max(0, sessionStats.decodeMs), decodeTokens: Math.max(0, sessionStats.decodeTokens) } : null;
     setRunning(true);
+    // Resuming a live run opens a new local step, but the completed steps in
+    // this session remain authoritative until the next settled step replaces
+    // the snapshot.
+    if (restoredStats?.decodeMs > 0) {
+      speedSessionStats = restoredStats;
+      renderComposerMetrics();
+    }
     runStartedAt = live.startedAt || Date.now();
     sidebar.render();
     scrollToLatest();

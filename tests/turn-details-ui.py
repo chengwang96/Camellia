@@ -33,6 +33,7 @@ with sync_playwright() as p:
         page.add_init_script(bridge)
         page.goto((repo / 'src/renderer/chat/workbench.html').as_uri() + '?harness=codex&conversation=shared-fixture', wait_until='networkidle')
         page.wait_for_function('uiReady && !loadingSession')
+        assert page.evaluate('typeof window.CamelliaComposerSpeed?.composerSpeed === "function"')
         page.evaluate('language => CamelliaI18n.setLanguage(language)', language)
         turn = page.locator('#chat .turn').last
         expect(turn.locator('.turn-completion')).to_contain_text('已完成' if language == 'zh-CN' else 'Completed')
@@ -75,6 +76,7 @@ with sync_playwright() as p:
           onBlockStart({type:'text',phase:'final_answer',text:'The files are ready.'}, 1); onBlockStop(1);
           emit({type:'result',subtype:'success',result:'The files are ready.',duration_ms:2345,
             turnMetrics:{duration_ms:2345,model:'recorded-model'},
+            lastCallUsage:{input_tokens:100,cache_read_input_tokens:900,output_tokens:20,context_window:4096},
             usage:{input_tokens:1000,cache_read_input_tokens:7500,cache_creation_input_tokens:1500,output_tokens:2000}});
         }""")
         turn = page.locator('#chat .turn').last
@@ -93,6 +95,7 @@ with sync_playwright() as p:
         panel = page.locator('.turn-usage-panel:popover-open')
         expect(panel.locator('strong')).to_have_text('12,000 tok')
         expect(panel.locator('dd')).to_have_text(['recorded-model', '75%', '1,000 tok', '7,500 tok', '1,500 tok', '2,000 tok'])
+        assert '24%' in page.locator('#ctxRing').get_attribute('data-tip')
         # Opening a sibling dismisses the old panel, and scrolling doesn't
         # leave a floating panel disconnected from its message.
         page.keyboard.press('Escape')

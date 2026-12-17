@@ -39,6 +39,8 @@ public final class LocalChatActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Handler viewHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    // Attachment decoding must not wait behind chat streaming on the worker.
+    private final ExecutorService attachmentWorker = Executors.newFixedThreadPool(2);
     private final HashSet<String> collapsed = new HashSet<>();
     private LocalChatStore store;
     private LocalChatClient client;
@@ -234,7 +236,7 @@ public final class LocalChatActivity extends Activity {
         if (pages != null) { pages.finishTransition(); pages = null; }
         releasePageViews();
         if (composerAttachments != null) composerAttachments.close();
-        handler.removeCallbacksAndMessages(null); worker.shutdownNow();
+        handler.removeCallbacksAndMessages(null); worker.shutdownNow(); attachmentWorker.shutdownNow();
         super.onDestroy();
     }
 
@@ -462,7 +464,7 @@ public final class LocalChatActivity extends Activity {
         EditText search = input(tr("搜索本机会话", "Search local chats"), "localSearch"); search.setSingleLine(true); search.setText(query);
         search.setTextSize(Palette.TEXT_ROW); search.setBackgroundColor(Color.TRANSPARENT); search.setPadding(dp(2), dp(12), dp(8), dp(12));
         searchPill.addView(search, new LinearLayout.LayoutParams(0, -2, 1));
-        ImageButton create = chatStyle.composerToolButton("new", tr("新建独立会话", "New standalone chat"), accent,
+        ImageButton create = chatStyle.composerToolButton("new", tr("新建独立会话", "New standalone chat"), ink,
             () -> createConversation(""));
         create.setTag("localNewStandalone"); create.setElevation(dp(2)); bottom.addView(create, new LinearLayout.LayoutParams(dp(48), dp(48)));
         search.addTextChangedListener(new TextWatcher() {
@@ -519,7 +521,7 @@ public final class LocalChatActivity extends Activity {
             JSONObject workspace = workspaces.optJSONObject(index);
             if (workspace != null) group(groups, workspace.optString("id"), workspace.optString("name"), workspace);
         }
-        group(groups, "", tr("独立会话", "Standalone chats"), null);
+        group(groups, "", tr("独立会话", "Standalone sessions"), null);
         layoutGroups(false);
     }
 
@@ -548,35 +550,43 @@ public final class LocalChatActivity extends Activity {
                 && title(conversation).toLowerCase(java.util.Locale.ROOT).contains(term)) entries.add(conversation);
         }
         if (!query.isEmpty() && entries.isEmpty()) return;
-        LinearLayout group = column(); LinearLayout.LayoutParams groupParams = new LinearLayout.LayoutParams(-1, -2);
-        groupParams.setMargins(0, dp(12), 0, dp(4)); parent.addView(group, groupParams);
+        boolean workspaceGroup = workspace != null;
         LinearLayout header = new LinearLayout(this); header.setGravity(Gravity.CENTER_VERTICAL);
-        if (workspace != null) {
+        if (workspaceGroup) {
             ImageView folder = new ImageView(this); folder.setImageDrawable(new LineIcon("folder", ink)); folder.setPadding(dp(2), 0, dp(10), 0);
             header.addView(folder, new LinearLayout.LayoutParams(dp(32), dp(24)));
         }
-        DisclosureHeader label = new DisclosureHeader(this, name, workspace == null ? muted : ink, muted, collapsed.contains(id));
-        label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL)); label.setPadding(0, dp(8), dp(4), dp(8));
-        label.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_PAGE), shape(background), shape(Color.WHITE)));
+        DisclosureHeader label = new DisclosureHeader(this, name, workspaceGroup ? ink : muted, muted, collapsed.contains(id));
+        label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        label.setPadding(0, dp(8), dp(4), dp(8));
+        label.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_CARD), null, shape(Color.WHITE)));
         label.setTag("localGroup:" + id);
         label.setContentDescription(name + " · " + (collapsed.contains(id) ? tr("展开", "Expand") : tr("折叠", "Collapse")));
         label.setOnClickListener(view -> { if (!collapsed.add(id)) collapsed.remove(id); renderGroups(parent); });
-        if (workspace != null) MobileHaptics.setOnLongClickListener(label, view -> { workspaceMenu(workspace); return true; });
+        if (workspaceGroup) MobileHaptics.setOnLongClickListener(label, view -> { workspaceMenu(workspace); return true; });
         header.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
-        if (workspace != null) {
+        if (workspaceGroup) {
             ImageButton manage = chatStyle.composerToolButton("more", tr("管理工作区", "Manage workspace") + " · " + name,
                 muted, () -> workspaceMenu(workspace));
             manage.setTag("localWorkspaceMenu:" + id);
             header.addView(manage, new LinearLayout.LayoutParams(dp(48), dp(48)));
         }
-            ImageButton add = chatStyle.composerToolButton("new", tr("新建会话：", "New chat: ") + name, accent,
-                () -> createConversation(id)); add.setTag("localAdd:" + id);
-        header.addView(add, new LinearLayout.LayoutParams(dp(48), dp(48))); group.addView(header);
-        if (collapsed.contains(id) && query.isEmpty()) return;
+        boolean expanded = !collapsed.contains(id) || !query.isEmpty();
+        ImageButton add = chatStyle.composerToolButton("new", workspaceGroup ? tr("新建会话：", "New chat: ") + name : tr("新建独立会话", "New standalone chat"), ink,
+            () -> createConversation(id)); add.setTag("localAdd:" + id);
+        add.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        header.addView(add, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        ConversationSection section = new ConversationSection(this, chatStyle, header, workspaceGroup);
+        section.setTag("conversationSection:local:" + id);
+        section.setExpanded(expanded);
+        LinearLayout.LayoutParams groupParams = new LinearLayout.LayoutParams(-1, -2);
+        groupParams.setMargins(0, dp(workspaceGroup ? 6 : 20), 0, dp(2)); parent.addView(section, groupParams);
+        if (!expanded) return;
         for (JSONObject conversation : entries) {
             String selectedId = conversation.optString("id");
-            ConversationRow row = new ConversationRow(this, chatStyle, !id.isEmpty(), title(conversation),
-                selectedId.equals(runningId) ? tr("正在回复", "Replying") : conversation.optBoolean("pinned") ? tr("已置顶", "Pinned") : "", "localConversation:" + selectedId,
+            ConversationRow row = new ConversationRow(this, chatStyle, !id.isEmpty(), true, "", title(conversation), "",
+                selectedId.equals(runningId) ? tr("正在回复", "Replying") : conversation.optBoolean("pinned") ? tr("已置顶", "Pinned") : "",
+                accent, "", "localConversation:" + selectedId,
                 "localConversationStatus:" + selectedId,
                 () -> {
                     if (selectingConversations) {
@@ -584,11 +594,11 @@ public final class LocalChatActivity extends Activity {
                         renderGroups(parent);
                     } else { if (selectedId.equals(conversationId)) return; persistDraft(); conversationId = selectedId; detail(); }
                 }, () -> conversationMenu(conversation));
-            row.selection(selectingConversations, selectedConversations.contains(selectedId)); group.addView(row);
+            row.selection(selectingConversations, selectedConversations.contains(selectedId)); section.addRow(row);
         }
         if (entries.isEmpty()) {
             TextView empty = text(tr("暂无会话", "No conversations yet"), Palette.TEXT_NOTE, muted);
-            empty.setPadding(dp(id.isEmpty() ? 2 : 32), dp(8), dp(8), dp(8)); group.addView(empty);
+            empty.setPadding(dp(id.isEmpty() ? 14 : 43), dp(8), dp(8), dp(8)); section.addRow(empty);
         }
     }
 
@@ -754,7 +764,7 @@ public final class LocalChatActivity extends Activity {
         modelButton = chatComposer.model; modelButton.setTag("localModel");
         toolsButton = chatStyle.composerToolButton("search", tr("联网工具", "Web tools"), ink, this::configureTools);
         toolsButton.setTag("localTools"); chatComposer.addTool(toolsButton);
-        attachButton = chatStyle.composerToolButton("plus", tr("添加附件", "Add attachments"), accent, this::pickImage);
+        attachButton = chatStyle.composerToolButton("plus", tr("添加附件", "Add attachments"), ink, this::pickImage);
         attachButton.setTag("localAttach"); chatComposer.addTool(attachButton);
         imageStrip = new android.widget.HorizontalScrollView(this);
         imageStrip.setHorizontalScrollBarEnabled(false); imageStrip.setTag("localImageStrip");
@@ -890,7 +900,7 @@ public final class LocalChatActivity extends Activity {
         if (java.util.Objects.equals(target, conversationId)) loadingImages = true;
         final boolean[] backgroundSave = {false};
         updateControls();
-        worker.submit(() -> {
+        attachmentWorker.submit(() -> {
             ArrayList<String> encoded = new ArrayList<>();
             ArrayList<JSONObject> documents = new ArrayList<>();
             AttachmentMaintenance.Lease imported = AttachmentMaintenance.protect(this);
@@ -1026,7 +1036,7 @@ public final class LocalChatActivity extends Activity {
         composerAttachments.replace(selectedImages, selectedDocuments);
         if (imageTray == null) return;
         imageStrip.setVisibility(selectedImages.isEmpty() && selectedDocuments.isEmpty() ? View.GONE : View.VISIBLE);
-        ChatImageTray.fill(this, imageTray, selectedImages, surface, chinese,
+        ChatImageTray.fill(this, imageTray, selectedImages, chinese,
             index -> { selectedImages.remove(index); renderImages(); persistDraft(); updateControls(); });
         ChatDocumentTray.append(this, imageTray, selectedDocuments, chinese,
             index -> { selectedDocuments.remove(index); renderImages(); persistDraft(); updateControls(); });
@@ -1179,7 +1189,7 @@ public final class LocalChatActivity extends Activity {
                     pictures.setPadding(0, 0, 0, dp(4));
                     ArrayList<String> attached = new ArrayList<>();
                     for (int image = 0; image < images.length(); image++) attached.add(images.optString(image));
-                    ChatImageTray.fill(this, pictures, attached, surface, chinese, null);
+                    ChatImageTray.fill(this, pictures, attached, chinese, null);
                     block.addView(pictures);
                 }
                 JSONArray documents = message.optJSONArray("documents");

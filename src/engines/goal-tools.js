@@ -27,6 +27,25 @@ function validateTool(name, args, extraTools = []) {
   for (const key of tool.inputSchema.required) if (!Object.hasOwn(args, key)) throw new Error('Missing argument: ' + key);
   for (const [key, value] of Object.entries(args)) {
     const rule = tool.inputSchema.properties[key];
+    if (!rule) continue;
+    if (rule.type === 'object' || rule.properties) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid argument: ' + key);
+      for (const child of rule.required || []) if (!Object.hasOwn(value, child)) throw new Error('Missing argument: ' + key + '.' + child);
+      for (const [child, childValue] of Object.entries(value)) {
+        if (!rule.properties || !Object.hasOwn(rule.properties, child)) throw new Error('Unexpected argument: ' + key + '.' + child);
+        const childRule = rule.properties[child];
+        if (childRule.type === 'integer' && (!Number.isSafeInteger(childValue) || childValue < childRule.minimum || childValue > childRule.maximum))
+          throw new Error('Invalid argument: ' + key + '.' + child);
+        if (childRule.enum && !childRule.enum.includes(childValue)) throw new Error('Invalid argument: ' + key + '.' + child);
+        if (childRule.type === 'string' && (typeof childValue !== 'string'
+          || childRule.minLength && !childValue.trim() || childRule.maxLength && [...childValue].length > childRule.maxLength))
+          throw new Error('Invalid argument: ' + key + '.' + child);
+        if (childRule.pattern && typeof childValue === 'string' && !new RegExp(childRule.pattern).test(childValue))
+          throw new Error('Invalid argument: ' + key + '.' + child);
+        if (!childRule.type && typeof childValue !== 'string') throw new Error('Invalid argument: ' + key + '.' + child);
+      }
+      continue;
+    }
     if (rule.type === 'array') {
       if (!Array.isArray(value) || rule.maxItems && value.length > rule.maxItems)
         throw new Error('Invalid argument: ' + key);
@@ -39,6 +58,8 @@ function validateTool(name, args, extraTools = []) {
       }
     } else if (rule.type === 'integer') {
       if (!Number.isSafeInteger(value) || value < rule.minimum || value > rule.maximum) throw new Error('Invalid argument: ' + key);
+    } else if (rule.type === 'number') {
+      if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error('Invalid argument: ' + key);
     } else if (rule.type === 'boolean') {
       if (typeof value !== 'boolean') throw new Error('Invalid argument: ' + key);
     } else if (typeof value !== 'string' || rule.minLength && !value.trim() || rule.maxLength && [...value].length > rule.maxLength || rule.enum && !rule.enum.includes(value)) throw new Error('Invalid argument: ' + key);

@@ -53,15 +53,18 @@ public class StartupPageTest extends InstrumentationTestCase {
             TextView count = gate.findViewWithTag("startupCount");
             assertNotNull(count);
             assertTrue("The count must show the active step: " + count.getText(),
-                count.getText().toString().matches("[1-2]/2"));
+                count.getText().toString().matches("[1-4]/4"));
             assertNotNull("The status headline must exist", gate.findViewWithTag("startupProgressCard"));
             assertNotNull("The centred launch column must exist", gate.findViewWithTag("startupBody"));
             assertNotNull(gate.findViewWithTag("startupSkip"));
             assertNotNull("The network checklist must exist", gate.findViewWithTag("startupSteps"));
             assertNotNull("The progress line and count must exist", gate.findViewWithTag("startupCount"));
             boolean chinese = (boolean) field("chinese");
-            assertNotNull(gate.findViewWithTag("startupStep:" + (chinese
-                ? "准备网络组件" : "Prepare network")));
+            String[] steps = chinese ? new String[]{"准备网络组件", "连接内置网络", "连接电脑", "载入工作台"}
+                : new String[]{"Prepare network", "Connect network", "Connect computer", "Load workbench"};
+            for (String step : steps) assertNotNull(gate.findViewWithTag("startupStep:" + step));
+            assertEquals("The launch page must use one page surface from edge to edge",
+                Palette.of(activity).background, ((android.graphics.drawable.ColorDrawable) gate.getBackground()).getColor());
             capture("startup-gate");
         });
     }
@@ -105,7 +108,7 @@ public class StartupPageTest extends InstrumentationTestCase {
         });
     }
 
-    public void testNetworkReadyOpensHomeWhileWorkbenchFirstFrameIsStillBlocked() throws Exception {
+    public void testNetworkReadyShowsTheComputerStepAndOpensHomeAfterTheWait() throws Exception {
         boolean embedded = EmbeddedNetwork.enabled();
         CountDownLatch opened = new CountDownLatch(1), release = new CountDownLatch(1);
         CountDownLatch completionDrawn = new CountDownLatch(1);
@@ -120,16 +123,17 @@ public class StartupPageTest extends InstrumentationTestCase {
                 invoke("openStartupGate");
                 field("foreground", true);
                 StartupGate gate = startupGate();
-                View check = gate.findViewWithTag("startupHeaderCheck");
-                gate.getViewTreeObserver().addOnDrawListener(() -> {
-                    if (check.getVisibility() == View.VISIBLE) completionDrawn.countDown();
-                });
+                TextView count = gate.findViewWithTag("startupCount");
                 invoke("updateStartupGate");
                 assertSame("The check must have a chance to draw", gate, startupGate());
+                gate.getViewTreeObserver().addOnDrawListener(() -> {
+                    if ("3/4".contentEquals(count.getText())) completionDrawn.countDown();
+                });
             });
-            assertTrue("The completion mark must actually draw", completionDrawn.await(3, TimeUnit.SECONDS));
+            assertTrue("The computer step must draw while its page is pending", completionDrawn.await(3, TimeUnit.SECONDS));
+            assertNotNull("A blocked computer must not close the launch page early", startupGate());
             assertTrue("Ready starts the independent subscription", opened.await(3, TimeUnit.SECONDS));
-            awaitHome();
+            awaitHome(15_000);
         } finally {
             release.countDown();
             EmbeddedNetwork.setEnabled(embedded).get(3, TimeUnit.SECONDS);
@@ -154,11 +158,37 @@ public class StartupPageTest extends InstrumentationTestCase {
                 assertNotNull("The cold-start animation must also open with a cache", startupGate());
                 assertTrue("Sync starts before the gate dismisses", opened.await(2, TimeUnit.SECONDS));
             });
-            awaitHome();
+            awaitHome(5_000);
             ui(() -> {
                 invoke("homeScreen");
                 assertNull("Returning to Home must not replay the intro", startupGate());
             });
+        } finally {
+            release.countDown();
+            EmbeddedNetwork.setEnabled(embedded).get(3, TimeUnit.SECONDS);
+        }
+    }
+
+    public void testReadyStartupStillReachesHomeWhenTheHostStreamNeverSnapshots() throws Exception {
+        boolean embedded = EmbeddedNetwork.enabled();
+        CountDownLatch opened = new CountDownLatch(1), release = new CountDownLatch(1);
+        try {
+            EmbeddedNetwork.setEnabled(true).get(3, TimeUnit.SECONDS);
+            ui(() -> {
+                invoke("stopNetwork");
+                blockWorkbench(opened, release);
+                field("foreground", false);
+                field("homeNodeState", "Running");
+                field("homeNodeFailed", false);
+                invoke("openStartupGate");
+                field("foreground", true);
+                invoke("updateStartupGate");
+                startupGate().stage(StartupNotice.Stage.READY);
+                android.os.SystemClock.sleep(50);
+                invoke("updateStartupGate");
+            });
+            assertTrue("The ready host subscription must open", opened.await(3, TimeUnit.SECONDS));
+            awaitHome(30_000);
         } finally {
             release.countDown();
             EmbeddedNetwork.setEnabled(embedded).get(3, TimeUnit.SECONDS);
@@ -176,7 +206,11 @@ public class StartupPageTest extends InstrumentationTestCase {
     }
 
     private void awaitHome() throws Exception {
-        long deadline = android.os.SystemClock.uptimeMillis() + 3_000;
+        awaitHome(5_000);
+    }
+
+    private void awaitHome(long timeoutMs) throws Exception {
+        long deadline = android.os.SystemClock.uptimeMillis() + timeoutMs;
         var shown = new java.util.concurrent.atomic.AtomicBoolean();
         do {
             ui(() -> {

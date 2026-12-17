@@ -192,12 +192,14 @@ test('an attachment-only user message never draws an empty text bubble', () => {
   assert.match(render, /bubble\?\.remove\(\)/);
   assert.match(render, /div\.classList\.add\('attachment-only'\)/);
   assert.match(render, /bubble\.innerHTML = mdRender\(text\)/);
+  assert.match(render, /CamelliaAttachmentEditor\.decorate\(bubble, atts, path => void openFilePreview\(path\)\)/);
   const user = extract('  function addUser(', '  function showFailedSend(');
-  assert.match(user, /renderUserBubble\(div, text\)/);
+  assert.match(user, /renderUserBubble\(div, text, atts \|\| \[\]\)/);
   assert.doesNotMatch(user, /innerHTML = mdRender\(text\)/);
   // The attachment name is the only copyable content on such a row.
   assert.match(user, /\.map\(attachment => attachment\.name\)/);
   assert.match(user, /\.join\(', '\)/);
+  assert.doesNotMatch(user, /renderUserAttachments|classList\.add\('attchips'\)/);
   // Creating or restoring the row must never manufacture a visible
   // "[Attachments]" placeholder from a path-only message.
   assert.doesNotMatch(source, /addUser\([^\n]*\[Attachments\]/);

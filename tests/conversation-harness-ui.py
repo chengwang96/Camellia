@@ -124,7 +124,7 @@ with sync_playwright() as playwright:
     expect(page.locator('#engineSwitch')).to_have_value('claude')
     expect(page.locator('#chat')).to_contain_text('Claude answer')
     expect(page.locator('#input')).to_have_value('Claude unsent draft')
-    expect(page.locator('#attachRow')).to_contain_text('claude-notes.txt')
+    expect(page.locator('#inputCard .attachment-ref-chip')).to_contain_text('claude-notes.txt')
     assert page.evaluate('messageQueuePaused') is True
     page.locator('[data-sid="codex-session"]').click()
     page.wait_for_function('harnessId === "codex" && !loadingSession')
@@ -136,7 +136,7 @@ with sync_playwright() as playwright:
     expect(page.locator('#engineSwitch')).to_have_value('codex')
     expect(page.locator('#chat')).to_contain_text('Codex answer')
     expect(page.locator('#input')).to_have_value('Codex unsent draft')
-    expect(page.locator('#attachRow')).to_contain_text('codex-notes.txt')
+    expect(page.locator('#inputCard .attachment-ref-chip')).to_contain_text('codex-notes.txt')
     page.select_option('#engineSwitch', 'claude')
     page.wait_for_function('switchCalls.some(call => !call.navigate && call.engine === "claude" && call.sessionId === "codex-session")')
     assert page.evaluate('localStorage.getItem("fixture-harness:codex-session")') == 'claude'

@@ -13,7 +13,7 @@ const children = (node, name) => Array.from(node.childNodes || []).filter(child 
 const descendants = (node, name) => Array.from(node.getElementsByTagName('*')).filter(child => child.localName === name);
 const runs = node => descendants(node, 't').map(part => part.textContent).join('');
 
-async function readOfficePreview(filePath, kind, language = 'en', { source = null, wordSource = null } = {}) {
+async function readOfficePreview(filePath, kind, language = 'en', { source = null, wordSource = null, comments = false, html = true } = {}) {
   if (!['word', 'presentation', 'spreadsheet'].includes(kind)) throw new Error('Unsupported Office preview format.');
   if (fs.statSync(filePath).size > 100 * 1024 * 1024) throw new Error('This Office file is too large to preview.');
   const archive = source ? await unzipper.Open.buffer(source) : await unzipper.Open.file(filePath);
@@ -83,7 +83,7 @@ async function readOfficePreview(filePath, kind, language = 'en', { source = nul
   if (kind === 'word') {
     const document = await xml('word/document.xml');
     const paragraphs = descendants(document, 'p');
-    truncated = false;
+    truncated = paragraphs.length > 2000;
     sections.push({ title: '', paragraphs: paragraphs.slice(0, 2000).map(runs) });
   } else if (kind === 'presentation') {
     const document = await xml('ppt/presentation.xml');
@@ -134,9 +134,25 @@ async function readOfficePreview(filePath, kind, language = 'en', { source = nul
   }
   const sheets = [];
   const reader = { xml, relationships, image, sheets, truncated: false };
-  const html = await renderOfficeDocument(kind, reader, sections);
-  const wordHtml = kind === 'word' ? await wordPreview(entries, bytes, xml, language) : undefined;
-  return { sections, truncated: truncated || reader.truncated, html, wordHtml, sheets };
+  // The simple HTML document and docx-preview output are independent fallbacks.
+  // Callers that already know Word can supply the PDF skip both, so opening a
+  // normal DOCX does not parse and rasterize the package three times.
+  const simpleHtml = html ? await renderOfficeDocument(kind, reader, sections) : '';
+  // Comment mode needs only the docx-preview component, not the simple text
+  // table, so it passes html:false without suppressing wordHtml.
+  const wordHtml = kind === 'word' && (html || comments)
+    ? await wordPreview(entries, bytes, xml, language, { comments }) : undefined;
+  const commentCount = kind === 'word' ? await readCommentCount(entries, bytes) : 0;
+  return { sections, truncated: truncated || reader.truncated, html: simpleHtml, wordHtml, sheets, commentCount };
+}
+
+async function readCommentCount(entries, bytes) {
+  const entry = entries.get('word/comments.xml');
+  if (!entry) return 0;
+  try {
+    const source = (await bytes('word/comments.xml')).toString('utf8');
+    return (source.match(/<w:comment\b/g) || []).length;
+  } catch { return 0; }
 }
 
 module.exports = { readOfficePreview };

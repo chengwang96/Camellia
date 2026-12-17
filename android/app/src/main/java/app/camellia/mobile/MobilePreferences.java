@@ -63,6 +63,7 @@ final class MobilePreferences {
 
     static String signature(Context context) {
         return get(context, "language") + ":" + get(context, "theme") + ":" + get(context, "chatFontSize")
+            + ":" + ChatFonts.selected(context)
             + ":" + codeWrap(context) + ":" + get(context, "processMode");
     }
 

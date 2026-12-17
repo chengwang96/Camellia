@@ -21,26 +21,38 @@ artifact, not a workspace file.
    optional summary, mode, style and self-contained HTML fragment.
 2. `SharedConversations` validates the fragment and stores an HTML file plus
    metadata under the conversation's `visualize/` directory.
-3. The tool result contains only `cardId`, title, mode, summary and timestamp.
+3. The tool result contains the `cardId`, `revision` and display metadata for
+   the version being delivered.
 4. The desktop renderer detects the result, requests the fragment through
    `conversation-command` action `visualize-get`, and mounts it in a sandboxed
    iframe.
 5. The card remains available after reload. Deleting the conversation removes
    its visualization directory.
 
-During a live reply, card results are queued instead of mounting immediately. The
-renderer mounts the latest card revision once the run reaches its `result` event,
-so streaming updates and duplicate tool events do not repeatedly reload the
-iframe. Historical cards mount directly when a completed conversation is
-painted, and each row pins the `revision` recorded in that message: the desktop
-requests that snapshot instead of the current document. A pinned older snapshot
-is flagged `historical`; it does not adopt the live card's shared interaction
-state and cannot write state back to it.
+During a live reply, card results are queued until the run reaches its `result`
+event. Each reply displays the final revision it delivered for each card. A later
+reply can display a newer revision of the same card without replacing the earlier
+reply's snapshot. When restoring a conversation, the desktop requests each
+reply's recorded revision. Older snapshots open with empty interaction state and
+cannot write back to the live card.
+
+Camellia stores each delivered version immediately, including the first one.
+Versions with identical HTML share a single archived document. If the working
+file changes outside Camellia, **Restore recorded version** verifies the saved
+content hash and repairs the working file in place. The reply keeps its version
+number and interaction state. Older installations may lack a matching copy for
+an externally edited card. In that case the warning appears without a restore
+button.
 
 New cards report the size of their normal-flow content. The desktop renderer
 caps the width at the chat column, shrinks the shell around compact content,
 and measures height at the resulting width. Existing saved fragments retain
 their original layout behavior across reloads and revisions.
+
+A height report can arrive while the reader is inspecting an older message.
+Bottom pinning is preserved only when the transcript was already at the bottom
+before that resize; a card control click must never yank an inline reader to
+the end of the conversation.
 
 ## Responsive authoring contract
 
@@ -110,10 +122,13 @@ current turn, otherwise the pinned snapshot — and its state snapshot. An older
 snapshot is opened without a state sink, so mobile control changes cannot
 write back to the live card.
 
-An existing card can be corrected with `action:update`, the original `card_id`,
-and either one unique `old_str`/`new_str` patch or a replacement fragment. The
-card keeps one DOM position and increments its revision instead of appending a
-second card.
+For a change to a card delivered in an earlier reply, the model calls
+`action:publish` with the same `card_id` and either a unique
+`old_str`/`new_str` patch or a replacement fragment. This appends a revision
+and delivers it in the current reply. For an unchanged card, `action:show`
+delivers the latest version or a specific saved `revision` in the current reply.
+The service allows `action:update` only on a version created or published in
+the active reply. A show call leaves edit ownership unchanged.
 
 ## Persistent interaction state
 
@@ -126,10 +141,15 @@ latest snapshot through a debounced, authenticated IPC path.
 State survives page reloads, theme changes, presentation mode and card
 revisions. A card can store up to 64 KB. The header menu exposes "Reset state",
 which deletes the state document and reloads the card with an empty object.
-Historical snapshots carry no state of their own: their viewers start empty,
-skip the shared state document, and hide the reset-state control. Mobile
-WebViews receive the current state snapshot when opened, but interactions
-inside the mobile WebView are not written back to the desktop.
+Historical snapshots start empty, skip the shared state document and hide
+the reset-state control. Both mobile viewers receive the current snapshot
+when opening a live card. iOS keeps subsequent changes local to that visit.
+Android saves changes when a desktop grants control permission and advertises
+`stateWritable` for the loaded version. Opening the viewer alone sends no write.
+The native client coalesces changes and posts the version and serialized JSON
+to `/v1/conversations/:id/visualizations/:cardId/state`. A delayed write from a
+superseded version leaves the live state intact. Saves are best effort. Closing
+the viewer before its next poll or losing connectivity can drop a change.
 
 ## Desktop presentation and actions
 
@@ -143,6 +163,8 @@ The desktop card header now provides:
 - **Copy snapshot** — copies the standalone HTML document to the clipboard.
 - **Export HTML** — writes a standalone document containing the current card
   HTML, theme, bound data and persisted state.
+- **View latest version** opens the current revision and its saved state in
+  a separate preview. Changes there stay local to the preview.
 - **Reset state** — clears the saved interaction state after confirmation.
 
 The existing Expand/Collapse control remains available outside presentation
@@ -224,8 +246,8 @@ The supported workflow is:
 2. The user changes the card; its state is saved.
 3. A card action immediately places the choice and its structured prompt in the composer.
 4. The user reviews the composer and sends the message.
-5. The model treats the envelope as the confirmed choice and can update the
-   same `cardId`; the card revision changes without resetting saved state.
+5. The model treats the envelope as the confirmed choice and can publish a new
+   revision of the same `cardId` in its reply. The card retains its saved state.
 
 The model instructions explicitly connect steps 4 and 5. The host does not send
 the message or start a follow-up turn on its own.
@@ -278,7 +300,9 @@ Real network access is opt-in per card. The model declares up to four HTTPS
 origins with `network_origins`; they are normalized to scheme + host + port and
 stored with the card. Nothing loads from those origins until the user approves
 the card in its header. Revoking access reloads the sandbox without the origin.
-Changing the declared origins clears prior approval.
+Changing the declared origins clears prior approval. The desktop checks the
+version on approval and proxy requests. All copies of the same live version
+in the conversation window refresh their network policy together.
 
 After approval:
 
@@ -340,6 +364,8 @@ an update without replacing the card.
 - `tests/visualize.test.js` covers storage, traversal rejection, size limits and
   result detection, state persistence, JSON/CSV binding, short-video embedding
   and the interaction bridge.
+- `tests/visualize-scroll-ui.py` covers a card whose height changes while the
+  user reads earlier history; the transcript must keep its reading position.
 - `tests/shared-conversations.test.js` covers parent-only exposure, persistence,
   retrieval and deletion cleanup.
 - A real Chromium iframe smoke checks rendering, automatic height, persistent

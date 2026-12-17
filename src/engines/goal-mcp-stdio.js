@@ -2,6 +2,7 @@
 
 const net = require('node:net');
 const { jsonLines } = require('../shared/json-lines');
+const { formatToolResult, MAX_TOOL_RESPONSE_BYTES } = require('./goal-mcp-result');
 const base = require('./goal-tools');
 const includeBaseTools = process.env.CAMELLIA_BASE_TOOLS !== '0';
 const web = process.env.CAMELLIA_WEB_TOOLS === 'deepseek' ? require('./web-tools') : { tools: [], instructions: '' };
@@ -11,7 +12,8 @@ const extraInstructions = process.env.CAMELLIA_EXTRA_INSTRUCTIONS || '';
 const tools = [...(includeBaseTools ? base.tools : []), ...extraTools, ...web.tools],
   instructions = [includeBaseTools ? base.instructions : '', extraInstructions, web.instructions].filter(Boolean).join('\n');
 const LONG_TOOL_TIMEOUT_MS = 15 * 60 * 1000;
-const LONG_TOOLS = new Set(['camellia_update_goal', 'camellia_review_start', 'camellia_review_cancel']);
+const LONG_TOOLS = new Set(['camellia_update_goal', 'camellia_review_start', 'camellia_review_cancel',
+  'camellia_computer_use_start', 'camellia_computer_use_observe', 'camellia_computer_use_act']);
 
 function callTool(name, args) {
   return new Promise((resolve, reject) => {
@@ -24,7 +26,7 @@ function callTool(name, args) {
     socket.on('end', () => {
       try { resolve(JSON.parse(buffer)); } catch { reject(new Error('Invalid Camellia goal response')); }
     });
-    socket.on('data', chunk => { buffer += chunk; if (Buffer.byteLength(buffer) > 131072) socket.destroy(new Error('Goal response too large')); });
+    socket.on('data', chunk => { buffer += chunk; if (Buffer.byteLength(buffer) > MAX_TOOL_RESPONSE_BYTES) socket.destroy(new Error('Goal response too large')); });
     socket.on('connect', () => socket.write(JSON.stringify({ token: process.env.CAMELLIA_GOAL_TOKEN, name, arguments: args }) + '\n'));
   });
 }
@@ -40,7 +42,8 @@ async function dispatch(request) {
       result = await callTool(request.params?.name, request.params?.arguments || {});
     }
     catch (error) { result = { ok: false, error: error.message }; }
-    return { content: [{ type: 'text', text: JSON.stringify(result) }], isError: result.ok === false };
+    return formatToolResult(result?.result !== undefined
+      ? result : { text: JSON.stringify(result) });
   }
   throw Object.assign(new Error('Unsupported MCP method'), { code: -32601 });
 }

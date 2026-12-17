@@ -109,6 +109,17 @@ class RotatingLog {
       await this.endStream(); this.streamError = null;
     }
   }
+  // Last words for the main log. The queued writer cannot be awaited from an
+  // exit handler, so this appends synchronously; rotation is skipped because
+  // this is the final record of the run and the next write rotates the file.
+  noteSync(message) {
+    try {
+      this.io.mkdirSync(this.directory, { recursive: true });
+      this.safeFile(this.file);
+      this.io.appendFileSync(this.file, line(message, this.now(), Math.min(this.lineBytes, this.maxBytes)), { mode: 0o600 });
+      return true;
+    } catch (error) { this.onError(error); return false; }
+  }
   fatal(message) {
     try {
       this.io.mkdirSync(this.directory, { recursive: true });

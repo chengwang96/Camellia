@@ -186,7 +186,7 @@ async function main() {
     assert.equal(home.getTitle(), 'Camellia');
     assert.deepEqual(await home.webContents.executeJavaScript("[...document.querySelectorAll('.home-tools .config-title')].map(el => el.textContent)"), ['Agent discussions (beta)', 'Mobile access', 'Settings']);
     assert.equal(await home.webContents.executeJavaScript("document.querySelector('.home-brand').textContent"), 'Camellia');
-    assert.deepEqual(await home.webContents.executeJavaScript("[...document.querySelectorAll('[data-mode]')].map(el => el.dataset.mode)"), ['claude', 'codex', 'dsh', 'kimi', 'antigravity', 'grok']);
+    assert.deepEqual(await home.webContents.executeJavaScript("[...document.querySelectorAll('.engine-button')].map(el => el.dataset.mode)"), ['claude', 'codex', 'dsh', 'kimi', 'antigravity', 'grok']);
     const applicationMenu = electron.Menu.getApplicationMenu().items[0].submenu.items;
     const mobileMenu = applicationMenu.find(item => item.label === 'Mobile access…');
     assert.ok(mobileMenu);
@@ -194,15 +194,21 @@ async function main() {
     assert.ok(restartMenu, 'Application menu must expose a restart action');
     assert.ok(applicationMenu.indexOf(applicationMenu.find(item => item.label === 'Open logs folder')) < applicationMenu.indexOf(restartMenu));
     assert.ok(applicationMenu.indexOf(restartMenu) < applicationMenu.indexOf(applicationMenu.find(item => item.label === 'Quit')));
+    process.argv.push('--background');
     const relaunch = app.relaunch, quit = app.quit;
     let restartCalls = [];
-    app.relaunch = () => restartCalls.push('relaunch');
+    app.relaunch = options => restartCalls.push({ relaunch: options });
     app.quit = () => restartCalls.push('quit');
     try {
       restartMenu.click();
       for (let attempt = 0; attempt < 150 && restartCalls.length < 2; attempt++) await new Promise(resolve => setTimeout(resolve, 20));
-      assert.deepEqual(restartCalls, ['relaunch', 'quit']);
+      assert.equal(restartCalls.length, 2);
+      assert.equal(restartCalls[1], 'quit');
+      assert.ok(restartCalls[0].relaunch?.args, 'Menu restart must pass explicit launch arguments so a hidden start becomes visible');
+      assert.ok(!restartCalls[0].relaunch.args.includes('--background'), 'Menu restart must not inherit the background launcher flag');
+      assert.ok(restartCalls[0].relaunch.args.includes(__filename), 'Menu restart must retain the application entry argument');
     } finally {
+      process.argv.pop();
       app.relaunch = relaunch; app.quit = quit;
     }
     diag('PASS application menu: restart action saves the session then relaunches and quits');
@@ -592,15 +598,16 @@ async function main() {
     assert.equal(switchPageLoads, 0, 'The native engine menu must not reload the chat document');
     assert.equal(await home.webContents.executeJavaScript('context.sessionId'), 'switch-fixture-a');
     assert.equal(await home.webContents.executeJavaScript('currentModel'), 'shared-api-a');
-    assert.equal(await home.webContents.executeJavaScript('input.value'), 'Keep this unsent draft');
+    assert.equal(await home.webContents.executeJavaScript('input.value'), 'Keep this unsent draft[Attachment #1]');
     assert.equal(await home.webContents.executeJavaScript('attachments[0].name'), 'notes.md');
     assert.equal(await home.webContents.executeJavaScript("document.querySelector('.logo-icon img').naturalWidth > 0"), true);
     await home.webContents.executeJavaScript('window.dshDesktop.switchMode("home")'); await waitWindow("document.querySelector('#enterCodex')");
-    await home.webContents.executeJavaScript("document.querySelector('#enterCodex').click()");
+    await waitWindow("document.querySelector('#recentSessions .session-card[data-session-id=switch-fixture-a]')");
+    await home.webContents.executeJavaScript("document.querySelector('#recentSessions .session-card[data-session-id=switch-fixture-a]').click()");
     await waitWindow("document.body.dataset.harness === 'dsh' && typeof uiReady !== 'undefined' && uiReady && !loadingSession && context.sessionId === 'switch-fixture-a'");
     assert.equal((await home.webContents.executeJavaScript('chatApi.loadSession("switch-fixture-a")')).currentEngine, 'dsh');
     assert.equal(await home.webContents.executeJavaScript('currentModel'), 'shared-api-a');
-    assert.equal(await home.webContents.executeJavaScript('input.value'), 'Keep this unsent draft');
+    assert.equal(await home.webContents.executeJavaScript('input.value'), 'Keep this unsent draft[Attachment #1]');
     switchPageLoads = 0;
     await home.webContents.executeJavaScript('openHistorySession("switch-fixture-b")');
     await waitWindow("document.body.dataset.harness === 'claude' && typeof uiReady !== 'undefined' && uiReady && !loadingSession && context.sessionId === 'switch-fixture-b'");
@@ -615,7 +622,7 @@ async function main() {
     home.webContents.off('dom-ready', recordSwitchLoad);
     home.webContents.reload();
     await waitWindow("document.body.dataset.harness === 'dsh' && typeof uiReady !== 'undefined' && uiReady && !loadingSession && context.sessionId === 'switch-fixture-a'");
-    assert.equal(await home.webContents.executeJavaScript('input.value'), 'Keep this unsent draft');
+    assert.equal(await home.webContents.executeJavaScript('input.value'), 'Keep this unsent draft[Attachment #1]');
     await home.webContents.executeJavaScript(`newSession(${JSON.stringify(codexWs.workspace.id)})`);
     await home.webContents.executeJavaScript("input.value='A workspace draft'; input.dispatchEvent(new Event('input'))");
     Menu.getApplicationMenu().items.find(item => item.label === 'Engine').submenu.items.find(item => item.label === 'Switch to Kimi Code').click();

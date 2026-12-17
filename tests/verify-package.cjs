@@ -91,10 +91,11 @@ for (const file of ['runtime.json', 'requirements.lock']) {
 assert.ok(fs.existsSync(path.join(resources, 'app.asar.unpacked/src/engines/antigravity/bridge.py')), 'Python bridge must be outside the ASAR archive');
 assert.ok(fs.existsSync(path.join(resources, 'app.asar.unpacked/src/engines/antigravity/session_storage.py')), 'Python session storage must be importable outside the ASAR archive');
 assert.ok(fs.existsSync(path.join(resources, 'app.asar.unpacked/src/engines/antigravity/app_version.py')), 'Python version reader must be importable outside the ASAR archive');
-for (const file of ['goal-mcp-stdio.js', 'goal-tools.js', 'task-tools.js', 'conversation-tools.js', 'find-tools.js', 'context-tools.js', 'skill-tools.js', 'review-tools.js', 'memory-tools.js']) {
+for (const file of ['goal-mcp-stdio.js', 'goal-tools.js', 'goal-mcp-result.js', 'task-tools.js', 'conversation-tools.js', 'find-tools.js', 'context-tools.js', 'skill-tools.js', 'review-tools.js', 'memory-tools.js']) {
   assert.ok(fs.existsSync(path.join(resources, 'app.asar.unpacked/src/engines', file)), 'Goal MCP helper must run under bundled Node outside ASAR: ' + file);
 }
 assert.ok(fs.existsSync(path.join(resources, 'app.asar.unpacked/src/engines/antigravity/cli-bridge.cjs')), 'The Google CLI bridge must run under bundled Node outside ASAR');
+assert.ok(fs.existsSync(path.join(resources, 'app.asar.unpacked/src/main/word-com-edit.py')), 'The Word COM bridge must run under Python outside ASAR');
 for (const engine of ['claude', 'codex', 'dsh', 'kimi', 'antigravity', 'grok']) {
   const files = fs.readdirSync(path.join(resources, 'runtimes', engine));
   assert.ok(files.every(file => ['package.json', 'package-lock.json', 'runtime.json', 'requirements.lock', 'README.md'].includes(file)), 'Only download manifests belong in the base package: ' + engine);

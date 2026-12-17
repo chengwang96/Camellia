@@ -94,7 +94,7 @@ with sync_playwright() as p:
     expect(page.locator('.md-source-marker').first).to_have_attribute('href', 'https://example.com/a')
     expect(page.locator('.md-source-marker').first).to_have_attribute('target', '_blank')
     expect(page.locator('.md-source-marker').first).to_have_attribute('rel', 'noopener noreferrer')
-    expect(page.locator('#statusLine')).not_to_contain_text("reading 'some'")
+    expect(page.locator('body')).not_to_contain_text("reading 'some'")
     page.wait_for_timeout(800)
     page.screenshot(path=str(output / 'web-search-card.png'), animations='disabled')
     for error in errors:

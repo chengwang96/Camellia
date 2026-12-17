@@ -157,7 +157,9 @@ send({method:'turn/completed',params:{threadId:${JSON.stringify(nativeId)},turn:
       checks:Object.fromEntries(['isolatedSession','pinnedBinding','continuation','stopConfirmed','shellRestricted','mcpRestricted',
         'subagentsRestricted','escalationDisabled','conversationControlDisabled','toolsDisabled'].map(key=>[key,true]))})});
   const handle=adapter.create(input);
-  assert.deepEqual(await handle.execute({plan:{prompt:'Fixture request'},signal:new AbortController().signal,onEvent:()=>true}),{text:'Fixture answer'});
+  const result=await handle.execute({plan:{prompt:'Fixture request'},signal:new AbortController().signal,onEvent:()=>true});
+  assert.equal(result.text,'Fixture answer');
+  assert.ok(Number.isFinite(result.durationMs) && result.durationMs >= 0);
   const session=driver.sessions.get({conversationId:input.runtimeId});
   const pids=[session.client.proc.pid,...[1,2].map(depth=>Number(fs.readFileSync(path.join(h.dir,'pid-'+depth))))];
   assert.ok(pids.every(alive));

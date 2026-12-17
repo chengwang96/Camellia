@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory(prefix='attachment-cleanup-ui-', ignore_cleanup
             original.write_text('Preserved group draft', encoding='utf8')
             page.evaluate("""path => { const data = new DataTransfer(); data.setData('application/x-camellia-attachment-path', path);
               document.querySelector('#discussionSurface').shadowRoot.querySelector('#inputCard').dispatchEvent(new DragEvent('drop', {bubbles:true, dataTransfer:data})); }""", str(original))
-            expect(page.locator('#attachRow .attchip')).to_have_count(1)
+            expect(page.locator('#inputCard .attachment-editor .attachment-ref-chip')).to_have_count(1)
             draft = page.evaluate("() => { const key = Object.keys(localStorage).find(key => key.startsWith('camellia:discussion:draft:')); return {key, value: localStorage.getItem(key)}; }")
             copied = Path(json.loads(draft['value'])['attachments'][0]['path'])
             old = time.time() - 3 * 86400
@@ -79,11 +79,11 @@ with tempfile.TemporaryDirectory(prefix='attachment-cleanup-ui-', ignore_cleanup
             assert not any(queued.name in row['path'] for row in preview['candidates']), preview
             page.evaluate('draft => localStorage.setItem(draft.key, draft.value)', draft)
             page.reload()
-            expect(page.locator('#attachRow .attchip')).to_have_count(1)
+            expect(page.locator('#inputCard .attachment-editor .attachment-ref-chip')).to_have_count(1)
             assert page.evaluate('() => window.dshDesktop.storageScan()')['ok']
             page.goto((repo / 'src/renderer/discussions/discussions.html').as_uri())
             page.wait_for_load_state('networkidle')
-            expect(page.locator('#attachRow .attchip')).to_have_count(1)
+            expect(page.locator('#inputCard .attachment-editor .attachment-ref-chip')).to_have_count(1)
             orphan = root / 'app/remote/device-attachments' / ('a' * 64 + '.txt')
             orphan.parent.mkdir(parents=True, exist_ok=True)
             orphan.write_text('Unused remote copy', encoding='utf8')
@@ -96,8 +96,10 @@ with tempfile.TemporaryDirectory(prefix='attachment-cleanup-ui-', ignore_cleanup
             assert result['ok'] and not result['errors'], result
             assert not orphan.exists() and copied.exists()
             assert queued.exists()
-            page.locator('#attachRow .attchip-x').click()
-            expect(page.locator('#attachRow .attchip')).to_have_count(0)
+            chip = page.locator('#inputCard .attachment-editor .attachment-ref-chip').first
+            chip.hover()
+            chip.locator('.attachment-ref-remove').click()
+            expect(page.locator('#inputCard .attachment-editor .attachment-ref-chip')).to_have_count(0)
             deadline = time.monotonic() + 40
             while copied.exists() and time.monotonic() < deadline:
                 page.wait_for_timeout(200)

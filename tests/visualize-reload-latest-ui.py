@@ -1,4 +1,4 @@
-"""A historical card can explicitly rejoin the latest shared revision."""
+"""Opening the latest revision from a pinned card preserves its history."""
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -16,7 +16,7 @@ with sync_playwright() as playwright:
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.set_content(
-            f"<style>{host_css}</style><style>{theme}</style>"
+            f"<style>{theme}</style><style>{host_css}</style>"
             '<body style="margin:0"><div style="width:900px"><div id="host"></div></div></body>'
         )
         page.add_script_tag(content=bridge)
@@ -35,8 +35,9 @@ with sync_playwright() as playwright:
                     style: 'whale',
                     layoutVersion: 2,
                     revision,
-                    html: `<div id="revision">Revision ${revision}</div>`,
-                    state: {},
+                    html: `<div style="width:340px" id="revision">Revision ${revision}</div>`,
+                    historical: revision === 1,
+                    state: revision === 1 ? undefined : {page: 4},
                   }};
                 },
                 visualizeState: async () => ({ok: true}),
@@ -53,19 +54,25 @@ with sync_playwright() as playwright:
               document.querySelector('#host').append(card);
             }"""
         )
-        frame = page.frame_locator("iframe")
+        frame = page.locator("#host").frame_locator("iframe")
         expect(frame.locator("#revision")).to_have_text("Revision 1")
         assert page.evaluate("requests[0].revision") == 1
 
         page.locator(".visualize-more summary").click()
-        expect(page.locator('[data-card-action="reload"]')).to_have_text("Reload latest")
+        expect(page.locator('[data-card-action="reload"]')).to_have_text("View latest version")
         page.locator('[data-card-action="reload"]').click()
 
-        expect(frame.locator("#revision")).to_have_text("Revision 3")
-        expect(page.locator(".visualize-summary")).to_have_text("Latest revision")
+        dialog = page.get_by_role("dialog", name="Reload test · v3")
+        expect(dialog.frame_locator("iframe").locator("#revision")).to_have_text("Revision 3")
+        assert dialog.frame_locator("iframe").locator("#revision").evaluate(
+            'camelliaVisualize.state.get().page') == 4
+        dialog.get_by_role("button", name="Close").click()
+        expect(dialog).to_have_count(0)
+        expect(frame.locator("#revision")).to_have_text("Revision 1")
+        expect(page.locator(".visualize-summary")).to_have_text("Historical revision")
         assert page.evaluate("requests.at(-1).revision") is None
-        assert page.evaluate("document.querySelector('.visualize-block').dataset.visualizeRevision") == "3"
+        expect(page.locator(".visualize-version")).to_have_text("v1")
         assert not errors, errors
-        print("PASS: Reload latest leaves a pinned historical card and loads the live revision")
+        print("PASS: View latest version opens a preview without replacing the pinned card")
     finally:
         browser.close()

@@ -7,6 +7,7 @@ const os = require('node:os');
 const fs = require('node:fs');
 const path = require('node:path');
 const { AcpSession } = require('../src/engines/acp-session');
+const { DshSession } = require('../src/engines/dsh-session');
 const { AntigravityNativeAcp } = require('../src/engines/antigravity');
 
 function fixture(t, Session = AcpSession) {
@@ -147,6 +148,34 @@ test('ACP preserves text block boundaries in the accumulated result', t => {
   session.update({ sessionUpdate: 'tool_call', toolCallId: 'verify', title: 'Verify', status: 'completed' });
   session.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '<verify:pass> all green' } });
   assert.equal(session.text, 'Tests pass. All checks green.\n\n<verify:pass> all green');
+});
+
+test('DSH session stats arrive as their own update without replacing context occupancy', t => {
+  const { session } = fixture(t), events = [];
+  session.sessionId = 'dsh-stats'; session.spec.modeEngine = 'dsh';
+  session.running = true; session.replayEvents = []; session.onEvent = event => events.push(event);
+  session.update({ sessionUpdate: 'usage_update', used: 123, size: 1000,
+    _meta: { camelliaStats: { decodeMs: 500, decodeTokens: 25 } } });
+  const statsEvent = events.find(event => event.type === 'gui:usage');
+  assert.deepEqual(statsEvent.usage, { session_stats: { decodeMs: 500, decodeTokens: 25 } });
+  session.update({ sessionUpdate: 'usage_update', used: 123, size: 1000 });
+  assert.equal(events.filter(event => event.type === 'gui:usage').length, 1);
+});
+
+test('DSH restores historical composer stats once the native session is open', async t => {
+  const { session } = fixture(t, DshSession), events = [];
+  session.sessionId = 'dsh-stored'; session.spec.nativeHistory = true; session.spec.modeEngine = 'dsh';
+  session.ready = Promise.resolve(); session.onEvent = event => events.push(event);
+  const calls = [];
+  session.request = async (method, params) => {
+    calls.push([method, params.sessionId]);
+    return { decodeMs: 750, decodeTokens: 30 };
+  };
+  await session.restoreComposerStats();
+  await session.restoreComposerStats();
+  assert.deepEqual(calls, [['session/camellia_stats', 'dsh-stored']]);
+  assert.deepEqual(events.find(event => event.type === 'gui:usage').usage,
+    { session_stats: { decodeMs: 750, decodeTokens: 30 } });
 });
 
 test('Kimi waits for a task follow-up that races the original prompt response', async t => {

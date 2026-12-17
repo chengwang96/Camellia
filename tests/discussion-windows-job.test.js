@@ -247,7 +247,9 @@ process.stdin.on('end', () => process.exit(0));
 
 test('the real driver and native adapter release their pool only after Windows job verification', windows, async t => {
   const h = await adapterFixture(t);
-  assert.deepEqual(await h.done, { text: 'Fixture answer' });
+  const result = await h.done;
+  assert.equal(result.text, 'Fixture answer');
+  assert.ok(Number.isFinite(result.durationMs) && result.durationMs >= 0, 'native duration is preserved');
   const session = h.driver.sessions.get({ conversationId: h.input.runtimeId });
   const pids = [session.client.proc.pid, ...[1, 2].map(depth => Number(fs.readFileSync(path.join(h.dir, 'pid-' + depth), 'utf8')))];
   assert.ok(pids.every(alive));

@@ -5,15 +5,20 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const os = require('node:os');
 const { execFile, execFileSync } = require('node:child_process');
+const { promisify } = require('node:util');
 const { writeJson } = require('../shared/json-store');
 
 // Both probes are shared with the settings UI so an interpreter saved by hand
 // and one found on PATH are judged by exactly the same rules.
 const PYTHON_PROBE = 'import sys, json; print(json.dumps({"python": "%d.%d.%d" % sys.version_info[:3]}))';
 const SDK_PROBE = 'import google.antigravity';
+const runFile = promisify(execFile);
 
 function parsePythonVersion(output) {
-  try { return JSON.parse(String(output || '').trim().split(/\r?\n/).pop())?.python || null; }
+  // execFileSync returns stdout directly, while promisify(execFile) returns
+  // { stdout, stderr }. Accept both so sync and async detection agree.
+  const text = output && typeof output === 'object' ? output.stdout : output;
+  try { return JSON.parse(String(text || '').trim().split(/\r?\n/).pop())?.python || null; }
   catch { return null; }
 }
 
@@ -64,7 +69,7 @@ function detectSystemPython({ platform = process.platform, env = process.env, ho
 const pendingPythonProbes = new WeakMap();
 
 async function detectSystemPythonAsync({ platform = process.platform, env = process.env, home = os.homedir(),
-  probe = execFile, cache = new Map() } = {}) {
+  probe = runFile, cache = new Map() } = {}) {
   let pending = pendingPythonProbes.get(cache);
   if (!pending) { pending = new Map(); pendingPythonProbes.set(cache, pending); }
   for (const candidate of pythonCandidates({ platform, env, home })) {
@@ -79,7 +84,7 @@ async function detectSystemPythonAsync({ platform = process.platform, env = proc
         const task = (async () => {
           const options = { timeout: 5000, maxBuffer: 65536, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
             env: { ...env, PYTHONUTF8: '1', PYTHONDONTWRITEBYTECODE: '1' } };
-          let found = null;
+          let found = null, retry = false;
           try {
             const version = parsePythonVersion(await probe(candidate.file, [...candidate.prefix, '-c', PYTHON_PROBE], options));
             if (version && Number(version.split('.')[0]) >= 3) {
@@ -87,8 +92,13 @@ async function detectSystemPythonAsync({ platform = process.platform, env = proc
               try { await probe(candidate.file, [...candidate.prefix, '-c', SDK_PROBE], options); antigravitySdk = true; } catch {}
               found = { file: candidate.file, version, antigravitySdk };
             }
-          } catch { found = null; }
-          cache.set(key, found);
+          } catch (error) {
+            // A timeout, a busy interpreter or a temporarily unreadable SDK can
+            // fail without meaning this file is not a usable Python. Cache only
+            // definite answers so the next state read can recover.
+            if (error?.code === 'ETIMEDOUT' || error?.killed) retry = true;
+          }
+          if (!retry) cache.set(key, found);
           return found;
         })().finally(() => pending.delete(key));
         pending.set(key, task);

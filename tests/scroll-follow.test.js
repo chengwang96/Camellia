@@ -43,6 +43,7 @@ function scrollFixture() {
     chat: {}, document: { body: {} },
     window: { addEventListener(type, callback) { listeners.window.set(type, callback); } },
     performance: { now: () => 1000 }, setTimeout() {}, clearTimeout() {}, saveDraft() {},
+    textQuotes: { getQuotes: () => [], hasQuotes: () => false, setQuotes() {}, clear() {} },
     ResizeObserver: class { constructor(callback) { resize = callback; } observe() {} },
     sessionOpenSeq: 1, userScrollIntentUntil: 0, userScrollActive: false,
     followScrollFrame: null, running: false, followRunOutput: false, replayingLiveSnapshot: false,
@@ -84,6 +85,22 @@ test('idle history keeps following delayed media layouts after the initial scrol
     assert.equal(state.chatScroll.scrollTop, height - state.chatScroll.clientHeight);
     assert.equal(state.running, false);
   }
+});
+
+test('a card layout change preserves a history reading position', () => {
+  const { state, dispatch, layout, resize } = scrollFixture();
+  state.scrollToLatest();
+  layout();
+  state.chatScroll.scrollTop = 900;
+  state.chatScroll.scrollHeight = 3000;
+  state.performance.now = () => 2000;
+  state.userScrollIntentUntil = 2250;
+  dispatch('scroll');
+  state.userScrollIntentUntil = 0;
+  resize();
+  layout();
+  assert.equal(state.chatScroll.scrollTop, 900);
+  assert.equal(state.followRunOutput, false);
 });
 
 test('delayed media respects idle history reading and follows again on bottom return', () => {
@@ -216,6 +233,7 @@ test('composer draft writes coalesce and an immediate save cancels the pending w
     context: { sessionId: 'session', workspaceId: null },
     pendingConversationSend: () => null, draftKey: () => 'session', input: { value: 'draft' },
     attachments: [], pendingForkId: null, harnessId: 'claude', currentFastMode: false,
+    textQuotes: { getQuotes: () => [], hasQuotes: () => false, setQuotes() {}, clear() {} },
     writeUi: () => { writes++; return true; }, readUi: () => null,
     setTimeout(callback) { const id = ++nextTimer; timers.set(id, callback); return id; },
     clearTimeout(id) { timers.delete(id); },
@@ -242,5 +260,5 @@ test('history is revealed before live replay and final scrolling follows the rea
   assert.match(history, /resetConversationView\(\);\s*followRunOutput = true;\s*userScrollActive = false;\s*userScrollIntentUntil = 0;/);
   assert.match(history, /restoreDraft\(\);[\s\S]*await applyLiveRun\(res\.live, historyOptions\)[\s\S]*void goalUI\.refresh\(\);[\s\S]*if \(followRunOutput && !userScrollActive\) scrollToLatest\(\);\s*return true;/);
   const live = source.slice(source.search(/  async function applyLiveRun\(/), source.indexOf('  // ---------- settings panel'));
-  assert.match(live, /renderHistoryMessages\(live\.messages, live\.historyPage, \{ recoverFailure(?:, requestUsage)? \}\)[\s\S]*scrollToLatest\(\);[\s\S]*classList\.remove\('history-opening'\)[\s\S]*for \(let index = 0; index < replayEvents\.length; index\+\+\)/);
+  assert.match(live, /renderHistoryMessages\(live\.messages, live\.historyPage, \{ recoverFailure(?:, requestUsage)?(?:, sessionStats)? \}\)[\s\S]*scrollToLatest\(\);[\s\S]*classList\.remove\('history-opening'\)[\s\S]*for \(let index = 0; index < replayEvents\.length; index\+\+\)/);
 });

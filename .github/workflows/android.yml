@@ -180,6 +180,7 @@ jobs:
             RemoteHistoryLoadingTest RemoteUsageTest SentImageGalleryTest WorkbenchScrollTest
             RemoteStartupTest WorkbenchRefreshTest RemoteAutomationTest PendingCommandTest
             RemoteRichControlsTest MobileLayoutRefinementTest RemoteSettingsTest RemoteConnectionTest
+            RemoteDiscussionRecoveryTest
             ComputerSelectionTest ConnectionTestDialogTest RemoteComposerInputTest RemoteViewportTest
             RemoteMessageQueueTest NavigationTest PopupPowerSaveTest ArtifactNotificationTest
             DownloadDirectoryTest RemoteConversationStatusTest RemoteAttachmentRenderingTest RemoteKeepAliveTest
@@ -190,7 +191,7 @@ jobs:
             UiConsistencyTest SettingsControlsTest SubtaskPageLayoutTest ModernSettingsLayoutTest NavigationVeilTest SettingsFeedbackTest
             ChoiceDropdownTest ComposerAttachmentOverflowTest RemoteApprovalSheetTest WorkbenchServersTest ConversationListScrollTest
             VisualizationDialogTest RemoteDownloadIntegrityTest LocalChatTest
-            CardViewerTest ChatReadingTest EditorInputTest VisualizationRotationTest
+            CardViewerTest ChatReadingTest ChatDockLayoutTest EditorInputTest VisualizationRotationTest
             DesktopRestartTest EmbeddedNetworkTest
           )
           tablet_classes=(

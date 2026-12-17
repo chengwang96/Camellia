@@ -40,14 +40,18 @@ function visualizationDocument(card, theme = 'light') {
     ? card.state : {}).replace(/</g, '\\u003c')
     .replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   const bridge = '<script>(function(){' +
-    'var stateValue=' + state + ';var dataCache=null;' +
+    'var stateValue=' + state + ';var pendingState=null;var dataCache=null;' +
+    'window.__camelliaTakeCardState=function(){var value=pendingState;pendingState=null;return value;};' +
     'function clone(value){try{return JSON.parse(JSON.stringify(value));}catch(_){return null;}}' +
     'function scanData(){if(dataCache)return dataCache;dataCache={};var scripts=document.querySelectorAll("script[data-viz-name]");' +
     'for(var index=0;index<scripts.length;index++){if(scripts[index].type!=="application/json")continue;var name=scripts[index].getAttribute("data-viz-name");if(!name)continue;try{dataCache[name]=JSON.parse(scripts[index].textContent||"null");}catch(_){dataCache[name]=null;}}return dataCache;}' +
     'window.camelliaVisualize={version:2,presentation:{clickToAdvance:true},state:{get:function(){return clone(stateValue);},' +
-    'set:function(value){if(!value||typeof value!=="object"||Array.isArray(value))return false;try{stateValue=JSON.parse(JSON.stringify(value));return true;}catch(_){return false;}},' +
+    'set:function(value){if(!value||typeof value!=="object"||Array.isArray(value))return false;try{' +
+    'var json=JSON.stringify(value);if(new TextEncoder().encode(json).length>65536)return false;' +
+    'var next=JSON.parse(json);if(!next||typeof next!=="object"||Array.isArray(next))return false;' +
+    'stateValue=next;pendingState=json;return true;}catch(_){return false;}},' +
     'patch:function(value){if(!value||typeof value!=="object"||Array.isArray(value))return false;return window.camelliaVisualize.state.set(Object.assign({},stateValue,value));},' +
-    'reset:function(){stateValue={};return true;}},' +
+    'reset:function(){return window.camelliaVisualize.state.set({});}},' +
     'data:{get:function(name){var data=scanData();return Object.prototype.hasOwnProperty.call(data,name)?clone(data[name]):null;},' +
     'list:function(){return Object.keys(scanData());},has:function(name){return Object.prototype.hasOwnProperty.call(scanData(),name);}},' +
     'fill:function(){return false;},action:function(){return false;}};' +

@@ -74,11 +74,12 @@ const file = () => legacy
 window.dshDesktop = {
   platform: 'win32',
   previewFile: async () => ({ok: true, file: file()}),
+  previewWordPdf: async () => ({ok: true, pdfUrl: 'camellia-preview://test/preview.pdf'}),
   savePreviewWord: async (token, paragraphs) => {
     if (token !== 'word-token') return {ok: false, error: 'Reopen the document before editing it.'};
     state.saves.push(paragraphs);
     for (const edit of paragraphs) state.paragraphs[edit.index] = edit.text;
-    return {ok: true, file: {size: 2048, modifiedAt: Date.now()}, paragraphs: state.paragraphs};
+    return {ok: true, file: {size: 2048, modifiedAt: Date.now()}, paragraphs: state.paragraphs, pdfPreparing: true};
   },
   previewWordCell: async (token, index) => ({ok: true,
     html: '<p class="cell-preview" style="font-weight:700">' + String(state.paragraphs[index])

@@ -161,6 +161,9 @@ bridge = r"""(() => {
         manyGraph = MANY_GRAPH, blocks = BLOCKS;
   const loadById = id => id === second.id ? second : id === many.id ? many : fixture;
   let reviewConsent = {id:'consent-1', reviewerEngine:'claude', mode:'adversarial', focus:'data loss'};
+  let reviewDefaults = { reviewerEngine:'claude', mode:'adversarial', allowAgentReviews:false };
+  window.reviewDefaultSaves = [];
+  window.reviewSaved = reviewDefaults;
   window.previousContextHeld = 0;
   window.holdPreviousContext = false;
   window.failSecondContext = false;
@@ -222,7 +225,15 @@ bridge = r"""(() => {
       if (action === 'goal-get') return {ok:true,goal:null};
       return {ok:true};
     },
-    workbenchSettings: async () => ({ok:true,conversations:{mode:'direct'}}),
+    workbenchSettings: async () => ({ok:true,conversations:{mode:'direct'},reviewDefaults}),
+    workbenchSaveSettings: async patch => {
+      if (patch.reviewDefaults) {
+        reviewDefaults = { ...reviewDefaults, ...patch.reviewDefaults };
+        window.reviewSaved = reviewDefaults;
+        window.reviewDefaultSaves.push(patch.reviewDefaults);
+      }
+      return {ok:true};
+    },
     onLanguageChanged: fn => { window.changeLanguage = fn; return () => {}; },
     onConversationEvent: () => {},
     onConversationGoal: () => {},
@@ -375,10 +386,13 @@ with sync_playwright() as p:
     assert close_state == {'hidden': False, 'closing': True, 'open': False}, close_state
     expect(page.locator('#contextPanel')).to_be_hidden()
     assert page.locator('#reviewChip').count() == 0
+    page.locator('#reviewToggle').click()
+    expect(page.locator('#reviewPanel')).to_be_visible()
     expect(page.locator('.review-consent-card')).to_be_visible()
     expect(page.locator('.review-consent-card')).to_contain_text('cross-engine review')
     page.locator('.review-consent-card button.btn-primary').click()
     expect(page.locator('.review-consent-card')).to_have_count(0)
+    page.locator('#reviewClose').click()
     page.locator('#workPanelToggle').click()
     expect(page.locator('#workPanel')).to_be_visible()
     page.locator('#reviewToggle').click()
@@ -401,6 +415,17 @@ with sync_playwright() as p:
     expect(page.locator('#reviewAgentConsent')).not_to_be_checked()
     page.locator('#reviewAgentConsent').check()
     expect(page.locator('#reviewAgentConsent')).to_be_checked()
+    expect(page.locator('#reviewDefaultEngine')).to_have_value('claude')
+    expect(page.locator('#reviewDefaultMode')).to_have_value('adversarial')
+    expect(page.locator('#reviewDefaultAgentConsent')).not_to_be_checked()
+    page.locator('#reviewDefaultEngine').select_option('codex')
+    page.locator('#reviewDefaultMode').select_option('standard')
+    page.locator('#reviewDefaultAgentConsent').check()
+    expect(page.locator('#reviewDefaultsStatus')).to_contain_text('Defaults saved')
+    assert page.evaluate('reviewSaved.reviewerEngine') == 'codex'
+    assert page.evaluate('reviewSaved.mode') == 'standard'
+    assert page.evaluate('reviewSaved.allowAgentReviews') is True
+    assert page.evaluate('reviewDefaultSaves.length') == 3
     expect(page.locator('#reviewMaxTokens, #reviewGate, #reviewTurnGate, #reviewOverrideGate')).to_have_count(0)
     page.locator('#reviewAdvanced').evaluate("node => { node.open = false; }")
     page.locator('#reviewStart').click()

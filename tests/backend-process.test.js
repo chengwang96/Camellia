@@ -146,3 +146,22 @@ test('DSH launch authentication is captured across chunks, scoped to its own ser
   assert.ok(visited.every(url => url.startsWith('http://127.0.0.1:19097')));
   assert.ok(!logs.join('\n').includes('local-token')); assert.ok(!logs.join('\n').includes('untrusted'));
 });
+
+test('backend output follows detailed logging while startup failures stay visible', async t => {
+  const logs = [], verbose = [];
+  let waiting;
+  const probing = new Promise(resolve => { waiting = resolve; });
+  const log = line => logs.push(line);
+  log.verbose = line => verbose.push(line);
+  const f = fixture(t, { log, probe: async () => { waiting(); return 200; } });
+  const pending = f.backend.start(f.options);
+  await probing;
+  f.processes[0].stdout.emit('data', 'routine server output\n');
+  f.processes[0].stderr.emit('data', 'TypeError: handler crashed\n');
+  await pending;
+
+  assert.ok(verbose.includes('[backend stdout] routine server output'));
+  assert.ok(!verbose.includes('[backend stderr] TypeError: handler crashed'));
+  assert.ok(verbose.some(line => line.startsWith('spawning node="fake"')));
+  assert.deepEqual(logs, ['[backend stderr] TypeError: handler crashed']);
+});

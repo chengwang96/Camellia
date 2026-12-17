@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "chromeDevToolsMcp": {
+    "version": "1.16.0",
+    "gitCommit": "8c6159ed34145b0010343e89996c508dbfbdabec",
+    "release": "https://github.com/ChromeDevTools/chrome-devtools-mcp/releases/tag/chrome-devtools-mcp-v1.16.0",
+    "npmIntegrity": "sha512-0t1cGc7vJ/msIvAqCklLOA7APphfSSkwdzQiO7wYbLXoJD1aswPfiBpR3K271i/5/6Den7seXCnkeXGVO0G1aw==",
+    "license": "Apache-2.0"
+  },
+  "cuaDriver": {
+    "version": "0.73.7",
+    "gitCommit": "fb3fb6b9a05ac64c9a3775e226814aab2718a0c9",
+    "release": "https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.73.7",
+    "windowsX64Asset": "cua-driver-rs-0.73.7-windows-x86_64.zip",
+    "windowsX64Sha256": "d8a984cfad3207abab60fdf80e14b9aeefb81f7676d6f71941611efa264abf7c",
+    "license": "MIT"
+  }
+}

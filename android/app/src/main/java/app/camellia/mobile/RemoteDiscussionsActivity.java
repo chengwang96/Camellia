@@ -309,8 +309,13 @@ public final class RemoteDiscussionsActivity extends Activity {
             composer.addTool(permissionButton, expandedPermission ? -2 : 48);
             attachmentStrip = new android.widget.HorizontalScrollView(this); attachmentStrip.setHorizontalScrollBarEnabled(false);
             attachmentTray = new LinearLayout(this); attachmentStrip.addView(attachmentTray); bar.addView(attachmentStrip, 0); renderAttachments();
-            android.widget.HorizontalScrollView horizontal = new android.widget.HorizontalScrollView(this); horizontal.setHorizontalScrollBarEnabled(false);
-            roster = new LinearLayout(this); roster.setGravity(Gravity.CENTER_VERTICAL); horizontal.addView(roster); bar.addView(horizontal, 0);
+            LinearLayout recipients = column(); recipients.setTag("discussionRecipients");
+            recipients.setBackgroundColor(style.background);
+            recipients.setPadding(dp(12), 0, dp(12), dp(6));
+            roster = new LinearLayout(this); roster.setOrientation(LinearLayout.VERTICAL);
+            roster.setGravity(Gravity.CENTER_VERTICAL); roster.setTag("discussionRecipientRow");
+            recipients.addView(roster, new LinearLayout.LayoutParams(-1, -2));
+            dock.addView(recipients, dock.indexOfChild(bar));
             restoring = true;
             JSONObject draft = drafts.optJSONObject(groupId); composer.input.setText(draft == null ? "" : draft.optString("text"));
             restoring = false;
@@ -324,6 +329,7 @@ public final class RemoteDiscussionsActivity extends Activity {
             LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(-1, -2); barParams.bottomMargin = dp(8); dock.addView(bar, barParams);
         }
         status = text("", 11, style.muted); status.setTag("discussionStatus");
+        status.setSingleLine(true); status.setMinLines(1); status.setEllipsize(TextUtils.TruncateAt.END);
         workStatus = new ChatStatusLine(status, style, chinese);
         if (!lastError.isEmpty()) workStatus.error(lastError, false);
         if (discussionDock == null) {
@@ -492,17 +498,34 @@ public final class RemoteDiscussionsActivity extends Activity {
         for (JSONObject participant : liveMembers()) rosterKey.put(new JSONArray().put(participant.optString("id")).put(participant.optString("name")).put(selected.contains(participant.optString("id"))));
         String signature = rosterKey.toString();
         if (!signature.equals(rosterSignature)) {
-        rosterSignature = signature; roster.removeAllViews();
-        TextView choose = text(tr("选择回答者", "Respondents"), 12, style.muted); choose.setPadding(dp(8), 0, dp(8), 0); roster.addView(choose);
-        for (JSONObject p : liveMembers()) {
-            String id = p.optString("id"); live.add(id);
-            TextView chip = button("@" + p.optString("name"), "discussionSelect:" + id, () -> {
-                if (!selected.remove(id)) selected.add(id); saveDraft(); renderGroup();
-            });
-            chip.setTextColor(selected.contains(id) ? style.accent : style.muted); chip.setSelected(selected.contains(id));
-            chip.setContentDescription((selected.contains(id) ? tr("已选择：", "Selected: ") : tr("选择回答者：", "Select respondent: ")) + p.optString("name"));
-            LinearLayout.LayoutParams spacing = new LinearLayout.LayoutParams(-2, dp(40)); spacing.setMargins(dp(4), 0, dp(4), dp(4)); roster.addView(chip, spacing);
-        }
+            rosterSignature = signature; roster.removeAllViews();
+            LinearLayout current = new LinearLayout(this); current.setOrientation(LinearLayout.HORIZONTAL);
+            current.setGravity(Gravity.CENTER_VERTICAL); roster.addView(current);
+            int available = roster.getWidth() - roster.getPaddingLeft() - roster.getPaddingRight();
+            if (available <= 0) available = getResources().getDisplayMetrics().widthPixels
+                - dp(2 * ChatStyle.PAGE_SIDE_DP) - dp(24);
+            int used = 0;
+            TextView choose = text(tr("选择回答者", "Respondents"), 12, style.muted);
+            choose.setPadding(dp(8), 0, dp(8), 0); current.addView(choose);
+            choose.measure(0, 0); used += choose.getMeasuredWidth();
+            for (JSONObject p : liveMembers()) {
+                String id = p.optString("id"); live.add(id);
+                TextView chip = button("@" + p.optString("name"), "discussionSelect:" + id, () -> {
+                    if (!selected.remove(id)) selected.add(id); saveDraft(); renderGroup();
+                });
+                chip.setTextColor(selected.contains(id) ? style.accent : style.muted); chip.setSelected(selected.contains(id));
+                chip.setContentDescription((selected.contains(id) ? tr("已选择：", "Selected: ") : tr("选择回答者：", "Select respondent: ")) + p.optString("name"));
+                chip.measure(0, 0);
+                int width = chip.getMeasuredWidth() + dp(8);
+                if (used + width > available && current.getChildCount() > 1) {
+                    current = new LinearLayout(this); current.setOrientation(LinearLayout.HORIZONTAL);
+                    current.setGravity(Gravity.CENTER_VERTICAL); current.setPadding(0, dp(4), 0, 0);
+                    roster.addView(current); used = 0;
+                }
+                LinearLayout.LayoutParams spacing = new LinearLayout.LayoutParams(-2, dp(40));
+                spacing.setMargins(dp(4), 0, dp(4), dp(4)); current.addView(chip, spacing);
+                used += width;
+            }
         }
         List<View> desired = new ArrayList<>(); java.util.Set<String> retained = new java.util.HashSet<>();
         content.setGravity(messages.isEmpty() ? Gravity.CENTER : Gravity.TOP);
@@ -846,7 +869,7 @@ public final class RemoteDiscussionsActivity extends Activity {
         composerAttachments.replace(images, documents);
         if (attachmentTray == null) return;
         attachmentStrip.setVisibility(images.isEmpty() && documents.isEmpty() ? View.GONE : View.VISIBLE);
-        ChatImageTray.fill(this, attachmentTray, images, style.surface, chinese, index -> { if (pending.length() == 0) { images.remove(index); renderAttachments(); saveDraft(); controls(); } });
+        ChatImageTray.fill(this, attachmentTray, images, chinese, index -> { if (pending.length() == 0) { images.remove(index); renderAttachments(); saveDraft(); controls(); } });
         ChatDocumentTray.append(this, attachmentTray, documents, chinese, index -> { if (pending.length() == 0) { documents.remove(index); renderAttachments(); saveDraft(); controls(); } });
     }
 

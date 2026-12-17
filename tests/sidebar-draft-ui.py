@@ -52,7 +52,9 @@ with sync_playwright() as playwright:
     page.evaluate('addAttachments(["D:/Fixture/attachment-only.txt"])')
     expect(status).to_have_text('Draft')
     assert 'is-draft' in status.get_attribute('class')
-    page.locator('#attachRow .attchip-x').first.click()
+    chip = page.locator('#inputCard .attachment-ref-chip').first
+    chip.hover()
+    chip.locator('.attachment-ref-remove').click()
     expect(status).not_to_have_text('Draft')
     assert 'is-draft' not in status.get_attribute('class')
 
@@ -105,7 +107,7 @@ def test_new_session_drafts():
             page.add_init_script(ipc_bridge + """(() => {
               const call = window.testCall;
               window.testCall = async (method, payload) => {
-                if (['onCalendarChanged', 'onWebSurfaceState'].includes(method)) return;
+                if (['onCalendarChanged', 'onWebSurfaceState', 'onComputerUseProfile'].includes(method)) return;
                 const result = await call(method, payload);
                 if (window.dropDraftResponse && method === 'conversationCommand' && payload.action === 'create-draft-session') {
                   window.dropDraftResponse = false;
@@ -148,12 +150,12 @@ def test_new_session_drafts():
             file_id = page.evaluate('context.draftId')
             page.locator('#attachBtn').click()
             page.get_by_role('button', name='Files', exact=True).click()
-            expect(page.locator('#attachRow')).to_contain_text('notes.txt')
+            expect(page.locator('#inputCard .attachment-ref-name').filter(has_text='notes.txt')).to_have_count(1)
             new_project_session.click()
             wait_for_session(None)
             expect_draft(project, file_id)
             expect(composer).to_have_value('')
-            expect(page.locator('#attachRow .attchip-x')).to_have_count(0)
+            expect(page.locator('#inputCard .attachment-ref-name').filter(has_text='notes.txt')).to_have_count(0)
             assert command('load-session', file_id)['workspaceId'] == workspace
 
             retry_id = page.evaluate('context.draftId')
@@ -184,14 +186,15 @@ def test_new_session_drafts():
             rpc('restart')
             page.reload(wait_until='networkidle')
             wait_for_session(None)
+            expect(composer).to_have_value('')
             session_row(file_id).click()
             wait_for_session(file_id)
-            expect(composer).to_have_value('')
-            expect(page.locator('#attachRow')).to_contain_text('notes.txt')
+            expect(composer).to_have_value('[Attachment #1][Attachment #2]')
+            expect(page.locator('#inputCard .attachment-ref-name').filter(has_text='notes.txt')).to_have_count(1)
             session_row(text_id).click()
             wait_for_session(text_id)
             expect(composer).to_have_value('Unsent text to keep')
-            expect(page.locator('#attachRow .attchip-x')).to_have_count(0)
+            expect(page.locator('#inputCard .attachment-ref-name').filter(has_text='notes.txt')).to_have_count(0)
 
             rpc('configureTestApi')
             page.locator('#send').click()

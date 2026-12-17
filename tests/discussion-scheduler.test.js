@@ -59,6 +59,19 @@ test('scheduler denies unverified bindings before planning or launching', async 
   assert.deepEqual(h.events.map(e => e.reason), ['unknown-runtime-policy', 'unknown-runtime-policy']);
 });
 
+test('completed deliveries persist their measured usage for the discussion footer', async t => {
+  const h = setup(t);
+  h.send('metrics', [h.a.id]); await tick();
+  const usage = { input_tokens: 12000, cache_read_input_tokens: 3000, cache_creation_input_tokens: 0,
+    output_tokens: 420, context_window: 128000 };
+  h.calls[0].completion.resolve({ text: 'Measured answer', usage, durationMs: 1800 }); await tick();
+  const delivery = h.manager.get(h.group.id).deliveries.find(d => d.requestId === 'metrics');
+  assert.equal(delivery.status, 'completed');
+  assert.deepEqual(delivery.usage, { ...usage, duration_ms: 1800 });
+  assert.equal(delivery.usage.duration_ms, 1800);
+  assert.deepEqual(h.manager.get(h.group.id).deliveries.find(d => d.id === delivery.id).usage, { ...usage, duration_ms: 1800 });
+});
+
 test('account suspension drains only affected members, cancels their queues and never replays on resume', async t => {
   const h = setup(t);
   h.manager.configureMember(h.group.id, h.b.id, { accountRef: 'other-account' });

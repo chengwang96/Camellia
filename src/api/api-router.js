@@ -2,6 +2,7 @@
 
 const http = require('node:http');
 const fs = require('node:fs');
+const { readJson, writeJson } = require('../shared/json-store');
 const { createHash, randomUUID } = require('node:crypto');
 const { modelId, modelRoutes, normalizeConfig, loadConfig, writeConfig, publicState, DEFAULT_PORT, PRESETS } = require('./api-router-config');
 const { convertRequest, convertResponse, SSEParser, StreamConverter, frame } = require('./api-protocol');
@@ -112,9 +113,36 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
   const PROVIDER_CIRCUIT_FAILURES = 2;
   const PROVIDER_CIRCUIT_WINDOW_MS = 5 * 60 * 1000;
   const PROVIDER_CIRCUIT_MAX_MS = 5 * 60 * 1000;
-  // Affinity is memory-only: a restart may rebalance cleanly, and a retry
-  // after a failed route gets a fresh choice instead of reviving a dead key.
+  const affinityFile = configPath + '.session-routes.json';
   const sessionRoutes = new Map();
+  let affinityDirty = false;
+  const digest = value => createHash('sha256').update(value).digest('hex');
+  const bindingId = (model, key) => model + '\0' + digest(key);
+  // A replaced credential or endpoint must not inherit the previous account's sessions.
+  const routeId = ({ provider, key }) => digest(key.id + '\0' + quotaIdentity(provider, key));
+  function pruneBindings() {
+    const valid = new Set();
+    for (const provider of cfg.providers) if (provider.enabled) {
+      for (const key of provider.keys) if (key.enabled) {
+        const id = routeId({ provider, key });
+        for (const model of provider.models) valid.add(modelId(model.id) + '\0' + id);
+      }
+    }
+    for (const [binding, id] of sessionRoutes) {
+      const model = binding.split('\0')[0];
+      if (!valid.has(model + '\0' + id)) {
+        sessionRoutes.delete(binding);
+        affinityDirty = true;
+      }
+    }
+  }
+  function saveBindings() {
+    if (!affinityDirty) return;
+    try {
+      writeJson(affinityFile, { version: 1, entries: [...sessionRoutes] });
+      affinityDirty = false;
+    } catch (e) { log('Could not save session routes: ' + e.message); }
+  }
   let sessionCursor = 0;
   const retiredRequests = new Map();
   const scopes = new RequestScopes();
@@ -149,7 +177,7 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
       const old = cfg.providers.find(x => x.id === p.id)?.keys.find(x => x.id === k.id && x.key === k.key);
       if (old && cfg.usage[k.id]) latest.usage[k.id] = cfg.usage[k.id];
     }
-    cfg = latest; diskMtime = mtime; reconcileQuota();
+    cfg = latest; pruneBindings(); diskMtime = mtime; reconcileQuota();
     void refreshModels().catch(() => {});
     // A data transfer can replace the pool without changing the port. Let the
     // host update managed CLI clients and the UI after the router re-reads it.
@@ -159,6 +187,7 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
     clearTimeout(saveTimer); saveTimer = null;
     refreshDisk();
     writeConfig(configPath, cfg);
+    saveBindings();
     diskMtime = fs.statSync(configPath).mtimeMs;
   }
   function changed() {
@@ -190,6 +219,16 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
   let quotaRevision = 0;
   let quotaTimer = null, quotaRunning = null;
   const quotaIdentity = (provider, key) => createHash('sha256').update(JSON.stringify([provider.id, provider.baseUrl, provider.anthropicBaseUrl, key.key])).digest('hex');
+  try {
+    const saved = readJson(affinityFile, null);
+    if (saved?.version === 1 && Array.isArray(saved.entries)) {
+      for (const pair of saved.entries.slice(-4096)) {
+        if (Array.isArray(pair) && typeof pair[0] === 'string' && /^[^\0]+\0[a-f0-9]{64}$/.test(pair[0])
+          && typeof pair[1] === 'string' && /^[a-f0-9]{64}$/.test(pair[1])) sessionRoutes.set(pair[0], pair[1]);
+      }
+      pruneBindings();
+    }
+  } catch (e) { log('Could not restore session routes: ' + e.message); }
   function currentQuotaIdentity(keyId) {
     for (const provider of cfg.providers) {
       const key = provider.enabled && provider.keys.find(entry => entry.id === keyId && entry.enabled);
@@ -358,10 +397,11 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
   // Load is shared across models/protocols on this account. Credential or
   // endpoint changes get a fresh identity while old requests finish normally.
   function keyLoad(provider, key) { return keyRequests.get(quotaIdentity(provider, key)) || 0; }
-  function sessionRouteFor(model, key) { return key ? sessionRoutes.get(model + '\0' + key) || '' : ''; }
+  function sessionRouteFor(model, key) { return key ? sessionRoutes.get(bindingId(model, key)) || '' : ''; }
   function sessionLoad(route) {
     let count = 0;
-    for (const id of sessionRoutes.values()) if (id === route.provider.id + '\0' + route.key.id) count++;
+    const target = routeId(route);
+    for (const id of sessionRoutes.values()) if (id === target) count++;
     return count;
   }
   function nextRoute(remaining, model, protocol, sessionKey = '') {
@@ -379,7 +419,7 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
       return unchanged;
     });
     const sessionKeyId = sessionKey && sessionRouteFor(model, sessionKey);
-    const preferred = eligible.find(route => route.provider.id + '\0' + route.key.id === sessionKeyId)
+    const preferred = eligible.find(route => routeId(route) === sessionKeyId)
       || eligible.find(route => route.key.id === cfg.active[model]) || eligible.reduce((best, route) =>
       route.provider.priority > best.provider.priority ? route : best, eligible[0]);
     const selectable = cfg.routing.multiKeyFailover ? eligible.filter(route => available(route, model))
@@ -388,7 +428,7 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
     // Spread overlapping requests across all keys at the highest available
     // priority. Equal loads keep the active route/provider order; a busy high
     // priority route still takes precedence over an idle lower priority route.
-    const affinity = selectable.find(route => route.provider.id + '\0' + route.key.id === sessionKeyId);
+    const affinity = selectable.find(route => routeId(route) === sessionKeyId);
     let selected = affinity;
     if (!selected && sessionKey && cfg.routing.multiKeyConcurrency) {
       // A new conversation prefers the idlest key at the highest priority,
@@ -399,7 +439,7 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
       // belongs to the account, so only one candidate per key enters the pool.
       const seen = new Set();
       const pool = selectable.filter(route => route.provider.priority === topPriority
-        && !seen.has(route.provider.id + '\0' + route.key.id) && seen.add(route.provider.id + '\0' + route.key.id));
+        && !seen.has(routeId(route)) && seen.add(routeId(route)));
       const offset = sessionCursor++ % pool.length;
       const rotated = [...pool.slice(offset), ...pool.slice(0, offset)];
       selected = rotated.reduce((best, route) => sessionLoad(route) < sessionLoad(best)
@@ -415,7 +455,11 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
   }
   function bindSession(route, model, sessionKey) {
     if (!sessionKey) return;
-    sessionRoutes.set(model + '\0' + sessionKey, route.provider.id + '\0' + route.key.id);
+    const id = bindingId(model, sessionKey);
+    const target = routeId(route);
+    if (sessionRoutes.get(id) !== target) affinityDirty = true;
+    sessionRoutes.delete(id);
+    sessionRoutes.set(id, target);
     // Bound routes are advisory and must not accumulate forever.
     if (sessionRoutes.size > 4096) {
       for (const key of sessionRoutes.keys()) {
@@ -426,8 +470,8 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
   }
   function releaseSession(model, sessionKey, boundId = '') {
     if (!sessionKey) return;
-    const id = model + '\0' + sessionKey;
-    if (!boundId || sessionRoutes.get(id) === boundId) sessionRoutes.delete(id);
+    const id = bindingId(model, sessionKey);
+    if (!boundId || sessionRoutes.get(id) === boundId) affinityDirty = sessionRoutes.delete(id) || affinityDirty;
   }
   function failed(route, model, status, kind, headers = {}, tokens = {}, trackUsage = true, previousCooldown) {
     const usage = usageFor(route);
@@ -810,7 +854,7 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
       const routeFailure = result.kind !== 'protocol' && result.kind !== 'empty_response';
       // A failed route must not keep attracting this conversation's retries or
       // its next turn. The session then distributes to another key normally.
-      if (!auxiliary && routeFailure) releaseSession(model, sessionKey, route.provider.id + '\0' + route.key.id);
+      if (!auxiliary && routeFailure) releaseSession(model, sessionKey, routeId(route));
       // Unsupported features are request-specific, not an exhausted credential.
       if (!auxiliary && routeFailure) failed(route, model, result.status, result.kind, result.headers, result.tokens,
         !pathname.endsWith('/count_tokens'), previousCooldown);
@@ -891,7 +935,7 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
       const archived = newArchives.find(entry => entry.providerId === provider.id && entry.keyId === key.id);
       if (archived) retiredRequests.set(quotaIdentity(provider, key), archived.id);
     }
-    clearTimeout(saveTimer); cfg = next; diskMtime = fs.statSync(configPath).mtimeMs; reconcileQuota(); notify();
+    clearTimeout(saveTimer); cfg = next; pruneBindings(); saveBindings(); diskMtime = fs.statSync(configPath).mtimeMs; reconcileQuota(); notify();
     void refreshModels().catch(() => {});
     return getState();
   }
@@ -900,6 +944,7 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
     if (id) {
       for (const sessionKey of [...sessionRoutes.keys()]) if (sessionKey.startsWith(id + '\0')) sessionRoutes.delete(sessionKey);
     } else sessionRoutes.clear();
+    affinityDirty = true;
     for (const [kid, u] of Object.entries(cfg.usage)) {
       if (key && kid !== key) continue;
       u.blocked = false; u.lastError = null;
@@ -917,6 +962,7 @@ function startApiRouter({ configPath, log = () => {}, onState = () => {}, onCont
   function rotate(model) {
     const id = modelId(model);
     for (const sessionKey of [...sessionRoutes.keys()]) if (sessionKey.startsWith(id + '\0')) sessionRoutes.delete(sessionKey);
+    affinityDirty = true;
     const all = candidates(id, 'openai');
     const routes = all.filter(route => available(route, id));
     const preferred = all.find(route => route.key.id === cfg.active[id]) || all[0];

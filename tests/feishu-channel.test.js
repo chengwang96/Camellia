@@ -32,6 +32,14 @@ function storage() {
   };
 }
 
+async function waitFor(check, timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
 test('Feishu credentials are encrypted, write-only, and fail closed on corruption', context => {
   const root = temp(context);
   const file = path.join(root, 'credentials.json');
@@ -44,6 +52,24 @@ test('Feishu credentials are encrypted, write-only, and fail closed on corruptio
   assert.equal(credentials.status().appId, 'cli_a1b2c3d4');
   fs.writeFileSync(file, JSON.stringify({ version: 1, appId: 'cli_a1b2c3d4', encrypted: 'bad' }));
   assert.throws(() => credentials.read(), /Cannot unlock/);
+});
+
+test('Feishu repeated SDK connection failures are summarized instead of logged per retry', context => {
+  const fixture = channelFixture(context);
+  const ordinary = [], verbose = [];
+  const channel = fixture.channel;
+  channel.log = message => ordinary.push(message);
+  channel.verboseLog = message => verbose.push(message);
+  channel.sdkMessage('[ws]', 'connect ECONNREFUSED 127.0.0.1:14342');
+  channel.sdkMessage('[ws]', 'connect ECONNREFUSED 127.0.0.1:14342');
+  channel.sdkMessage('[ws]', 'connect ECONNREFUSED 127.0.0.1:14342');
+  assert.deepEqual(ordinary, [
+    'Feishu SDK: [ws] connect ECONNREFUSED 127.0.0.1:14342 (further retries summarized)',
+  ]);
+  assert.deepEqual(verbose, [
+    'Feishu SDK retry 2: [ws] connect ECONNREFUSED 127.0.0.1:14342',
+    'Feishu SDK retry 3: [ws] connect ECONNREFUSED 127.0.0.1:14342',
+  ]);
 });
 
 test('Feishu credentials refuse insecure storage', context => {
@@ -730,7 +756,7 @@ test('Feishu sends a long answer as one Markdown file instead of repeated chunks
   fixture.channel.sendMediaFile = async (chatId, text, file, options) => { files.push({ file, options }); };
   fixture.channel.watch(conversation.id, 'oc_12345678', 4);
   fixture.channel.streamUpdate(conversation.id);
-  await new Promise(resolve => setTimeout(resolve, 40));
+  await waitFor(() => texts.length && files.length);
   assert.equal(texts.length, 1);
   assert.match(texts[0], /全文较长/);
   assert.ok(texts[0].length <= 6100);
@@ -755,7 +781,7 @@ test('Feishu keeps a short answer in one text message', async context => {
   fixture.channel.sendMediaFile = async (chatId, text, file) => { files.push(file); };
   fixture.channel.watch(conversation.id, 'oc_12345678', 4);
   fixture.channel.streamUpdate(conversation.id);
-  await new Promise(resolve => setTimeout(resolve, 40));
+  await waitFor(() => texts.length);
   assert.deepEqual(texts, ['short answer']);
   assert.equal(files.length, 0);
   clearTimeout(fixture.channel.watchers.get(conversation.id)?.timer);

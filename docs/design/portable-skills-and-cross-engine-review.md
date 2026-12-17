@@ -29,8 +29,8 @@ Date: 2026-11-13
 - Reviewer children expose only `camellia_review_report` through the Camellia
   bridge, force native web tools off, and cannot call tasks, conversations,
   memory writes, web tools, or nested delegation.
-- Model Settings exposes only the default reviewer engine, mode, and agent
-  consent. Camellia manages the token limit internally.
+- The Review panel exposes only the default reviewer engine, mode, and agent
+  consent for new conversations. Camellia manages the token limit internally.
 - Agent-requested reviews use an in-conversation consent card. No reviewer
   quota is spent before approval.
 - Cross-engine reviews start only on request. They do not run automatically
@@ -474,7 +474,7 @@ never starts a review on click alone.
 
 ### Review defaults
 
-Settings → Model Settings → Review defaults configures:
+Review panel → Advanced options → Defaults for new conversations configures:
 
 - preferred reviewer engine
 - standard/adversarial default

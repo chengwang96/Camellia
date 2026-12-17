@@ -306,18 +306,28 @@ class RemoteGateway {
       if (url.search) fail(400, 'Unsupported visualization query');
       if (device.permission !== 'control') fail(403, 'Control permission required');
       this.reader.conversation(device, cardState[1]);
-      let card;
-      try { card = this.reader.manager.visualize?.get(cardState[1], cardState[2]); }
-      catch { fail(404, 'Visualization not found'); }
-      if (!card) fail(404, 'Visualization not found');
-      const payload = await body(request, 64 * 1024);
+      // Android sends the JSON as an opaque string so card fields never
+      // enter its attachment resolver. Allow for escaping in the envelope.
+      const payload = await body(request, 2 * 64 * 1024 + 256);
+      const revision = payload?.revision;
+      if ((revision !== undefined || payload?.stateJson !== undefined)
+          && (!Number.isSafeInteger(revision) || revision < 1)) fail(400, 'Invalid visualization revision');
       const clear = payload?.clear === true;
-      const state = payload?.state;
+      let state = payload?.state;
+      if (payload?.stateJson !== undefined) {
+        if (typeof payload.stateJson !== 'string' || clear || state !== undefined) fail(400, 'Invalid state');
+        try { state = JSON.parse(payload.stateJson); } catch { fail(400, 'Invalid state'); }
+      }
       if (!clear && (!state || typeof state !== 'object' || Array.isArray(state))) fail(400, 'Invalid state');
+      this.reader.conversation(device, cardState[1]);
+      // setState checks the metadata without loading a potentially 20 MB document.
       try {
         this.json(response, 200, { ok: true,
-          ...this.reader.manager.visualize.setState(cardState[1], cardState[2], clear ? null : state, { clear }) });
-      } catch (error) { fail(400, error.message); }
+          ...this.reader.manager.visualize.setState(cardState[1], cardState[2], clear ? null : state, { clear, revision }) });
+      } catch (error) {
+        if (error.message === 'Visualization card not found') fail(404, 'Visualization not found');
+        fail(400, error.message);
+      }
       return;
     }
     if (request.method !== 'GET') fail(405, 'Remote access is read-only');
@@ -372,6 +382,7 @@ class RemoteGateway {
         style: card.style,
         revision: card.revision,
         ...(card.historical ? { historical: true } : {}),
+        ...(!card.historical && device.permission === 'control' && { stateWritable: true }),
         html: visualizationDocument(card, theme),
       } });
       return;

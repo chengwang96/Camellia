@@ -19,7 +19,9 @@ group = {'id': 'group-fixture', 'title': chat['title'], 'revision': 1, 'particip
                       {'id': 'reply-one', 'seq': 2, 'role': 'assistant', 'speakerId': 'member-0', 'speakerName': members[0]['name'],
                        'text': reply, 'requestId': 'request-one', 'deliveryId': 'delivery-one'}],
          'requests': [{'id': 'request-one', 'messageId': 'user-one', 'mode': 'parallel', 'deliveryIds': ['delivery-one']}],
-         'deliveries': [{'id': 'delivery-one', 'requestId': 'request-one', 'participantId': 'member-0', 'status': 'completed'}]}
+         'deliveries': [{'id': 'delivery-one', 'requestId': 'request-one', 'participantId': 'member-0', 'status': 'completed',
+                         'usage': {'input_tokens': 9000, 'output_tokens': 420, 'cache_read_input_tokens': 3000,
+                                   'cache_creation_input_tokens': 0, 'context_window': 128000, 'duration_ms': 1800}}]}
 bridge = r"""(() => {
   window.requestIdleCallback = undefined;
   const fixture = CHAT, group = GROUP, template = TEMPLATE;
@@ -292,7 +294,7 @@ with sync_playwright() as p:
             ('.main-header', '.main-header', ['padding', 'borderBottomWidth', 'height']),
             ('.btn-new-session', '.btn-new-session', ['borderRadius', 'backgroundColor', 'font', 'padding']),
             ('.btn-footer', '.btn-footer', ['font', 'color', 'padding']),
-            ('#inputCard', '#inputCard', ['borderRadius', 'boxShadow', 'backgroundColor', 'padding']),
+            ('#inputCard', '#inputCard', ['borderRadius', 'boxShadow', 'backgroundColor']),
             ('#input', '#message', ['fontSize', 'fontFamily', 'lineHeight', 'minHeight', 'maxHeight']),
             ('.msg-user .bubble', '.msg-user .bubble', ['backgroundColor', 'color', 'borderRadius', 'fontSize', 'padding']),
             ('.turn .md', '.turn .md', ['fontSize', 'lineHeight', 'color']),
@@ -313,6 +315,13 @@ with sync_playwright() as p:
             composer = bounds(discussion, '#inputCard')
             column = bounds(discussion, '#chatScroll .column')
             assert abs((composer['x'] + composer['width'] / 2) - (column['x'] + column['width'] / 2)) < 1
+        assert bounds(normal, '#inputCard') == bounds(discussion, '#inputCard')
+        expect(discussion.locator('#discussionTokens')).to_be_visible()
+        assert discussion.locator('#discussionTokensText').inner_text() == '12.4K tok'
+        expect(discussion.locator('#discussionCtxRing')).to_be_visible()
+        assert discussion.locator('#discussionCtxLabel').inner_text() == '9%'
+        assert bounds(normal, '#input')['y'] == bounds(discussion, '#message')['y']
+        assert bounds(normal, '.input-card .input-row')['y'] == bounds(discussion, '#inputCard .input-row')['y']
         for page in (normal, discussion):
             page.evaluate("changeWidth('standard')")
         normal.locator('[data-sid="chat-fixture"] .session-more').click()
@@ -475,6 +484,9 @@ with sync_playwright() as p:
                 discussion.locator('.group-item').click()
                 expect(discussion.locator('#sidebar')).not_to_be_visible()
                 discussion.screenshot(path=str(preview / f'discussion-aligned-narrow-{theme}.png'), animations='disabled')
+        discussion.set_viewport_size({'width': 1900, 'height': 350})
+        assert bounds(discussion, '#inputCard')['y'] + bounds(discussion, '#inputCard')['height'] <= 350
+        discussion.screenshot(path=str(preview / f'discussion-short-window-{theme}.png'), animations='disabled')
         normal.locator('#discussionSessions [data-group-id="group-fixture"]').click()
         expect(normal.locator('#discussionSurface')).to_be_visible()
         check_execution_process(normal, theme, embedded=True)

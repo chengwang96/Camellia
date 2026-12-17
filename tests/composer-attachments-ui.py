@@ -30,11 +30,12 @@ output.mkdir(parents=True, exist_ok=True)
 
 
 def assert_editor_in_view(page):
-    for selector in ['#input', '#send']:
+    selector = '#input' if page.locator('#input').is_visible() else '#inputCard .attachment-editor'
+    for selector in [selector, '#send']:
         box = page.locator(selector).bounding_box()
         if not box or box['y'] < 0 or box['y'] + box['height'] > page.viewport_size['height']:
             page.screenshot(path=str(output / 'attachments-overflow.png'), animations='disabled')
-            layout = page.locator('.main-header, .chat-scroll, .input-zone, #inputCard, #statusLine, .attach-list').evaluate_all('(elements) => elements.map(el => ({class:el.className,rect:el.getBoundingClientRect().toJSON()}))')
+            layout = page.locator('.main-header, .chat-scroll, .input-zone, #inputCard, .attach-list').evaluate_all('(elements) => elements.map(el => ({class:el.className,rect:el.getBoundingClientRect().toJSON()}))')
             raise AssertionError((selector, box, page.viewport_size, layout))
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
 
@@ -52,77 +53,57 @@ with sync_playwright() as playwright:
             page.wait_for_function('uiReady')
             page.evaluate('language => CamelliaI18n.setLanguage(language)', language)
             page.evaluate('paths => addAttachments(paths)', paths[:12])
-            expect(page.locator('#attachRow .attchip')).to_have_count(12)
-            expect(page.locator('#attachRow details')).to_have_count(0)
+            expect(page.locator('#inputCard .attachment-ref-chip')).to_have_count(12)
+            expect(page.locator('#attachRow')).to_have_count(0)
+            expect(page.locator('#attachToggle')).to_have_count(0)
             expect(page.locator('#send')).to_be_enabled()
 
             page.evaluate('paths => { window.pickedPaths = paths; }', paths[12:])
             page.locator('#attachBtn').click()
             page.locator('.attach-option').first.click()
-            details = page.locator('#attachRow .attach-overflow')
-            summary = details.locator('summary')
-            expect(page.locator('#attachRow .attchip')).to_have_count(85)
-            expect(details).not_to_have_attribute('open', '')
-            expect(details.locator('.attach-count')).to_have_text('85 attachments' if language == 'en' else '85 个附件')
-            expect(details.locator('.attchip').first).to_be_hidden()
-            page.locator('#input').fill(draft)
-            assert_editor_in_view(page)
-            if engine == 'codex':
-                page.screenshot(path=str(output / f'attachments-collapsed-{width}-{theme}.png'), animations='disabled')
-
-            summary.focus()
-            summary.press('Enter')
-            expect(details).to_have_attribute('open', '')
-            assert details.locator('.attach-list').evaluate('(el) => el.scrollHeight > el.clientHeight && el.clientHeight <= Math.min(180, innerHeight * .25)')
+            expect(page.locator('#inputCard .attachment-ref-chip')).to_have_count(85)
+            page.evaluate("""value => {
+              input.value = input.value + '\\n' + value;
+              composerEditor.sync(true);
+            }""", draft)
             assert_editor_in_view(page)
             if engine == 'codex':
                 page.screenshot(path=str(output / f'attachments-expanded-{width}-{theme}.png'), animations='disabled')
-            page.locator('#attachRow .attchip-x').last.click()
-            expect(page.locator('#attachRow .attchip')).to_have_count(84)
-            expect(details).to_have_attribute('open', '')
-            alternate = 'zh-CN' if language == 'en' else 'en'
-            page.evaluate('language => CamelliaI18n.setLanguage(language)', alternate)
-            expect(details.locator('.attach-count')).to_have_text('84 attachments' if alternate == 'en' else '84 个附件')
-            summary.click()
-            expect(details).not_to_have_attribute('open', '')
-            expect(page.locator('#input')).to_have_value(draft)
+            page.evaluate("document.querySelector('#inputCard .attachment-ref-chip .attachment-ref-remove').click()")
+            expect(page.locator('#inputCard .attachment-ref-chip')).to_have_count(84)
+            assert page.evaluate('value => input.value.endsWith("\\n" + value)', draft)
 
             page.reload(wait_until='networkidle')
             page.wait_for_function('uiReady')
-            expect(page.locator('#attachRow .attchip')).to_have_count(84)
-            expect(details).not_to_have_attribute('open', '')
-            expect(page.locator('#input')).to_have_value(draft)
+            expect(page.locator('#inputCard .attachment-ref-chip')).to_have_count(84)
+            assert page.evaluate('value => input.value.endsWith("\\n" + value)', draft)
             page.locator('#send').click()
             page.wait_for_function('Boolean(window.sentPayload)')
             sent = page.evaluate('sentPayload')
-            assert [file['path'] for file in sent['attachments']] == paths[:-1]
-            assert sent['displayText'] == draft
-            expect(page.locator('#attachRow')).to_be_hidden()
+            assert [file['path'] for file in sent['attachments']] == paths[1:]
+            assert sent['displayText'].endswith('\n' + draft)
+            expect(page.locator('#inputCard .attachment-ref-chip')).to_have_count(0)
             expect(page.locator('#input')).to_have_value('')
 
-            page.evaluate('paths => addAttachments(paths)', paths[:13])
-            summary.click()
-            page.locator('#attachRow .attchip-x').last.click()
-            expect(page.locator('#attachRow details')).to_have_count(0)
-            expect(page.locator('#attachRow .attchip')).to_have_count(12)
-            expect(page.locator('#attachRow .attchip').first).to_be_visible()
+            page.evaluate('paths => addAttachments(paths)', paths[:85])
+            page.evaluate("document.querySelector('#inputCard .attachment-ref-chip .attachment-ref-remove').click()")
+            expect(page.locator('#inputCard .attachment-ref-chip')).to_have_count(84)
+            expect(page.locator('#inputCard .attachment-ref-chip').first).to_be_visible()
             assert_editor_in_view(page)
 
-            # A pasted image can be the whole message. It stays one readable
-            # attachment row instead of an empty user bubble plus a loose chip.
-            page.locator('#attachRow .attchip-x').first.click()
+            # A pasted image can be the whole message. The draft still names
+            # the file, but the sent transcript does not repeat a tray of chips
+            # below a message that has no body.
+            page.evaluate("document.querySelector('#inputCard .attachment-ref-chip .attachment-ref-remove').click()")
             page.evaluate('''() => {
               addUser('', [{path:'C:/Users/me/AppData/Local/Camellia/pasted-image.png',
                 name:'pasted-image.png', isImage:true}], {at:Date.now(), scrollToBottom:true});
             }''')
             attached = page.locator('.msg-user.attachment-only').last
             expect(attached.locator(':scope > .bubble')).to_have_count(0)
-            expect(attached.locator('.attchip-inline')).to_have_count(1)
-            expect(attached.locator('.attchip-inline')).to_contain_text('pasted-image.png')
-            expect(attached.locator('.attchips + .message-actions')).to_have_count(1)
-            box = attached.locator('.attchip-inline').bounding_box()
-            assert box['height'] >= 28, box
-            assert box['width'] > 130, box
+            expect(attached.locator('.attchips, .attchip-inline')).to_have_count(0)
+            assert attached.evaluate('el => el.messageData.text') == ''
+            expect(attached.locator('.message-actions')).to_have_count(1)
             if width == 1440 and theme == 'light' and engine == 'codex':
                 attached.screenshot(path=str(output / 'attachment-only-message.png'), animations='disabled')
             page.close()

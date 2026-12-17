@@ -123,3 +123,22 @@ test('async Python detection yields to the event loop and shares concurrent prob
   assert.equal((await detectSystemPythonAsync(options)).file, file);
   assert.equal(calls.length, 2);
 });
+
+test('async detection reads stdout from promisified execFile results', async context => {
+  const { root, file } = scratch(context);
+  // promisify(execFile) resolves to { stdout, stderr }, not a raw string.
+  const probe = async (_exe, args) => {
+    const script = String(args.at(-1));
+    if (script.startsWith('import sys')) return { stdout: '{"python": "3.12.4"}\n', stderr: '' };
+    throw new Error('ModuleNotFoundError');
+  };
+  const found = await detectSystemPythonAsync({
+    platform: process.platform,
+    env: { PATH: root },
+    home: root,
+    probe,
+    cache: new Map(),
+  });
+  assert.equal(found?.file, file);
+  assert.equal(found.version.split('.')[0], '3');
+});

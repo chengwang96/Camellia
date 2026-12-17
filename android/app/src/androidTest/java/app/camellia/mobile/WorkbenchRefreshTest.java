@@ -156,8 +156,10 @@ public class WorkbenchRefreshTest extends InstrumentationTestCase {
             ConversationRow row = new ConversationRow(activity, new ChatStyle(activity), false, "codex",
                 "Layout review", "Codex · 研究电脑 · report.pdf", "运行中", activity.getColor(android.R.color.black), "12m",
                 "test:row", "test:status", () -> {}, () -> {});
-            assertEquals("Conversation icons should hug the card edge",
+            assertEquals("Conversation icons should hug the section edge",
                 Math.round(14 * activity.getResources().getDisplayMetrics().density), row.getPaddingLeft());
+            assertEquals("Standalone rows retain the card radius and its inner spacing",
+                Math.round(68 * activity.getResources().getDisplayMetrics().density), row.getMinimumHeight());
             assertNotNull(row.findViewWithTag("agentBadge"));
             assertNotNull(row.findViewWithTag("conversationRowMeta"));
             assertNotNull(row.findViewWithTag("conversationRowTime"));

@@ -49,7 +49,7 @@ final class AttachSheet {
     void header(LinearLayout panel, String iconKind, String title, String closeLabel, Runnable close) {
         LinearLayout header = new LinearLayout(context); header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(0, 0, 0, dp(14));
-        ImageView icon = new ImageView(context); icon.setImageDrawable(new LineIcon(iconKind, style.accent));
+        ImageView icon = new ImageView(context); icon.setImageDrawable(new LineIcon(iconKind, style.ink));
         icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         header.addView(icon, new LinearLayout.LayoutParams(dp(24), dp(24)));
         TextView heading = new TextView(context); heading.setText(title); heading.setTextSize(Palette.TEXT_TITLE); heading.setTextColor(style.ink);
@@ -94,7 +94,7 @@ final class AttachSheet {
             cell.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_CARD),
                 null, new ColorDrawable(Color.WHITE)));
             cell.setEnabled(tile.enabled); cell.setAlpha(tile.enabled ? 1f : .45f);
-            ImageView icon = new ImageView(context); icon.setImageDrawable(new LineIcon(tile.icon, style.accent));
+            ImageView icon = new ImageView(context); icon.setImageDrawable(new LineIcon(tile.icon, style.ink));
             icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             cell.addView(icon, new LinearLayout.LayoutParams(dp(25), dp(25)));
             TextView label = new TextView(context); label.setText(tile.label); label.setTextSize(Palette.TEXT_NOTE); label.setTextColor(style.ink);

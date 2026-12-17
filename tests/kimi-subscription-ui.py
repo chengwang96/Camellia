@@ -17,9 +17,10 @@ def rpc(method, payload=None):
         raise RuntimeError(response['error'])
     return response['result']
 
-bridge = """window.wakeCalls = 0; window.refreshCalls = 0;
+bridge = """window.wakeCalls = 0; window.refreshCalls = 0; window.accountRefreshCalls = 0; window.refreshPayloads = [];
 window.dshDesktop = new Proxy({}, {get: (_, method) => {
-  if (method === 'kimiAccountRefresh') return async () => { window.refreshCalls++; return window.testRpc('kimiAccountState'); };
+  if (method === 'providerRefresh') return async payload => { window.refreshCalls++; window.refreshPayloads.push(payload); return {ok:true}; };
+  if (method === 'kimiAccountRefresh') return async () => { window.accountRefreshCalls++; return window.testRpc('kimiAccountState'); };
   if (method === 'kimiAccountWake') return async () => { window.wakeCalls++; const state = await window.testRpc('kimiAccountState'); return {...state, wakeSent:true}; };
   if (method === 'onKimiAccount') return fn => {window.deliverKimiAccount = fn; return () => {};};
   if (method === 'onProviderInsights') return fn => {window.deliverInsights = fn; return () => {};};
@@ -54,7 +55,14 @@ try:
             expect(page.locator('#kimiUsage')).to_have_count(0)
             card.locator('[data-card-action=refresh]').click()
             expect(card.locator('[data-card-action=refresh]')).to_be_enabled()
-            assert page.evaluate('refreshCalls') == 1
+            page.wait_for_function('window.refreshCalls === 1')
+            assert page.evaluate('refreshPayloads') == [{'subscriptionId': 'kimi:default'}]
+            assert page.evaluate('accountRefreshCalls') == 0
+            note_button.click()
+            verify = card.locator('[data-card-action=verify]')
+            expect(verify).to_be_enabled()
+            verify.click()
+            page.wait_for_function('window.accountRefreshCalls === 1')
             # The Kimi card offers the same explicit wake action as Codex, so a
             # user can send one greeting through the subscription on demand.
             note_button.click()

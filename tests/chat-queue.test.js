@@ -15,6 +15,10 @@ function fixture(storage = new Map()) {
     sessionOpenSeq: 1, drainingQueue: false, running: false, sending: false, loadingSession: false,
     conversationActivity: null, switchingEngine: false, handoffSessions: new Map(), editingMessage: null,
     goalUI: { isActive: () => false }, pendingConversationSend: () => null,
+    textQuotes: {
+      getQuotes: () => [], hasQuotes: () => false, setQuotes() {}, clear() {},
+      normalize: () => [], composePrompt: text => text, composeDisplayText: text => text,
+    },
     draftKey: () => state.context.sessionId,
     writeUi: (key, value) => storage.set(key, JSON.stringify(value)),
     readUi: key => JSON.parse(storage.get(key) || 'null'),

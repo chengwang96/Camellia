@@ -99,6 +99,8 @@ test('official device login handles split output, verifies the account and delet
   assert.deepEqual(state.models.map(model => [model.id, model.name]), [['kimi-code/coding', 'Kimi Coding'], ['kimi-code/fast', 'Fast account model']]);
   assert.equal(state.models[0].contextWindow, 262144);
   assert.equal(state.models[0].outputLimit, 65536);
+  assert.equal(state.models[0].supportsImages, true);
+  assert.equal(state.models[1].supportsImages, undefined);
   assert.deepEqual(state.models[0].supportedReasoningEfforts, ['low', 'high', 'max']);
   assert.equal(state.models[0].defaultReasoningEffort, 'high');
   assert.deepEqual(state.models[1].supportedReasoningEfforts, []);

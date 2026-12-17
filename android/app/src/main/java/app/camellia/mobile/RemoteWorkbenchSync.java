@@ -16,7 +16,11 @@ import java.util.function.Function;
 
 /** Each paired host owns its stream, deadline and retry lane; none use the chat executors. */
 final class RemoteWorkbenchSync implements AutoCloseable {
-    enum State { CONNECTING, LIVE, STALE, UNAUTHORIZED }
+    enum State {
+        CONNECTING, LOADING, LIVE, STALE, UNAUTHORIZED;
+
+        boolean waiting() { return this == CONNECTING || this == LOADING; }
+    }
     private static final class MissingReplyState extends IOException {
         MissingReplyState() { super("Workbench summary has no reply markers"); }
     }
@@ -99,6 +103,15 @@ final class RemoteWorkbenchSync implements AutoCloseable {
         return host == null ? State.STALE : host.state;
     }
 
+    synchronized State startupState() {
+        State progress = State.CONNECTING;
+        for (Host host : hosts.values()) {
+            if (host.state == State.LIVE) return State.LIVE;
+            if (host.state == State.LOADING) progress = State.LOADING;
+        }
+        return progress;
+    }
+
     /** Every requested host has produced a workbench snapshot. */
     synchronized boolean live(List<JSONObject> computers) {
         boolean found = false;
@@ -165,7 +178,14 @@ final class RemoteWorkbenchSync implements AutoCloseable {
                 long window = api.firstFrameTimeout(computer.optString("token"), openingMs);
                 RemoteStreamHealth stream = new RemoteStreamHealth(started, window, idleMs);
                 health = stream;
-                api.streamProgress(() -> stream.progress(now()));
+                boolean[] firstBytes = { true };
+                api.streamProgress(() -> {
+                    stream.progress(now());
+                    if (firstBytes[0]) {
+                        firstBytes[0] = false;
+                        loading(api);
+                    }
+                });
                 deadline = deadlines.schedule(() -> inspect(api), window, TimeUnit.MILLISECONDS);
             }
             Exception failure = null;
@@ -193,7 +213,11 @@ final class RemoteWorkbenchSync implements AutoCloseable {
                     if (page == null) page = api.json("/v1/conversations?offset=0", token, null);
                     accept(api, legacyPage(api, token, page));
                 }, () -> heartbeat(api));
-                else accept(api, legacyPage(api, token, api.json("/v1/conversations?offset=0", token, null)));
+                else {
+                    JSONObject first = api.json("/v1/conversations?offset=0", token, null);
+                    loading(api);
+                    accept(api, legacyPage(api, token, first));
+                }
                 if (mode != 2) failure = new IOException("Workbench stream closed");
             } catch (Exception error) { failure = error; }
             finish(api, failure);
@@ -201,6 +225,13 @@ final class RemoteWorkbenchSync implements AutoCloseable {
         void heartbeat(RemoteApi api) {
             synchronized (RemoteWorkbenchSync.this) {
                 if (valid(api) && health.synced()) { contact = now(); health.heartbeat(contact); }
+            }
+        }
+        void loading(RemoteApi api) {
+            synchronized (RemoteWorkbenchSync.this) {
+                if (!valid(api) || state == State.LIVE || state == State.LOADING) return;
+                state = State.LOADING;
+                emit(null);
             }
         }
         void accept(RemoteApi api, JSONObject page) throws IOException {

@@ -7,7 +7,7 @@ function readNodeVersion(root = path.resolve(__dirname, '..')) {
   const file = path.join(root, '.node-version');
   const version = fs.readFileSync(file, 'utf8').trim();
   if (!/^\d+\.\d+\.\d+$/.test(version)) {
-    throw new Error(`${file} must contain an exact Node.js version, such as 24.16.0`);
+    throw new Error(`${file} must contain an exact Node.js version, such as 24.24.0`);
   }
   return 'v' + version;
 }

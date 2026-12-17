@@ -32,6 +32,8 @@ const harnessLabels = new Map([...$('engine').options].map(option => [option.val
 let selectedProvider = '';
 let identityTarget = null, identitySaving = false, identityReturnFocus = null;
 let attachments = [];
+let composerEditor = null;
+const attachmentReferences = window.CamelliaAttachmentReferences;
 const drafts = new Map(), failures = new Map();
 const selectedGroupKey = 'camellia:discussion:selected';
 const draftPrefix = 'camellia:discussion:draft:';
@@ -46,7 +48,52 @@ const blockedLabels = { 'serial-predecessor': 'Waiting for the previous member',
   verifying: 'Waiting for connection check', 'recovery-required': 'Checking interrupted activity', draining: 'Finishing the stop',
   approval: 'Waiting for your input', 'member-removing': 'Member is being removed', 'member-removed': 'Member was removed' };
 const rich = window.CamelliaDiscussionRich.create({ root, isVisible, getGroup: () => group, call, mutate: (action, payload) => mutate(action, payload, true),
-  getAttachments: () => attachments, setAttachments: value => { attachments = value; }, changed: () => { rememberDraft(); resizeComposer(); }, error });
+  getAttachments: () => attachments, setAttachments: value => { attachments = value; }, changed: () => { rememberDraft(true); resizeComposer(); }, error,
+  onComposerChanged: () => composerEditor?.sync(true), insertAttachments: files => insertAttachmentReferences(files) });
+composerEditor = window.CamelliaAttachmentEditor.create($('message'), {
+  files: () => attachments,
+  preview: path => void rich.previewPath(path),
+  select: number => previewAttachment(number),
+  removeComposerAttachments,
+});
+composerEditor.surface.addEventListener('paste', rich.handlePaste);
+function previewAttachment(number) {
+  const file = attachmentReferences.numbered(attachments).find(item => item.number === Number(number))?.file;
+  if (file?.path) void rich.previewPath(file.path);
+}
+function normalizeAttachments(files, before = files) {
+  const list = Array.isArray(files) ? files : [];
+  const items = attachmentReferences.numbered(list);
+  if (items.some(({ number }, index) => number !== index + 1)) $('message').value = attachmentReferences.rebase($('message').value, before, list);
+  return items.map(({ file }, index) => ({ ...file,
+    attachmentId: file.attachmentId || file.id || crypto.randomUUID(), attachmentNumber: index + 1 }));
+}
+function insertAttachmentReferences(files) {
+  const input = $('message');
+  const added = (files || []).map((file, index) => ({ ...file,
+    attachmentId: file.attachmentId || file.id || crypto.randomUUID(), attachmentNumber: attachments.length + index + 1 }));
+  const text = added.map(file => attachmentReferences.promptReference(file.attachmentNumber)).join('');
+  if (text) {
+    const from = Number.isInteger(input.selectionStart) ? input.selectionStart : input.value.length;
+    const to = Number.isInteger(input.selectionEnd) ? input.selectionEnd : from;
+    input.setRangeText(text, from, to, 'end');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  return added;
+}
+function removeComposerAttachments(numbers, removeText = false) {
+  const indexes = [...new Set(numbers.map(Number))].map(number => number - 1)
+    .filter(index => index >= 0 && index < attachments.length);
+  if (!indexes.length) return;
+  const before = attachments;
+  const next = before.filter((_, index) => !indexes.includes(index));
+  const input = $('message');
+  input.value = removeText ? '' : attachmentReferences.rebase(input.value, before, next);
+  attachments = next.map((file, index) => ({ ...file,
+    attachmentId: file.attachmentId || file.id || crypto.randomUUID(), attachmentNumber: index + 1 }));
+  rememberDraft(true);
+  render();
+}
 const cleanupReferences = () => ({ references: [attachments, [...drafts.values()]], active: pendingSends.size > 0 || rich.uploading || navigating });
 discussionReferenceSources.add(cleanupReferences);
 let cleanupReferenceIdentity = '';
@@ -57,6 +104,40 @@ function button(text, action, className = 'btn-secondary') {
   return value;
 }
 function error(error) { $('noticeText').textContent = error?.message || String(error); $('notice').hidden = false; }
+function tokenCount(usage) {
+  if (!usage) return 0;
+  return ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']
+    .reduce((sum, key) => sum + (Number(usage[key]) || 0), 0);
+}
+function compactTokens(value) {
+  return value >= 1e6 ? (value / 1e6).toFixed(1) + 'M'
+    : value >= 1e3 ? (value / 1e3).toFixed(1) + 'K' : String(value);
+}
+function renderDiscussionMetrics() {
+  const deliveries = (group?.deliveries || []).filter(d => d.status !== 'cancelled');
+  const total = deliveries.reduce((sum, d) => sum + tokenCount(d.usage), 0);
+  const output = deliveries.reduce((sum, d) => sum + (Number(d.usage?.output_tokens) || 0), 0);
+  const elapsed = deliveries.reduce((sum, d) => sum + (Number(d.usage?.duration_ms) || 0), 0);
+  const active = deliveries.filter(d => openStatuses.has(d.status));
+  const speed = $('discussionSpeed'), tokens = $('discussionTokens'), ring = $('discussionCtxRing');
+  const rate = output > 0 && elapsed > 0 ? output / (elapsed / 1000) : 0;
+  speed.hidden = !(active.length && rate > 0);
+  if (!speed.hidden) $('discussionSpeedText').textContent = (rate >= 100 ? rate.toFixed(0) : rate.toFixed(1)) + ' tok/s';
+  tokens.hidden = !(total > 0);
+  if (total > 0) $('discussionTokensText').textContent = compactTokens(total) + ' tok';
+  const latest = [...deliveries].reverse().find(d => d.usage && d.usage.context_window > 0
+    && Number(d.usage.input_tokens || 0) + Number(d.usage.cache_read_input_tokens || 0) + Number(d.usage.cache_creation_input_tokens || 0) > 0);
+  const used = latest ? Number(latest.usage.input_tokens || 0) + Number(latest.usage.cache_read_input_tokens || 0)
+    + Number(latest.usage.cache_creation_input_tokens || 0) : 0;
+  ring.hidden = !(latest && used > 0);
+  if (!ring.hidden) {
+    const pct = Math.min(100, Math.round(used / latest.usage.context_window * 100));
+    $('discussionCtxLabel').textContent = pct + '%';
+    $('discussionCtxFill').style.strokeDasharray = (97.39 * pct / 100) + ' 97.39';
+    ring.dataset.tip = `Context used: ${compactTokens(used)} / ${compactTokens(latest.usage.context_window)} tokens (${pct}%)`;
+    ring.setAttribute('aria-label', `Context usage: ${pct}%`);
+  }
+}
 function saveIntent(id, value) {
   try { localStorage.setItem(intentPrefix + id, JSON.stringify({ ...value, at: Date.now() })); }
   catch { /* local recovery is optional; the host stays authoritative */ }
@@ -449,7 +530,6 @@ function renderMessages() {
     rich.renderTools(item, d);
     if (d.partialText) item.append(partialBody(d));
     if (openStatuses.has(d.status)) {
-      if (!d.partialText) { const status = node('div', 'run-status'); status.append(node('span', 'pulse'), node('span', '', blocked || t(stateLabels[phase] || d.status))); item.append(status); }
       const actions = node('div', 'response-actions'); actions.append(button(t('Stop'), () => mutate('stop', { deliveryId: d.id }))); item.append(actions);
     }
     if (['failed', 'cancelled', 'interrupted'].includes(d.status)) {
@@ -506,7 +586,7 @@ function render() {
   updateIdentityState();
   rich.render();
   if (!group) return;
-  renderMembers(); renderMessages(); resizeComposer();
+  renderMembers(); renderMessages(); renderDiscussionMetrics(); resizeComposer();
 }
 async function load(id, refresh = false) {
   const ticket = ++loading;
@@ -525,7 +605,7 @@ async function load(id, refresh = false) {
       const next = { ...draft, text: '',
         attachments: draft.attachments.filter(file => !(intent.attachments || []).some(id => id === file.id)) };
       storeDraft(id, next);
-      if (group?.id === id) { $('message').value = next.text; attachments = next.attachments; }
+      if (group?.id === id) { $('message').value = next.text; attachments = normalizeAttachments(next.attachments); }
     }
   }
   if (!refresh) { closeGroupMenu(); setSidebarOpen(false); }
@@ -539,7 +619,7 @@ async function load(id, refresh = false) {
     for (const state of partialStreams.values()) state.stream.dispose();
     partialStreams.clear(); messageNodes.clear();
     const draft = readDraft(id); $('message').value = draft?.text || ''; selected = new Set(draft?.selected || []); $('replyMode').value = draft?.mode || 'parallel';
-    attachments = draft?.attachments || [];
+    attachments = normalizeAttachments(draft?.attachments || []);
     clearNotice();
   }
   if (sendErrors.has(id)) error(sendErrors.get(id));
@@ -762,7 +842,7 @@ $('composer').onsubmit = async event => {
       const next = { ...draft, text: draft.text === text ? '' : draft.text,
         attachments: draft.attachments.filter(file => !sentAttachments.some(sent => sent.id === file.id)) };
       storeDraft(id, next);
-      if (group?.id === id) { $('message').value = next.text; attachments = next.attachments; }
+      if (group?.id === id) { $('message').value = next.text; attachments = normalizeAttachments(next.attachments); }
     }
     if (group?.id === id && result.group.revision >= group.revision) group = result.group;
     if (result.groups) groups = result.groups; render(); }
@@ -777,8 +857,9 @@ $('composer').onsubmit = async event => {
       if (!requestKey(group, requestId) && !$('message').value && readDraft(id)?.text === text) {
         const draft = readDraft(id);
         $('message').value = draft.text;
-        attachments = draft.attachments || [];
+        attachments = normalizeAttachments(draft.attachments || []);
         selected = new Set(draft.selected || []);
+        composerEditor.sync(true);
       }
       error(err);
     }
@@ -787,7 +868,10 @@ $('composer').onsubmit = async event => {
 };
 $('message').addEventListener('input', () => { resizeComposer(); rememberDraft(); });
 window.addEventListener('beforeunload', () => rememberDraft(true));
-$('message').onkeydown = event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('composer').requestSubmit(); } };
+for (const field of [$('message'), composerEditor.surface]) field.addEventListener('keydown', event => {
+  if (event.defaultPrevented || event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+  event.preventDefault(); $('composer').requestSubmit();
+});
 const unsubscribe = desktop.onDiscussionEvent(event => {
   if (event.reason) failures.set(event.deliveryId, event.reason);
   if (!isVisible() || navigating) return;

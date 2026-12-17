@@ -151,8 +151,8 @@ public class ConversationMenuTest extends InstrumentationTestCase {
             var stop = MainActivity.class.getDeclaredMethod("stopNetwork"); stop.setAccessible(true); stop.invoke(activity);
             set("screen", "list"); set("canManageConversations", true);
             ((java.util.Map<String, JSONObject>) field("conversations")).put(conversation.getString("id"), conversation);
-            var card = MainActivity.class.getDeclaredMethod("conversationCard", JSONObject.class); card.setAccessible(true);
-            View row = (View) card.invoke(activity, conversation);
+            var card = MainActivity.class.getDeclaredMethod("conversationCard", JSONObject.class, boolean.class); card.setAccessible(true);
+            View row = (View) card.invoke(activity, conversation, false);
             ((ViewGroup) field("content")).addView(row);
             assertNull(row.findViewWithTag("remoteConversationMenu:" + conversation.getString("id")));
         });

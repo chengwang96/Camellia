@@ -150,9 +150,10 @@ test('native adapter pins settings, opens before dispatch and publishes only pub
   session.emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'also private' } } });
   session.emit({ type: 'stream_event', event: { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } } });
   session.emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'Public' } } });
-  session.emit({ type: 'result', subtype: 'success', result: 'do not trust mixed text', outputBlocks: [
+  const usage = { input_tokens: 12000, cache_read_input_tokens: 3000, output_tokens: 420, context_window: 128000 };
+  session.emit({ type: 'result', subtype: 'success', result: 'do not trust mixed text', duration_ms: 1800, usage, outputBlocks: [
     { type: 'thinking', text: 'private' }, { type: 'text', phase: 'commentary', text: 'Progress' }, { type: 'text', phase: 'final_answer', text: 'Answer' }] });
-  assert.deepEqual(await run.done, { text: 'Answer' });
+  assert.deepEqual(await run.done, { text: 'Answer', usage, durationMs: 1800 });
   assert.ok(!JSON.stringify(h.events).includes('private'));
   assert.equal(h.events.at(-1).text, 'Public');
   const proof = await run.handle.stop(); assert.equal(proof.released, true);

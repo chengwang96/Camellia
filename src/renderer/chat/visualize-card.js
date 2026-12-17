@@ -322,8 +322,13 @@
     }, '*');
   }
 
-  async function previewRevision(card, sessionId) {
-    const title = (card.title || tr('Untitled card')) + ' · v' + card.revision;
+  function versionLabel(card) {
+    return Number.isSafeInteger(card.revision) && card.revision > 0 ? 'v' + card.revision : '';
+  }
+
+  async function previewRevision(card, sessionId, engine = 'claude') {
+    const previewTitle = value => [value.title || tr('Untitled card'), versionLabel(value)].filter(Boolean).join(' · ');
+    const title = previewTitle(card);
     const dialog = document.createElement('dialog');
     dialog.className = 'visualize-revision-dialog';
     dialog.setAttribute('aria-label', title);
@@ -341,17 +346,25 @@
     document.body.append(dialog);
     dialog.showModal();
     try {
-      const result = await window.dshDesktop.visualizeGet({ sessionId, cardId: card.cardId, revision: card.revision });
+      const payload = { sessionId, cardId: card.cardId, revision: card.revision };
+      const result = window.dshDesktop.visualizeGet
+        ? await window.dshDesktop.visualizeGet(payload)
+        : await window.dshDesktop.conversationCommand({ engine, action: 'visualize-get', payload });
       if (!dialog.open) return;
       const snapshot = result?.card;
-      if (!result?.ok || snapshot?.revision !== card.revision || typeof snapshot.html !== 'string')
+      if (!result?.ok || typeof snapshot?.html !== 'string'
+          || (card.revision !== undefined && snapshot.revision !== card.revision))
         throw new Error('Card version is unavailable');
+      const resolvedTitle = previewTitle(snapshot);
+      dialog.setAttribute('aria-label', resolvedTitle);
+      dialog.querySelector('h2').textContent = resolvedTitle;
       const frame = document.createElement('iframe');
       frame.className = 'visualize-frame';
-      frame.title = title;
+      frame.title = resolvedTitle;
       frame.setAttribute('sandbox', 'allow-scripts');
       frame.referrerPolicy = 'no-referrer';
-      frame.srcdoc = frameDocument({ ...snapshot, networkApproved: false }, snapshot.html);
+      frame.srcdoc = frameDocument({ ...snapshot, networkApproved: false }, snapshot.html,
+        resolvedTheme(), snapshot.historical ? {} : snapshot.state);
       content.replaceChildren(frame);
       const onPreviewMessage = event => {
         if (!frame.contentWindow || event.source !== frame.contentWindow || !event.data
@@ -368,24 +381,22 @@
     }
   }
 
-  function mount(card, { sessionId, engine = 'claude', onFill = () => {}, onAction = () => {}, onStatus = () => {}, pinned = false } = {}) {
+  function mount(card, { sessionId, engine = 'claude', onFill = () => {}, onAction = () => {},
+    onStatus = () => {}, onDelete = () => {}, pinned = false } = {}) {
     let currentCard = { ...card };
     let currentState = normalizeState(card.state) || {};
     let stateLoaded = card.state !== undefined;
-    // A transcript row mounts the revision recorded in that message. Live
-    // streaming mounts unpinned, so the current turn keeps the shared card.
-    let pinnedRevision = pinned && Number.isSafeInteger(card.revision) && card.revision >= 1
-      ? card.revision : null;
+    let pinnedRevision = pinned && versionLabel(card) ? card.revision : null;
+    let loadRequest = 0;
     let historicalSnapshot = false;
     const block = document.createElement('section');
     block.className = 'visualize-block';
     block.dataset.visualizeCardId = String(card.cardId);
-    block.dataset.visualizeStyle = STYLES.has(card.style) ? card.style : 'whale';
-    block.dataset.visualizeRevision = Number.isSafeInteger(card.revision) ? String(card.revision) : '';
     block.innerHTML =
       '<div class="visualize-head">' +
       '  <div class="visualize-heading"><span class="visualize-mark" aria-hidden="true">◇</span>' +
-      '    <div><div class="visualize-title"></div><div class="visualize-summary"></div></div></div>' +
+      '    <div><div class="visualize-title-row"><div class="visualize-title"></div>' +
+      '    <span class="visualize-version"></span></div><div class="visualize-summary"></div></div></div>' +
       '  <div class="visualize-actions">' +
       '    <button type="button" class="visualize-network" hidden></button>' +
       '    <button type="button" class="visualize-present" aria-label="Present visualization" title="Present visualization" aria-pressed="false">Present</button>' +
@@ -405,9 +416,7 @@
       '  <button type="button" class="visualize-revert"></button>' +
       '</div>' +
       '<div class="visualize-frame-wrap"><div class="visualize-loading" data-i18n>Loading visualization…</div></div>';
-    block.querySelector('.visualize-title').textContent = card.title;
-    block.querySelector('.visualize-summary').textContent = card.summary || '';
-    block.querySelector('.visualize-summary').hidden = !card.summary;
+    applyHeader(currentCard);
 
     const frameWrap = block.querySelector('.visualize-frame-wrap');
     const applyWidth = () => {
@@ -456,8 +465,8 @@
     let expanded = false;
     const refreshNetworkButton = () => {
       const origins = Array.isArray(currentCard.networkOrigins) ? currentCard.networkOrigins : [];
-      networkButton.hidden = !origins.length;
-      if (!origins.length) return;
+      networkButton.hidden = historicalSnapshot || !origins.length;
+      if (networkButton.hidden) return;
       const approved = currentCard.networkApproved === true;
       networkButton.textContent = tr(approved ? 'Network allowed' : 'Allow network');
       const label = tr(approved ? 'Revoke network access' : 'Allow network access');
@@ -481,7 +490,7 @@
       menuSummary.title = tr('More card actions');
       menuButtons.copy.textContent = tr('Copy snapshot');
       menuButtons.export.textContent = tr('Export HTML');
-      menuButtons.reload.textContent = tr('Reload latest');
+      menuButtons.reload.textContent = tr(pinnedRevision === null ? 'Reload latest' : 'View latest version');
       menuButtons.reset.textContent = tr('Reset state');
       menuButtons.delete.textContent = tr('Delete card');
       staleRevert.textContent = tr('Restore recorded version');
@@ -502,6 +511,7 @@
     let fitWidth = 0;
     let currentHtml = '';
     let renderedDocument = '';
+    let documentGeneration = 0;
     let currentTheme = resolvedTheme();
     let disposed = false;
     let stateSaveTimer = null;
@@ -657,10 +667,22 @@
     });
     document.addEventListener('fullscreenchange', syncPresent);
     window.addEventListener('camellia:language', refreshCardLabels);
+    // "Show" can mount the same live version in several replies. Revocation
+    // must replace every copy's iframe policy, including direct media access.
+    const syncNetworkApproval = ({ detail }) => {
+      if (disposed || historicalSnapshot || detail.sessionId !== sessionId || detail.cardId !== currentCard.cardId
+          || detail.revision !== currentCard.revision) return;
+      currentCard.networkApproved = detail.approved;
+      refreshNetworkButton();
+      if (frame) renderDocument();
+      else void load();
+    };
+    window.addEventListener('camellia:visualize-network', syncNetworkApproval);
     networkButton.addEventListener('click', async () => {
       const origins = Array.isArray(currentCard.networkOrigins) ? currentCard.networkOrigins : [];
-      if (!origins.length) return;
+      if (historicalSnapshot || !origins.length) return;
       const approved = currentCard.networkApproved === true;
+      const revision = currentCard.revision;
       const prompt = tr(approved ? 'Revoke network access for this card?' : 'Allow network access for this card?');
       if (!window.confirm(prompt + '\n\n' + origins.join('\n'))) return;
       if (!window.dshDesktop.visualizeNetwork) {
@@ -669,13 +691,13 @@
       }
       try {
         const result = await window.dshDesktop.visualizeNetwork({
-          sessionId, cardId: currentCard.cardId, approved: !approved,
+          sessionId, cardId: currentCard.cardId, revision, approved: !approved,
         });
         if (!result?.ok) throw new Error(result?.error || tr('Could not update network access'));
-        currentCard = { ...currentCard, ...(result.card || {}), networkApproved: !approved };
-        renderedDocument = '';
-        renderDocument();
-        refreshCardLabels();
+        window.dispatchEvent(new CustomEvent('camellia:visualize-network', {
+          detail: { sessionId, cardId: card.cardId, revision, approved: !approved },
+        }));
+        if (disposed || historicalSnapshot || revision !== currentCard.revision) return;
         onStatus(tr(approved ? 'Network access revoked.' : 'Network access allowed.'));
       } catch (error) {
         onStatus(tr(error.message || 'Could not update network access'));
@@ -687,6 +709,9 @@
       block.dataset.visualizeMode = value.mode === 'wide' ? 'wide' : 'card';
       block.dataset.visualizeRevision = Number.isSafeInteger(value.revision) ? String(value.revision) : '';
       block.querySelector('.visualize-title').textContent = value.title;
+      const version = block.querySelector('.visualize-version');
+      version.textContent = versionLabel(value);
+      version.hidden = !version.textContent;
       block.querySelector('.visualize-summary').textContent = value.summary || '';
       block.querySelector('.visualize-summary').hidden = !value.summary;
     }
@@ -696,6 +721,7 @@
       const documentHtml = frameDocument(currentCard, currentHtml, currentTheme, currentState);
       if (documentHtml === renderedDocument) return;
       renderedDocument = documentHtml;
+      documentGeneration++;
       hidePresentMenu();
       slideDeck = false;
       legacyRatio = false;
@@ -720,10 +746,10 @@
         stateSaveTimer = null;
       }
       if (!pendingState) return stateSaveChain;
-      const value = pendingState;
+      const pending = pendingState;
       pendingState = null;
       stateSaveChain = stateSaveChain.then(async () => {
-        const result = await stateRequest({ state: value });
+        const result = await stateRequest(pending);
         if (!result?.ok) throw new Error(result?.error || tr('Could not save card state'));
       }).catch(error => {
         if (!disposed) onStatus(tr('Could not save card state: {0}').replace('{0}', error.message || error));
@@ -736,9 +762,10 @@
       const next = normalizeState(value);
       if (!next) return;
       const encoded = JSON.stringify(next);
-      if (pendingState && encoded === JSON.stringify(pendingState)) return;
+      if (pendingState && pendingState.revision === currentCard.revision
+          && encoded === JSON.stringify(pendingState.state)) return;
       currentState = next;
-      pendingState = next;
+      pendingState = { state: next, revision: currentCard.revision };
       if (stateSaveTimer) clearTimeout(stateSaveTimer);
       stateSaveTimer = setTimeout(flushStateSave, 180);
     }
@@ -753,11 +780,13 @@
         stateSaveTimer = null;
       }
       pendingState = null;
-      currentState = {};
       try {
+        const revision = currentCard.revision;
         await stateSaveChain;
-        const result = await stateRequest({ state: null, clear: true });
+        const result = await stateRequest({ state: null, clear: true, revision });
+        if (disposed || result?.stale) return;
         if (!result?.ok) throw new Error(result?.error || tr('Could not reset card state'));
+        currentState = {};
         renderedDocument = '';
         renderDocument();
         onStatus(tr('Card state reset.'));
@@ -778,6 +807,7 @@
         });
         if (!result?.ok) throw new Error(result?.error || tr('Could not delete the card'));
         showDeleted(tr('Card deleted. Ask the agent to create a new one if you still need it.'));
+        onDelete();
         onStatus(tr('Card deleted.'));
       } catch (error) {
         onStatus(tr(error.message || 'Could not delete the card'));
@@ -785,18 +815,22 @@
     }
 
     async function revertCard() {
+      if (historicalSnapshot || staleRevert.disabled) return;
+      staleRevert.disabled = true;
       try {
         if (!window.dshDesktop.visualizeRevert) throw new Error(tr('Card restore is unavailable.'));
+        const revision = currentCard.revision;
         const result = await window.dshDesktop.visualizeRevert({
-          sessionId, cardId: currentCard.cardId,
+          sessionId, cardId: currentCard.cardId, revision,
         });
+        if (disposed || historicalSnapshot || revision !== currentCard.revision) return;
         if (!result?.ok) throw new Error(result?.error || tr('Could not restore the recorded version'));
-        staleBanner.hidden = true;
         renderedDocument = '';
-        await load();
-        onStatus(tr('Restored the version recorded by Camellia.'));
+        if (await load() && staleBanner.hidden) onStatus(tr('Restored the version recorded by Camellia.'));
       } catch (error) {
         onStatus(tr(error.message || 'Could not restore the recorded version'));
+      } finally {
+        staleRevert.disabled = false;
       }
     }
 
@@ -805,27 +839,21 @@
         onStatus(tr('Card reload is unavailable.'));
         return;
       }
-      const joiningLiveCard = pinnedRevision !== null || historicalSnapshot;
-      pinnedRevision = null;
-      historicalSnapshot = false;
-      if (joiningLiveCard) stateLoaded = false;
+      if (pinnedRevision !== null) {
+        await previewRevision({ cardId: currentCard.cardId, title: currentCard.title }, sessionId, engine);
+        return;
+      }
       renderedDocument = '';
       const loaded = await load();
       if (loaded) onStatus(tr('Loaded the latest card revision.'));
     }
 
     function showDeleted(message) {
-      disposed = true;
-      cancelAnimationFrame(columnFrame);
-      cancelAnimationFrame(refitFrame);
-      clearTimeout(refitTimer);
-      refitFrame = 0;
-      refitTimer = 0;
-      columnObserver.disconnect();
-      if (columnTarget) columnObserver.unobserve(columnTarget);
-      hidePresentMenu();
+      if (disposed) return;
       if (document.fullscreenElement === block) void document.exitFullscreen().catch(() => {});
       try { frame?.contentWindow?.postMessage({ type: 'camellia-visualize-destroy' }, '*'); } catch (_) {}
+      pendingState = null;
+      block.disposeVisualize();
       block.classList.add('is-deleted');
       block.querySelector('.visualize-actions')?.remove();
       block.querySelector('.visualize-stale')?.remove();
@@ -834,8 +862,6 @@
       placeholder.className = 'visualize-deleted';
       placeholder.textContent = message;
       block.appendChild(placeholder);
-      // Drop the iframe after this turn so teardown cannot race the deletion.
-      frame = null;
     }
 
     async function exportCard() {
@@ -882,6 +908,31 @@
       });
     });
     staleRevert.addEventListener('click', () => { void revertCard(); });
+    // Small inline cards clip their contents. Show the actions in the top
+    // layer and choose the side of the trigger with enough room.
+    const menu = more.querySelector('.visualize-menu');
+    const closeFloatingMenu = event => {
+      if (!menu.contains(event.target instanceof Node ? event.target : null)) more.open = false;
+    };
+    function hideFloatingMenu() {
+      document.removeEventListener('scroll', closeFloatingMenu, true);
+      window.removeEventListener('resize', closeFloatingMenu);
+      if (menu.matches(':popover-open')) menu.hidePopover();
+    }
+    if (menu.showPopover) {
+      menu.popover = 'manual';
+      more.addEventListener('toggle', () => {
+        if (!more.open || disposed || !more.isConnected) return hideFloatingMenu();
+        menu.showPopover();
+        const rect = menuSummary.getBoundingClientRect();
+        const { offsetWidth: width, offsetHeight: height } = menu;
+        const top = rect.bottom + height + 14 <= window.innerHeight ? rect.bottom + 6 : rect.top - height - 6;
+        menu.style.top = Math.max(8, Math.min(top, window.innerHeight - height - 8)) + 'px';
+        menu.style.left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)) + 'px';
+        document.addEventListener('scroll', closeFloatingMenu, true);
+        window.addEventListener('resize', closeFloatingMenu);
+      });
+    }
     more.addEventListener('keydown', event => {
       if (event.key !== 'Escape') return;
       more.open = false;
@@ -893,8 +944,9 @@
     document.addEventListener('pointerdown', closeMoreOnOutsideClick, true);
     async function handleNetworkRequest(data) {
       const requestId = String(data.requestId || '').slice(0, 160);
+      const generation = documentGeneration;
       const origins = Array.isArray(currentCard.networkOrigins) ? currentCard.networkOrigins : [];
-      const reply = result => frame?.contentWindow?.postMessage({
+      const reply = result => generation === documentGeneration && frame?.contentWindow?.postMessage({
         cardId: currentCard.cardId,
         type: 'camellia-visualize-network-response',
         requestId,
@@ -902,7 +954,7 @@
       }, '*');
       if (!requestId) return;
       try {
-        if (currentCard.networkApproved !== true)
+        if (historicalSnapshot || currentCard.networkApproved !== true)
           throw new Error('Network access has not been approved for this card');
         const target = new URL(String(data.url || ''));
         if (target.protocol !== 'https:' || !origins.includes(target.origin))
@@ -911,7 +963,7 @@
         if (!window.dshDesktop.visualizeNetworkFetch)
           throw new Error('Network fetching is unavailable');
         reply(await window.dshDesktop.visualizeNetworkFetch({
-          sessionId, cardId: currentCard.cardId, url: target.href, method,
+          sessionId, cardId: currentCard.cardId, revision: currentCard.revision, url: target.href, method,
         }));
       } catch (error) {
         reply({ ok: false, error: error.message || 'Network request failed' });
@@ -940,12 +992,12 @@
         applyWidth();
         applyFrameHeight();
       } else if (event.data.type === 'camellia-visualize-fill') {
-        onFill(String(event.data.text || ''));
+        if (!historicalSnapshot) onFill(String(event.data.text || ''));
       } else if (event.data.type === 'camellia-visualize-state') {
         queueStateSave(event.data.state);
       } else if (event.data.type === 'camellia-visualize-action') {
         const action = normalizeAction(event.data.action);
-        if (action) onAction({ ...action, cardId: currentCard.cardId, title: currentCard.title });
+        if (action && !historicalSnapshot) onAction({ ...action, cardId: currentCard.cardId, title: currentCard.title });
       } else if (event.data.type === 'camellia-visualize-network-request') {
         void handleNetworkRequest(event.data);
       } else if (event.data.type === 'camellia-visualize-local-image') {
@@ -1013,6 +1065,7 @@
       });
     });
     async function load() {
+      const requestId = ++loadRequest;
       try {
         const request = { sessionId, cardId: currentCard.cardId };
         if (pinnedRevision !== null) request.revision = pinnedRevision;
@@ -1021,7 +1074,7 @@
           : await window.dshDesktop.conversationCommand({
             engine, action: 'visualize-get', payload: request,
           });
-        if (disposed) return;
+        if (disposed || requestId !== loadRequest) return false;
         if (!columnTarget && block.parentElement) {
           columnTarget = block.parentElement;
           columnWidth = columnTarget.clientWidth;
@@ -1035,6 +1088,8 @@
           return false;
         }
         if (!result?.ok || !result.card?.html) throw new Error(result?.error || 'Visualization not available');
+        if (request.revision !== undefined && Number.isSafeInteger(result.card.revision)
+            && request.revision !== result.card.revision) throw new Error('Card version is unavailable');
         if (!frame) {
           frame = document.createElement('iframe');
           frame.className = 'visualize-frame';
@@ -1048,7 +1103,8 @@
         currentHtml = String(result.card.html);
         // A past snapshot has no state of its own, and its view must not adopt
         // or write back to the live card's shared interaction state.
-        if (!stateLoaded && !historicalSnapshot) {
+        if (historicalSnapshot) currentState = {};
+        else if (!stateLoaded) {
           currentState = normalizeState(result.card.state) || {};
           stateLoaded = true;
         }
@@ -1058,7 +1114,7 @@
         if (result.card.externalEdit === true) {
           staleText.textContent = tr('This card file was changed outside Camellia. '
             + 'Ask the agent to update it through camellia_visualize so the conversation records the change.');
-          staleRevert.hidden = false;
+          staleRevert.hidden = result.card.canRestore === false;
         } else {
           staleRevert.hidden = true;
         }
@@ -1070,10 +1126,14 @@
         renderDocument();
         return true;
       } catch (error) {
-        if (disposed) return false;
+        if (disposed || requestId !== loadRequest) return false;
         const failure = document.createElement('div');
         failure.className = 'visualize-error';
         failure.textContent = tr(error.message || 'Could not load visualization');
+        frame?.removeEventListener('load', onFrameLoad);
+        frame = null;
+        currentHtml = '';
+        renderedDocument = '';
         frameWrap.replaceChildren(failure);
         onStatus(failure.textContent);
         return false;
@@ -1083,10 +1143,21 @@
     syncPresent();
     block.flushVisualizeState = () => flushStateSave();
     block.getVisualizeState = () => normalizeState(currentState) || {};
+    block.showVisualizeDeleted = () => showDeleted(tr('This card was deleted. Ask the agent to create a new one if you still need it.'));
+    block.archiveVisualize = revision => {
+      if (disposed || historicalSnapshot || pinnedRevision === null || !(revision > pinnedRevision)) return;
+      historicalSnapshot = true;
+      pendingState = null;
+      currentState = {};
+      menuButtons.reset.hidden = true;
+      refreshNetworkButton();
+      void load();
+    };
     block.disposeVisualize = () => {
       if (disposed) return;
       disposed = true;
       hidePresentMenu();
+      if (menu.showPopover) hideFloatingMenu();
       void flushStateSave();
       // Break the chain's captured reference: an in-flight save keeps this
       // closure (and the whole card) reachable until IPC resolves.
@@ -1101,6 +1172,7 @@
       window.removeEventListener('message', onMessage);
       document.removeEventListener('fullscreenchange', syncPresent);
       window.removeEventListener('camellia:language', refreshCardLabels);
+      window.removeEventListener('camellia:visualize-network', syncNetworkApproval);
       document.removeEventListener('pointerdown', closeMoreOnOutsideClick, true);
       document.removeEventListener('pointerdown', onPresentPointerDown, true);
       document.removeEventListener('keydown', onPresentKeyDown, true);
@@ -1123,11 +1195,12 @@
       if (--mountedCards === 0) { removalObserver?.disconnect(); removalObserver = null; }
     };
     block.updateVisualize = next => {
+      if (disposed) return;
       const previousRevision = Number.isSafeInteger(currentCard.revision) ? currentCard.revision : 0;
       const nextRevision = Number.isSafeInteger(next.revision) ? next.revision : previousRevision;
       if (nextRevision < previousRevision) return;
-      if (nextRevision > previousRevision && (pinnedRevision !== null || historicalSnapshot)) {
-        pinnedRevision = null;
+      if (nextRevision > previousRevision) {
+        pinnedRevision = pinned ? nextRevision : null;
         historicalSnapshot = false;
         stateLoaded = false;
       }

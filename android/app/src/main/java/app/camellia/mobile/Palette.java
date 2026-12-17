@@ -85,6 +85,15 @@ final class Palette {
     static final int RADIUS_HOME_EDGE = 14;
 
     /**
+     * The leading inset inside a grouped list header.
+     *
+     * <p>Workspace and standalone sections share a single surface. The section
+     * outline replaces the page gutter, so the header must carry the same
+     * leading breathing room as the rows below it.
+     */
+    static final int GROUP_HEADER_INSET = 14;
+
+    /**
      * How far the reader's own bubble is inset from the trailing edge.
      *
      * <p>Not a radius. It is the width the bubble is allowed to reach, and it is
@@ -159,7 +168,7 @@ final class Palette {
         muted = color(dark, "#A4AAB2", "#69717B");
         faint = color(dark, "#ADB2B8", "#858C95");
         caption = color(dark, "#81858C", "#9AA1A9");
-        userBubble = color(dark, "#283142", "#EEF2FF");
+        userBubble = color(dark, "#2B2B2D", "#F2F2F2");
         cardBorder = color(dark, "#393B40", "#E2E6EA");
         controlFill = color(dark, "#292A2D", "#F5F6F7");
         selectedBorder = color(dark, "#737981", "#ADB2B8");

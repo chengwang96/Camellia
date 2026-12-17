@@ -98,3 +98,49 @@ test('conversation state text and composition stay aligned across desktop and mo
   assert.match(ios, /model\.usesChinese \? "未读回复" : "Unread reply"/);
   assert.match(ios, /model\.usesChinese \? "置顶" : "Pinned"/);
 });
+
+test('structural mobile icons stay in ink while emphasis remains reserved for status and primary actions', () => {
+  assert.match(source('ChatStyle'), /composerToolButton\("add", label, ink, action\)/);
+  const attach = source('AttachSheet');
+  assert.doesNotMatch(attach, /new LineIcon\((?:tile\.icon|iconKind), style\.accent\)/);
+  const local = source('LocalChatActivity');
+  assert.match(local, /composerToolButton\("new", tr\("新建独立会话", "New standalone chat"\), ink,/);
+  assert.match(local, /composerToolButton\("plus", tr\("添加附件", "Add attachments"\), ink,/);
+  const remote = source('MainActivity');
+  assert.match(remote, /tr\("新建讨论群", "New discussion"\), ink,/);
+  assert.match(remote, /tr\("添加附件", "Add attachments"\), ink,/);
+  assert.doesNotMatch(source('ComputerRow'), /Color\.argb\(20, Color\.red\(style\.accent\)/);
+  assert.doesNotMatch(source('AgentBadge'), /Color\.argb\(30, Color\.red\(color\)/);
+  assert.match(source('SettingsActivity'), /avatar\.setTextColor\(settingsStyle\.ink\)/);
+});
+
+test('conversation groups own one surface and reveal creation only while expanded', () => {
+  const section = source('ConversationSection');
+  assert.match(section, /setElevation\(0f\)/);
+  assert.match(section, /Palette\.RADIUS_GROUP/);
+  assert.match(section, /setExpanded\(boolean expanded\)/);
+  assert.match(section, /params\.setMargins\(style\.dp\(43\), 0, style\.dp\(12\), 0\)/);
+  assert.match(section, /headerShell\.setPadding\(headerInSurface \? style\.dp\(Palette\.GROUP_HEADER_INSET\) : 0, 0, 0, 0\)/);
+
+  const row = source('ConversationRow');
+  assert.match(row, /setMinimumHeight\(dp\(68\)\)/);
+  assert.match(row, /setPadding\(dp\(14\), dp\(8\), dp\(12\), dp\(8\)\)/);
+  assert.match(row, /name\.setTextSize\(Palette\.TEXT_ROW\)/);
+  assert.doesNotMatch(row, /sectioned \? 58 : 68|sectioned \? 7 : 8|sectioned \? Palette\.TEXT_BODY : Palette\.TEXT_ROW/);
+
+  const local = source('LocalChatActivity');
+  assert.match(local, /new ConversationSection\(/);
+  assert.match(local, /add\.setVisibility\(expanded \? View\.VISIBLE : View\.GONE\)/);
+  assert.match(local, /new ConversationRow\(this, chatStyle, !id\.isEmpty\(\), true,/);
+
+  const remote = source('MainActivity');
+  assert.match(remote, /new ConversationSection\(/);
+  assert.match(remote, /&& expanded \? View\.VISIBLE : View\.GONE/);
+  assert.match(remote, /conversationCard\(conversation, true\)/);
+  assert.match(remote, /content\.addView\(conversationGroup\(workspace, name, true, entries, query\)\)/);
+  assert.match(remote, /content\.addView\(conversationGroup\("", tr\("独立会话", "Standalone sessions"\), independent != null,/);
+  assert.doesNotMatch(remote, /groups\.put\("", independent/);
+  assert.match(remote, /new ConversationSection\(this, chatStyle, groupHeader, workspaceGroup\)/);
+  assert.match(local, /new ConversationSection\(this, chatStyle, header, workspaceGroup\)/);
+  assert.doesNotMatch(local, /inline-create|新建会话\\n/);
+});

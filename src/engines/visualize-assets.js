@@ -244,7 +244,21 @@ function embedWorkspaceData(fragment, cwd) {
   return { fragment: output, assets };
 }
 
+async function readVisualizationResponse(body) {
+  if (!body) return '';
+  const chunks = [];
+  let size = 0;
+  // Breaking out of fetch's async iterator also cancels the rest of the body.
+  for await (const chunk of body) {
+    size += chunk.byteLength;
+    if (size > MAX_DATA_BYTES) throw new Error('Network response exceeds 2 MB');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size).toString('utf8');
+}
+
 module.exports = {
+  readVisualizationResponse,
   embedWorkspaceImages,
   embedWorkspaceVideos,
   embedWorkspaceData,

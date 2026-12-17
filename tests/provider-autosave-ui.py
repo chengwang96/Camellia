@@ -200,16 +200,21 @@ try:
                 page.set_viewport_size({'width': width, 'height': 900})
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (language, width)
                 assert page.locator('#keyRows').evaluate('list => list.scrollWidth <= list.clientWidth'), (language, width)
-                routing_layout = page.locator('.provider-options').evaluate('''options => {
-                  const container = options.getBoundingClientRect();
-                  const summary = options.querySelector('#providerRoutingToggle').getBoundingClientRect();
-                  const note = options.querySelector('#providerRoutingHelp > p').getBoundingClientRect();
-                  return {left: container.left, right: container.right,
-                    summaryRight: summary.right, noteLeft: note.left, noteRight: note.right};
+                # The help toggle now belongs to the route summary while the
+                # explanatory note remains in the secondary options block.
+                if page.locator('#providerRoutingToggle').get_attribute('aria-expanded') != 'true':
+                    page.locator('#providerRoutingToggle').click()
+                expect(page.locator('#providerRoutingHelp')).to_be_visible()
+                routing_layout = page.locator('.provider-route-summary').evaluate('''summaryCard => {
+                  const container = summaryCard.getBoundingClientRect();
+                  const summary = summaryCard.querySelector('#providerRoutingToggle').getBoundingClientRect();
+                  const note = document.querySelector('#providerRoutingHelp').getBoundingClientRect();
+                  return {summaryRight: summary.right, noteLeft: note.left,
+                    noteRight: note.right, cardLeft: container.left, cardRight: container.right};
                 }''')
-                assert abs(routing_layout['summaryRight'] - routing_layout['right']) < 1, (language, width, routing_layout)
-                assert abs(routing_layout['noteLeft'] - routing_layout['left']) < 1, (language, width, routing_layout)
-                assert routing_layout['noteRight'] <= routing_layout['right'] + 1, (language, width, routing_layout)
+                assert routing_layout['summaryRight'] <= routing_layout['cardRight'] + 1, (language, width, routing_layout)
+                assert routing_layout['cardLeft'] - 1 <= routing_layout['noteLeft'] <= routing_layout['cardLeft'] + 2, (language, width, routing_layout)
+                assert routing_layout['noteRight'] <= routing_layout['cardRight'] + 1, (language, width, routing_layout)
         assert not errors, errors
         browser.close()
     print('PASS API autosave: fields, toggles, protocols, mappings, imports, reordering, empty rows, failures, navigation and reload')

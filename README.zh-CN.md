@@ -8,7 +8,7 @@
 
 Camellia 将 **Claude Code、Codex CLI、DeepSeek Harness、Kimi Code、Antigravity 和 Grok Build** 放进同一个桌面工作台。你可以使用供应商 API Key 或受支持的订阅，在一个会话里切换引擎，并集中查看设置、用量和账号状态。配对的手机客户端也能接入这套工作流。
 
-![当前 Camellia 首页，展示六个引擎及讨论、手机访问和设置入口](docs/images/home.png)
+![当前 Camellia 首页，先展示进行中的任务与最近会话，并以紧凑引擎入口开始新会话](docs/images/home.png)
 
 ## 核心能力
 
@@ -35,7 +35,7 @@ Camellia 将 **Claude Code、Codex CLI、DeepSeek Harness、Kimi Code、Antigrav
 
 Windows 安装版按向导安装，便携版直接运行。桌面版本已包含 Node.js 和 npm；Windows 还需要安装附带 Git Bash 的 [Git for Windows](https://gitforwindows.org/)。macOS 版本仅做 ad-hoc 签名、未公证，首次打开需要确认 Gatekeeper 提示；本机运行与构建方式参阅[开发指南](docs/development.md)。
 
-在桌面端首页选择引擎，并按提示安装。之后在 **设置 → 供应商与 Key** 配置 API 供应商，或在 **设置 → 引擎设置** 登录受支持的订阅。Camellia 只下载你选择的运行时。连接验证会发送一条简短的模型请求，可能产生供应商用量。
+在桌面端首页继续进行中的任务或最近会话；选择引擎会开始一段新会话，并按提示安装运行时。之后在 **设置 → 供应商与 Key** 配置 API 供应商，或在 **设置 → 引擎设置** 登录受支持的订阅。Camellia 只下载你选择的运行时。连接验证会发送一条简短的模型请求，可能产生供应商用量。
 
 Android 安装与电脑配对参见 [Android 指南](android/README.md)和[远程访问指南](docs/remote-access.md)；iOS 侧载参见 [iOS 指南](ios/README.md)。
 

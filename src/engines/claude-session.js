@@ -87,7 +87,7 @@ class ClaudeSession {
     if (this.opts.lockPermissionMode && nativeMode('claude', this.settings.permissionMode) === 'bypassPermissions') disallowedTools.push('EnterPlanMode');
     if (this.opts.goalBridge?.webTools) disallowedTools.push('WebSearch', 'WebFetch');
     if (disallowedTools.length) args.push('--disallowedTools', disallowedTools.join(','));
-    this.log(`claude: persistent session gen=${this.gen} resume=${this.opts.sessionId || 'no'} ${args.join(' ')}`);
+    this.log.verbose?.(`claude: persistent session gen=${this.gen} resume=${this.opts.sessionId || 'no'} ${args.join(' ')}`);
     if (this.opts.goalBridge) args.push('--mcp-config', JSON.stringify({ mcpServers: { camellia_goals: this.opts.goalBridge.config } }));
     const proc = this.spawn(exe, args, { cwd: spec.cwd, env: spec.env, windowsHide: true, shell: exe === 'claude' });
     this.proc = proc;
@@ -98,7 +98,7 @@ class ClaudeSession {
     });
     proc.stderr.on('data', chunk => {
       const text = this.stderrDecoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)).trimEnd();
-      if (text) this.log(`[claude stderr] ${text}`);
+      if (text) this.log.verbose?.(`[claude stderr] ${text}`);
     });
     proc.stdin.on('error', err => this.fail('stdin_error', err.message));
     proc.on('error', err => this.fail('spawn_error', err.message));
@@ -111,7 +111,7 @@ class ClaudeSession {
       this.backgroundMonitor.stop();
       this.clearBackgroundTasks();
       const stderr = this.stderrDecoder.end().trimEnd();
-      if (stderr) this.log(`[claude stderr] ${stderr}`);
+      if (stderr) this.log.verbose?.(`[claude stderr] ${stderr}`);
       for (const [id, task] of [...this.children]) if (this.children.has(id)) this.childUpdate(id, { canReply: false, canStop: false, approvals: [],
         ...(['starting', 'running', 'waiting'].includes(task.status) ? { status: 'unavailable' } : {}) });
       if (this.running) this.complete({ type: 'result', is_error: true,
@@ -228,7 +228,7 @@ class ClaudeSession {
     this.nativeTurns = 0;
     this.subagents.begin(); this.agentCalls.clear();
     const originUserSeq = Number.isSafeInteger(this.taskUserSeq.get(taskId)) ? this.taskUserSeq.get(taskId) : this.subagentUserSeq;
-    this.log('claude: adopting native background turn');
+    this.log.verbose?.('claude: adopting native background turn');
     this.sendChannel({ type: 'gui:background-turn', session_id: this.sessionId,
       ...(taskId ? { taskId: this.subagents.resolve(taskId) } : {}),
       ...(Number.isSafeInteger(originUserSeq) ? { originUserSeq } : {}) });
@@ -403,7 +403,7 @@ class ClaudeSession {
         approvals: [...(this.children.get(childId)?.approvals || []), { ...event, subagentId: childId }] });
       else this.sendChannel(event);
     } else {
-      this.log(`claude: control_request subtype=${req.subtype} → auto-success`);
+      this.log.verbose?.(`claude: control_request subtype=${req.subtype} → auto-success`);
       this.answer(msg.request_id, {});
     }
   }

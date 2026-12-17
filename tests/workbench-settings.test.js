@@ -210,17 +210,59 @@ test('data directory, transfer and cleanup controls live only on the data page',
   assert.match(archived, /id="deleteAllArchived"/);
 });
 
-test('review defaults live at the end of Model Settings', () => {
+test('Model Settings keeps only quick switching and model sessions', () => {
   const html = fs.readFileSync(path.join(__dirname, '../src/renderer/settings/api-settings.html'), 'utf8');
-  const general = html.slice(html.indexOf('<section id="generalPage"'), html.indexOf('<section id="dataPage"'));
+  const section = (id, end) => {
+    const start = html.indexOf(`<section id="${id}"`);
+    if (start < 0) return '';
+    const next = html.indexOf(end, start + 20);
+    return html.slice(start, next < 0 ? html.length : next);
+  };
+  const models = html.slice(html.indexOf('<section id="modelsPage"'), html.indexOf('<section id="networkPage"'));
+  const general = html.slice(html.indexOf('<section id="generalPage"'), html.indexOf('<section id="shortcutsPage"'));
+  const subscriptions = section('subscriptionsPage', '<section id="providersPage"');
+  const providers = section('providersPage', '<section id="usagePage"');
+  const network = section('networkPage', '<section id="calendarPage"');
+  const channels = section('channelsPage', '<section id="enginesPage"');
+  const ownership = {
+    quickSwitchModels: models,
+    conversationSessionTtl: models,
+    conversationSessionLimit: models,
+    preloadWebProviders: general,
+    subscriptionModels: subscriptions,
+    multiKeyConcurrency: providers,
+    multiKeyFailover: providers,
+    networkWebToolsProvider: network,
+    networkWebToolsFetchMode: network,
+    computerUseEnabled: channels,
+    computerUseNoConfirmation: channels,
+    computerUseCuaDriver: channels,
+    computerUseChromeMcp: channels,
+  };
+  for (const [id, owner] of Object.entries(ownership)) {
+    assert.ok(owner.includes(`id="${id}"`), id + ' belongs on its new page');
+    assert.equal(html.split(`id="${id}"`).length - 1, 1, id + ' has exactly one control');
+  }
+  for (const id of ['webToolsSection', 'webToolsProvider', 'webToolsFetchMode', 'reviewDefaultEngine',
+    'reviewDefaultMode', 'reviewDefaultAgentConsent', 'subscriptionModels']) {
+    assert.ok(!models.includes(id), id + ' no longer lives in Model Settings');
+  }
+});
+
+test('review defaults live in the Review panel, not Model Settings', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../src/renderer/settings/api-settings.html'), 'utf8');
+  const workbench = fs.readFileSync(path.join(__dirname, '../src/renderer/chat/workbench.html'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../src/renderer/chat/review-panel.js'), 'utf8');
   const models = html.slice(html.indexOf('<section id="modelsPage"'), html.indexOf('<section id="networkPage"'));
   for (const id of ['reviewDefaultEngine', 'reviewDefaultMode', 'reviewDefaultAgentConsent']) {
-    assert.ok(models.includes(`id="${id}"`), id + ' belongs to Model Settings');
-    assert.ok(!general.includes(`id="${id}"`), id + ' does not belong to General');
+    assert.ok(workbench.includes(`id="${id}"`), id + ' belongs to the Review panel');
+    assert.equal(html.split(`id="${id}"`).length - 1, 0, id + ' does not appear in Settings');
+    assert.ok(!models.includes(`id="${id}"`), id + ' does not belong to Model Settings');
   }
   assert.doesNotMatch(html, /id="reviewDefault(?:MaxTokens|Gate|TurnGate)"/);
-  assert.ok(models.indexOf('Review defaults') > models.indexOf('id="modelSessionsTitle"'),
-    'review defaults follow the existing Model Settings content');
+  assert.ok(workbench.indexOf('reviewDefaultEngine') > workbench.indexOf('reviewAdvanced'),
+    'review defaults sit in the Review advanced section');
+  assert.ok(source.includes('workbenchSaveSettings({ reviewDefaults: patch })'));
 });
 
 test('data navigation preserves older storage links and General targets', () => {
@@ -229,6 +271,8 @@ test('data navigation preserves older storage links and General targets', () => 
   const elements = new Map(), scrolled = [];
   const context = vm.createContext({
     isDirty: () => false,
+    status: () => {},
+    statusScope: null,
     titles: { general: ['General', ''], data: ['Data & backups', ''], archived: ['Archived', ''] },
     $: id => {
       if (!elements.has(id)) elements.set(id, { closest: () => (['storageSection', 'exportData', 'dataPath'].includes(id) ? {} : null),
@@ -320,6 +364,54 @@ test('close-to-tray preference defaults off, persists, and survives partial save
     assert.equal(reopened.call('workbench-save-settings', { language: 'en', theme: 'system', autoRefreshBalances: false, closeToTray: false }).ok, true);
     assert.equal(reopened.call('workbench-settings').closeToTray, false);
   } finally { first.cleanup(); }
+});
+
+test('computer-use settings persist independently and return the current runtime', () => {
+  const first = createHarness();
+  try {
+    const initial = first.call('workbench-settings').computerUse;
+    assert.equal(initial.enabled, false);
+    assert.equal(initial.requireApproval, false);
+    assert.equal(initial.cuaDriver, '');
+    assert.equal(initial.chromeDevToolsMcp, '');
+    const saved = first.call('workbench-save-settings', { computerUse: {
+      enabled: true, requireApproval: true, cuaDriver: '', chromeDevToolsMcp: '',
+    } });
+    assert.equal(saved.ok, true);
+    assert.equal(saved.config.computerUse.enabled, true);
+    assert.equal(saved.config.computerUse.requireApproval, true);
+    assert.equal(typeof saved.config.computerUse.runtime, 'object');
+    assert.equal(first.call('workbench-settings').computerUse.enabled, true);
+    assert.equal(first.call('workbench-settings').computerUse.requireApproval, true);
+    assert.equal(first.call('workbench-save-settings', { theme: 'dark' }).ok, true);
+    assert.equal(first.call('workbench-settings').computerUse.enabled, true);
+    assert.equal(first.call('workbench-settings').computerUse.requireApproval, true);
+    const reopened = createHarness(first.root);
+    assert.equal(reopened.call('workbench-settings').computerUse.enabled, true);
+    assert.equal(reopened.call('workbench-settings').computerUse.requireApproval, true);
+    assert.equal(reopened.call('workbench-save-settings', { computerUse: { requireApproval: false } }).ok, true);
+    assert.equal(reopened.call('workbench-settings').computerUse.requireApproval, false);
+    assert.equal(reopened.call('workbench-save-settings', { computerUse: { enabled: false } }).ok, true);
+    assert.equal(reopened.call('workbench-settings').computerUse.enabled, false);
+    assert.equal(reopened.call('workbench-save-settings', { computerUse: { requireApproval: 'yes' } }).ok, false);
+    assert.equal(reopened.call('workbench-save-settings', { computerUse: { cuaDriver: 'relative/cua-driver' } }).ok, false);
+    assert.equal(reopened.call('workbench-save-settings', { computerUse: { enabled: 'yes' } }).ok, false);
+    assert.equal(reopened.call('workbench-save-settings', { computerUse: { cuaDriver: null,
+      chromeDevToolsMcp: null } }).ok, true);
+    assert.equal(reopened.call('workbench-settings').computerUse.cuaDriver, '');
+    assert.equal(reopened.call('workbench-settings').computerUse.chromeDevToolsMcp, '');
+    reopened.cleanup();
+  } finally { first.cleanup(); }
+});
+
+test('background computer use exposes the inverted no-confirmation switch', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../src/renderer/settings/api-settings.html'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../src/renderer/settings/api-settings.js'), 'utf8');
+  assert.match(html, /id="computerUseNoConfirmation"[^>]*role="switch"/);
+  assert.match(html, />Background computer use requires no confirmation<\/h2>/);
+  assert.doesNotMatch(html, /Ask before each task starts/);
+  assert.match(source, /\$\('computerUseNoConfirmation'\)\.checked = preferences\.computerUse\?\.requireApproval !== true/);
+  assert.match(source, /requireApproval: !\$\('computerUseNoConfirmation'\)\.checked/);
 });
 
 test('the balance and quota refresh interval is global, validated, and preserved by partial saves', () => {
@@ -520,7 +612,8 @@ test('General exposes the conversation width selector and the chat column reads 
   assert.ok(source.includes("showHoverHints: $('showHoverHints').checked"));
   assert.ok(source.includes("$('showHoverHints').checked = preferences.showHoverHints !== false"));
   const models = html.slice(html.indexOf('<section id="modelsPage"'), html.indexOf('<section id="networkPage"'));
-  assert.match(models, /<input id="preloadWebProviders" type="checkbox"[^>]*>/);
+  assert.match(general, /<input id="preloadWebProviders" type="checkbox"[^>]*>/);
+  assert.doesNotMatch(models, /id="preloadWebProviders"/);
   assert.ok(source.includes("preloadWebProviders: $('preloadWebProviders').checked"));
   assert.ok(source.includes("$('preloadWebProviders').checked = preferences.preloadWebProviders === true"));
   const navigatorCss = fs.readFileSync(path.join(__dirname, '../src/renderer/chat/conversation-navigator.css'), 'utf8');
@@ -646,6 +739,7 @@ test('settings initialization preserves navigation made while preferences are lo
     const panels = new Map();
     const context = vm.createContext({
       view: 'general', titles: { general: ['General', ''], mobile: ['Mobile access', ''] },
+      status: () => {}, statusScope: null,
       $: id => { if (!panels.has(id)) panels.set(id, {}); return panels.get(id); },
       document: { querySelectorAll: () => [] },
       engineUI: { setVisible() {}, pythonPage() {} },

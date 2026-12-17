@@ -24,6 +24,8 @@ bridge = """(() => {
   window.testLanguage = language => listeners.onLanguageChanged(language);
   window.dshDesktop = new Proxy({}, {get: (_, method) => method.startsWith('on')
     ? fn => {listeners[method] = fn; return () => {};}
+    : method === 'homeOverview'
+    ? async () => ({ok: true, active: [], recent: [], total: 0, workspaces: []})
     : async payload => {
       const response = await window.testRpc(method, payload);
       for (const event of response.events || []) {
@@ -49,7 +51,7 @@ try:
         settings = open_page('settings/api-settings.html')
         home = open_page('home/home.html')
         chat = open_page('chat/workbench.html', '?new=1&workspace=' + workspace['id'])
-        expect(home.locator('h1')).to_have_text('Start working')
+        expect(home.locator('h1')).to_have_text('Continue working')
         expect(chat.locator('.ws-name')).to_have_text('Settings')
         chat.locator('#input').fill('Settings / Ready / Keep this draft 原样保留')
         # A typed API entry must survive translating the settings window; the
@@ -68,9 +70,9 @@ try:
         assert rpc('workbenchSettings')['result']['language'] == 'zh-CN'
         for page in [home, chat]:
             page.evaluate("window.testLanguage('zh-CN')")
-        expect(home.locator('h1')).to_have_text('开始工作')
-        expect(home.locator('#enterClaude .entry-action')).to_contain_text('Claude')
-        expect(chat.locator('#newSessionBtn')).to_contain_text('新会话')
+        expect(home.locator('h1')).to_have_text('继续工作')
+        expect(home.locator('#enterClaude .engine-state')).to_contain_text('Claude')
+        expect(chat.locator('#newSessionBtn')).to_have_attribute('title', '新建不属于工作区的独立会话')
         expect(chat.locator('.ws-name')).to_have_text('Settings')
         expect(chat.locator('#input')).to_have_value('Settings / Ready / Keep this draft 原样保留')
         expect(chat.locator('#input')).to_have_attribute('placeholder', '给 Claude Code 发送消息')
@@ -102,7 +104,7 @@ try:
         # Reload loads the saved preference; it does not depend on OS language.
         home.reload(wait_until='networkidle')
         expect(home.locator('html')).to_have_attribute('lang', 'zh-CN')
-        expect(home.locator('h1')).to_have_text('开始工作')
+        expect(home.locator('h1')).to_have_text('继续工作')
         settings.locator('[data-view=general]').click()
         settings.locator('#language').select_option('en')
         expect(settings.locator('#pageTitle')).to_have_text('General')
@@ -112,8 +114,8 @@ try:
         assert not re.search(r'[\u4e00-\u9fff]', general_en), general_en
         for page in [home, chat]:
             page.evaluate("window.testLanguage('en')")
-        expect(home.locator('h1')).to_have_text('Start working')
-        expect(chat.locator('#newSessionBtn')).to_contain_text('New session')
+        expect(home.locator('h1')).to_have_text('Continue working')
+        expect(chat.locator('#newSessionBtn')).to_have_attribute('title', 'New standalone session without a workspace')
         expect(chat.locator('#input')).to_have_value('Settings / Ready / Keep this draft 原样保留')
         for page in [home, settings, chat]:
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')

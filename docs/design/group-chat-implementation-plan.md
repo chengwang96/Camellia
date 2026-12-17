@@ -1,5 +1,7 @@
 # Agent discussion implementation and acceptance record
 
+For the next reliability release and its current implementation evidence, see the [Agent discussions V2 development plan](group-chat-reliability-plan.md). The record below describes earlier acceptance work.
+
 Updated 2026-10-08. The original v1 gate below was drafted for a Windows text-only group. Later user decisions expanded the delivered beta to six harnesses, existing subscriptions and APIs, native tools, files, identity prompts, Android control, and macOS hosting. Do not apply the old “no tools or attachments” gate to the current feature. This is a development record, not a claim that every provider, long-context path, and physical-device network has been accepted.
 
 ## Delivered integration

@@ -1,6 +1,7 @@
 'use strict';
 (() => {
   function isImagePath(p) { return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(p); }
+  function isVideoPath(p) { return /\.(mp4|m4v|mov|webm|ogv)$/i.test(p); }
 
   // Attachment chips draw a themed glyph instead of an OS emoji, so a pasted
   // file reads as part of the workbench rather than a stray default icon.
@@ -11,11 +12,13 @@
     pdf: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 17v-5h1.6a1.7 1.7 0 0 1 0 3.4H9"/>',
     archive: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M11 12.5h2M11 15.5h2M11 18.5h2"/>',
     image: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.4"/><path d="m20 16-4.5-4.5L6 21"/>',
+    video: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m10 9 5 3-5 3z"/>',
     file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
   };
   function attachmentGlyphKind(name, isImage) {
     if (isImage) return 'image';
     const extension = String(name || '').split('.').pop().toLowerCase();
+    if (['mp4', 'm4v', 'mov', 'webm', 'ogv'].includes(extension)) return 'video';
     if (extension === 'pdf') return 'pdf';
     if (['xls', 'xlsx', 'xlsm', 'ods', 'numbers', 'csv', 'tsv'].includes(extension)) return 'sheet';
     if (['ppt', 'pptx', 'odp', 'key'].includes(extension)) return 'slides';
@@ -33,6 +36,72 @@
     const normalized = String(p).replace(/\\/g, '/');
     const encoded = encodeURI(normalized).replace(/#/g, '%23').replace(/\?/g, '%3F');
     return normalized.startsWith('//') ? 'file:' + encoded : 'file:///' + encoded.replace(/^\//, '');
+  }
+
+  function attachmentImage(file) {
+    return Boolean(file && (file.isImage || file.kind === 'image'
+      || isImagePath(file.name || file.path || '')));
+  }
+
+  function attachmentVideo(file) {
+    return Boolean(file && (file.isVideo || file.kind === 'video'
+      || isVideoPath(file.name || file.path || '')));
+  }
+
+  function attachmentName(file) {
+    return file?.name || String(file?.path || '').split(/[\\/]/).pop() || '';
+  }
+
+  function videoPlayButton(file, preview, className = 'attachment-video-button') {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = className;
+    button.title = window.CamelliaI18n.t('Play video');
+    button.setAttribute('aria-label', button.title + ' · ' + attachmentName(file));
+    button.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="m8 5 11 7-11 7z"/></svg>';
+    button.onclick = event => {
+      event.preventDefault();
+      event.stopPropagation();
+      preview?.(file.path);
+    };
+    return button;
+  }
+
+  // Image attachments expose the picture itself on hover. Only formats we
+  // cannot show as an image need their path in the hint.
+  function attachmentHover(target, file) {
+    if (!(target instanceof Element) || !file) return target;
+    const path = String(file.path || '');
+    const name = attachmentName(file);
+    const image = attachmentImage(file);
+    target.removeAttribute('title');
+    if (!image || !path) {
+      target.setAttribute('data-tooltip', path || name);
+      return target;
+    }
+    const contentProvider = () => {
+      const preview = document.createElement('figure');
+      preview.className = 'attachment-hover-preview';
+      const picture = document.createElement('img');
+      picture.alt = name;
+      picture.addEventListener('error', () => {
+        const fallback = document.createElement('span');
+        fallback.className = 'attachment-hover-path';
+        fallback.textContent = path || name;
+        preview.replaceChildren(fallback);
+      }, { once: true });
+      picture.src = fileUrl(path);
+      const caption = document.createElement('figcaption');
+      caption.textContent = name;
+      preview.append(picture, caption);
+      return preview;
+    };
+    if (window.CamelliaTooltip?.bind) {
+      window.CamelliaTooltip.bind(target, contentProvider).setAttribute('data-tooltip', '');
+      return target;
+    }
+    target.setAttribute('data-tooltip', path || name);
+    return target;
   }
 
   function toolIcon(name) {
@@ -517,13 +586,13 @@
     return el;
   }
 
-  function renderAttachments(row, files, { preview, remove, collapsible = false } = {}) {
+  function renderAttachments(row, files, { preview, remove, reference, selectedNumber = 0, collapsible = false } = {}) {
     const previous = row.querySelector('.attach-overflow');
     const previousPaths = new Set(Array.from(row.querySelectorAll('.attchip'), chip => chip.title));
     const expanded = previous?.open && files.some(file => previousPaths.has(file.path));
     const scrollTop = previous?.querySelector('.attach-list')?.scrollTop || 0;
     row.replaceChildren(); row.classList.toggle('has', files.length > 0);
-    row.classList.toggle('attach-composer', collapsible);
+    row.classList.toggle('attach-composer', Boolean(collapsible || reference));
     let list = row;
     if (collapsible && files.length > 12) {
       const details = document.createElement('details'); details.className = 'attach-overflow'; details.open = Boolean(expanded);
@@ -536,15 +605,42 @@
       details.append(summary, list); row.append(details);
     }
     for (const [index, file] of files.entries()) {
-      const chip = document.createElement('div'); chip.className = 'attchip'; chip.title = file.path;
-      if (file.isImage || file.kind === 'image') { const image = document.createElement('img'); image.src = fileUrl(file.path); image.alt = ''; chip.append(image); }
+      const chip = document.createElement('div'); chip.className = 'attchip';
+      attachmentHover(chip, file);
+      const number = Number(file.attachmentNumber) || index + 1;
+      chip.dataset.attachmentNumber = String(number);
+      if (number === Number(selectedNumber)) chip.classList.add('is-selected');
+      if (reference) {
+        const marker = document.createElement('button');
+        marker.type = 'button'; marker.className = 'attchip-ref'; marker.textContent = String(number);
+        marker.title = window.CamelliaI18n.t('Reference this attachment');
+        marker.setAttribute('aria-label', marker.title + ' ' + number);
+        marker.onclick = event => { event.stopPropagation(); reference(number); };
+        chip.append(marker);
+        chip.tabIndex = 0;
+        chip.addEventListener('keydown', event => {
+          if (event.target !== chip || !['Enter', ' '].includes(event.key)) return;
+          event.preventDefault();
+          reference(number);
+        });
+      }
+      if (attachmentImage(file)) {
+        const image = document.createElement('img'); image.alt = ''; image.draggable = false;
+        if (reference) image.addEventListener('error', () => {
+          const glyph = document.createElement('span');
+          glyph.innerHTML = attachmentGlyph(file.name, true, 'attchip-fileicon');
+          image.replaceWith(...glyph.childNodes);
+        }, { once: true });
+        image.src = fileUrl(file.path); chip.append(image);
+      }
       else if (file.kind === 'conversation') {
         const glyph = document.createElement('span'); glyph.className = 'attchip-fileicon attchip-conversation-icon';
         glyph.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
         chip.append(glyph);
       } else { const glyph = document.createElement('span'); glyph.innerHTML = attachmentGlyph(file.name, false, 'attchip-fileicon'); chip.append(...glyph.childNodes); }
+      if (attachmentVideo(file)) chip.append(videoPlayButton(file, preview));
       const name = document.createElement('span'); name.className = 'attchip-name'; name.textContent = file.name;
-      name.tabIndex = 0; name.role = 'button'; name.title = window.CamelliaI18n.t('Preview');
+      name.tabIndex = 0; name.role = 'button'; name.setAttribute('aria-label', window.CamelliaI18n.t('Preview') + ' · ' + file.name);
       name.onclick = () => preview?.(file.path);
       name.onkeydown = event => { if (['Enter', ' '].includes(event.key)) { event.preventDefault(); preview?.(file.path); } };
       chip.append(name);
@@ -598,5 +694,5 @@
     }
     return fields;
   }
-  window.CamelliaChatControls = { isImagePath, attachmentGlyph, fileUrl, makeToolCard, executionProcess, setExecutionProcessOpen, renderAttachments, questionFields, resizeQuestionFields, webSearchView, webFetchView, sourceRegistry, sourceKey, renumberSources };
+  window.CamelliaChatControls = { isImagePath, isVideoPath, attachmentGlyph, attachmentImage, attachmentVideo, attachmentName, attachmentHover, videoPlayButton, fileUrl, makeToolCard, executionProcess, setExecutionProcessOpen, renderAttachments, questionFields, resizeQuestionFields, webSearchView, webFetchView, sourceRegistry, sourceKey, renumberSources };
 })();

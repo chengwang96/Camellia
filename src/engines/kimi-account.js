@@ -52,6 +52,7 @@ function accountModels(config, options = [], snapshots = new Map()) {
   visit(options.find(row => row.id === 'model')?.options);
   return Object.entries(config.models).map(([id, model]) => ({ id, name: labels.get(id) || model.display_name || model.model || id,
     isDefault: config.default_model === id, contextWindow: model.max_context_size, outputLimit: model.max_output_size,
+    ...(Array.isArray(model.capabilities) ? { supportsImages: model.capabilities.includes('image_in') } : {}),
     ...thinkingMetadata(model, snapshots.get(id)) }));
 }
 

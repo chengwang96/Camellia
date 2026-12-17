@@ -14,7 +14,7 @@ with sync_playwright() as p:
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
         page.set_content(
-            '<html><head><style>' + host_css + '</style><style>' + theme + '</style></head>'
+            '<html><head><style>' + theme + '</style><style>' + host_css + '</style></head>'
             '<body style="margin:0"><div style="width:900px"><div id="host"></div></div></body></html>')
         page.add_script_tag(content=bridge)
         page.evaluate(

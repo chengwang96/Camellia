@@ -149,6 +149,15 @@ test('chat renders local Markdown images with resolved paths and preview control
     assert.match(html, /tabindex="0" role="button"/);
   }
   assert.match(chatRenderer()('![Preview](<D:/My images/图 1.png>)'), /My%20images/);
+  for (const target of [
+    'D:\\Code\\DSH\\artifacts\\preview.png',
+    '<D:\\Code\\DSH\\artifacts\\preview.png>',
+    'D:\\Code\\DSH\\.tmp\\preview.png',
+    '<D:\\My images\\图 1.png>',
+  ]) {
+    assert.match(chatRenderer()('![Preview](' + target + ')'), /src="file:\/\/\/D:\/(?:Code\/DSH\/(?:artifacts|\.tmp)|My%20images)\//);
+  }
+  assert.equal(links.destination('D:/Code/DSH/.tmp/preview.png', '/').path, 'D:/Code/DSH/.tmp/preview.png');
   assert.doesNotMatch(chatRenderer()('![Preview](D:/Code/DSH/index.html)'), /<img /);
   assert.doesNotMatch(chatRenderer()('`![Preview](D:/Code/DSH/image.png)`'), /<img /);
   assert.doesNotMatch(chatRenderer()('![Preview](D:/Code/DSH/image.png'), /<img /);

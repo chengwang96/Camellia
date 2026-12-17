@@ -57,7 +57,8 @@ bridge = r"""(() => {
         const targets=(payload.participantIds||[]).map(id=>group.participants.find(p=>p.id===id)).filter(Boolean);
         const unverified=targets.filter(p=>!p.capability?.available);
         for(const target of targets) group.deliveries.push({id:'delivery-'+group.revision+'-'+target.id,
-          participantId:target.id,requestId:payload.requestId,status:unverified.length?'queued':'completed'});
+          participantId:target.id,requestId:payload.requestId,status:unverified.length?'queued':'completed',
+          blockedReason:unverified.length?'verifying':null});
         if(unverified.length){group.verifying=true;for(const target of unverified)target.verifying=true;}
         emit({discussionId:group.id});return {ok:true,group};
       }
@@ -221,6 +222,9 @@ with sync_playwright() as p:
         expect(page.locator('#messages')).to_contain_text('Keep this sent message during verification')
         expect(page.locator('#sendHint')).to_contain_text('正在后台验证所选连接')
         expect(page.locator('#connectionNotice')).to_contain_text('正在验证成员连接')
+        delivery = page.locator('.message.pending').first
+        expect(delivery.locator('.response-status')).to_have_text('· 等待连接检查')
+        expect(delivery.locator('.run-status')).to_have_count(0)
         assert page.evaluate("calls.filter(x=>x==='send').length") == 1
         page.locator('#membersToggle').click()
         card = page.locator('.member-card[data-member-id="automatic-member"]')

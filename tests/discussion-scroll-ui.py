@@ -99,6 +99,19 @@ with sync_playwright() as playwright:
                 else:
                     at_latest(scroll)
 
+            # A stale text delta for a terminal attempt must not replace the
+            # newer authoritative status or prevent its snapshot refresh.
+            page.evaluate('''() => {
+              const delivery = fixtureGroup.deliveries[0];
+              if (!delivery) return;
+              delivery.status = 'failed'; delivery.partialText = 'stale text';
+              fixtureGroup.revision++;
+              emitDiscussion({discussionId:fixtureGroup.id, type:'answer', deliveryId:delivery.id,
+                eventSeq:(fixtureGroup.eventSeq||0)+1, text:'late chunk'});
+            }''')
+            settled(page)
+            expect(surface.locator('#messages')).not_to_contain_text('late chunk')
+
             if embedded:
                 # Returning from ordinary chat reveals a previously hidden discussion after loading it.
                 if width <= 680:

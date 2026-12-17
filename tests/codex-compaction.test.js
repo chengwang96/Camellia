@@ -38,6 +38,37 @@ test('native compact uses the existing thread and waits beyond RPC acknowledgeme
   assert.deepEqual(events, []);
 });
 
+test('Codex excludes manual compaction and duplicate reset snapshots from a stopped reply', async context => {
+  const { session, events, notify } = fixture(context);
+  const usage = (turnId, last, total) => notify('thread/tokenUsage/updated', { turnId, tokenUsage: { last, total } });
+  const tokens = (inputTokens, cachedInputTokens, outputTokens) => ({ inputTokens, cachedInputTokens, outputTokens });
+  session.run = () => {};
+  assert.equal(session.sendUserMessage('Start the conversation'), true);
+  notify('turn/started', { turn: { id: 'previous-turn' } });
+  const previous = tokens(600, 600, 10);
+  usage('previous-turn', previous, previous);
+  notify('turn/completed', { turn: { id: 'previous-turn', status: 'completed' } });
+  events.length = 0;
+
+  const compaction = session.compact();
+  await new Promise(resolve => setImmediate(resolve));
+  notify('turn/started', { turn: { id: 'compact-turn' } });
+  usage('compact-turn', tokens(400, 300, 40), tokens(1000, 900, 50));
+  notify('turn/completed', { turn: { id: 'compact-turn', status: 'completed' } });
+  await compaction;
+  assert.deepEqual(events, []);
+
+  assert.equal(session.sendUserMessage('Continue the conversation'), true);
+  notify('turn/started', { turn: { id: 'new-turn' } });
+  const first = tokens(50, 20, 5);
+  usage('new-turn', first, tokens(1050, 920, 55));
+  usage('new-turn', first, tokens(50, 20, 5));
+  usage('new-turn', tokens(70, 45, 9), tokens(120, 65, 14));
+  notify('turn/completed', { turn: { id: 'new-turn', status: 'interrupted' } });
+  assert.equal(events.at(-1).subtype, 'stopped');
+  assert.deepEqual(events.at(-1).usage, { input_tokens: 55, cache_read_input_tokens: 65, output_tokens: 14 });
+});
+
 for (const early of [false, true]) test('native compaction cancellation works ' + (early ? 'before' : 'after') + ' turn start', async context => {
   const { session, calls, notify } = fixture(context);
   const done = session.compact();

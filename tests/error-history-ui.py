@@ -78,7 +78,7 @@ with sync_playwright() as playwright:
     page.locator('[data-sid="structured"]').click()
     expect(page.locator('#chat .run-result.err')).to_contain_text(error)
     assert page.locator('#chat .turn-body .md', has_text=error).count() == 0
-    assert 'Cannot read properties' not in page.locator('#statusLine').inner_text()
+    assert 'Cannot read properties' not in page.locator('body').inner_text()
     preview = repo / 'dist/ui-preview'
     preview.mkdir(parents=True, exist_ok=True)
     page.screenshot(path=str(preview / 'error-after-reload.png'), animations='disabled')

@@ -15,7 +15,8 @@
 .discussion-workbench .file-viewer { position: fixed; inset: var(--desktop-chrome-height, 0px) 0 0 auto; height: calc(100dvh - var(--desktop-chrome-height, 0px)); z-index: 55; }
 .discussion-tools { min-width: 0; margin-bottom: 12px; }
 .discussion-tools:empty { display: none; }
-.discussion-message-attachments, .discussion-artifacts { margin-top: 12px; }
+.discussion-message-attachments { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.discussion-artifacts { margin-top: 12px; }
 .discussion-artifact-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font: var(--f-xxs-12); color: var(--dsw-alias-state-error-primary); }
 .discussion-artifact-error p { flex: 1 1 240px; margin: 0; line-height: 1.6; overflow-wrap: anywhere; }
 .discussion-artifact-error .btn-secondary { font: inherit; }
@@ -27,7 +28,7 @@
 .discussion-workbench .header-title { min-width: 0; }
 .discussion-header-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .discussion-workbench #stopAll:not(:disabled) { color: var(--dsw-alias-state-error-primary); }
-.discussion-recipients { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 8px; }
+.discussion-recipients { position: absolute; z-index: 1; left: 38px; right: 38px; bottom: calc(100% + 8px); display: flex; align-items: flex-start; gap: 8px; margin: 0; }
 .recipient-label { padding-top: 5px; color: var(--dsw-alias-label-caption); font: var(--f-xxs-12); flex-shrink: 0; }
 #mentions { min-width: 0; margin-bottom: 0; }
 .mention { max-width: 230px; }
@@ -51,13 +52,15 @@
 .discussion-workbench .md-table .md-align-center { text-align: center; }
 .discussion-workbench .md-table .md-align-right { text-align: right; }
 .discussion-workbench .md-code.is-wrapped { white-space: pre-wrap; overflow-wrap: anywhere; }
-.discussion-workbench .msg-user .bubble blockquote { border-color: #ffffff66; color: inherit; }
 .response-status { font: var(--f-xxs-12); color: var(--dsw-alias-label-tertiary); font-weight: 400; }
 .pending-state { font: var(--f-s-14); line-height: 1.7; color: var(--dsw-alias-label-secondary); }
 .response-actions { display: flex; gap: 8px; margin-top: 12px; }
 .response-actions .btn-secondary { font: var(--f-xxs-12); }
 .discussion-connection-note { margin: 0 2px 8px; font: var(--f-xxs-12); color: var(--dsw-alias-label-tertiary); }
-.discussion-workbench #sendHint { white-space: normal; }
+.discussion-workbench #groupView { position: relative; }
+.discussion-workbench #groupView > .column { position: relative; display: flex; flex-direction: column; }
+.discussion-workbench #inputCard { padding-top: 20px; }
+.discussion-workbench .composer-metrics { min-height: 30px; }
 #notice { display: flex; align-items: flex-start; gap: 12px; flex-shrink: 0; padding: 10px 12px; margin: 12px auto 0; width: calc(100% - 48px); max-width: var(--content-width); border-radius: 10px; font: var(--f-xs-13); line-height: 1.6; color: var(--dsw-alias-state-error-primary); background: var(--dsw-alias-state-error-tertiary); }
 #noticeText { flex: 1; min-width: 0; align-self: center; overflow-wrap: anywhere; }
 #dismissNotice { display: grid; place-items: center; flex-shrink: 0; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: inherit; cursor: pointer; }

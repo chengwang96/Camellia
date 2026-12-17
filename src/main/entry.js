@@ -1,5 +1,6 @@
 'use strict';
 
+require('./crash-dialog-suppressor').installCrashDialogSuppressor();
 require('./diagnostic-output').installDiagnosticOutput();
 
 if (process.argv.includes('--camellia-directory-progress')) {
@@ -8,7 +9,7 @@ if (process.argv.includes('--camellia-directory-progress')) {
     require('electron').app.exit(1);
   });
 } else {
-  const { app, dialog } = require('electron');
+  const { app } = require('electron');
   try {
     // Recover before profile selection can create a new, empty old directory.
     const directories = require('./data-directory');
@@ -17,9 +18,9 @@ if (process.argv.includes('--camellia-directory-progress')) {
   } catch (error) {
     console.error('Camellia startup: ' + error.message);
     if (error.code === 'CAMELLIA_MIGRATION_BUSY') app.exit(0);
-    else app.whenReady().then(() => {
-      dialog.showErrorBox('Camellia', error.message);
+    else {
+      require('./fatal-startup').writeFatalStartup(app, error.stack || error.message);
       app.exit(1);
-    });
+    }
   }
 }

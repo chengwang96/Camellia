@@ -9,6 +9,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../src/renderer/chat/chat.js'), 'utf8');
 const statusSource = source.slice(source.indexOf("  let statusText = '';"), source.indexOf('  // ---------- context usage ring'));
 const handoffSource = source.slice(source.indexOf('  function stopHandoffSessionId()'), source.indexOf('  function updateConversationControls()'));
+const metricsSource = source.slice(source.indexOf('  function fmtTokens(n) {'), source.indexOf('  function nearBottom() {'));
 
 function harness() {
   const stopButton = { hidden: true };
@@ -16,17 +17,32 @@ function harness() {
     context: { sessionId: 'conversation-a' }, handoffSessions: new Map(), manualCompactions: new Set(),
     running: true, runStartedAt: 0, runTimer: null, historyOpening: false,
     pendingConversationSends: new Map(), pendingQuestion: null,
+    composerSpeedStats: { decodeMs: 0, decodeTokens: 0 }, speedStepStartedAt: 0, speedFirstTokenAt: 0,
+    speedSessionStats: null, conversationTokenTotal: 0,
+    ctxTip: null, ctxRing: { hidden: true, dataset: { tip: '' } },
     statusLine: { textContent: '' }, rows: [],
-    $: () => stopButton,
+    window: { CamelliaComposerSpeed: require('../src/shared/composer-speed'), CamelliaI18n: { t: text => text } },
+    elements: {},
+    $: id => {
+      if (id === 'ctxRing') return state.ctxRing;
+      if (id === 'composerSpeed' || id === 'composerSpeedText' || id === 'composerTokens' || id === 'composerTokensText') {
+        state.elements[id] ||= { hidden: false, textContent: '', setAttribute() {} };
+        return state.elements[id];
+      }
+      return stopButton;
+    },
     setRunStatus: text => state.rows.push(text),
     compactions: [],
     renderCompactionStatus(value) { if (value) state.compactions.push(value); },
     discardRestoredPendingSend() {},
     setInterval: callback => { state.tick = callback; return 1; },
-    clearInterval() {}, fmtDuration: () => '5m',
+    clearInterval() {},
+    fmtTokens: () => '0',
   };
+  state.startSpeedStep = at => { state.speedStepStartedAt = at; state.speedFirstTokenAt = 0; };
   vm.createContext(state);
-  vm.runInContext(statusSource + '\n' + handoffSource, state);
+  vm.runInContext(statusSource + '\n' + handoffSource + '\n' + metricsSource, state);
+  state.fmtDuration = () => '5m';
   return { state, stopButton };
 }
 
@@ -104,4 +120,42 @@ test('a stopped compaction cannot restart its clock and old failures cannot atta
   state.handleConversationStatus({ sessionId: 'conversation-a', text: 'Old failure', compaction: { state: 'failed', startedAt: 1000 } });
   assert.equal(state.pendingConversationSends.get('conversation-a').phase, 'Preparing');
   assert.equal(state.compactions.length, 1);
+});
+
+test('starting a new session clears a restored session speed reading', () => {
+  const { state } = harness();
+  state.speedSessionStats = { decodeMs: 900, decodeTokens: 90 };
+  state.conversationTokenTotal = 120;
+  state.resetComposerMetrics();
+  assert.equal(state.speedSessionStats, null);
+  assert.equal(state.conversationTokenTotal, 0);
+  assert.equal(state.composerSpeedStats.decodeMs, 0);
+});
+
+test('a historical conversation keeps both composer meters visible', () => {
+  const { state } = harness();
+  state.conversationTokenTotal = 48500;
+  state.conversationUsageRequests = [];
+  vm.runInContext('renderComposerMetrics()', state);
+  assert.equal(state.$('composerTokens').hidden, false);
+  assert.equal(state.$('composerSpeed').hidden, false);
+  assert.equal(state.$('composerSpeedText').textContent, 'Calculating…');
+});
+
+test('historical turn speed is rebuilt from stored decode windows', () => {
+  const { state } = harness();
+  state.speedSessionStats = null;
+  const messages = [
+    { role: 'assistant', turnMetrics: { speedStats: { decodeMs: 500, decodeTokens: 25 } } },
+    { role: 'assistant', turnMetrics: { speedStats: { decodeMs: 1500, decodeTokens: 75 } } },
+    { role: 'assistant', turnMetrics: {} },
+  ];
+  state.composerSpeedStats = messages.reduce((stats, message) => {
+    const value = message.turnMetrics?.speedStats;
+    if (!value || !Number.isFinite(value.decodeMs) || !Number.isFinite(value.decodeTokens) || !(value.decodeMs > 0)) return stats;
+    return { decodeMs: stats.decodeMs + value.decodeMs, decodeTokens: stats.decodeTokens + value.decodeTokens };
+  }, { decodeMs: 0, decodeTokens: 0 });
+  vm.runInContext('renderComposerMetrics()', state);
+  assert.equal(state.$('composerSpeed').hidden, false);
+  assert.equal(state.$('composerSpeedText').textContent, '50 tok/s');
 });

@@ -1,7 +1,7 @@
 'use strict';
 
 const diagnosticOutput = require('./diagnostic-output').installDiagnosticOutput();
-const { app, BrowserWindow, WebContentsView, session, ipcMain, dialog, shell, Menu, Tray, nativeImage, nativeTheme, screen, clipboard, powerSaveBlocker, utilityProcess, Notification } = require('electron');
+const { app, BrowserWindow, WebContentsView, session, ipcMain, dialog, shell, Menu, Tray, nativeImage, nativeTheme, screen, clipboard, powerSaveBlocker, utilityProcess, Notification, protocol } = require('electron');
 const { CalendarReminders } = require('./calendar-reminders');
 const { WINDOWS_APP_ID, WINDOWS_DEV_APP_ID, registerWindowsNotificationIdentity } = require('./notification-identity');
 const { spawn, execFile } = require('node:child_process');
@@ -13,6 +13,7 @@ const { setImmediate: nextEventLoopTurn } = require('node:timers/promises');
 const { pathToFileURL } = require('node:url');
 const { liveWebContents } = require('./live-web-contents');
 const { createWebSurfaceManager } = require('./web-surface');
+const { createComputerUse, installCuaRuntime } = require('../engines/computer-use');
 const conversationEventFilter = new (require('./conversation-event-filter').ConversationEventFilter)();
 const { startApiRouter } = require('../api/api-router.js');
 const routerConfig = require('../api/api-router-config.js');
@@ -43,6 +44,7 @@ const { restartNetworkEngines, networkChangeSummary, reapplyNetwork } = require(
 const { createEngineSettings, backup } = require('../engines/engine-settings.js');
 const runtimePaths = require('./runtime-paths.js');
 const { SharedConversations, preferences: conversationPreferences, shortTitle } = require('../engines/shared-conversations');
+const { homeOverview } = require('../shared/home-overview');
 const { validateMemoryDirectory } = require('../engines/global-memory');
 const { createDshChat } = require('../engines/dsh-session');
 const { createGrokChat } = require('../engines/grok-session');
@@ -66,8 +68,8 @@ const { attachImageContextMenu } = require('./image-context-menu');
 const { attachLinkContextMenu } = require('./link-context-menu');
 const { createDesktopContextMenu } = require('./desktop-context-menu');
 const { attachExternalNavigation } = require('./external-navigation');
-const { attachContentsDiagnostics, conciseUrl } = require('./window-diagnostics');
-const { workspaceImageDataUrl } = require('../engines/visualize-assets');
+const { attachContentsDiagnostics, attachWindowLifecycleDiagnostics, instrumentView, conciseUrl } = require('./window-diagnostics');
+const { workspaceImageDataUrl, readVisualizationResponse } = require('../engines/visualize-assets');
 const { describePreview, describePreviewAsync, savePreviewText } = require('./file-preview');
 const { isDocx } = require('./docx-edit');
 const gitService = require('./git-service').createGitService();
@@ -77,10 +79,13 @@ const { detectVSCodeInstallations, validateVSCodeExecutable, openWorkspaceInVSCo
 const { resolveArtifacts } = require('./turn-artifacts');
 const { readOfficePreview } = require('./office-preview');
 const { isOleWorkbook, readXlsPreview } = require('./xls-preview');
-const { wordBridgeAvailable, readDocSnapshot, exactDocParagraphs, saveDocEdit, convertDocToDocx, clearConvertedDocuments } = require('./doc-edit');
+const { wordBridgeAvailable, readDocSnapshot, exactDocParagraphs, saveDocEdit, convertDocToDocx, previewDocxAsPdf, clearConvertedDocuments } = require('./doc-edit');
 const { isLegacyPresentation, readPptPreview } = require('./ppt-preview');
+const { SCHEME: HTML_PREVIEW_SCHEME, createHtmlPreviewScopes, documentRoot, privilegedSchemes: htmlPreviewSchemes, registerHtmlPreviewProtocol } = require('./html-preview-protocol');
 const { createConversationTitles, createTitleRequester, titleCandidates } = require('./conversation-title.js');
 let sharedConversations = null;
+let computerUse = null;
+let lastComputerUseNotice = '';
 let discussionBoundary = null;
 let discussionService = null;
 let discussionProduction = null;
@@ -182,6 +187,7 @@ const lastDirectoryMigration = directoryMigration || ([savedDirectoryMigration?.
   .some(directory => typeof directory === 'string' && path.resolve(directory) === path.resolve(app.getPath('userData'))) ? savedDirectoryMigration : null);
 const pluginCacheMaintenance = gotSingleInstanceLock ? completePluginCacheMaintenance({ app, dataDir: app.getPath('userData') }) : null;
 if (pluginCacheMaintenance?.recoveryRequired) throw new Error('Plugin cache recovery is required: ' + pluginCacheMaintenance.error);
+protocol.registerSchemesAsPrivileged(htmlPreviewSchemes());
 
 // ---------------------------------------------------------------------------
 // Logging
@@ -213,10 +219,29 @@ log.verbose = message => {
 };
 diagnosticOutput.setLogger(log);
 
+// A run has to explain how it ended. A crash writes the fatal log, so a quit
+// that leaves no trace is otherwise indistinguishable from a process killed
+// from outside. Record the initiator once, then append the exit code
+// synchronously; a missing final line is itself the evidence that the process
+// never reached Node's exit path.
+let quitReason = null;
+function noteQuit(reason) {
+  if (quitReason) return;
+  quitReason = reason;
+  log('quit requested: ' + reason);
+}
+process.on('exit', code => {
+  if (!logWriter) return;
+  try { logWriter.noteSync(`process exit: code=${code}; quit requested: ${quitReason || 'none recorded'}`); }
+  catch { /* Reporting cannot replace the original exit. */ }
+});
+
 // A crash currently ends the log mid-sentence with nothing to explain it, which
 // makes a real failure indistinguishable from a deliberate quit. Record the
 // reason and end the process explicitly so the next start sees what happened.
-// These handlers must never throw and never touch the window or app state.
+// These handlers must never throw and never touch the window or app state. A
+// failure raised while app.exit is already tearing the process down is ignored
+// after the first report, or Electron's native error box could reappear.
 function describe(value) {
   try {
     if (value instanceof Error) return String(value.stack || value.message || value).trimEnd();
@@ -235,7 +260,10 @@ function logFatal(message) {
   try { process.stderr?.write(`[${new Date().toISOString()}] ${message}\n`); } catch { /* Reporting cannot replace the original failure. */ }
 }
 function installCrashHandlers() {
+  let handlingCrash = false;
   process.on('uncaughtException', error => {
+    if (handlingCrash) return;
+    handlingCrash = true;
     logFatal('FATAL uncaughtException: ' + describe(error));
     process.exitCode = 1;
     app.exit(1);
@@ -480,8 +508,8 @@ function appUpdates() {
     appUpdatesService = createAppUpdates({ currentVersion: app.getVersion(),
       appPath: PACKAGED ? packagedApplicationPath(process.execPath, process.platform) : null,
       platformSupported: PACKAGED,
-      relaunch: () => { app.relaunch(); app.exit(0); },
-      quit: () => app.quit(),
+      relaunch: () => { noteQuit('app update restart'); app.relaunch(); app.exit(0); },
+      quit: () => { noteQuit('app update quit'); app.quit(); },
       reveal: file => shell.showItemInFolder(file),
       log,
       // The installer needs a visible window; macOS archive updates apply
@@ -1283,7 +1311,7 @@ function ensureKimiSession(settings, opts) {
   const runtimeRecord = runtimes().locate('kimi'), runtime = runtimeRecord?.file;
   if (!runtime) throw new Error("Kimi is being prepared. Check progress or retry in Settings → Engine Settings.");
   const exe = detectNode();
-  if (!exe) throw new Error("Kimi Code requires Node.js 22.19 or later. Configure the runtime in settings.");
+  if (!exe) throw new Error("Kimi Code requires Node.js 24.15 or later. Configure the runtime in settings.");
   const spec = kimiSpawnSpec({ home,
     sharedSubscription: Boolean(opts.conversationId), runtime, route, connection: settings.connection,
     model: settings.model, contextWindow: settings.contextWindow, outputLimit, env: runtimeEnvironment(exe, 'kimi'), ...engineSettings().kimiConfig(),
@@ -1454,7 +1482,54 @@ discussionBoundary = require('../engines/discussions/native-boundary').createDis
     codex, antigravity, dsh: dshChat, grok: grokChat,
   },
 });
+computerUse = createComputerUse({ app, loadConfig, log, verboseLog: log.verbose, dataDir: app.getPath('userData'),
+  installCua: options => installCuaRuntime({ dataDir: app.getPath('userData'), log, verboseLog: log.verbose, ...options }),
+  node: () => detectNode(),
+  onEvent: event => {
+    if (event.type === 'computer:profile') {
+      if (mainWindow && !mainWindow.isDestroyed())
+        mainWindow.webContents.send('dsh:computer-use-profile', event.profile);
+      if (settingsWindow && !settingsWindow.isDestroyed())
+        settingsWindow.webContents.send('dsh:computer-use-profile', event.profile);
+      return;
+    }
+    if (event.type === 'conversation:computer-use' && mainWindow && !mainWindow.isDestroyed()) {
+      const task = event.task || {};
+      const awaitingApproval = event.status === 'approval' && task.status === 'awaiting_approval';
+      const confirmationId = event.status === 'confirmation' && task.confirmation?.id;
+      const attentionKey = awaitingApproval ? task.task_id + ':approval'
+        : confirmationId ? task.task_id + ':' + confirmationId : '';
+      if (attentionKey && attentionKey !== lastComputerUseNotice && !mainWindow.isFocused()) {
+        lastComputerUseNotice = attentionKey;
+        try {
+          mainWindow.flashFrame(true);
+          mainWindow.once('focus', () => {
+            if (mainWindow && !mainWindow.isDestroyed()) mainWindow.flashFrame(false);
+          });
+        } catch { /* Best effort. */ }
+        if (Notification.isSupported()) {
+          const language = normalizeLanguage(loadConfig().language);
+          const notice = new Notification({
+            title: translate('Computer use needs your confirmation', language),
+            body: translate(awaitingApproval
+              ? 'A background task is waiting for approval in Camellia.'
+              : 'A computer-use action is waiting for your confirmation in Camellia.', language),
+          });
+          notice.on('click', () => {
+            if (!mainWindow || mainWindow.isDestroyed()) return;
+            mainWindow.show();
+            mainWindow.focus();
+          });
+          notice.show();
+        }
+      }
+    }
+    if (mainWindow && !mainWindow.isDestroyed() && conversationEventFilter.allows(mainWindow.webContents, event))
+      mainWindow.webContents.send('dsh:conversation-event', event);
+    remoteDesktop?.publish(event);
+  } });
 sharedConversations = new SharedConversations({ dir: path.join(app.getPath('userData'), 'conversations'),
+  computerUse,
   saveOverflowText: text => savePastedText(app.getPath('userData'), { text }),
   skillsDir: path.join(app.getPath('userData'), 'skills'), portableSkills: loadConfig().portableSkills !== false, loadConfig, saveConfig, log, modelContextWindow, generateTitle: generateConversationTitle,
   assertAvailable: assertRuntimeAvailable,
@@ -1574,7 +1649,7 @@ remoteDesktop = require('./remote/desktop').createRemoteDesktop({ app, BrowserWi
   }),
   getMainWindow: () => mainWindow,
   getDiscussions: ['win32', 'darwin'].includes(process.platform) ? discussions : null,
-  prepareRestart: prepareCamelliaRestart, log,
+  prepareRestart: prepareCamelliaRestart, log, verboseLog: log.verbose,
   manager: sharedConversations, rendererRoot: RENDERER_ROOT, loadConfig, getSettingsWindow: () => settingsWindow, apiRoutes: apiRoutesBundle,
   computerName, networkHostname: () => networkHostname(loadConfig()), tailscaleFollow: () => followsTailscaleName(loadConfig()),
   downloadConnection: () => require('./download-network').createDownloadConnection(loadConfig().downloadProxy),
@@ -1925,6 +2000,7 @@ function openSettingsWindow(target = {}) {
     opening.window = settingsWindow; settingsOpening = null;
     const settingsContents = settingsWindow.webContents;
     attachContentsDiagnostics(settingsContents, { label: 'settings', log });
+    attachWindowLifecycleDiagnostics(settingsWindow, { label: 'settings', log });
     attachExternalNavigation(settingsContents, {
       openExternal: url => shell.openExternal(url), onError: error => log(`External link: ${error.message}`),
     });
@@ -2062,6 +2138,7 @@ function createMainWindow() {
     },
   });
   attachContentsDiagnostics(mainWindow.webContents, { label: 'main', log });
+  attachWindowLifecycleDiagnostics(mainWindow, { label: 'main', log });
 
   desktopZoom().attach(mainWindow.webContents);
   windowChrome.attach(mainWindow);
@@ -2099,6 +2176,7 @@ function createMainWindow() {
       complete: completeWebLayoutPrompt,
     },
     log,
+    verboseLog: log.verbose,
   });
   webSurface.attachWindow(mainWindow);
   mainWindow.once('closed', () => {
@@ -2113,6 +2191,7 @@ function createMainWindow() {
 // Main flow
 // ---------------------------------------------------------------------------
 if (!gotSingleInstanceLock) {
+  noteQuit('another instance owns the profile');
   app.quit();
 } else {
   app.on('second-instance', () => showMainWindow());
@@ -2125,7 +2204,7 @@ if (!gotSingleInstanceLock) {
   app.on('web-contents-created', (_event, contents) => {
     const showMenu = contextMenuFor(contents);
     attachInputContextMenu(contents, { showMenu, uiText });
-    attachImageContextMenu(contents, { showMenu, dialog, BrowserWindow, uiText });
+    attachImageContextMenu(contents, { showMenu, dialog, BrowserWindow, uiText, log });
     attachLinkContextMenu(contents, {
       showMenu, clipboard, openExternal: url => shell.openExternal(url), uiText,
       onError: error => log(`External link: ${error.message}`),
@@ -2184,8 +2263,10 @@ if (!gotSingleInstanceLock) {
         nativeSettingsView = new WebContentsView({ webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true,
           zoomFactor: desktopZoom().factorAt(-1), nodeIntegration: false, additionalArguments: ['--workbench-settings'] } });
         attachContentsDiagnostics(nativeSettingsView.webContents, { label: 'settings-native', log });
+        instrumentView(nativeSettingsView, { label: 'settings-native', log });
         desktopZoom().attach(nativeSettingsView.webContents, -1);
         settingsWindow.contentView.addChildView(nativeSettingsView);
+        log('view attach: label=settings-native');
         nativeSettingsView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
       }
       const zoom = event.sender.getZoomFactor();
@@ -2516,10 +2597,76 @@ if (!gotSingleInstanceLock) {
       showHoverHints: config.showHoverHints !== false,
       portableSkills: config.portableSkills !== false,
       reviewDefaults: config.reviewDefaults || {},
+      computerUse: {
+        enabled: config.computerUse?.enabled === true,
+        requireApproval: config.computerUse?.requireApproval === true,
+        cuaDriver: config.computerUse?.cuaDriver || '',
+        chromeDevToolsMcp: config.computerUse?.chromeDevToolsMcp || '',
+        runtime: computerUse?.status?.(config) || null,
+      },
       computerName: computerName(config), dataPath: app.getPath('userData'), version: app.getVersion(),
       pluginCacheMaintenance: pluginCacheMaintenanceStatus(app.getPath('userData')),
       dataDirectory: { ...dataDirectoryStatus({ appData: appDataDirectory, dataDir: app.getPath('userData') }),
         migrationError: lastDirectoryMigration?.error || null } };
+  });
+  ipcMain.handle('dsh:home-overview', () => {
+    try {
+      const meta = sharedConversations.workspaces.sessionMeta();
+      const conversations = [...sharedConversations.items.values()]
+        .filter(conversation => !conversation.internal && !meta.archived[conversation.id])
+        .sort((left, right) => (right.updatedAt || 0) - (left.updatedAt || 0))
+        .map(conversation => {
+          const workspaceId = meta.sessionWorkspace[conversation.id] || null;
+          const workspace = meta.workspaces.find(item => item.id === workspaceId);
+          let backgroundTaskCount = 0;
+          try {
+            backgroundTaskCount = (sharedConversations.backgroundStatus(conversation.id)?.tasks || [])
+              .filter(task => task?.id).length;
+          } catch { /* stale background groups are omitted from Home */ }
+          return {
+            id: conversation.id,
+            title: meta.titles[conversation.id] || conversation.title || '',
+            engine: conversation.currentEngine,
+            model: '', modelName: '',
+            workspaceId,
+            workspaceName: workspace?.name || null,
+            updatedAt: conversation.updatedAt || 0,
+            lastReplyAt: conversation.lastReplyAt || 0,
+            replyReadAt: conversation.replyReadAt || 0,
+            activity: sharedConversations.activity(conversation.id),
+            backgroundTaskCount,
+          };
+        });
+      const view = homeOverview({ conversations, workspaces: meta.workspaces, limit: 12 });
+      // Model catalogs are comparatively expensive (they load router or
+      // account state). Resolve them only for the rows Home actually paints,
+      // and cache one catalog per engine/connection instead of once per row.
+      const catalogs = new Map();
+      const modelName = row => {
+        let settings;
+        try {
+          settings = sharedConversations.settings(row.engine, row.id);
+        } catch { return ''; }
+        const model = typeof settings?.model === 'string' ? settings.model : '';
+        row.model = model;
+        if (!model) return '';
+        const key = [row.engine, settings.connection || 'api', settings.subscriptionId || ''].join('|');
+        let catalog = catalogs.get(key);
+        if (!catalog) {
+          catalog = new Map();
+          try {
+            for (const choice of sharedConversations.conversationModels?.(row.engine, settings) || [])
+              if (choice?.id) catalog.set(choice.id, choice.name || choice.id);
+          } catch { /* keep the stored model id when its catalog is unavailable */ }
+          catalogs.set(key, catalog);
+        }
+        return catalog.get(model) || model;
+      };
+      for (const row of [...view.active, ...view.recent]) {
+        try { row.modelName = modelName(row); } catch { /* Home remains usable without a label */ }
+      }
+      return { ok: true, ...view };
+    } catch (error) { return { ok: false, error: error.message }; }
   });
   ipcMain.handle('dsh:workbench-save-settings', (_event, payload) => {
     try {
@@ -2570,6 +2717,29 @@ if (!gotSingleInstanceLock) {
       if (payload && Object.prototype.hasOwnProperty.call(payload, 'portableSkills')) {
         if (typeof payload.portableSkills !== 'boolean') throw new Error('Invalid shared skills preference');
         patch.portableSkills = payload.portableSkills;
+      }
+      if (payload && Object.prototype.hasOwnProperty.call(payload, 'computerUse')) {
+        const value = payload.computerUse;
+        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid computer-use preference');
+        const next = { ...(loadConfig().computerUse || {}) };
+        if (Object.prototype.hasOwnProperty.call(value, 'enabled')) {
+          if (typeof value.enabled !== 'boolean') throw new Error('Invalid computer-use preference');
+          next.enabled = value.enabled;
+        }
+        if (Object.prototype.hasOwnProperty.call(value, 'requireApproval')) {
+          if (typeof value.requireApproval !== 'boolean') throw new Error('Invalid computer-use approval preference');
+          next.requireApproval = value.requireApproval;
+        }
+        for (const key of ['cuaDriver', 'chromeDevToolsMcp']) {
+          if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+          if (value[key] === null) { next[key] = ''; continue; }
+          if (typeof value[key] !== 'string' || value[key].length > 4096) throw new Error('Invalid computer-use executable path');
+          const executable = value[key].trim();
+          if (executable && !path.isAbsolute(executable)) throw new Error('Computer-use executable paths must be absolute');
+          if (executable && !fs.existsSync(executable)) throw new Error('Computer-use executable not found: ' + executable);
+          next[key] = executable;
+        }
+        patch.computerUse = next;
       }
       if (payload && Object.prototype.hasOwnProperty.call(payload, 'reviewDefaults')) {
         const value = payload.reviewDefaults;
@@ -2676,7 +2846,7 @@ if (!gotSingleInstanceLock) {
           else patch.subscriptionAutoRefresh[engine] = false;
         }
       }
-      saveConfig(patch);
+      const savedConfig = saveConfig(patch);
       if (patch.preloadWebProviders === true && previousPreloadWebProviders !== true) {
         setTimeout(() => { void webSurface?.preload(); }, 200).unref?.();
       }
@@ -2733,7 +2903,9 @@ if (!gotSingleInstanceLock) {
       }
       if (accountRefreshEnabled() !== previousQuotaCheck.enabled || accountRefreshMinutes() !== previousQuotaCheck.minutes) syncQuotaCheck();
       void refreshAccountBalances();
-      return { ok: true, ...(patch.shortcuts ? { shortcuts: keyboardShortcuts.resolve(patch.shortcuts) } : {}) };
+      return { ok: true, ...(patch.shortcuts ? { shortcuts: keyboardShortcuts.resolve(patch.shortcuts) } : {}),
+        ...(patch.computerUse ? { config: { computerUse: { ...savedConfig.computerUse,
+          runtime: computerUse?.status?.(savedConfig) || null } } } : {}) };
     } catch (e) { return { ok: false, error: e.message }; }
   });
   ipcMain.handle('dsh:api-router-save-config', async (_event, payload) => {
@@ -2972,6 +3144,40 @@ if (!gotSingleInstanceLock) {
       if (!READ_ONLY_REMOTE_COMMANDS.has(action)) remoteDesktop?.publish();
     }
   });
+  ipcMain.handle('dsh:computer-use-command', async (_event, { action, payload } = {}) => {
+    try {
+      const sessionId = String(payload?.sessionId || '');
+      if (action === 'install-web-runtime') return { ok: true, ...await computerUse.installWebRuntime() };
+      if (action === 'status') return { ok: true, ...computerUse.status() };
+      if (action === 'rescan') return { ok: true, ...computerUse.rescan() };
+      if (action === 'login-window-open') return { ok: true, ...await computerUse.openLoginWindow({ url: payload?.url }) };
+      if (action === 'profile-clear') return { ok: true, ...await computerUse.clearWebProfile() };
+      if (action === 'install-cua') {
+        const detected = computerUse.rescan();
+        if (detected.desktop) return { ok: true, installed: true, executable: detected.desktop };
+        const { createDownloadConnection } = require('./download-network');
+        const connection = createDownloadConnection(loadConfig().downloadProxy);
+        try {
+          return { ok: true, ...await computerUse.installCuaRuntime({ connection }), installed: true };
+        } finally { await connection.close(); }
+      }
+      if (!sessionId) throw new Error('Choose a conversation first');
+      sharedConversations.get(sessionId);
+      if (action === 'view') return { ok: true, task: computerUse?.view(sessionId) || null };
+      if (action === 'history') return { ok: true, entries: computerUse.history(sessionId, payload?.limit) };
+      if (action === 'approve') return { ok: true, ...await computerUse.approve(sessionId, payload?.taskId, payload?.scope) };
+      if (action === 'deny') return { ok: true, ...await computerUse.deny(sessionId, payload?.taskId) };
+      if (action === 'confirm') return { ok: true, ...await computerUse.confirm(sessionId, payload?.taskId,
+        payload?.confirmationId, payload?.allow === true) };
+      if (action === 'stop') return await computerUse.stop(sessionId, payload?.taskId);
+      if (action === 'take-over') return await computerUse.takeOver(sessionId, payload?.taskId);
+      throw new Error('Unknown computer-use command');
+    } catch (error) { return { ok: false, error: error.message }; }
+  });
+  ipcMain.handle('dsh:computer-use-status', () => {
+    try { return { ok: true, ...computerUse.status() }; }
+    catch (error) { return { ok: false, error: error.message }; }
+  });
   ipcMain.handle('dsh:conversation-export-messages', async (_event, { engine, sessionId, seqs } = {}) => {
     try {
       const result = await sharedConversations.command(engine, 'export-messages', { sessionId, seqs });
@@ -3011,7 +3217,7 @@ if (!gotSingleInstanceLock) {
     try {
       sharedConversations.get(payload?.sessionId);
       return { ok: true, ...sharedConversations.visualize.setState(payload?.sessionId, payload?.cardId,
-        payload?.state, { clear: payload?.clear === true }) };
+        payload?.state, { clear: payload?.clear === true, revision: payload?.revision }) };
     } catch (error) { return { ok: false, error: error.message }; }
   });
   // Deleting a card is a user action from the card menu, not an agent tool:
@@ -3026,7 +3232,8 @@ if (!gotSingleInstanceLock) {
   ipcMain.handle('dsh:visualize-revert', (_event, payload) => {
     try {
       sharedConversations.get(payload?.sessionId);
-      return { ok: true, card: sharedConversations.visualize.revert(payload?.sessionId, payload?.cardId) };
+      return { ok: true, card: sharedConversations.visualize.revert(payload?.sessionId, payload?.cardId,
+        { revision: payload?.revision }) };
     } catch (error) { return { ok: false, error: error.message }; }
   });
   // A card list drives the in-conversation card browser. It reads the stored
@@ -3083,14 +3290,14 @@ if (!gotSingleInstanceLock) {
     try {
       sharedConversations.get(payload?.sessionId);
       return { ok: true, card: sharedConversations.visualize.setNetworkApproval(payload?.sessionId,
-        payload?.cardId, payload?.approved === true) };
+        payload?.cardId, payload?.approved === true, { revision: payload?.revision }) };
     } catch (error) { return { ok: false, error: error.message }; }
   });
   ipcMain.handle('dsh:visualize-network-fetch', async (_event, payload) => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10000);
     try {
-      const card = sharedConversations.visualize.network(payload?.sessionId, payload?.cardId);
+      const card = sharedConversations.visualize.network(payload?.sessionId, payload?.cardId, payload?.revision);
       if (!card.networkApproved) throw new Error('Network access has not been approved for this card');
       const url = new URL(String(payload?.url || ''));
       if (url.protocol !== 'https:') throw new Error('Only HTTPS network requests are allowed');
@@ -3108,10 +3315,9 @@ if (!gotSingleInstanceLock) {
       if (!response.ok) throw new Error('Network request failed with status ' + response.status);
       if (method === 'HEAD') return { ok: true, status: response.status,
         contentType: response.headers.get('content-type') || '', text: '' };
-      const bytes = Buffer.from(await response.arrayBuffer());
-      if (bytes.length > 2 * 1024 * 1024) throw new Error('Network response exceeds 2 MB');
+      const text = await readVisualizationResponse(response.body);
       return { ok: true, status: response.status,
-        contentType: response.headers.get('content-type') || '', text: bytes.toString('utf8') };
+        contentType: response.headers.get('content-type') || '', text };
     } catch (error) {
       return { ok: false, error: error.name === 'AbortError' ? 'Network request timed out' : error.message };
     } finally {
@@ -3188,7 +3394,7 @@ if (!gotSingleInstanceLock) {
                   if (key.startsWith('camellia-chat-draft:') || key.startsWith('camellia-chat-queue:') || key.startsWith('camellia:discussion:draft:')) saved.push(JSON.parse(localStorage.getItem(key)));
                 }
                 let active = false;
-                if (document.getElementById('attachRow') && !document.body.classList.contains('discussion-workbench')) {
+                if (document.getElementById('inputCard') && !document.body.classList.contains('discussion-workbench')) {
                   if (loadingSession || switchingEngine || !uiReady) throw new Error('Could not verify saved drafts; cleanup was stopped');
                   active = sending;
                   saved.push(attachments, messageQueue, [...conversationQueues.values()]);
@@ -3270,6 +3476,7 @@ if (!gotSingleInstanceLock) {
       const state = requestDirectoryMigration({ appData: appDataDirectory, dataDir: app.getPath('userData') });
       requested = true;
       dataDirectoryRestart = true;
+      noteQuit('data directory move restart');
       app.relaunch();
       app.quit();
       return { ok: true, restarting: true, ...state };
@@ -3294,6 +3501,7 @@ if (!gotSingleInstanceLock) {
       requested = true;
       pluginCacheRestart = true;
       dataDirectoryRestart = true;
+      noteQuit('plugin cache maintenance restart');
       app.relaunch();
       app.quit();
       return { ok: true, restarting: true };
@@ -3536,6 +3744,9 @@ if (!gotSingleInstanceLock) {
   const textPreviewEdits = new WeakMap();
   const wordPreviewEdits = new WeakMap();
   const docPreviewEdits = new WeakMap();
+  let htmlPreview = createHtmlPreviewScopes();
+  // Each HTML preview gets a token for the opened page's folder. A page cannot
+  // widen that scope or read a sibling tree by guessing a path.
   function textPreviewFrame(event) {
     const frame = event.senderFrame;
     return frame && event.sender === mainWindow?.webContents && frame === event.sender.mainFrame
@@ -3563,6 +3774,55 @@ if (!gotSingleInstanceLock) {
     const frame = textPreviewFrame(event), current = previewCancellations.get(requestId);
     if (frame && current?.frame === frame) current.controller.abort();
     return { ok: true };
+  });
+  async function wordPdfPreviewUrl(filePath, signal = null) {
+    if (!await wordBridgeAvailable({ signal })) return '';
+    try {
+      const pdf = await previewDocxAsPdf(filePath, { signal });
+      // Electron downloads rather than previews when a frame navigates to a
+      // file: PDF. Serve the cached snapshot over the existing tokenized
+      // preview scheme, which already blocks other files.
+      const root = fs.realpathSync.native(path.dirname(pdf));
+      const token = htmlPreview?.allowRoot(root) || '';
+      const normalized = pdf.replace(/\\/g, '/');
+      return token ? `${HTML_PREVIEW_SCHEME}://${token}${encodeURI(normalized.startsWith('/') ? normalized : '/' + normalized)}` : '';
+    } catch (error) {
+      log('Word PDF preview is unavailable for ' + filePath + ': ' + error.message);
+      return '';
+    }
+  }
+  function refreshWordPdfInBackground(preview) {
+    // A save must not wait for Word to launch and paginate. Keep the refresh
+    // promise on the preview token so the renderer can await the exact
+    // revision before switching from the editor to Preview.
+    const previous = preview.pdfRefresh;
+    const refresh = (previous ? Promise.resolve(previous).catch(() => {}) : Promise.resolve())
+      .then(() => wordPdfPreviewUrl(preview.snapshot.path));
+    preview.pdfRefresh = refresh;
+    preview.pdfUrl = '';
+    refresh.then(pdfUrl => {
+      if (preview.pdfRefresh === refresh) preview.pdfUrl = pdfUrl;
+    }).catch(() => {});
+  }
+  // Comment mode deliberately uses the local renderer: docx-preview exposes
+  // the comment text and anchors, while a Word PDF export with balloon markup
+  // would shrink the page and make comments unsearchable. This is only loaded
+  // when the user asks for it, so a normal preview stays a single Word export.
+  ipcMain.handle('dsh:preview-word-comments', async (event, payload) => {
+    try {
+      const frame = textPreviewFrame(event);
+      const preview = frame && wordPreviewEdits.get(frame);
+      if (!preview || preview.token !== payload?.token) throw new Error('Reopen the document before viewing comments.');
+      if (!canEditPreviewTarget(preview.snapshot.path)) throw new Error('Reopen the document before viewing comments.');
+      const result = await renderOfficePreview({
+        type: 'office', filePath: preview.snapshot.path, kind: 'word',
+        language: normalizeLanguage(loadConfig().language), comments: true, html: false,
+      });
+      // The PDF remains authoritative for the page layout, but a comment count
+      // from this render keeps the toggle useful when a document is opened on a
+      // machine without Word and only the local HTML fallback exists.
+      return { ok: true, wordHtml: result.wordHtml || '', commentCount: result.commentCount || 0 };
+    } catch (error) { return { ok: false, error: error?.message || String(error) }; }
   });
   ipcMain.handle('dsh:preview-file', async (event, input) => {
     const filePath = typeof input === 'string' ? input : input?.filePath;
@@ -3597,6 +3857,7 @@ if (!gotSingleInstanceLock) {
               const converted = await convertDocToDocx(file.path, { signal });
               const rich = await renderOfficePreview({ type: 'office', filePath: converted, kind: 'word', language: normalizeLanguage(loadConfig().language) }, signal);
               if (rich.wordHtml) file.office.wordHtml = rich.wordHtml;
+              if (rich.commentCount) file.office.commentCount = rich.commentCount;
               if (rich.sections?.length) file.office.sections = rich.sections;
               file.office.rich = Boolean(rich.wordHtml);
             } catch (error) {
@@ -3617,24 +3878,41 @@ if (!gotSingleInstanceLock) {
         } else if (isLegacyPresentation(file.path)) file.office = readPptPreview(file.path);
       }
       else if (file.kind === 'word' && isDocx(file.path)) {
-        const processed = await renderOfficePreview({ type: 'word', filePath: file.path, language: normalizeLanguage(loadConfig().language) }, signal);
-        file.office = processed.office;
+        const language = normalizeLanguage(loadConfig().language);
+        // Probe the bridge first so a normal Word install skips both the simple
+        // HTML scan and docx-preview. The HTML package is only needed when Word
+        // cannot produce the layout-faithful PDF.
+        const pdfUrl = await wordPdfPreviewUrl(file.path, signal);
+        const processed = await renderOfficePreview({ type: 'word', filePath: file.path, language, html: !pdfUrl }, signal);
+        file.office = {
+          ...processed.office,
+          commentCount: processed.commentCount || 0,
+        };
+        // The exact Word snapshot remains the default. Comment rendering is a
+        // separate, click-to-load HTML mode so a document with many comments
+        // does not pay for a second render on every open, and Word's reviewed
+        // print layout (which shrinks the page to make room for balloons) does
+        // not unexpectedly replace the normal page layout.
+        // The fallback HTML was requested only when this export failed.
+        if (pdfUrl) file.office.pdfUrl = pdfUrl;
         if (processed.editError) log('Word editing is unavailable for ' + file.path + ': ' + processed.editError);
         if (processed.snapshot) {
           const snapshot = processed.snapshot;
           if (frame) {
             const token = require('node:crypto').randomUUID();
-            wordPreviewEdits.set(frame, { token, snapshot });
+            wordPreviewEdits.set(frame, { token, snapshot, pdfUrl });
             file.wordEditToken = token;
           }
           file.paragraphs = snapshot.blocks;
           file.paragraphEditability = snapshot.editability;
+          if (Array.isArray(snapshot.commented)) file.officeCommented = snapshot.commented;
           file.wordCells = snapshot.cells;
           file.wordFormat = 'docx';
           file.officeTruncated = Boolean(snapshot.truncated);
         }
       }
       else if (['word', 'presentation', 'spreadsheet'].includes(file.kind)) file.office = await readOfficePreview(file.path, file.kind, normalizeLanguage(loadConfig().language));
+      if (file.kind === 'text' && /\.html?$/i.test(file.path)) file.previewToken = htmlPreview?.allowRoot(documentRoot(file.path, file.text)) || '';
       return { ok: true, file };
     }
     catch (error) { return { ok: false, error: error?.message || String(error) }; }
@@ -3662,8 +3940,10 @@ if (!gotSingleInstanceLock) {
       if (!canEditPreviewTarget(preview.snapshot.path)) throw new Error('Reopen the document before editing it.');
       const result = await renderOfficePreview({ type: 'save', snapshot: preview.snapshot, paragraphs: payload.paragraphs });
       preview.snapshot = result.snapshot;
+      refreshWordPdfInBackground(preview);
       return { ok: true, file: result.file, paragraphs: result.snapshot.blocks,
-        editable: result.snapshot.editability, cells: result.snapshot.cells };
+        editable: result.snapshot.editability, commented: result.snapshot.commented,
+        cells: result.snapshot.cells, pdfPreparing: true };
     } catch (error) { return { ok: false, error: error?.message || String(error) }; }
   });
 
@@ -3675,8 +3955,23 @@ if (!gotSingleInstanceLock) {
       if (!canEditPreviewTarget(preview.snapshot.path)) throw new Error('Reopen the document before editing it.');
       const result = await renderOfficePreview({ type: 'structure', snapshot: preview.snapshot, operation: payload.operation });
       preview.snapshot = result.snapshot;
+      refreshWordPdfInBackground(preview);
       return { ok: true, file: result.file, paragraphs: result.snapshot.blocks,
-        editable: result.snapshot.editability, cells: result.snapshot.cells };
+        editable: result.snapshot.editability, commented: result.snapshot.commented,
+        cells: result.snapshot.cells, pdfPreparing: true };
+    } catch (error) { return { ok: false, error: error?.message || String(error) }; }
+  });
+
+  ipcMain.handle('dsh:preview-word-pdf', async (event, payload) => {
+    try {
+      const frame = textPreviewFrame(event);
+      const preview = frame && wordPreviewEdits.get(frame);
+      if (!preview || preview.token !== payload?.token) throw new Error('Reopen the document before previewing it.');
+      if (!canEditPreviewTarget(preview.snapshot.path)) throw new Error('Reopen the document before previewing it.');
+      if (preview.pdfRefresh) await preview.pdfRefresh;
+      if (!preview.pdfUrl) preview.pdfUrl = await wordPdfPreviewUrl(preview.snapshot.path);
+      preview.pdfRefresh = null;
+      return { ok: true, pdfUrl: preview.pdfUrl };
     } catch (error) { return { ok: false, error: error?.message || String(error) }; }
   });
 
@@ -3855,7 +4150,7 @@ if (!gotSingleInstanceLock) {
       { label: uiText('Settings…'), click: () => openSettingsWindow() },
       { label: normalizeLanguage(loadConfig().language) === 'en' ? 'Mobile access…' : '手机访问…', click: () => remoteDesktop.open() },
       { type: 'separator' },
-      { label: uiText('Quit'), click: () => app.quit() },
+      { label: uiText('Quit'), click: () => { noteQuit('tray menu'); app.quit(); } },
     ]));
   }
   function setupTray() {
@@ -3879,6 +4174,8 @@ if (!gotSingleInstanceLock) {
   app.on('activate', () => showMainWindow());
 
   app.whenReady().then(async () => {
+    try { registerHtmlPreviewProtocol(protocol, htmlPreview); }
+    catch (error) { log('HTML preview protocol: ' + error.message); }
     if (USE_DEV_WINDOWS_IDENTITY) {
       try {
         registerWindowsNotificationIdentity({
@@ -3948,13 +4245,16 @@ if (!gotSingleInstanceLock) {
 
   app.on('window-all-closed', () => {
     // Always quit on all platforms for this single-window app.
+    noteQuit('window-all-closed');
     app.quit();
   });
 
   let previewQuitPending = false, previewQuitReady = false;
+  let computerUseClosing = false, computerUseCloseReady = false;
   let kimiClosing = false, directoryClosing = false, directoryCloseReady = false, logClosing = false, logCloseReady = false;
   app.on('will-quit', () => calendarReminders?.stop());
   app.on('before-quit', event => {
+    noteQuit('before-quit (unattributed)');
     if (settingsWindow && !settingsWindow.isDestroyed() && !settingsCloseReady) {
       event.preventDefault();
       if (settingsQuitPending) return;
@@ -3978,6 +4278,23 @@ if (!gotSingleInstanceLock) {
         previewQuitReady = true;
         app.quit();
       });
+      return;
+    }
+    // A computer-use startup can still own a live upstream after the task
+    // entered the panel. Await its cancellation before Electron tears down the
+    // rest of the application, including when the user quits during startup.
+    if (computerUse && !computerUseCloseReady) {
+      event.preventDefault();
+      if (computerUseClosing) return;
+      computerUseClosing = true;
+      const instance = computerUse;
+      void instance.close().catch(error => log(`Computer-use shutdown failed: ${error.message}`))
+        .finally(() => {
+          if (computerUse === instance) computerUse = null;
+          computerUseCloseReady = true;
+          computerUseClosing = false;
+          app.quit();
+        });
       return;
     }
     if (dataDirectoryRestart && directoryClosing && !directoryCloseReady) { event.preventDefault(); return; }
@@ -4196,7 +4513,12 @@ if (!gotSingleInstanceLock) {
         if (response !== 1) return;
       }
       await prepareCamelliaRestart();
-      app.relaunch();
+      noteQuit('restart menu');
+      // The menu restart is an explicit request to bring Camellia back in
+      // front, even when this instance started hidden for auto-start or
+      // mobile access. Drop --background so ready-to-show reveals the window.
+      const relaunchArgs = process.argv.slice(1).filter(arg => arg !== '--background');
+      app.relaunch({ args: relaunchArgs });
       app.quit();
     } catch (error) {
       await dialog.showMessageBox(owner, {
