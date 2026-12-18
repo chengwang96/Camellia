@@ -213,7 +213,7 @@ Use [desktop CI](../../.github/workflows/desktop.yml) and [Android CI](../../.gi
 - Use disposable copies to test upgrade and rollback. Keep the v1 state schema for this release. Its validator rejects unknown fields. Store transient decisions in memory and send additive view fields only. Any unavoidable schema change needs a separate reader-first migration, capacity checks, backup and downgrade test before enabling writes.
 - Roll out in order to developer profiles, desktop beta with Android compatibility, then general availability. Stop rollout on a duplicate effect, invalid release or lost history. Disable new controls or recovery attempts while preserving locks and readable history. Never restore an older profile over new messages. Reconcile outstanding IDs before allowing a resend.
 
-Before a future Camellia commit, follow [runtime pin verification](../development.md#runtime-pins-before-committing) and include the exact verified manifests and locks. Keep the release ledger separate from this proposal.
+Before a future Camellia commit, follow [runtime pin verification](../development.md#runtime-pins) and include the exact verified manifests and locks. Keep the release ledger separate from this proposal.
 
 ## Follow-up features after R6
 

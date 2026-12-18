@@ -107,7 +107,8 @@ async function readOfficePreview(filePath, kind, language = 'en', { source = nul
     truncated = sheets.length > 30;
     for (const sheet of sheets.slice(0, 30)) {
       const target = relations.get(sheet.getAttribute('r:id'));
-      if (!target) continue;
+      // Hidden and veryHidden sheets stay out of the worksheet list entirely.
+      if (!target || ['hidden', 'veryHidden'].includes(sheet.getAttribute('state') || '')) continue;
       const content = await xml(target);
       const sourceRows = descendants(content, 'row');
       truncated ||= sourceRows.length > 300 || sourceRows.some(row => Number(row.getAttribute('r')) > 300);

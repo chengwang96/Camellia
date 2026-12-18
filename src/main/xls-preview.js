@@ -22,6 +22,7 @@ const PALETTE = 0x0092, BOUNDSHEET = 0x0085, SST = 0x00fc;
 const DIMENSION = 0x0200, ROW = 0x0208, COLINFO = 0x007d, PANE = 0x0041, MERGEDCELLS = 0x00e5;
 const BLANK = 0x0201, MULBLANK = 0x00be, RK = 0x027e, MULRK = 0x00bd, NUMBER = 0x0203;
 const LABELSST = 0x00fd, LABEL = 0x0204, BOOLERR = 0x0205, FORMULA = 0x0006, STRING = 0x0207;
+const MSODRAWING = 0x00ec, OBJ = 0x005d;
 
 const ERROR_TEXT = { 0: '#NULL!', 7: '#DIV/0!', 15: '#VALUE!', 23: '#REF!', 29: '#NAME?', 36: '#NUM!', 42: '#N/A', 43: '#GETTING_DATA' };
 // The 8 invariant colours are palette indices 0..7. Excel's default 56-colour
@@ -198,9 +199,10 @@ function parseGlobals(records) {
       // Excel reserves font index 4 for an internal placeholder, so the XF
       // font_index values assume it exists. Insert the same dummy entry before
       // the fifth record to keep the two tables aligned.
-      if (state.fonts.length === 4) state.fonts.push({ bold: false, italic: false, underlined: false, colorIndex: 0x7fff, name: 'Dummy Font' });
+      if (state.fonts.length === 4) state.fonts.push({ bold: false, italic: false, underlined: false, struck: false, height: 0, colorIndex: 0x7fff, name: 'Dummy Font' });
       state.fonts.push({
-        bold: Boolean(flags & 1), italic: Boolean(flags & 2), underlined: Boolean(flags & 4),
+        bold: Boolean(flags & 1), italic: Boolean(flags & 2), underlined: Boolean(flags & 4), struck: Boolean(flags & 8),
+        height: record.data.readUInt16LE(0),
         colorIndex: record.data.readUInt16LE(4),
         name: readString(record.data, 14, 1, state.codepage, state.biff8).text,
       });
@@ -210,11 +212,17 @@ function parseGlobals(records) {
     } else if (record.id === XF && record.data.length >= (state.biff8 ? 20 : 16)) {
       if (state.biff8) {
         const align1 = record.data.readUInt8(6);
-        const packed2 = record.data.readUInt32LE(14), packed3 = record.data.readUInt16LE(18);
+        const brd1 = record.data.readUInt32LE(10), brd2 = record.data.readUInt32LE(14), packed3 = record.data.readUInt16LE(18);
         state.xfs.push({
           fontIndex: record.data.readUInt16LE(0), formatKey: record.data.readUInt16LE(2),
           horizontal: align1 & 7, wrapped: Boolean(align1 & 8), vertical: (align1 >> 4) & 7,
-          fillPattern: (packed2 >>> 26) & 0x3f, patternColor: packed3 & 0x7f, fillColor: (packed3 >> 7) & 0x3f,
+          fillPattern: (brd2 >>> 26) & 0x3f, patternColor: packed3 & 0x7f, fillColor: (packed3 >> 7) & 0x7f,
+          borders: {
+            left: { style: brd1 & 0x0f, color: (brd1 >>> 16) & 0x7f },
+            right: { style: (brd1 >>> 4) & 0x0f, color: (brd1 >>> 23) & 0x7f },
+            top: { style: (brd1 >>> 8) & 0x0f, color: brd2 & 0x7f },
+            bottom: { style: (brd1 >>> 12) & 0x0f, color: (brd2 >>> 7) & 0x7f },
+          },
         });
       } else {
         const align1 = record.data.readUInt8(5), packed = record.data.readUInt32LE(6);
@@ -234,9 +242,11 @@ function parseGlobals(records) {
       state.palette = colours;
     } else if (record.id === BOUNDSHEET && record.data.length >= 7) {
       const offset = record.data.readInt32LE(0);
+      // Byte 4 is visibility: 0 = visible, 1 = hidden, 2 = strongly hidden.
+      const visibility = record.data.readUInt8(4);
       const type = record.data.readUInt8(5);
       const name = readString(record.data, 6, 1, state.codepage, state.biff8).text;
-      if (type === 0) state.sheets.push({ name, offset });
+      if (type === 0 && visibility === 0) state.sheets.push({ name, offset });
     } else if (record.id === SST) {
       const chunks = [record.data];
       while (index + 1 < records.length && records[index + 1].id === CONTINUE) chunks.push(records[++index].data);
@@ -249,10 +259,28 @@ function parseGlobals(records) {
 
 function colorOf(index, state) {
   if (index === undefined || index === 0x7fff) return '';
+  if (index === 64) return '#000000';
+  if (index === 65) return '#ffffff';
   if (index < 8) return '#' + INVARIANT_PALETTE[index].map(value => value.toString(16).padStart(2, '0')).join('');
   const palette = state.palette || DEFAULT_PALETTE;
   const entry = index >= 8 ? palette[index - 8] : undefined;
   return entry ? '#' + entry.map(value => value.toString(16).padStart(2, '0')).join('') : '';
+}
+
+// BIFF8 border line-style codes and their CSS equivalents. Code 0 means no
+// line; 8-13 are BIFF8-only dash-dot variants that approximate to dashed.
+const BORDER_LINE_CSS = ['', '1px solid', '2px solid', '1px dashed', '1px dotted', '3px solid', '3px double', '1px solid',
+  '2px dashed', '1px dashed', '2px dashed', '1px dashed', '2px dashed', '1px dashed'];
+function borderCss(xf, state) {
+  if (!xf?.borders) return '';
+  const sides = [['left', 'border-left'], ['right', 'border-right'], ['top', 'border-top'], ['bottom', 'border-bottom']];
+  const entries = sides.map(([side]) => xf.borders[side]).filter(entry => entry && BORDER_LINE_CSS[entry.style]);
+  if (!entries.length) return '';
+  return sides.map(([side, prop]) => {
+    const entry = xf.borders[side];
+    const line = entry && BORDER_LINE_CSS[entry.style];
+    return line ? `${prop}:${line} ${colorOf(entry.color, state) || '#000000'}` : prop + ':none';
+  }).join(';');
 }
 
 function formatNumber(value, xf, state) {
@@ -266,7 +294,7 @@ function createSheetState(sheet) {
   return {
     name: sheet.name, cells: new Map(), rowHeights: new Map(), hiddenRows: new Set(),
     columnWidths: [], hiddenColumns: new Set(), merges: [], frozenRows: 0, frozenColumns: 0,
-    rowCount: 0, columnCount: 0, truncated: false,
+    rowCount: 0, columnCount: 0, truncated: false, hasGraphics: false,
   };
 }
 
@@ -284,6 +312,9 @@ function parseSheet(records, startIndex, sheet, state) {
     const record = records[index];
     if (record.id === EOF) break;
     const data = record.data;
+    // MSODRAWING/OBJ carry images, shapes and embedded charts none of which are
+    // rasterized; the sheet only records their presence for a placeholder note.
+    if (record.id === MSODRAWING || record.id === OBJ) model.hasGraphics = true;
     if (record.id === ROW && data.length >= 16) {
       const row = data.readUInt16LE(0), bits1 = data.readUInt16LE(6), bits2 = data.readInt32LE(12);
       const height = bits1 & 0x7fff;
@@ -329,8 +360,8 @@ function parseSheet(records, startIndex, sheet, state) {
     } else if (record.id === BOOLERR && data.length >= 8) {
       const value = data.readUInt8(6), isError = data.readUInt8(7);
       placeCell(model, data.readUInt16LE(0), data.readUInt16LE(2), isError
-        ? { type: 'text', value: ERROR_TEXT[value] || '#ERR!', xf: data.readUInt16LE(4) }
-        : { type: 'text', value: value ? 'TRUE' : 'FALSE', xf: data.readUInt16LE(4) });
+        ? { type: 'error', value: ERROR_TEXT[value] || '#ERR!', xf: data.readUInt16LE(4) }
+        : { type: 'boolean', value: value ? 'TRUE' : 'FALSE', xf: data.readUInt16LE(4) });
     } else if (record.id === FORMULA && data.length >= 16) {
       const row = data.readUInt16LE(0), column = data.readUInt16LE(2), xf = data.readUInt16LE(4);
       const result = data.subarray(6, 14);
@@ -345,9 +376,9 @@ function parseSheet(records, startIndex, sheet, state) {
           const characters = chunks.length ? chunks[0].readUInt16LE(0) : 0;
           placeCell(model, row, column, { type: 'text', value: chunks.length ? readChunkedString(chunks, characters) : '', xf });
         } else if (kind === 1) {
-          placeCell(model, row, column, { type: 'text', value: result.readUInt8(2) ? 'TRUE' : 'FALSE', xf });
+          placeCell(model, row, column, { type: 'boolean', value: result.readUInt8(2) ? 'TRUE' : 'FALSE', xf });
         } else if (kind === 2) {
-          placeCell(model, row, column, { type: 'text', value: ERROR_TEXT[result.readUInt8(2)] || '#ERR!', xf });
+          placeCell(model, row, column, { type: 'error', value: ERROR_TEXT[result.readUInt8(2)] || '#ERR!', xf });
         } else {
           placeCell(model, row, column, { type: 'text', value: '', xf });
         }
@@ -372,7 +403,7 @@ function parseSheet(records, startIndex, sheet, state) {
 function renderSheetHtml(model, state) {
   const columnCount = Math.min(MAX_COLUMNS, Math.max(1, model.columnCount));
   const rowCount = Math.min(MAX_ROWS, Math.max(1, model.rowCount));
-  const widths = Array.from({ length: columnCount }, (_, column) => model.columnWidths[column] ?? 100);
+  const widths = Array.from({ length: columnCount }, (_, column) => model.columnWidths[column] ?? 64);
   const covered = new Set(), anchors = new Map();
   let budget = MAX_ROWS * MAX_COLUMNS;
   for (const merge of model.merges) {
@@ -386,7 +417,8 @@ function renderSheetHtml(model, state) {
       if (row !== merge.r1 || column !== merge.c1) covered.add(row + ':' + column);
     }
   }
-  let html = `<section class="sheet"><h2>${escape(model.name)}</h2><table style="table-layout:fixed"><colgroup><col style="width:48px">`;
+  const tableWidth = 48 + widths.filter((_, column) => !model.hiddenColumns.has(column)).reduce((total, width) => total + width, 0);
+  let html = `<section class="sheet"><h2>${escape(model.name)}</h2><table style="table-layout:fixed;width:${tableWidth}px"><colgroup><col style="width:48px">`;
   html += widths.map((width, column) => `<col style="width:${width}px;${model.hiddenColumns.has(column) ? 'display:none' : ''}">`).join('') + '</colgroup><thead><tr><th style="position:sticky;left:0;z-index:2"></th>';
   let columnLeft = 48;
   html += widths.map((width, column) => {
@@ -396,7 +428,7 @@ function renderSheetHtml(model, state) {
   }).join('') + '</tr></thead><tbody>';
   let top = 32;
   for (let row = 0; row < rowCount; row++) {
-    const height = Math.max(24, Math.min(600, (model.rowHeights.get(row) ?? 270) / 20 * 4 / 3));
+    const height = Math.round(Math.max(12, Math.min(600, (model.rowHeights.get(row) ?? 255) / 20 * 4 / 3)));
     const hiddenRow = model.hiddenRows.has(row);
     html += `<tr style="height:${height}px;${hiddenRow ? 'display:none' : ''}"><th scope="row"${row < model.frozenRows ? ` style="position:sticky;left:0;z-index:4;top:${top}px"` : ''}>${row + 1}</th>`;
     let left = 48;
@@ -408,11 +440,21 @@ function renderSheetHtml(model, state) {
       const font = state.fonts[xf?.fontIndex];
       const fill = xf && xf.fillPattern ? colorOf(xf.patternColor, state) : '';
       const ink = colorOf(font?.colorIndex, state);
-      const css = [font?.bold ? 'font-weight:700' : '', font?.italic ? 'font-style:italic' : '', font?.underlined ? 'text-decoration:underline' : '',
+      // BIFF General alignment: numbers right, text left, booleans and errors
+      // centered. Explicit XF horizontal alignment always wins.
+      const alignText = [1, 2, 3, 5, 6, 7].includes(xf?.horizontal)
+        ? ({ 1: 'left', 2: 'center', 3: 'right', 5: 'justify', 6: 'center', 7: 'justify' })[xf.horizontal]
+        : cell ? (cell.type === 'number' ? 'right' : ['boolean', 'error'].includes(cell.type) ? 'center' : 'left') : '';
+      const decoration = [font?.underlined ? 'underline' : '', font?.struck ? 'line-through' : ''].filter(Boolean).join(' ');
+      const border = borderCss(xf, state);
+      const css = [font?.bold ? 'font-weight:700' : '', font?.italic ? 'font-style:italic' : '',
+        decoration ? 'text-decoration:' + decoration : '',
         ink ? 'color:' + ink : '', 'background:' + (fill || '#fff'),
-        [1, 2, 3, 5, 6, 7].includes(xf?.horizontal) ? 'text-align:' + ({ 1: 'left', 2: 'center', 3: 'right', 5: 'justify', 6: 'center', 7: 'justify' })[xf.horizontal] : '',
+        border,
+        alignText ? 'text-align:' + alignText : '',
         [1, 2].includes(xf?.vertical) ? 'vertical-align:' + ({ 1: 'middle', 2: 'bottom' })[xf.vertical] : '',
-        xf?.wrapped ? 'white-space:pre-wrap' : '', model.hiddenColumns.has(column) ? 'display:none' : ''];
+        xf?.wrapped ? 'white-space:pre-wrap' : '', model.hiddenColumns.has(column) ? 'display:none' : '',
+        font?.height ? 'font-size:' + font.height / 20 + 'pt' : ''];
       const frozenRow = row < model.frozenRows, frozenColumn = column < model.frozenColumns;
       if (frozenRow || frozenColumn) {
         const zIndex = frozenRow && frozenColumn ? 4 : frozenRow ? 3 : 2;
@@ -427,7 +469,9 @@ function renderSheetHtml(model, state) {
     html += '</tr>';
     if (!hiddenRow) top += height;
   }
-  html += '</tbody></table></section>';
+  html += '</tbody></table>';
+  if (model.hasGraphics) html += '<p class="sheet-note">Charts and images are not shown in this preview.</p>';
+  html += '</section>';
   return html;
 }
 

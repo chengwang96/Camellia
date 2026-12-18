@@ -1003,6 +1003,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
 
   // ---------- local Codex desktop session import ----------
   let importableCount = 0;
+  let codexDataMode = 'import';
   function importRow(s) {
     const label = document.createElement('label');
     label.className = 'import-row';
@@ -1076,12 +1077,92 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     all.disabled = boxes.length === 0;
     all.checked = boxes.length > 0 && boxes.every(b => b.checked);
     all.indeterminate = !all.checked && boxes.some(b => b.checked);
-    $('importConfirm').disabled = !boxes.some(b => b.checked);
+    if (codexDataMode === 'import') $('importConfirm').disabled = !boxes.some(b => b.checked);
+  }
+  function exportRow(s) {
+    const label = document.createElement('label');
+    label.className = 'import-row';
+    label.title = s.cwd || '';
+    if (s.workspaceId) label.dataset.project = s.workspaceId;
+    const box = document.createElement('input'); box.type = 'checkbox'; box.value = s.id; box.checked = true;
+    const text = document.createElement('span');
+    text.textContent = s.title + (s.imported ? ' ' + window.CamelliaI18n.t('(refresh existing Codex session)') : '');
+    text.title = s.preview || s.cwd || '';
+    const engine = document.createElement('span');
+    engine.className = 'import-row-engine';
+    engine.textContent = s.engine || '';
+    label.append(box, text, engine);
+    return label;
+  }
+  function syncExportBoxes() {
+    const boxes = [...$('exportList').querySelectorAll('.import-row input[type=checkbox]:not(:disabled)')];
+    const all = $('exportAll');
+    all.disabled = boxes.length === 0;
+    all.checked = boxes.length > 0 && boxes.every(b => b.checked);
+    all.indeterminate = !all.checked && boxes.some(b => b.checked);
+    if (codexDataMode === 'export') $('importConfirm').disabled = !boxes.some(b => b.checked);
+  }
+  function codexDataError(message) {
+    $('importError').textContent = message || '';
+    $('importError').hidden = !message;
+  }
+  function setCodexDataMode(mode) {
+    codexDataMode = mode === 'export' ? 'export' : 'import';
+    for (const button of $('codexDataSwitch').querySelectorAll('[data-codex-tab]'))
+      button.setAttribute('aria-selected', String(button.dataset.codexTab === codexDataMode));
+    $('codexImportPane').hidden = codexDataMode !== 'import';
+    $('codexExportPane').hidden = codexDataMode !== 'export';
+    $('importConfirm').textContent = window.CamelliaI18n.t(codexDataMode === 'export'
+      ? 'Export selected to Codex' : 'Import / update selected');
+    codexDataError('');
+    if (codexDataMode === 'export') void loadExportSessions();
+    else syncImportBoxes();
+  }
+  async function loadExportSessions() {
+    const list = $('exportList');
+    $('importError').hidden = true;
+    $('exportAll').disabled = true;
+    $('importConfirm').disabled = true;
+    list.innerHTML = '<p class="hint" data-i18n>Reading Camellia conversations\u2026</p>';
+    try {
+      const res = await window.dshDesktop.codexDataExportSessions();
+      if (!res?.ok) throw new Error(res?.error || 'Could not read Camellia conversations');
+      $('codexExportLocation').textContent = res.home ? window.CamelliaI18n.t('Codex data folder: {0}').replace('{0}', res.home) : '';
+      if (!res.sessions.length) {
+        list.innerHTML = '<p class="hint" data-i18n>No conversations with user or assistant text are available.</p>';
+        if (res.truncated) {
+          const warning = document.createElement('p'); warning.className = 'hint';
+          warning.textContent = window.CamelliaI18n.t('Only the 1,000 most recently active conversations are shown for safety.');
+          list.append(warning);
+        }
+        syncExportBoxes();
+        return;
+      }
+      const nodes = res.sessions.map(exportRow);
+      if (res.truncated) {
+        const warning = document.createElement('p'); warning.className = 'hint';
+        warning.textContent = window.CamelliaI18n.t('Only the 1,000 most recently active conversations are shown for safety.');
+        nodes.unshift(warning);
+      }
+      list.replaceChildren(...nodes);
+      $('exportAll').checked = true;
+      $('exportAll').indeterminate = false;
+      syncExportBoxes();
+    } catch (error) {
+      list.replaceChildren();
+      const p = document.createElement('p'); p.className = 'hint'; p.textContent = error.message; list.appendChild(p);
+      codexDataError(error.message);
+      syncExportBoxes();
+    }
   }
   async function openImportDialog() {
     const list = $('importList');
     $('importAll').disabled = true;
     $('importConfirm').disabled = true;
+    $('importError').hidden = true;
+    $('exportList').replaceChildren();
+    codexDataError('');
+    setCodexDataMode('import');
     list.innerHTML = '<p class="hint" data-i18n>Reading local Codex sessions\u2026</p>';
     $('importMask').classList.add('visible');
     $('importCancel').focus();
@@ -1102,10 +1183,30 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     } catch (error) { list.replaceChildren(); const p = document.createElement('p'); p.className = 'hint'; p.textContent = error.message; list.appendChild(p); }
   }
   $('importConfirm').onclick = async () => {
-    const ids = [...$('importList').querySelectorAll('.import-row input:checked')].map(i => i.value);
-    $('importMask').classList.remove('visible');
+    const ids = [...(codexDataMode === 'export' ? $('exportList') : $('importList'))
+      .querySelectorAll('.import-row input:checked')].map(i => i.value);
     if (!ids.length) return;
-    setStatus('Importing\u2026');
+    if (codexDataMode === 'import') $('importMask').classList.remove('visible');
+    $('importConfirm').disabled = true;
+    if (codexDataMode === 'export') {
+      setStatus(window.CamelliaI18n.t('Exporting\u2026'));
+      $('codexExportProgress').hidden = false;
+      $('codexExportProgress').textContent = window.CamelliaI18n.t('Preparing the Codex export\u2026');
+      try {
+        const res = await window.dshDesktop.codexDataExport(ids);
+        if (!res?.ok) throw new Error(res?.error || 'Export failed');
+        await loadSessionHistory();
+        const count = res.exported?.length || 0;
+        setStatus(window.CamelliaI18n.t('Exported {0} conversations to Codex').replace('{0}', count));
+        closeImportDialog();
+      } catch (error) {
+        $('codexExportProgress').hidden = true;
+        codexDataError(error.message);
+        $('importConfirm').disabled = false;
+      }
+      return;
+    }
+    setStatus(window.CamelliaI18n.t('Importing\u2026'));
     try {
       const res = await window.dshDesktop.codexDesktopImport(ids);
       if (!res?.ok) throw new Error(res?.error || 'Import failed');
@@ -1124,6 +1225,16 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     $('importAll').indeterminate = false;
     syncImportBoxes();
   };
+  $('exportAll').onchange = e => {
+    for (const box of $('exportList').querySelectorAll('.import-row input[type=checkbox]:not(:disabled)')) box.checked = e.target.checked;
+    $('exportAll').indeterminate = false;
+    syncExportBoxes();
+  };
+  $('exportList').onchange = syncExportBoxes;
+  $('codexDataSwitch').onclick = (e) => {
+    const button = e.target.closest ? e.target.closest('[data-codex-tab]') : null;
+    if (button) setCodexDataMode(button.dataset.codexTab);
+  };
   $('importList').onchange = (e) => {
     const head = e.target.closest ? e.target.closest('.import-project') : null;
     if (head && e.target.matches('input[type=checkbox]')) {
@@ -1141,9 +1252,20 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
   };
   const closeImportDialog = () => {
     if (!$('importMask').classList.contains('visible')) return;
+    $('codexExportProgress').hidden = true;
     $('importMask').classList.remove('visible');
     $('importBtn').focus();
   };
+  window.dshDesktop.onDataMigrationProgress?.(state => {
+    if (!$('importMask').classList.contains('visible') || codexDataMode !== 'export') return;
+    const progress = $('codexExportProgress');
+    if (!state || state.phase === 'done') { progress.hidden = true; return; }
+    if (state.phase !== 'codex-export') return;
+    progress.hidden = false;
+    const total = state.totalFiles || 0, done = state.files || 0;
+    progress.textContent = window.CamelliaI18n.t('Exporting conversations to Codex… {0} of {1}')
+      .replace('{0}', String(done)).replace('{1}', String(total));
+  });
   $('importCancel').onclick = closeImportDialog;
   $('importMask').addEventListener('click', event => { if (event.target === event.currentTarget) closeImportDialog(); });
   $('importMask').addEventListener('keydown', event => {

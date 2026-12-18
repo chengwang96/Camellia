@@ -4870,7 +4870,8 @@ class SharedConversations {
         }
         if (action === 'message-queue-edit-save' || payload.action === 'save' || payload.editToken !== undefined) {
           return { ...this.remoteQueue.saveEdit(payload.sessionId, payload.queueId, payload.prompt, payload.editToken, {
-            source: 'desktop' }), state: 'accepted' };
+            source: 'desktop', ...(payload.attachments === undefined ? {} : { attachments: payload.attachments }),
+            ...(payload.preparedPrompt === undefined ? {} : { preparedPrompt: payload.preparedPrompt }) }), state: 'accepted' };
         }
         return { ...(payload.prompt !== undefined || payload.expectedText !== undefined
           ? this.remoteQueue.edit(payload.sessionId, payload.queueId, payload.prompt, payload.expectedText)

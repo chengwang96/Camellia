@@ -152,20 +152,36 @@ the refreshed snapshot. The packaged app serves the Python bridge from
 silently fall back to HTML.
 
 XLSX now provides a worksheet selector, merged cells, row heights, column widths,
-hidden rows/columns, basic alignment and frozen row/column positioning. Number
-formatting uses SSF, including custom formats and 1900/1904 date systems. Formula
-results are taken from the file cache; formulas are never evaluated. Up to 30
-worksheets and the first 300 row positions / 50 columns are previewed, with a
-notice when data lies beyond the limits. Charts, conditional formatting, pivot
-tables and precise print layout remain unsupported.
+hidden rows/columns, alignment and frozen row/column positioning. Cells without
+explicit alignment follow Excel's General rule (numbers and dates right, text
+left, booleans and errors centered) and sit at the cell bottom; `sheetFormatPr`
+default column widths and row heights are honored, so dense sheets keep Excel's
+compact metrics. Font size, underline and strikethrough are rendered, and
+`val="0"` boolean font properties no longer enable bold or italic. Cell colours
+resolve `rgb`, `theme` (via `xl/theme/theme1.xml` with per-channel `tint`
+mixing) and the `indexed` legacy palette. Per-cell borders from `<borders>`
+render each side's line style and colour. Hidden and veryHidden sheets are left
+out of the worksheet list entirely. Sheets that carry drawings, pictures or OLE
+objects get a short "charts and images are not shown" note instead of silently
+dropping them. Number formatting uses SSF, including custom formats and
+1900/1904 date systems. Formula results are taken from the file cache; formulas
+are never evaluated. Up to 30 worksheets and the first 300 row positions / 50
+columns are previewed, with a notice when data lies beyond the limits. Charts,
+conditional formatting, pivot tables and precise print layout remain unsupported;
+text longer than a non-wrapping cell is clipped instead of spilling into empty
+neighbors.
 
 Legacy `.xls` workbooks use the same worksheet view. Because they are BIFF/OLE2
 binaries rather than ZIP archives, a small in-process reader walks the compound
 file and decodes shared strings, LABEL/LABELSST text, NUMBER, RK/MULRK, BOOLEAN,
-cached FORMULA results, number formats, bold/italic/underline fonts, cell fill
-and alignment, merged ranges, column widths, row heights and frozen panes. The
-same 30 worksheet / 300 row / 50 column limits apply, and unsupported containers
-fall back to the system-app message.
+cached FORMULA results, number formats, bold/italic/underline/strikeout fonts
+with their point sizes, cell fill and alignment (including General alignment
+defaults), per-side border line styles and palette colours, merged ranges,
+column widths, row heights and frozen panes. BOUNDSHEET visibility hides hidden
+and strongly hidden sheets, and sheets carrying MSODRAWING/OBJ records get the
+same charts-and-images placeholder note. The same 30 worksheet / 300 row / 50
+column limits apply, and unsupported containers fall back to the system-app
+message.
 
 ## Presentation previews
 

@@ -33,6 +33,7 @@ function harness() {
       if (id === 'composerMetrics' || id === 'composerSpeed' || id === 'composerSpeedText' || id === 'composerTokens' || id === 'composerTokensText') {
         state.elements[id] ||= {
           hidden: false, textContent: '', attrs: {},
+          classList: { empty: false, toggle(name, force) { if (name === 'is-empty') this.empty = force; } },
           setAttribute(name, value) { this.attrs[name] = String(value); },
           getAttribute(name) { return this.attrs[name] ?? null; },
           removeAttribute(name) { delete this.attrs[name]; },
@@ -143,6 +144,8 @@ test('starting a new session clears restored composer readings', () => {
   assert.equal(state.usageConfig.rows.find(row => row.label === 'Uncached input').value, '120 tok');
   assert.equal(state.renders, 1, 'the run status timer does not rebuild the usage panel');
   state.resetComposerMetrics();
+  state.running = false;
+  state.renderComposerMetrics();
   assert.equal(state.$('composerSpeedText').textContent, '');
   assert.equal(state.$('composerSpeed').hidden, true);
   assert.equal(state.$('composerTokensText').textContent, '');
@@ -166,21 +169,39 @@ test('starting a new turn keeps the previous settled speed until the new step se
   assert.equal(state.$('composerSpeedText').textContent, '80 tok/s');
 });
 
+test('a running turn without a speed sample shows Generating in the dock', () => {
+  const { state } = harness();
+  state.setComposerMetrics({ main: { input_tokens: 120 } });
+  state.running = true;
+  state.startRunTicker();
+  state.renderComposerMetrics();
+  assert.equal(state.$('composerSpeed').hidden, false);
+  assert.equal(state.$('composerSpeedText').textContent, 'Generating…');
+  assert.equal(state.$('composerSpeed').getAttribute('aria-label'), 'Generating…');
+  assert.equal(state.$('composerSpeed').getAttribute('data-pending'), 'true');
+  state.setComposerMetrics({ main: { input_tokens: 120 }, speedStats: { decodeMs: 1000, decodeTokens: 50 } });
+  assert.equal(state.$('composerSpeedText').textContent, '50 tok/s');
+  assert.equal(state.$('composerSpeed').getAttribute('data-pending'), null);
+});
+
 test('absent readings keep every composer metric hidden without placeholders', () => {
   const { state } = harness();
   state.running = false;
   state.context.sessionId = null;
   state.setComposerMetrics({});
   assert.equal(state.$('composerMetrics').hidden, true);
+  assert.equal(state.$('composerMetrics').classList.empty, true);
   assert.equal(state.$('composerSpeed').hidden, true);
   assert.equal(state.$('composerTokens').hidden, true);
   state.context.sessionId = 'draft-session';
   state.context.draftOnly = true;
+  state.running = false;
   state.setComposerMetrics({});
   assert.equal(state.$('composerMetrics').hidden, true);
   state.running = true;
   state.setComposerMetrics({});
-  assert.equal(state.$('composerMetrics').hidden, true);
+  assert.equal(state.$('composerSpeedText').textContent, 'Generating…');
+  assert.equal(state.$('composerMetrics').hidden, false);
   state.running = false;
   state.context.draftOnly = false;
   state.setComposerMetrics({});
@@ -200,7 +221,7 @@ test('settled conversations omit absent metrics instead of showing placeholders'
 
 test('speed stays hidden until a settled window exists while usage appears when billed', () => {
   const { state } = harness();
-  state.running = true;
+  state.running = false;
   state.setComposerMetrics({ main: { input_tokens: 100, output_tokens: 20 } });
   assert.equal(state.$('composerSpeedText').textContent, '');
   assert.equal(state.$('composerSpeed').hidden, true);
@@ -212,6 +233,7 @@ test('speed stays hidden until a settled window exists while usage appears when 
 
 test('a historical conversation shows token usage and hides unreported speed', () => {
   const { state } = harness();
+  state.running = false;
   state.setComposerMetrics({ main: { input_tokens: 48500 } });
   assert.equal(state.$('composerTokensText').textContent, '48.5K tok · Cache hit 0%');
   assert.equal(state.$('composerTokens').hidden, false);

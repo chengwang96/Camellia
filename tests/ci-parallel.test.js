@@ -121,26 +121,65 @@ test('Android SDK preparation makes avdmanager available in a fresh CI step', t 
   assert.match(next.stdout, /AVD_MANAGER_FOUND/);
 });
 
-test('desktop acceptance depends only on its own platform and keeps the four public checks', () => {
-  const { jobs } = workflow('desktop'), names = [];
-  for (const [buildId, acceptanceId, platform] of [['build', 'acceptance', 'windows'], ['build-macos', 'acceptance-macos', 'macos']]) {
-    const build = jobs[buildId], acceptance = jobs[acceptanceId];
-    assert.equal(acceptance.needs, buildId);
-    assert.deepEqual(build.strategy.matrix.include.map(row => row.platform), [platform]);
-    assert.equal(build.strategy.matrix.include[0].thinking_jobs, platform === 'windows' ? 2 : 4);
+test('desktop package and smoke jobs run in parallel behind per-platform aggregate gates', () => {
+  const { jobs } = workflow('desktop'), gates = [], names = [];
+  for (const [gateId, packageId, smokeId, acceptanceId, platform] of [
+    ['build', 'package', 'smoke', 'acceptance', 'windows'],
+    ['build-macos', 'package-macos', 'smoke-macos', 'acceptance-macos', 'macos'],
+  ]) {
+    const gate = jobs[gateId], packageJob = jobs[packageId], smokeJob = jobs[smokeId], acceptance = jobs[acceptanceId];
+    assert.equal(packageJob.needs, undefined);
+    assert.equal(smokeJob.needs, undefined);
+    assert.deepEqual(gate.needs, [packageId, smokeId]);
+    assert.equal(gate.if, 'always()');
+    assert.match(gate.steps[0].run, /PACKAGE_RESULT.*= success/);
+    assert.match(gate.steps[0].run, /SMOKE_RESULT.*= success/);
+    assert.equal(acceptance.needs, gateId);
+    assert.deepEqual(packageJob.strategy.matrix.include.map(row => row.platform), [platform]);
+    assert.deepEqual(smokeJob.strategy.matrix.include.map(row => row.platform), [platform]);
+    assert.equal(smokeJob.strategy.matrix.include[0].thinking_jobs, platform === 'windows' ? 2 : 4);
+    assert.equal(packageJob.strategy.matrix.include[0].thinking_jobs, undefined);
     assert.deepEqual(acceptance.strategy.matrix.include.map(row => row.platform), [platform]);
-    for (const job of [build, acceptance]) {
+    const gateRow = gate.strategy.matrix.include[0];
+    gates.push(gate.name.replace('${{ matrix.platform }}', gateRow.platform).replace('${{ matrix.arch }}', gateRow.arch));
+    for (const job of [packageJob, smokeJob, acceptance]) {
       const row = job.strategy.matrix.include[0];
       names.push(job.name.replace('${{ matrix.platform }}', row.platform).replace('${{ matrix.arch }}', row.arch));
     }
-    assert.ok(build.steps.findIndex(s => s.name === 'Data directory migration progress window')
-      < build.steps.findIndex(s => s.name === 'Native API thinking controls'));
+    assert.ok(smokeJob.steps.findIndex(s => s.name === 'Data directory migration progress window')
+      < smokeJob.steps.findIndex(s => s.name === 'Native API thinking controls'));
+    assert.ok(packageJob.steps.some(s => s.name === 'Build desktop artifacts'));
+    assert.ok(!smokeJob.steps.some(s => s.name === 'Build desktop artifacts'));
   }
-  assert.deepEqual(names.sort(), ['windows / x64', 'macos / arm64', 'Acceptance / windows / x64', 'Acceptance / macos / arm64'].sort());
-  assert.deepEqual(jobs.build.steps, jobs['build-macos'].steps);
-  assert.ok(jobs.build.steps.find(step => step.name === 'Upload smoke diagnostics on failure').with.path
+  assert.deepEqual(gates.sort(), ['windows / x64', 'macos / arm64'].sort());
+  assert.deepEqual(names.sort(), [
+    'Package / windows / x64', 'Package / macos / arm64',
+    'Smoke / windows / x64', 'Smoke / macos / arm64',
+    'Acceptance / windows / x64', 'Acceptance / macos / arm64',
+  ].sort());
+  assert.deepEqual(jobs.package.steps, jobs['package-macos'].steps);
+  assert.deepEqual(jobs.smoke.steps, jobs['smoke-macos'].steps);
+  assert.ok(jobs.smoke.steps.find(step => step.name === 'Upload smoke diagnostics on failure').with.path
     .includes('artifacts/harness-thinking-smoke-*/**/results.json'));
   assert.deepEqual(jobs.acceptance.steps, jobs['acceptance-macos'].steps);
+});
+
+test('Android trigger paths cover every test the workflow runs and its local helpers', () => {
+  const { jobs, on: triggers } = workflow('android');
+  assert.deepEqual(triggers.pull_request.paths, triggers.push.paths, 'push and pull_request filters must match');
+  assert.ok(!triggers.push.paths.includes('tests/**'), 'tests/** would re-trigger Android for every desktop test change');
+  const runs = Object.values(jobs).flatMap(job => job.steps || []).map(step => step.run || '').join('\n');
+  const invoked = [...new Set(runs.match(/tests\/[\w.-]+\.(?:test\.js|cjs|js)/g) || [])];
+  assert.ok(invoked.length >= 12, 'expected the Android workflow to invoke its host tests, found: ' + invoked.join(', '));
+  const covered = new Set(triggers.push.paths);
+  for (const file of invoked) {
+    assert.ok(covered.has(file), file + ' is invoked by the Android workflow but missing from its trigger paths');
+    const source = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+    for (const [, helper] of source.matchAll(/require\(['"]\.\/([\w.-]+)['"]\)/g)) {
+      const helperPath = 'tests/' + helper;
+      assert.ok(covered.has(helperPath), helperPath + ' (imported by ' + file + ') must be listed in Android trigger paths');
+    }
+  }
 });
 
 test('Android aggregate requires the package and all shards, including on failure or cancellation', t => {

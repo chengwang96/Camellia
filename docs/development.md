@@ -86,9 +86,11 @@ The desktop CI builds the helper before running `discussion-unix-job.test.js` on
 
 ## Testing
 
-### Runtime pins before committing
+### Runtime pins
 
-Before each Camellia commit, run `node scripts/refresh-runtime-pins.cjs` to compare the pinned versions against npm's `latest` tags, PyPI and Google's platform release manifests. Use `node scripts/refresh-runtime-pins.cjs --write` to prepare exact candidate versions and their lockfiles. Install uv on PATH when the Antigravity SDK lock needs to change. This command resolves dependencies without executing harness install scripts and writes the candidate files only after all locks resolve.
+Harness pins are not refreshed on every commit. Run the full refresh and verification ritual when a commit touches `src/engines/**`, `runtimes/**`, `integrations/**`, `package.json`, `package-lock.json`, `scripts/refresh-runtime-pins.cjs`, or `scripts/prepare-runtimes.cjs`, and before every release; also run it at least weekly so the pins do not drift far from upstream. Commits outside those paths reuse the last verified pins and do not adopt upstream releases.
+
+To refresh, run `node scripts/refresh-runtime-pins.cjs` to compare the pinned versions against npm's `latest` tags, PyPI and Google's platform release manifests. Use `node scripts/refresh-runtime-pins.cjs --write` to prepare exact candidate versions and their lockfiles. Install uv on PATH when the Antigravity SDK lock needs to change. This command resolves dependencies without executing harness install scripts and writes the candidate files only after all locks resolve.
 
 Apply the proposed changes and candidate locks to a fresh worktree. Run `npm ci`, `npm run setup:runtimes -- --all --verify-pins`, and `npm run setup:antigravity:subscription -- --verify-pins`. The verification option skips discovery of system installations and checks each prepared version against its pin. Run the native compatibility checks in the Desktop workflow for the harnesses, including the shared smoke tests and the Antigravity subscription smoke. The Desktop workflow also checks the committed locks on Windows and macOS, including a fresh install from the packaged app.
 
@@ -226,7 +228,7 @@ Extract the portable ZIP once and launch `Camellia.exe`. Keep the full extracted
 
 Windows artifacts use ZIP payloads to remain compatible with the installer extractor. The portable smoke test extracts the ZIP, verifies its sources and runtimes, and runs the bundled Electron executable. Pass an archive path when testing a custom output directory.
 
-The [desktop workflow](../.github/workflows/desktop.yml) runs unit tests, Electron smoke tests, native DSH settings checks, packaging, and bundle verification on Windows x64 and macOS ARM64. Both build and acceptance jobs must succeed before artifacts can be treated as validated for that platform. macOS builds use ad-hoc signing for development; no distribution certificates or notarization credentials are configured. For public distribution, override the signing identity, enable hardened runtime, and configure Apple notarization. See the [Electron Builder signing guide](https://www.electron.build/v26/docs/features/code-signing/code-signing-mac/).
+The [desktop workflow](../.github/workflows/desktop.yml) runs unit tests in a dedicated `Unit` job, and splits Electron smoke tests, native DSH settings checks and harness runtime smokes (`Smoke`) from packaging and bundle verification (`Package`) into parallel jobs per platform (Windows x64 / macOS ARM64). The existing required checks `windows / x64` and `macos / arm64` are aggregate gate jobs that fail unless both `Package` and `Smoke` succeed for that platform; each platform's acceptance job runs only after its gate passes, so both must succeed before artifacts can be treated as validated. Docs-only changes (`docs/**`, `**.md`) skip the workflow. macOS builds use ad-hoc signing for development; no distribution certificates or notarization credentials are configured. For public distribution, override the signing identity, enable hardened runtime, and configure Apple notarization. See the [Electron Builder signing guide](https://www.electron.build/v26/docs/features/code-signing/code-signing-mac/).
 
 To select another output directory:
 

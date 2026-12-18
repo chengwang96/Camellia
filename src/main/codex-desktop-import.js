@@ -18,6 +18,10 @@ const MAX_LISTED_SESSIONS = 1000;
 const MAX_MESSAGE_BYTES = 64 * 1024 * 1024;
 const MAX_MESSAGE_COUNT = 100000;
 const importsInProgress = new WeakMap();
+const exportInProgress = new WeakSet();
+
+const EXPORT_FORMAT = 'camellia-codex-sessions';
+const MAX_EXPORT_BYTES = 512 * 1024 * 1024;
 
 async function withImportLock(shared, threadId, action) {
   let pending = importsInProgress.get(shared);
@@ -41,6 +45,10 @@ function desktopStatePath(homeDir = os.homedir()) {
   return path.join(homeDir, '.codex', 'state_5.sqlite');
 }
 
+function desktopHomePath(homeDir = os.homedir()) {
+  return path.join(homeDir, '.codex');
+}
+
 // Open a snapshot copy: the desktop app holds the live database and may be
 // running, so we never open its file directly.
 function withSnapshot(file, fn) {
@@ -62,6 +70,16 @@ function withSnapshot(file, fn) {
 function cleanPath(p) {
   return typeof p === 'string' && p.startsWith('\\\\?\\') ? p.slice(4) : p;
 }
+
+function normalizedPath(p) {
+  return pathKey(path.resolve(cleanPath(p)));
+}
+
+function pathInside(root, target) {
+  const relative = path.relative(root, target);
+  return relative === '' || !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
 
 // Sub-agent spawn rows duplicate their parent thread's content.
 function isSubagentSource(source) {
@@ -404,6 +422,367 @@ async function syncDesktopConversation(shared, stateFile, conversationId, listed
   return { id: c.id, title: c.title, messages: messages.length, addedMessages };
 }
 
-module.exports = { desktopStatePath, listDesktopSessions, listDesktopImportCandidates, readRolloutMessages, importDesktopSessions, syncDesktopSession, resolveWorkspace,
+function textContent(role, text) {
+  return [{ type: role === 'user' ? 'input_text' : 'output_text', text }];
+}
+
+function conversationTitle(conversation) {
+  return String(conversation.title || conversation.summary || 'Untitled conversation').trim() || 'Untitled conversation';
+}
+
+function exportMessages(rows) {
+  return rows.filter(row => !row.internal && ['user', 'assistant'].includes(row.role) && typeof row.text === 'string' && row.text)
+    .map(row => ({ role: row.role, text: row.text, at: Number(row.at) || Date.now() }));
+}
+
+function exportRow(row) {
+  if (row.internal || !['user', 'assistant'].includes(row.role) || typeof row.text !== 'string' || !row.text) return null;
+  return { role: row.role, text: row.text, at: Number(row.at) || Date.now() };
+}
+
+function exportMessageCount(shared, conversation) {
+  let count = 0;
+  for (const row of shared.historyRows(conversation)) if (exportRow(row)) count++;
+  return count;
+}
+
+function exportRecord(timestamp, type, payload) {
+  return JSON.stringify({ timestamp, type, payload }) + '\n';
+}
+
+function exportRolloutHeader(conversation, threadId, home) {
+  const title = conversationTitle(conversation);
+  const created = Number(conversation.createdAt) || Date.now();
+  const cwd = conversation.cwd || home;
+  const lines = [exportRecord(new Date(created).toISOString(), 'session_meta', {
+    session_id: threadId, id: threadId, timestamp: new Date(created).toISOString(), cwd,
+    originator: 'camellia', cli_version: '0.0.0', source: conversation.engine === 'codex' ? 'cli' : 'exec',
+    thread_source: 'user', model_provider: 'openai',
+  }), exportRecord(new Date(created).toISOString(), 'turn_context', {
+    cwd, approval_policy: 'on-request', sandbox_policy: 'workspace-write', model: conversation.model || 'gpt-5',
+  })];
+  return { lines, createdAt: created, title, cwd };
+}
+
+async function writeRollout(plan, conversation, shared) {
+  let bytes = 0, count = 0, firstUser = '', updated = plan.updatedAt || Date.now();
+  const temporary = plan.file + '.part';
+  const output = fs.createWriteStream(temporary);
+  try {
+    await new Promise((resolve, reject) => {
+      output.once('error', reject);
+      output.once('finish', resolve);
+      void (async () => {
+        output.write(plan.lines.join(''));
+        for (const row of shared.historyRows(conversation)) {
+          const message = exportRow(row);
+          if (!message) continue;
+          const line = exportRecord(new Date(message.at).toISOString(), 'response_item', {
+            type: 'message', role: message.role, content: textContent(message.role, message.text),
+          });
+          bytes += Buffer.byteLength(line);
+          if (bytes > MAX_MESSAGE_BYTES) throw new Error('This conversation exceeds the 64 MiB Codex history limit');
+          if (!count && message.role === 'user') firstUser = message.text.slice(0, 200);
+          count++;
+          updated = message.at;
+          if (!output.write(line)) await new Promise(done => output.once('drain', done));
+        }
+        if (!count) throw new Error('This conversation has no user or assistant text to export');
+        output.end();
+      })().catch(reject);
+    });
+    fs.renameSync(temporary, plan.file);
+  } catch (error) {
+    output.destroy();
+    try { fs.rmSync(temporary, { force: true }); } catch {}
+    throw error;
+  }
+  return { messageCount: count, firstUserMessage: firstUser, updatedAt: updated };
+}
+
+function exportPlan(shared, ids, home) {
+  if (!Array.isArray(ids) || ids.length > MAX_LISTED_SESSIONS || ids.some(id => typeof id !== 'string' || !id))
+    throw new Error('Select up to 1,000 Camellia conversations to export.');
+  const threadIds = [...new Set(ids)];
+  const selected = threadIds.map(id => shared.get(id));
+  if (selected.some(conversation => !conversation)) throw new Error('A selected conversation is no longer available.');
+  const projects = exportProjectsById(shared);
+  const occupied = new Set(selected.map(conversation => conversation.importThreadId).filter(Boolean));
+  const plans = [];
+  for (const conversation of selected) {
+    const threadId = conversation.importThreadId || createHash('sha256')
+      .update([EXPORT_FORMAT, conversation.id].join('\n')).digest('hex').slice(0, 32);
+    if (occupied.has(threadId) && threadId !== conversation.importThreadId)
+      throw new Error('Two selected conversations map to the same Codex thread. Import one before exporting the other.');
+    occupied.add(threadId);
+    const rollout = exportRolloutHeader(conversation, threadId, home);
+    const dir = path.join(home, 'sessions', new Date(rollout.createdAt).toISOString().slice(0, 4),
+      String(new Date(rollout.createdAt).getUTCMonth() + 1).padStart(2, '0'),
+      String(new Date(rollout.createdAt).getUTCDate()).padStart(2, '0'));
+    const filename = 'rollout-' + new Date(rollout.createdAt).toISOString().replace(/[:.]/g, '-') + '-' + threadId + '.jsonl';
+    const workspace = projects.get(conversation.workspaceId);
+    const projectPath = workspace?.path && fs.existsSync(workspace.path) ? workspace.path : rollout.cwd;
+    const projectId = workspace?.id || (projectPath && fs.existsSync(projectPath)
+      ? createHash('sha256').update(normalizedPath(projectPath)).digest('hex').slice(0, 24) : null);
+    plans.push({ conversation, threadId, projectId, projectPath, existing: Boolean(conversation.importThreadId), ...rollout,
+      dir, file: path.join(dir, filename) });
+  }
+  return plans;
+}
+
+function exportProjectsById(shared) {
+  const projects = new Map();
+  for (const workspace of shared.workspaces.sessionMeta().workspaces || []) {
+    if (!workspace?.path) continue;
+    projects.set(workspace.id, { id: workspace.id, name: workspace.name || path.basename(workspace.path),
+      path: cleanPath(workspace.path), updatedAt: workspace.updatedAt || Date.now() });
+  }
+  return projects;
+}
+
+function listCamelliaExportSessions(shared) {
+  const conversations = [...shared.items.values()].filter(conversation => !conversation.archived);
+  const candidates = conversations
+    .map(conversation => {
+      try {
+        const first = shared.firstTitleMessage(conversation);
+        if (!first) return null;
+        return { id: conversation.id, title: conversationTitle(conversation), engine: conversation.engine || 'shared',
+          workspaceId: conversation.workspaceId || null, cwd: conversation.cwd || null, updatedAt: conversation.updatedAt || 0,
+          imported: Boolean(conversation.importThreadId), preview: String(first).replace(/\s+/g, ' ').slice(0, 160) };
+      } catch { return null; }
+    }).filter(Boolean).sort((a, b) => b.updatedAt - a.updatedAt);
+  return { sessions: candidates.slice(0, MAX_LISTED_SESSIONS), truncated: candidates.length > MAX_LISTED_SESSIONS };
+}
+
+function backupPath(home) {
+  return path.join(home, 'session-exports', new Date().toISOString().replace(/[:.]/g, '-'));
+}
+
+function stateBackup(home, stateFile) {
+  const dir = backupPath(home), base = path.join(dir, 'state_5.sqlite');
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    for (const suffix of ['', '-wal']) if (fs.existsSync(stateFile + suffix)) fs.copyFileSync(stateFile + suffix, base + suffix);
+    if (fs.existsSync(stateFile + '-shm')) {
+      try { fs.copyFileSync(stateFile + '-shm', base + '-shm'); } catch {}
+    }
+    return dir;
+  } catch (error) {
+    throw new Error('Could not create a Codex database backup: ' + error.message);
+  }
+}
+
+function findThread(stateFile, threadId) {
+  try {
+    return withSnapshot(stateFile, db => db.prepare('SELECT id, rollout_path FROM threads WHERE id = ?').get(threadId));
+  } catch { return null; }
+}
+
+function stateColumns(db, table) {
+  return new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(row => row.name));
+}
+
+function requiredColumns(db, table) {
+  return db.prepare(`PRAGMA table_info(${table})`).all()
+    .filter(row => row.notnull && row.dflt_value === null && !row.pk).map(row => row.name);
+}
+
+function tableExists(db, table) {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table));
+}
+
+function threadDefaults(db, plan, existing) {
+  const values = {
+    id: plan.threadId, rollout_path: cleanPath(plan.file), created_at: Math.floor(plan.createdAt / 1000),
+    created_at_ms: plan.createdAt, updated_at: Math.floor(plan.updatedAt / 1000), updated_at_ms: plan.updatedAt,
+    title: plan.title.slice(0, 500), first_user_message: plan.firstUserMessage || '', cwd: plan.cwd,
+    source: 'exec', sandbox_policy: 'workspace-write', approval_mode: 'on-request', model_provider: 'openai',
+    thread_source: 'user',
+    tokens_used: 0, has_user_event: plan.messageCount ? 1 : 0, archived: 0, preview: plan.firstUserMessage || '',
+    cli_version: '0.0.0', memory_mode: 'enabled', history_mode: 'legacy',
+    recency_at: Math.floor(plan.updatedAt / 1000), recency_at_ms: plan.updatedAt, is_pinned: existing?.is_pinned ?? 0,
+    model: plan.conversation.model || null,
+  };
+  // SQLite bindings accept only null, numbers, strings and buffers. Rows read
+  // from node:sqlite are null-prototype objects; copying them wholesale can
+  // also carry values that the driver cannot bind. Preserve only known scalar
+  // columns for an existing row.
+  if (existing) for (const [key, value] of Object.entries(existing)) {
+    if (values[key] === undefined && (value === null || typeof value === 'string' || typeof value === 'number'
+      || typeof value === 'bigint' || Buffer.isBuffer(value))) values[key] = value;
+  }
+  // node:sqlite rejects booleans. Coerce any copied boolean column to an
+  // integer so an existing row cannot make the whole transaction unusable.
+  for (const key of Object.keys(values)) if (typeof values[key] === 'boolean') values[key] = values[key] ? 1 : 0;
+  return values;
+}
+
+function upsertThread(db, plan) {
+  const columns = stateColumns(db, 'threads');
+  const existing = db.prepare('SELECT * FROM threads WHERE id = ?').get(plan.threadId);
+  const values = threadDefaults(db, plan, existing);
+  const missing = requiredColumns(db, 'threads').filter(column => values[column] === undefined);
+  if (missing.length) throw new Error('The local Codex index uses unsupported required columns: ' + missing.join(', '));
+  if (columns.has('project_id')) values.project_id = plan.projectId || null;
+  const writable = [...columns].filter(column => column !== 'id');
+  if (existing) {
+    const changed = writable.filter(column => Object.hasOwn(values, column)
+      && (existing[column] ?? null) !== (values[column] ?? null));
+    if (changed.length) db.prepare(`UPDATE threads SET ${changed.map(column => `${column} = ?`).join(', ')} WHERE id = ?`)
+      .run(...changed.map(column => values[column]), plan.threadId);
+    return false;
+  }
+  const used = writable.filter(column => Object.hasOwn(values, column));
+  db.prepare(`INSERT INTO threads (id${used.length ? ', ' + used.join(', ') : ''}) VALUES (?${used.length ? ', ' + used.map(() => '?').join(', ') : ''})`)
+    .run(plan.threadId, ...used.map(column => values[column]));
+  return true;
+}
+
+function updateProjects(db, projects) {
+  if (!tableExists(db, 'projects') || !projects.length) return;
+  const columns = stateColumns(db, 'projects');
+  const roots = tableExists(db, 'project_roots') ? stateColumns(db, 'project_roots') : null;
+  const missing = requiredColumns(db, 'projects').filter(column => !['id', 'name', 'position', 'created_at_ms', 'updated_at_ms',
+    'created_at', 'updated_at', 'metadata'].includes(column));
+  if (missing.length) throw new Error('The local Codex project index uses unsupported required columns: ' + missing.join(', '));
+  for (const project of projects) {
+    const values = { id: project.id, name: project.name, position: 0, created_at: Math.floor(project.updatedAt / 1000),
+      created_at_ms: project.updatedAt, updated_at: Math.floor(project.updatedAt / 1000), updated_at_ms: project.updatedAt,
+      metadata: '{}' };
+    const existing = db.prepare('SELECT * FROM projects WHERE id = ?').get(project.id);
+    if (existing) {
+      const changed = [...columns].filter(column => column !== 'id' && values[column] !== undefined && existing[column] !== values[column]);
+      if (changed.length) db.prepare(`UPDATE projects SET ${changed.map(column => `${column} = ?`).join(', ')} WHERE id = ?`)
+        .run(...changed.map(column => values[column]), project.id);
+    } else {
+      const used = [...columns].filter(column => values[column] !== undefined);
+      db.prepare(`INSERT INTO projects (${used.join(', ')}) VALUES (${used.map(() => '?').join(', ')})`)
+        .run(...used.map(column => values[column]));
+    }
+    if (roots?.has('project_id') && roots.has('path') && !db.prepare('SELECT 1 FROM project_roots WHERE project_id = ? LIMIT 1').get(project.id)) {
+      const values = { project_id: project.id, path: project.path, position: 0 };
+      const used = [...roots].filter(column => Object.hasOwn(values, column));
+      db.prepare(`INSERT INTO project_roots (${used.join(', ')}) VALUES (${used.map(() => '?').join(', ')})`)
+        .run(...used.map(column => values[column]));
+    }
+  }
+}
+
+function writeStateIndex(stateFile, plans, projects, home) {
+  if (!fs.existsSync(stateFile)) throw new Error('The local Codex database is unavailable.');
+    for (const plan of plans) {
+    const existing = findThread(stateFile, plan.threadId);
+    if (existing && existing.rollout_path && normalizedPath(existing.rollout_path) !== normalizedPath(plan.file))
+      throw new Error('Codex already uses this session ID with another history file. Export stopped before changing the index.');
+  }
+  const backup = stateBackup(home, stateFile);
+  const db = new DatabaseSync(stateFile);
+  let committed = false;
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      // threads.project_id is a foreign key. Create/reuse the project rows
+      // first so a newly exported conversation can reference one.
+      updateProjects(db, projects);
+      const inserted = plans.filter(plan => upsertThread(db, plan)).length;
+      db.exec('COMMIT');
+      committed = true;
+      return { inserted, updated: plans.length - inserted, backup };
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch {}
+      throw error;
+    }
+  } finally {
+    db.close();
+    if (!committed && backup) {
+      try { fs.writeFileSync(path.join(backup, 'index-failure.txt'), 'The indexed rows were rolled back.\n'); } catch {}
+    }
+  }
+}
+
+async function exportSessions(shared, stateFile, ids, log = () => {}, onProgress) {
+  if (exportInProgress.has(shared)) throw new Error('A Codex session export is already running.');
+  exportInProgress.add(shared);
+  try {
+    if (!fs.existsSync(stateFile)) throw new Error('The local Codex database is unavailable.');
+    const state = new DatabaseSync(stateFile, { readOnly: true });
+    let archived, rows, plans, home;
+    try {
+      archived = new Set(state.prepare('SELECT id FROM threads WHERE archived = 1').all().map(row => row.id));
+      ids = ids.filter(id => !archived.has(shared.get(id)?.importThreadId || ''));
+      if (!ids.length) throw new Error('The selected conversations are archived in Codex.');
+      home = path.dirname(stateFile);
+      plans = exportPlan(shared, ids, home);
+      if (!plans.length) throw new Error('Select at least one Camellia conversation to export.');
+      rows = state.prepare(`SELECT id, rollout_path FROM threads WHERE id IN (${plans.map(() => '?').join(', ')})`)
+        .all(...plans.map(plan => plan.threadId));
+    } finally { state.close(); }
+    const rowsById = new Map(rows.map(row => [row.id, row]));
+    for (const plan of plans) {
+      const disk = rowsById.get(plan.threadId)?.rollout_path;
+      if (disk && !pathInside(path.join(home, 'sessions'), disk))
+        throw new Error('Codex has an existing thread with this ID outside its sessions directory. Export stopped.');
+    }
+    // A previous export can have failed after saving its ID but before the
+    // Codex row became visible (for example after an older schema error).
+    // A Camellia-created export may simply be recreated; only an imported
+    // Codex-desktop thread needs the source row to still exist.
+    const existingIds = new Set(plans.filter(plan => plan.existing
+      && plan.conversation.importedFrom !== 'camellia-export').map(plan => plan.threadId));
+    if (existingIds.size) {
+      const existingRows = [...existingIds].filter(id => rowsById.has(id));
+      if (existingRows.length !== existingIds.size) throw new Error('An imported Codex session was deleted outside Camellia. Re-import it before exporting.');
+    }
+    if (ids.some(id => shared.busy?.(id))) throw new Error('Wait for each selected conversation to finish before exporting.');
+    for (const plan of plans) {
+      const existing = findThread(stateFile, plan.threadId);
+      if (!existing?.rollout_path) continue;
+      const current = normalizedPath(existing.rollout_path);
+      if (!pathInside(path.join(home, 'sessions'), current))
+        throw new Error('Codex has an existing thread with this ID outside its sessions directory. Export stopped.');
+      // Refreshing an existing imported or exported thread must never discard
+      // messages Codex appended after the last transfer.
+      let existingCount = 0;
+      await readRolloutMessages(existing.rollout_path, () => { existingCount++; });
+      if (existingCount > exportMessageCount(shared, plan.conversation))
+        throw new Error('Codex has newer messages for this conversation. Import them before exporting again.');
+    }
+    const written = [];
+    try {
+      for (const [index, plan] of plans.entries()) {
+        fs.mkdirSync(plan.dir, { recursive: true });
+        Object.assign(plan, await writeRollout(plan, plan.conversation, shared));
+        written.push(plan.file);
+        onProgress?.({ phase: 'codex-export', files: index + 1, totalFiles: plans.length, percent: Math.round((index + 1) / plans.length * 100) });
+      }
+      onProgress?.({ phase: 'codex-export', files: plans.length, totalFiles: plans.length, phaseComplete: true });
+      const projects = exportProjectsById(shared);
+      const selectedProjects = [...new Map(plans.filter(plan => plan.projectId && plan.projectPath).map(plan => [plan.projectId, {
+        id: plan.projectId, name: projects.get(plan.projectId)?.name || path.basename(plan.projectPath),
+        path: cleanPath(plan.projectPath), updatedAt: plan.updatedAt,
+      }])).values()];
+      const index = writeStateIndex(stateFile, plans, selectedProjects, home);
+      for (const plan of plans) if (!plan.conversation.importThreadId) {
+        plan.conversation.importedFrom = 'camellia-export';
+        plan.conversation.importThreadId = plan.threadId;
+        shared.save(plan.conversation);
+      }
+      log('exported ' + plans.length + ' Camellia conversations to Codex');
+      return {
+        exported: plans.map(plan => ({ id: plan.conversation.id, threadId: plan.threadId, title: plan.conversation.title,
+          file: plan.file, messages: plan.messageCount })),
+        ...index,
+      };
+    } catch (error) {
+      for (const file of written) { try { fs.rmSync(file, { force: true }); } catch {} }
+      throw error;
+    }
+  } finally { exportInProgress.delete(shared); }
+}
+
+module.exports = { desktopStatePath, desktopHomePath, listDesktopSessions, listDesktopImportCandidates, listCamelliaExportSessions,
+  readRolloutMessages, importDesktopSessions, syncDesktopSession, resolveWorkspace, exportSessions,
   MAX_LISTED_SESSIONS, MAX_MESSAGE_BYTES, MAX_MESSAGE_COUNT };
 

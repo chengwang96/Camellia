@@ -8,7 +8,8 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { zstdCompressSync } = require('node:zlib');
 const { SharedConversations } = require('../src/engines/shared-conversations');
-const { listDesktopSessions, listDesktopImportCandidates, readRolloutMessages, importDesktopSessions, syncDesktopSession, desktopStatePath } = require('../src/main/codex-desktop-import');
+const { listDesktopSessions, listDesktopImportCandidates, readRolloutMessages, importDesktopSessions, syncDesktopSession,
+  exportSessions, desktopStatePath } = require('../src/main/codex-desktop-import');
 
 function stateFixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-desktop-import-test-'));
@@ -23,6 +24,31 @@ function stateFixture(t) {
     created_at_ms INTEGER, updated_at_ms INTEGER)`);
   db.exec(`CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL DEFAULT 0)`);
   db.exec(`CREATE TABLE project_roots (project_id TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, path TEXT NOT NULL DEFAULT '')`);
+  return { root, file, get db() { return db; }, close: () => db.close() };
+}
+
+// Current Codex schemas add NOT NULL columns and foreign keys that the small
+// legacy fixture above does not have. Export writes into the real table shape,
+// so keep one fixture with integer flags and a project foreign key.
+function currentStateFixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-desktop-current-'));
+  let db;
+  t.after(() => { try { db?.close(); } catch {} fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); });
+  const file = path.join(root, 'state_5.sqlite');
+  db = new DatabaseSync(file);
+  db.exec(`CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL DEFAULT 0,
+    metadata TEXT NOT NULL DEFAULT '{}', created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL)`);
+  db.exec(`CREATE TABLE project_roots (project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL DEFAULT 0, path TEXT NOT NULL DEFAULT '', PRIMARY KEY (project_id, position))`);
+  db.exec(`CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL, source TEXT NOT NULL, model_provider TEXT NOT NULL, cwd TEXT NOT NULL,
+    title TEXT NOT NULL, sandbox_policy TEXT NOT NULL, approval_mode TEXT NOT NULL,
+    tokens_used INTEGER NOT NULL DEFAULT 0, has_user_event INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,
+    cli_version TEXT NOT NULL DEFAULT '', first_user_message TEXT NOT NULL DEFAULT '', memory_mode TEXT NOT NULL DEFAULT 'enabled',
+    model TEXT, created_at_ms INTEGER, updated_at_ms INTEGER, thread_source TEXT, preview TEXT NOT NULL DEFAULT '',
+    recency_at INTEGER NOT NULL DEFAULT 0, recency_at_ms INTEGER NOT NULL DEFAULT 0,
+    history_mode TEXT NOT NULL DEFAULT 'legacy', name TEXT, is_pinned INTEGER NOT NULL DEFAULT 0,
+    project_id TEXT REFERENCES projects(id) ON DELETE SET NULL)`);
   return { root, file, get db() { return db; }, close: () => db.close() };
 }
 
@@ -672,6 +698,32 @@ test('desktop IPC lists changed imports and updates them in place', async t => {
   assert.equal((await harness.call('codex-desktop-sync', { id })).addedMessages, 0);
 });
 
+test('desktop IPC exports Camellia conversations into the Codex index', async t => {
+  const { root, file, db, close } = stateFixture(t);
+  close();
+  const mod = require('../src/main/codex-desktop-import');
+  const statePath = mod.desktopStatePath;
+  mod.desktopStatePath = () => file;
+  t.after(() => { mod.desktopStatePath = statePath; });
+  const { createHarness } = require('./main-process-harness.cjs');
+  const harness = createHarness();
+  t.after(() => harness.cleanup());
+  const shared = harness.api.sharedConversations;
+  const conversation = shared.create('codex', null, 'IPC export');
+  shared.append(conversation, { role: 'user', engine: 'codex', text: 'IPC hello', displayText: 'IPC hello', attachments: [] });
+  shared.save(conversation);
+  const listed = await harness.call('codex-data-export-sessions');
+  assert.equal(listed.ok, true);
+  assert.ok(listed.sessions.length > 0);
+  const target = listed.sessions[0];
+  const result = await harness.call('codex-data-export', { ids: [target.id] });
+  assert.equal(result.ok, true);
+  assert.equal(result.exported.length, 1);
+  assert.equal(result.inserted, 1);
+  assert.equal(fs.existsSync(result.exported[0].file), true);
+  assert.equal((await harness.call('codex-desktop-sessions')).ok, true);
+});
+
 test('sync rejects conversations that were not imported from the desktop app', async t => {
   const { root, file, db, close } = stateFixture(t);
   close();
@@ -682,6 +734,96 @@ test('sync rejects conversations that were not imported from the desktop app', a
 
 test('desktopStatePath points inside the user home .codex directory', () => {
   assert.equal(desktopStatePath('/home/u'), path.join('/home/u', '.codex', 'state_5.sqlite'));
+});
+
+test('export writes standard Codex rollouts and an importable index entry', async t => {
+  const { root, file, db, close } = stateFixture(t);
+  const cwd = path.join(root, 'export-work'); fs.mkdirSync(cwd);
+  close();
+  const shared = sharedFixture(root);
+  const conversation = shared.create('codex', null, 'Exported chat', cwd);
+  shared.append(conversation, { role: 'user', engine: 'codex', text: 'first question', displayText: 'first question', attachments: [] });
+  shared.append(conversation, { role: 'assistant', engine: 'codex', text: 'first answer', displayText: 'first answer', attachments: [] });
+  conversation.updatedAt = Date.now();
+  shared.save(conversation);
+  const result = await exportSessions(shared, file, [conversation.id]);
+  assert.equal(result.exported.length, 1);
+  assert.equal(fs.existsSync(result.exported[0].file), true);
+  assert.equal(path.dirname(result.exported[0].file).startsWith(path.join(root, 'sessions')), true);
+  assert.equal(path.basename(result.exported[0].file).startsWith('rollout-'), true);
+  const listed = listDesktopSessions(file);
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].title, 'Exported chat');
+  assert.equal(listed[0].importable, true);
+  const messages = await new Promise((resolve, reject) => {
+    const values = [];
+    readRolloutMessages(listed[0].rolloutPath, message => values.push(message.role + ':' + message.text))
+      .then(() => resolve(values)).catch(reject);
+  });
+  assert.deepEqual(messages, ['user:first question', 'assistant:first answer']);
+  const backupDir = result.backup;
+  assert.equal(fs.existsSync(path.join(backupDir, 'state_5.sqlite')), true);
+  const second = await exportSessions(shared, file, [conversation.id]);
+  assert.equal(second.inserted, 0);
+  assert.equal(second.updated, 1);
+  shared.append(conversation, { role: 'assistant', engine: 'codex', text: 'local follow-up', displayText: 'local follow-up', attachments: [] });
+  shared.save(conversation);
+  const third = await exportSessions(shared, file, [conversation.id]);
+  assert.equal(third.exported[0].threadId, result.exported[0].threadId);
+  const refresh = await new Promise((resolve, reject) => {
+    const values = [];
+    readRolloutMessages(listed[0].rolloutPath, message => values.push(message.text))
+      .then(() => resolve(values)).catch(reject);
+  });
+  assert.deepEqual(refresh, ['first question', 'first answer', 'local follow-up']);
+});
+
+test('export stops when Codex has newer messages than the Camellia conversation', async t => {
+  const { root, file, db, close } = stateFixture(t);
+  close();
+  const shared = sharedFixture(root);
+  const conversation = shared.create('codex', null, 'Newer Codex reply', root);
+  shared.append(conversation, { role: 'user', engine: 'codex', text: 'question', displayText: 'question', attachments: [] });
+  shared.append(conversation, { role: 'assistant', engine: 'codex', text: 'answer', displayText: 'answer', attachments: [] });
+  shared.save(conversation);
+  const result = await exportSessions(shared, file, [conversation.id]);
+  fs.appendFileSync(result.exported[0].file, JSON.stringify(responseItem('assistant', 'newer from Codex')) + '\n');
+  await assert.rejects(() => exportSessions(shared, file, [conversation.id]),
+    /Codex has newer messages for this conversation/);
+  const texts = [];
+  await readRolloutMessages(result.exported[0].file, message => texts.push(message.text));
+  assert.deepEqual(texts, ['question', 'answer', 'newer from Codex']);
+});
+
+test('export rolls back its transaction and removes rollouts when the index cannot be written', async t => {
+  const { root, file, db, close } = stateFixture(t);
+  close();
+  const shared = sharedFixture(root);
+  const conversation = shared.create('codex', null, 'Unsafe export');
+  shared.append(conversation, { role: 'user', engine: 'codex', text: 'hello', displayText: 'hello', attachments: [] });
+  await assert.rejects(exportSessions(shared, path.join(root, 'missing.sqlite'), [conversation.id]), /unavailable/);
+  const sessionsDir = path.join(root, 'sessions');
+  assert.equal(fs.existsSync(sessionsDir) && fs.readdirSync(sessionsDir, { recursive: true }).some(name => /\.jsonl$/.test(String(name))), false);
+  await exportSessions(shared, file, [conversation.id]);
+  assert.equal(listDesktopSessions(file).length, 1);
+});
+
+test('export supports the current Codex integer flags and project foreign key', async t => {
+  const { root, file, db, close } = currentStateFixture(t);
+  close();
+  const shared = sharedFixture(root);
+  const cwd = path.join(root, 'current-work'); fs.mkdirSync(cwd);
+  const conversation = shared.create('codex', null, 'Current schema', cwd);
+  shared.append(conversation, { role: 'user', engine: 'codex', text: 'hello', displayText: 'hello', attachments: [] });
+  const result = await exportSessions(shared, file, [conversation.id]);
+  assert.equal(result.exported.length, 1);
+  const check = new DatabaseSync(file, { readOnly: true });
+  try {
+    const thread = check.prepare('SELECT has_user_event, project_id FROM threads WHERE id = ?').get(result.exported[0].threadId);
+    assert.equal(thread.has_user_event, 1);
+    assert.ok(thread.project_id);
+    assert.ok(check.prepare('SELECT 1 FROM projects WHERE id = ?').get(thread.project_id));
+  } finally { check.close(); }
 });
 
 test('large tool-heavy histories stream into conversations even above the old batch limit', async t => {

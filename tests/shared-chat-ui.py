@@ -79,6 +79,14 @@ with sync_playwright() as p:
             expect(page.locator('#handoffBtn')).to_have_count(0)
             assert page.locator('.logo-icon img').evaluate('(img) => img.complete && img.naturalWidth > 0'), engine
             empty = page.locator('#inputCard').bounding_box()
+            centering = page.evaluate("""() => {
+              const header = document.querySelector('.main-header').getBoundingClientRect();
+              const main = document.querySelector('.main').getBoundingClientRect();
+              const transcript = document.querySelector('.chat-scroll').getBoundingClientRect();
+              const composer = document.querySelector('.input-zone').getBoundingClientRect();
+              return {above: transcript.top - header.bottom, below: main.bottom - composer.bottom};
+            }""")
+            assert abs(centering['above'] - centering['below']) < 1, (engine, centering)
             page.evaluate("""engine => {
               const fixtureEngine = new URLSearchParams(location.search).get('fixtureHarness') || engine;
               window.fixtureRead = read => window.fixtureReads.push(read);
@@ -90,7 +98,20 @@ with sync_playwright() as p:
             }""", engine)
             page.locator('[data-sid="shared-fixture"]').click()
             expect(page.locator('#chat')).to_contain_text('Experiment review')
-            expect(page.locator('#composerMetrics')).to_be_hidden()
+            assert page.locator('#composerMetrics').evaluate('el => el.hidden || getComputedStyle(el).visibility === "hidden"')
+            dock_hidden = page.locator('#inputCard').bounding_box()
+            page.evaluate("setComposerMetrics({main:{input_tokens:100000,output_tokens:500}})")
+            expect(page.locator('#composerTokens')).to_be_visible()
+            expect(page.locator('#composerMetrics')).to_be_visible()
+            dock_visible = page.locator('#inputCard').bounding_box()
+            assert abs(dock_hidden['y'] - dock_visible['y']) < 1, (engine, dock_hidden, dock_visible)
+            assert page.evaluate("getComputedStyle(document.querySelector('#composerMetrics')).display") == 'flex'
+            page.evaluate("setRunning(true)")
+            expect(page.locator('#composerSpeed')).to_be_visible()
+            expect(page.locator('#composerSpeedText')).to_have_text('Generating…')
+            generating = page.locator('#inputCard').bounding_box()
+            assert abs(dock_visible['y'] - generating['y']) < 1, (engine, dock_visible, generating)
+            page.evaluate("setRunning(false)")
             page.wait_for_function('fixtureReads.length === 1')
             assert page.evaluate('fixtureReads[0]') == {'id': 'shared-fixture', 'at': 2000}
             expect(page.locator('[data-sid="shared-fixture"] .session-item-time')).not_to_contain_text('Unread reply')
@@ -99,6 +120,8 @@ with sync_playwright() as p:
             expect(page.locator('#handoffStop')).to_be_hidden()
             active = page.locator('#inputCard').bounding_box()
             rects.append((empty, active))
+            assert active['y'] > empty['y'], (engine, empty, active)
+            assert abs(empty['height'] - active['height']) < 1, (engine, empty, active)
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
             page.screenshot(path=str(preview/f'shared-{engine}-{theme}.png'), animations='disabled')
             page.locator('#input').fill('/goal')
@@ -1308,7 +1331,8 @@ with sync_playwright() as p:
     expect(page.locator('#ctxRing')).to_be_hidden()
     # The last API call's own usage wins over the turn's summed result usage.
     page.evaluate("receiveEvent({type:'conversation:started',session_id:'shared-fixture',engine:'claude',runId:41,prompt:'Continue'});receiveEvent({type:'assistant',session_id:'shared-fixture',engine:'claude',message:{role:'assistant',content:[{type:'text',text:'partial'}],usage:{input_tokens:40000,cache_read_input_tokens:5000,output_tokens:100}}})")
-    expect(page.locator('#composerSpeed')).to_be_hidden()
+    expect(page.locator('#composerSpeed')).to_be_visible()
+    expect(page.locator('#composerSpeedText')).to_have_text('Generating…')
     page.evaluate("receiveEvent({type:'result',subtype:'success',session_id:'shared-fixture',engine:'claude',result:'done',usage:{input_tokens:1300000,cache_read_input_tokens:0,output_tokens:500}})")
     expect(page.locator('#ctxRing')).to_be_hidden()
     page.close()
@@ -1331,6 +1355,10 @@ with sync_playwright() as p:
     page.locator('#ctxRing').hover()
     page.evaluate("receiveEvent({type:'conversation:started',session_id:'shared-fixture',engine:'codex',runId:42,prompt:'Continue'});receiveEvent({type:'result',subtype:'error',session_id:'shared-fixture',engine:'codex',runId:42,result:'Request failed',usage:{input_tokens:0,output_tokens:0}})")
     expect(page.locator('#ctxRingLabel')).to_have_text('50%')
+    page.evaluate("setRunning(true)")
+    expect(page.locator('#composerSpeed')).to_be_visible()
+    expect(page.locator('#composerSpeedText')).to_have_text('Generating…')
+    page.evaluate("setRunning(false)")
     page.evaluate("changeLanguage('zh-CN')")
     expect(page.locator('.ctx-tip')).to_contain_text('上下文已用 50%')
     assert page.locator('#ctxRingLabel').inner_text() == '50%'
@@ -1510,7 +1538,24 @@ with sync_playwright() as p:
     page.locator('#importAll').check()
     expect(page.locator('#importList input[value="large"]')).to_be_checked()
     expect(page.locator('#importConfirm')).to_be_enabled()
-    page.locator('#importCancel').click()
+    page.evaluate("window.dshDesktop.codexDataExportSessions = async () => ({ok:true,home:'C:\\\\Users\\\\fixture\\\\.codex',sessions:[{id:'shared-fixture',title:'Existing chat',imported:true,preview:'Hello'},{id:'draft',title:'Draft chat'}]});")
+    page.evaluate("window.__dshCodexDataExport = window.dshDesktop.codexDataExport; window.dshDesktop.codexDataExport = async value => {const ids=Array.isArray(value)?value:((value&&value.ids)||[]);window.exportedIds=ids;return {ok:true,exported:ids.map(id=>({id})),inserted:1,updated:0};}")
+    page.locator('#codexDataSwitch [data-codex-tab="export"]').click()
+    expect(page.locator('#codexExportPane')).to_be_visible()
+    expect(page.locator('#importConfirm')).to_have_text('Export selected to Codex')
+    expect(page.locator('#exportList .import-row')).to_have_count(2)
+    expect(page.locator('#exportList')).to_contain_text('(refresh existing Codex session)')
+    page.locator('#exportList .import-row input').first.uncheck()
+    assert page.evaluate("document.querySelector('#exportAll').indeterminate") is True
+    expect(page.locator('#importConfirm')).to_be_enabled()
+    page.locator('#exportList .import-row input').first.check()
+    page.locator('#importConfirm').click()
+    expect(page.locator('#importMask')).to_be_hidden()
+    assert page.evaluate('window.exportedIds') == ['shared-fixture', 'draft'], page.evaluate('window.exportedIds')
+    expect(page.locator('#statusLine')).to_contain_text('Exported 2 conversations to Codex')
+    page.wait_for_function('window.exportedIds'
+        ' && window.dshDesktop.codexDesktopSessions'
+        ' && !document.querySelector("#importMask").classList.contains("visible")')
     page.evaluate("window.dshDesktop.codexDesktopSessions = async () => ({ok:true,sessions:[{id:'missing',title:'Missing',importable:false}]})")
     page.locator('#importBtn').click()
     expect(page.locator('#importAll')).to_be_disabled()

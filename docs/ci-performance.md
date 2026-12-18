@@ -7,9 +7,15 @@ all ten execution jobs must succeed on the same commit.
 
 ## Desktop
 
-Each platform's acceptance job depends only on its own build. Shared YAML step
-anchors keep the two platforms' build and acceptance procedures identical.
-Cheap Electron/window regressions run before the full native thinking matrix.
+Each platform runs `Package` and `Smoke` as independent jobs from the same
+checkout, in parallel with a shared `Unit` job. The required `windows / x64` and
+`macos / arm64` checks are aggregate gates that run even after a failure or
+cancellation and fail unless both `Package` and `Smoke` succeeded for that
+platform. Each platform's acceptance job depends only on its own gate, so macOS
+acceptance can start without waiting for Windows, and a smoke failure cannot
+validate a candidate. Shared YAML step anchors keep the two platforms' package,
+smoke and acceptance procedures identical. Cheap Electron/window regressions run
+before the full native thinking matrix.
 
 `node tests/harness-thinking-smoke.cjs --jobs 4` executes the same 126 native
 cases in four separate processes. Each worker owns its ports, router, profile,

@@ -92,7 +92,7 @@
   // Keep the original textarea as the form/draft value and the default editing
   // surface. Only drafts with references need a rich editing surface. Selection
   // offsets use the serialized text on both sides of that transition.
-  function create(input, { files, select, restoreFiles, removalUndo, preview, remove, removeComposerAttachments } = {}) {
+  function create(input, { files, select, restoreFiles, removalUndo, preview, remove, removeComposerAttachments, onChange } = {}) {
     const removeMany = removeComposerAttachments || ((numbers, removeText = false) => {
       for (const number of numbers) remove?.(number, removeText);
     });
@@ -362,6 +362,7 @@
       });
     }
     input.addEventListener('input', () => sync());
+    input.addEventListener('input', () => onChange?.(input.value));
     sync();
     return { surface, active, sync, selection, focus, insert, remember, reset };
   }

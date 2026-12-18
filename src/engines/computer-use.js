@@ -59,6 +59,17 @@ function urlOrigin(value) {
   } catch { return ''; }
 }
 
+// Website access is a site-level decision. HTTPS is the secure transport for
+// the same host, so an automatic http -> https upgrade (or an explicit
+// downgrade the user navigates to) is not a new site. Different hosts, ports
+// or subdomains still require confirmation.
+function siteKey(value) {
+  try {
+    const url = new URL(String(value || ''));
+    return ['http:', 'https:'].includes(url.protocol) ? url.host.toLowerCase() : '';
+  } catch { return ''; }
+}
+
 function cleanText(value, max = 12000) {
   return String(value ?? '').replace(/\s+$/, '').slice(0, max);
 }
@@ -746,6 +757,7 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
   const tasks = new Map();
   const bySession = new Map();
   const sessionApprovals = new Set();
+  const sessionSiteApprovals = new Map();
   const toolNames = new Set(tools.map(tool => tool.name));
   const modelInstructions = instructions + '\n' + windowsExecutionInstructions();
   const auditFile = path.join(dataDir, 'computer-use', 'audit.jsonl');
@@ -1076,26 +1088,45 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
     if (!gate || gate.settled) return;
     gate.cancelled = true;
     gate.settled = true;
+    clearTimeout(gate.timer);
     task.confirmation = null;
     gate.reject(new Error(message));
   }
 
   async function requireConfirmation(task, action, details) {
     if (task.confirmation) throw new Error('Another computer-use confirmation is already pending');
-    const gate = { id: randomUUID(), ...details, settled: false, cancelled: false };
+    const gate = { id: randomUUID(), ...details, settled: false, cancelled: false, timedOut: false };
     gate.promise = new Promise((resolve, reject) => {
       gate.resolve = resolve;
       gate.reject = reject;
     });
+    // A website redirect can request a cross-origin confirmation during the
+    // start call, which the model waits on. Share the start approval budget so
+    // an unanswered dialog ends the task instead of leaving start pending past
+    // the tool timeout while the work panel still shows a live confirmation.
+    gate.timer = setTimeout(() => {
+      if (gate.settled || task.confirmation !== gate) return;
+      gate.timedOut = true;
+      gate.settled = true;
+      clearTimeout(gate.timer);
+      record(task, { action, result: 'timed_out' });
+      gate.reject(new Error('Computer-use confirmation timed out'));
+    }, approvalTimeoutMs);
+    gate.timer.unref?.();
     task.confirmation = gate;
     publish(task, 'confirmation');
     try {
-      await gate.promise;
-      record(task, { action, result: 'approved' });
+      const approvedForSession = await gate.promise;
+      record(task, { action, result: approvedForSession ? 'approved_session' : 'approved' });
+      return approvedForSession === true;
     } catch (error) {
+      if (gate.timedOut) throw error;
+      // Cancellation by finish, stop or close is not a user denial; those
+      // paths record their own terminal state without claiming consent.
       if (!gate.cancelled) record(task, { action, result: 'denied' });
       throw error;
     } finally {
+      clearTimeout(gate.timer);
       if (task.confirmation === gate) task.confirmation = null;
       publish(task, 'confirmation');
     }
@@ -1103,11 +1134,21 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
 
   async function ensureOriginAllowed(task, value) {
     const origin = urlOrigin(value);
-    if (!origin || task.allowedOrigins?.has(origin)) return;
-    await requireConfirmation(task, 'confirm-origin', {
+    const site = siteKey(value);
+    if (!origin || !site) return;
+    if (task.allowedOrigins?.has(site) || sessionSiteApprovals.get(task.sessionId)?.has(site)) {
+      task.allowedOrigins?.add(site);
+      return;
+    }
+    const approvedForSession = await requireConfirmation(task, 'confirm-origin', {
       kind: 'origin', origin, url: cleanText(value, 2048),
     });
-    task.allowedOrigins.add(origin);
+    task.allowedOrigins.add(site);
+    if (approvedForSession) {
+      let sites = sessionSiteApprovals.get(task.sessionId);
+      if (!sites) sessionSiteApprovals.set(task.sessionId, sites = new Set());
+      sites.add(site);
+    }
   }
 
   async function webPageUrl(task, pageId = task.pageId) {
@@ -1432,7 +1473,7 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
     if (!['web', 'desktop'].includes(kind)) throw new Error('Choose web or desktop computer use');
     if (kind === 'web') assertWebProfileAvailable();
     const requiresApproval = config.computerUse?.requireApproval === true && !sessionApprovals.has(sessionId);
-    const initialOrigin = kind === 'web' ? urlOrigin(args.target.url) : '';
+    const initialOrigin = kind === 'web' ? siteKey(args.target.url) : '';
     const task = {
       id: randomUUID(), owner: active.facade.gen, sessionId, engine: active.engine, kind, dataDir,
       title: cleanText(args.title || (kind === 'web' ? 'Web task' : 'Desktop task'), 180),
@@ -1524,7 +1565,7 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
     return { ok: true, ...taskView(task) };
   }
 
-  async function confirm(sessionId, taskId, confirmationId, allow = false) {
+  async function confirm(sessionId, taskId, confirmationId, allow = false, scope = 'once') {
     const task = taskId ? tasks.get(taskId) : bySession.get(sessionId);
     if (!task) return { ok: false, error: 'Computer-use task not found' };
     if (task.sessionId !== sessionId) return { ok: false, error: 'Computer-use task belongs to another conversation' };
@@ -1533,9 +1574,11 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
     const gate = task.confirmation;
     if (!gate || gate.settled || gate.id !== confirmationId)
       return { ok: false, error: 'This computer-use confirmation is no longer pending' };
+    if (scope === 'session' && gate.kind !== 'origin')
+      return { ok: false, error: 'Only website access can be allowed for this session' };
     gate.settled = true;
     task.confirmation = null;
-    if (allow) gate.resolve();
+    if (allow) gate.resolve(scope === 'session');
     else gate.reject(new Error('The user denied the computer-use action'));
     publish(task, 'confirmation');
     return { ok: true, ...taskView(task) };
@@ -1910,6 +1953,7 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
       tasks.clear();
       bySession.clear();
       sessionApprovals.clear();
+      sessionSiteApprovals.clear();
       publishProfile();
     })();
     return closePromise;
@@ -1917,6 +1961,7 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
 
   function clearSession(sessionId) {
     sessionApprovals.delete(sessionId);
+    sessionSiteApprovals.delete(sessionId);
   }
 
   const instance = {

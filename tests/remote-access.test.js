@@ -321,6 +321,11 @@ test('cross-device queue edits retain ownership, order and prepared files in sna
     assert.ok(!JSON.stringify(value.queue).includes(file.path));
     assert.ok(!JSON.stringify(value.queue).includes('device-attachments'));
   }
+  // The host desktop editor receives the persisted attachment paths for phone
+  // entries too, so changing or keeping them while editing cannot drop files.
+  const hostQueue = commands.queue.snapshot(visible.id).queue;
+  assert.ok(hostQueue.find(entry => entry.id === mobile.queueId).attachments[0].path.includes('device-attachments'));
+  assert.deepEqual(hostQueue.find(entry => entry.id === desktop.queueId).attachments, [file]);
   await assert.rejects(manager.command('codex', 'message-queue-edit', {
     sessionId: visible.id, queueId: desktop.queueId, prompt: 'Stale desktop edit', expectedText: 'Computer original',
   }), /changed/);
@@ -497,6 +502,41 @@ test('an open queue editor holds the head entry through turn completion and only
   runs.finish(); await flushQueue();
   assert.equal(runs.sent.length, 3);
   assert.match(runs.sent[2].prompt, /Following text/);
+  runs.finish(); await flushQueue();
+});
+
+test('a leased desktop queue edit can replace its attachments and send the rebuilt prompt', async context => {
+  const { manager, commands, gateway, access, pair, visible } = fixture(context);
+  const device = access.authenticate(pair().token), runs = queuedRuns(manager, visible.id);
+  await manager.send('codex', { sessionId: visible.id, prompt: 'Current task' });
+  const execute = (action, extra = {}) => commands.execute(device, visible.id, {
+    requestId: require('node:crypto').randomUUID(), instanceId: gateway.instanceId, action, ...extra,
+  }, gateway.instanceId);
+  const added = path.join(visible.cwd, 'replacement.png');
+  const first = await manager.command('codex', 'message-queue-add', {
+    sessionId: visible.id, text: 'Keep this image', displayText: 'Keep this image',
+    prompt: 'Keep this image\n\n[Attachment #1] (image; inspect its contents directly) ' + path.join(visible.cwd, 'original.png'),
+    attachments: [{ name: 'original.png', path: path.join(visible.cwd, 'original.png'), isImage: true }],
+  });
+  const begun = await manager.command('codex', 'message-queue-edit', {
+    sessionId: visible.id, queueId: first.queueId, action: 'begin', expectedText: 'Keep this image',
+  });
+  assert.equal(begun.ok, true, begun.error);
+  const saved = await manager.command('codex', 'message-queue-edit', {
+    sessionId: visible.id, queueId: first.queueId, action: 'save', editToken: begun.editToken,
+    prompt: 'Use the replacement',
+    preparedPrompt: 'Use the replacement\n\n[Attachment #1] (image; inspect its contents directly) ' + added,
+    attachments: [{ name: 'replacement.png', path: added, isImage: true }],
+  });
+  assert.equal(saved.ok, true, saved.error);
+  assert.ok(commands.queue.entries[0].payload.prompt.includes('Use the replacement'));
+  assert.deepEqual(commands.queue.entries[0].payload.attachments, [{ name: 'replacement.png', path: added, isImage: true }]);
+  assert.match(commands.queue.entries[0].payload.prompt, /replacement\.png/);
+  assert.doesNotMatch(commands.queue.entries[0].payload.prompt, /original\.png|device-attachments/);
+  runs.finish(); await flushQueue();
+  assert.deepEqual(runs.sent[1].attachments, [{ name: 'replacement.png', path: added, isImage: true }]);
+  assert.match(runs.sent[1].prompt, /replacement\.png/);
+  assert.doesNotMatch(runs.sent[1].prompt, /original\.png/);
   runs.finish(); await flushQueue();
 });
 

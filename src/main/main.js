@@ -3168,7 +3168,7 @@ if (!gotSingleInstanceLock) {
       if (action === 'approve') return { ok: true, ...await computerUse.approve(sessionId, payload?.taskId, payload?.scope) };
       if (action === 'deny') return { ok: true, ...await computerUse.deny(sessionId, payload?.taskId) };
       if (action === 'confirm') return { ok: true, ...await computerUse.confirm(sessionId, payload?.taskId,
-        payload?.confirmationId, payload?.allow === true) };
+        payload?.confirmationId, payload?.allow === true, payload?.scope) };
       if (action === 'stop') return await computerUse.stop(sessionId, payload?.taskId);
       if (action === 'take-over') return await computerUse.takeOver(sessionId, payload?.taskId);
       throw new Error('Unknown computer-use command');
@@ -3647,6 +3647,30 @@ if (!gotSingleInstanceLock) {
       const result = await mod.importDesktopSessions(sharedConversations, mod.desktopStatePath(), payload?.ids || [], log);
       return { ok: true, ...result };
     } catch (error) { return { ok: false, error: error.message }; }
+  });
+  ipcMain.handle('dsh:codex-data-export-sessions', async () => {
+    try {
+      const mod = codexDesktop();
+      const result = mod.listCamelliaExportSessions(sharedConversations);
+      return { ok: true, home: mod.desktopHomePath(), sessions: result.sessions, truncated: result.truncated };
+    } catch (error) { return { ok: false, error: error.message }; }
+  });
+  ipcMain.handle('dsh:codex-data-export', async (_event, payload) => {
+    if (migrationBusy) return { ok: false, error: uiText('A data transfer is already running') };
+    if (!Array.isArray(payload?.ids) || !payload.ids.length) return { ok: false, error: uiText('Select at least one conversation to export') };
+    migrationBusy = true;
+    try {
+      assertDataTransferIdle([]);
+      log('Codex data export: started for ' + payload.ids.length + ' conversation(s)');
+      migrationProgress({ phase: 'codex-export', files: 0, totalFiles: payload.ids.length });
+      const mod = codexDesktop();
+      const result = await mod.exportSessions(sharedConversations, mod.desktopStatePath(), payload.ids, log, migrationProgress);
+      log('Codex data export: completed ' + result.exported.length + ' conversation(s)');
+      return { ok: true, ...result };
+    } catch (error) {
+      log('Codex data export failed: ' + error.message);
+      return { ok: false, error: error.message };
+    } finally { migrationBusy = false; migrationProgress({ phase: 'done' }); }
   });
   ipcMain.handle('dsh:archived-session-action', async (event, payload) => {
     const notify = notifyArchivedChanged;

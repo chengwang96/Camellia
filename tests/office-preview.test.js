@@ -201,7 +201,7 @@ test('spreadsheet preview renders sheet names, cell formatting and cached formul
   const { html } = await readOfficePreview(file, 'spreadsheet');
   assert.match(html, /Results &amp; costs/);
   assert.match(html, /<th[^>]*>A<\/th><th[^>]*>B<\/th>/);
-  assert.match(html, /font-weight:700;color:#123456;background:#EEEEEE/);
+  assert.match(html, /font-weight:700;color:#123456;background:#eeeeee/);
   assert.match(html, />25.00%<\/td>/);
   assert.match(html, /&lt;script&gt;/);
   assert.doesNotMatch(html, />=1\/4</);
@@ -330,6 +330,125 @@ test('Excel renders merges, row and column sizing, frozen panes and date systems
   assert.match(result.html, /min-width:215px;position:sticky;left:48px;z-index:1;[^>]*>A<\/th>/);
   assert.match(result.html, /\.sheet tbody th\{position:sticky;left:0;z-index:1\}/);
   assert.match(result.html, /1904-01-01/);
+});
+
+test('Excel General alignment, font decorations and sheet metrics match Excel defaults', async t => {
+  const file = archive(t, {
+    'xl/workbook.xml': '<workbook xmlns:r="rel"><sheets><sheet name="Styles" r:id="sheet"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="sheet" Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/styles.xml': '<styleSheet><fonts>'
+      + '<font><sz val="11"/></font><font><b/><sz val="16"/></font><font><b val="0"/></font>'
+      + '<font><u/></font><font><strike/></font></fonts>'
+      + '<cellXfs><xf fontId="0"/><xf fontId="1"/><xf fontId="2"/><xf fontId="3"/><xf fontId="4"/></cellXfs></styleSheet>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetFormatPr defaultColWidth="8.43" defaultRowHeight="15"/><sheetData>'
+      + '<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>Big</t></is></c><c r="B1"><v>1200</v></c></row>'
+      + '<row r="2"><c r="A2" s="2" t="inlineStr"><is><t>Plain</t></is></c><c r="B2" t="b"><v>1</v></c></row>'
+      + '<row r="3"><c r="A3" s="3" t="inlineStr"><is><t>Link</t></is></c><c r="B3" s="4" t="inlineStr"><is><t>Gone</t></is></c></row>'
+      + '<row r="4"><c r="A4" t="e"><v>#N/A</v></c><c r="B4"><v>0.5</v></c></row>'
+      + '</sheetData></worksheet>',
+  });
+  const { html } = await readOfficePreview(file, 'spreadsheet');
+  // General alignment: numbers/dates right, text left, booleans and errors centered.
+  assert.match(html, /<td[^>]*text-align:right[^>]*>1200<\/td>/);
+  assert.match(html, /<td[^>]*text-align:left[^>]*>Plain<\/td>/);
+  assert.match(html, /<td[^>]*text-align:center[^>]*>TRUE<\/td>/);
+  assert.match(html, /<td[^>]*text-align:center[^>]*>#N\/A<\/td>/);
+  // <b val="0"/> must not render bold; sz/underline/strike are honored.
+  assert.doesNotMatch(html, /font-weight:700[^"]*">Plain/);
+  assert.match(html, /<td[^>]*font-size:16pt[^>]*>Big<\/td>/);
+  assert.match(html, /<td[^>]*text-decoration:underline[^>]*>Link<\/td>/);
+  assert.match(html, /<td[^>]*text-decoration:line-through[^>]*>Gone<\/td>/);
+  // sheetFormatPr defaults land at Excel's ~64px columns and 20px rows.
+  assert.match(html, /width:64px/);
+  assert.match(html, /height:20px/);
+});
+
+test('Excel resolves theme colours with tint, indexed palette and borders', async t => {
+  const file = archive(t, {
+    'xl/workbook.xml': '<workbook xmlns:r="rel"><sheets><sheet name="Theme" r:id="sheet"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="sheet" Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/theme/theme1.xml': '<a:theme xmlns:a="drawing"><a:themeElements><a:clrScheme name="T">'
+      + '<a:dk1><a:sysClr val="windowText" lastClr="111111"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1>'
+      + '<a:dk2><a:srgbClr val="44546A"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2>'
+      + '<a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2>'
+      + '</a:clrScheme></a:themeElements></a:theme>',
+    'xl/styles.xml': '<styleSheet>'
+      + '<fonts><font><sz val="11"/></font><font><color theme="1"/><sz val="11"/></font></fonts>'
+      + '<fills><fill><patternFill/></fill><fill><patternFill patternType="solid"><fgColor theme="4" tint="0.2"/></patternFill></fill>'
+      + '<fill><patternFill patternType="solid"><fgColor indexed="2"/></patternFill></fill></fills>'
+      + '<borders><border><left/><right/><top/><bottom/></border>'
+      + '<border><left style="thin"><color rgb="FF000000"/></left><right style="thick"><color theme="5"/></right>'
+      + '<top style="double"><color indexed="2"/></top><bottom style="dashed"><color rgb="FF0000FF"/></bottom></border>'
+      + '<border><top style="dotted"><color rgb="FF00FF00"/></top></border></borders>'
+      + '<cellXfs><xf fontId="0"/><xf fontId="1" fillId="1"/><xf fontId="0" fillId="2"/>'
+      + '<xf fontId="0" borderId="1"/><xf fontId="0" borderId="2"/></cellXfs></styleSheet>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData>'
+      + '<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>Theme fill</t></is></c><c r="B1" s="2" t="inlineStr"><is><t>Indexed</t></is></c></row>'
+      + '<row r="2"><c r="A2" s="3" t="inlineStr"><is><t>Full border</t></is></c><c r="B2" s="4" t="inlineStr"><is><t>Partial</t></is></c></row>'
+      + '</sheetData></worksheet>',
+  });
+  const { html } = await readOfficePreview(file, 'spreadsheet');
+  // theme=4 (accent1 #4472C4) with tint 0.2 → #698ed0 (mixed toward white).
+  assert.match(html, /background:#698ed0/);
+  // indexed=2 is the legacy red entry.
+  assert.match(html, /background:#ff0000/);
+  // theme=1 is dk1 (#111111 from sysClr lastClr).
+  assert.match(html, /color:#111111/);
+  // Full four-side border: thin/thick/double/dashed with mixed colour sources.
+  assert.match(html, /border-left:1px solid #000000/);
+  assert.match(html, /border-right:3px solid #ed7d31/);
+  assert.match(html, /border-top:3px double #ff0000/);
+  assert.match(html, /border-bottom:1px dashed #0000ff/);
+  // Partial border suppresses the preview grid on unstyled sides.
+  assert.match(html, /border-top:1px dotted #00ff00/);
+  assert.match(html, /border-left:none/);
+  assert.match(html, /border-right:none/);
+  assert.match(html, /border-bottom:none/);
+});
+
+test('Excel drops hidden and veryHidden sheets from the worksheet list', async t => {
+  const file = archive(t, {
+    'xl/workbook.xml': '<workbook xmlns:r="rel"><sheets>'
+      + '<sheet name="Visible" r:id="s1"/><sheet name="Hidden" state="hidden" r:id="s2"/>'
+      + '<sheet name="VeryHidden" state="veryHidden" r:id="s3"/><sheet name="AlsoVisible" r:id="s4"/>'
+      + '</sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships>'
+      + '<Relationship Id="s1" Target="worksheets/sheet1.xml"/><Relationship Id="s2" Target="worksheets/sheet2.xml"/>'
+      + '<Relationship Id="s3" Target="worksheets/sheet3.xml"/><Relationship Id="s4" Target="worksheets/sheet4.xml"/>'
+      + '</Relationships>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Visible data</t></is></c></row></sheetData></worksheet>',
+    'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Hidden data</t></is></c></row></sheetData></worksheet>',
+    'xl/worksheets/sheet3.xml': '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>VeryHidden data</t></is></c></row></sheetData></worksheet>',
+    'xl/worksheets/sheet4.xml': '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>AlsoVisible data</t></is></c></row></sheetData></worksheet>',
+  });
+  const result = await readOfficePreview(file, 'spreadsheet');
+  assert.deepEqual(result.sections.map(section => section.title), ['Visible', 'AlsoVisible']);
+  assert.deepEqual(result.sheets.map(sheet => sheet.title), ['Visible', 'AlsoVisible']);
+  assert.match(result.html, /Visible data/);
+  assert.match(result.html, /AlsoVisible data/);
+  assert.doesNotMatch(result.html, /Hidden data|VeryHidden data/);
+});
+
+test('Excel notes charts and images without rendering them', async t => {
+  const file = archive(t, {
+    'xl/workbook.xml': '<workbook xmlns:r="rel"><sheets>'
+      + '<sheet name="Plain" r:id="s1"/><sheet name="Drawn" r:id="s2"/>'
+      + '</sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships>'
+      + '<Relationship Id="s1" Target="worksheets/sheet1.xml"/><Relationship Id="s2" Target="worksheets/sheet2.xml"/>'
+      + '<Relationship Id="draw" Target="drawings/drawing1.xml"/>'
+      + '</Relationships>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>No graphics</t></is></c></row></sheetData></worksheet>',
+    'xl/worksheets/sheet2.xml': '<worksheet xmlns:r="rel"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Has chart</t></is></c></row></sheetData><drawing r:id="draw"/></worksheet>',
+    'xl/drawings/drawing1.xml': '<xdr:wsDr xmlns:xdr="drawing"/>',
+  });
+  const result = await readOfficePreview(file, 'spreadsheet');
+  const notes = result.sheets.filter(sheet => sheet.html.includes('sheet-note'));
+  assert.deepEqual(notes.map(sheet => sheet.title), ['Drawn']);
+  assert.match(result.html, /Charts and images are not shown in this preview\./);
+  // The plain sheet must not carry the placeholder.
+  const plain = result.sheets.find(sheet => sheet.title === 'Plain');
+  assert.doesNotMatch(plain.html, /sheet-note/);
 });
 
 test('Excel preview warns when sparse data lies beyond row limits', async t => {

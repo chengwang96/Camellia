@@ -3,7 +3,13 @@ name: Desktop
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
   workflow_dispatch:
 
 permissions:
@@ -14,10 +20,95 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: ${{ matrix.platform }} / ${{ matrix.arch }}
+  unit:
+    name: Unit / ${{ matrix.platform }} / ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 20
+    env:
+      npm_config_prefer_offline: 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            runner: windows-latest
+            arch: x64
+          - platform: macos
+            runner: macos-15
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          architecture: ${{ matrix.arch }}
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            runtimes/*/package-lock.json
+      - name: Set up the SDK Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.13.14'
+          architecture: ${{ matrix.arch }}
+      - run: npm ci
+      # Unit regressions read the installed DSH, Kimi and Antigravity packages,
+      # and macOS exercises the compiled discussion supervisor. Keep those
+      # prerequisites here so this fast gate runs parallel to the builds.
+      - name: Prepare engines read by unit regressions
+        run: npm run setup:runtimes -- dsh kimi antigravity
+      - uses: actions/setup-go@v6
+        if: matrix.platform == 'macos'
+        with:
+          go-version-file: integrations/tailnet/go.mod
+          cache-dependency-path: integrations/tailnet/go.sum
+      - name: Build macOS discussion supervisor
+        if: matrix.platform == 'macos'
+        run: node scripts/build-discussion-helper.cjs
+      - name: Unit tests
+        if: matrix.platform != 'windows'
+        timeout-minutes: 10
+        run: node --expose-gc --test --test-force-exit --test-concurrency=4 --test-reporter=tap tests/*.test.js
+      - name: Unit tests (Windows)
+        if: matrix.platform == 'windows'
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $testFiles = @(Get-ChildItem -LiteralPath tests -Filter '*.test.js' -File |
+            Where-Object Name -ne 'background-process.test.js' | ForEach-Object FullName)
+          node --expose-gc --test --test-force-exit --test-concurrency=4 --test-reporter=tap @testFiles
+      - name: Native background process tests (Windows)
+        if: matrix.platform == 'windows'
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $scenarios = @(
+            @{ Pattern = '^Windows |^invalid background launch|^native creation errors'; Count = 6 }
+            @{ Pattern = '^the real Windows CLI'; Count = 1 }
+            @{ Pattern = '^real Windows grandchildren'; Count = 1 }
+          )
+          foreach ($scenario in $scenarios) {
+            $started = Get-Date
+            Write-Host "Native background process scenario: $($scenario.Pattern)"
+            $output = @(node --test --test-isolation=none --test-reporter=tap "--test-name-pattern=$($scenario.Pattern)" tests/background-process.test.js)
+            $exitCode = $LASTEXITCODE
+            $output
+            if ($exitCode -ne 0) {
+              Write-Host "Native background process test exit code: $exitCode"
+              Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1001; StartTime=$started} -ErrorAction SilentlyContinue |
+                Where-Object Message -Match 'node\.exe' | Format-List TimeCreated, Id, Message
+              exit $exitCode
+            }
+            if ($output -notcontains "# tests $($scenario.Count)" -or $output -notcontains "# pass $($scenario.Count)") {
+              throw "Expected $($scenario.Count) passing native background process checks for $($scenario.Pattern)"
+            }
+          }
+          & ./tests/windows-background-argv.ps1
+
+  smoke:
+    name: Smoke / ${{ matrix.platform }} / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     env: &desktop-build-env
       npm_config_prefer_offline: 'true'
     strategy:
@@ -28,9 +119,7 @@ jobs:
             runner: windows-latest
             arch: x64
             thinking_jobs: 2
-            command: dist:win
-            bundle: dist/win-unpacked
-    steps: &desktop-build-steps
+    steps: &desktop-smoke-steps
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
@@ -100,45 +189,6 @@ jobs:
           fi
       - name: Verify ripgrep is available to native tools
         run: rg --version
-      - name: Unit tests
-        if: matrix.platform != 'windows'
-        timeout-minutes: 10
-        run: node --expose-gc --test --test-force-exit --test-concurrency=4 --test-reporter=tap tests/*.test.js
-      - name: Unit tests (Windows)
-        if: matrix.platform == 'windows'
-        timeout-minutes: 10
-        shell: pwsh
-        run: |
-          $testFiles = @(Get-ChildItem -LiteralPath tests -Filter '*.test.js' -File |
-            Where-Object Name -ne 'background-process.test.js' | ForEach-Object FullName)
-          node --expose-gc --test --test-force-exit --test-concurrency=4 --test-reporter=tap @testFiles
-      - name: Native background process tests (Windows)
-        if: matrix.platform == 'windows'
-        timeout-minutes: 2
-        shell: pwsh
-        run: |
-          $scenarios = @(
-            @{ Pattern = '^Windows |^invalid background launch|^native creation errors'; Count = 6 }
-            @{ Pattern = '^the real Windows CLI'; Count = 1 }
-            @{ Pattern = '^real Windows grandchildren'; Count = 1 }
-          )
-          foreach ($scenario in $scenarios) {
-            $started = Get-Date
-            Write-Host "Native background process scenario: $($scenario.Pattern)"
-            $output = @(node --test --test-isolation=none --test-reporter=tap "--test-name-pattern=$($scenario.Pattern)" tests/background-process.test.js)
-            $exitCode = $LASTEXITCODE
-            $output
-            if ($exitCode -ne 0) {
-              Write-Host "Native background process test exit code: $exitCode"
-              Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1001; StartTime=$started} -ErrorAction SilentlyContinue |
-                Where-Object Message -Match 'node\.exe' | Format-List TimeCreated, Id, Message
-              exit $exitCode
-            }
-            if ($output -notcontains "# tests $($scenario.Count)" -or $output -notcontains "# pass $($scenario.Count)") {
-              throw "Expected $($scenario.Count) passing native background process checks for $($scenario.Pattern)"
-            }
-          }
-          & ./tests/windows-background-argv.ps1
       - name: Install renderer test driver
         run: python -m pip install playwright==1.61.0
       - name: Install headless Chromium for renderer tests
@@ -213,7 +263,72 @@ jobs:
         run: node tests/api-router-cli-smoke.cjs "${{ github.workspace }}/runtimes/claude/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
       - name: Kimi desktop UI smoke test
         run: node tests/kimi-desktop-smoke.cjs
+      - name: Upload smoke diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-diagnostics-${{ matrix.platform }}-${{ matrix.arch }}
+          if-no-files-found: ignore
+          retention-days: 14
+          path: |
+            dist/tools-native-audit*.json
+            dist/antigravity-sdk-diagnostics.json
+            dist/antigravity-subscription-diagnostics.json
+            dist/grok-smoke-diagnostics.json
+            artifacts/harness-thinking-smoke-*/**/results.json
+
+  smoke-macos:
+    name: Smoke / ${{ matrix.platform }} / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env: *desktop-build-env
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            runner: macos-15
+            arch: arm64
+            thinking_jobs: 4
+    steps: *desktop-smoke-steps
+
+  # Packaging and smoke jobs derive from the same checkout and run in parallel.
+  # The `build` aggregate gates below wait for both jobs on their own platform,
+  # so acceptance never validates a candidate before its smoke matrix passes.
+  package:
+    name: Package / ${{ matrix.platform }} / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env: *desktop-build-env
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            runner: windows-latest
+            arch: x64
+            command: dist:win
+            bundle: dist/win-unpacked
+    steps: &desktop-package-steps
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          architecture: ${{ matrix.arch }}
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            runtimes/*/package-lock.json
+      # electron-builder's beforePack hook builds the Tailnet, remote-guard and
+      # macOS discussion helpers, so packaging needs Go rather than the six
+      # harness runtimes prepared by the smoke job.
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: integrations/tailnet/go.mod
+          cache-dependency-path: integrations/tailnet/go.sum
+      - run: npm ci
       - name: Build desktop artifacts
+        timeout-minutes: 20
         run: npm run ${{ matrix.command }} -- --publish never
       - name: Verify lightweight package and download manifests
         run: node tests/verify-package.cjs "${{ matrix.bundle }}"
@@ -223,6 +338,7 @@ jobs:
         run: CAMELLIA_DISCUSSION_HELPER="$PWD/${{ matrix.bundle }}/Contents/Resources/runtime/camellia-discussion-job" node --test tests/discussion-unix-job.test.js
       - name: Verify optional engine downloads with bundled installer tools
         shell: bash
+        timeout-minutes: 15
         run: |
           if [ "${{ matrix.platform }}" = macos ]; then
             node tests/optional-download-electron.cjs "${{ matrix.bundle }}/Contents/Resources"
@@ -238,19 +354,6 @@ jobs:
         run: npm run build:tailnet -- --release-assets
       - name: Verify packaged embedded network proxy isolation
         run: node scripts/verify-tailnet-isolation.cjs "$(node scripts/tailnet-runtime-path.cjs '${{ matrix.bundle }}' '${{ matrix.platform }}')"
-      - name: Upload smoke diagnostics on failure
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: smoke-diagnostics-${{ matrix.platform }}-${{ matrix.arch }}
-          if-no-files-found: ignore
-          retention-days: 14
-          path: |
-            dist/tools-native-audit*.json
-            dist/antigravity-sdk-diagnostics.json
-            dist/antigravity-subscription-diagnostics.json
-            dist/grok-smoke-diagnostics.json
-            artifacts/harness-thinking-smoke-*/**/results.json
       - name: Upload desktop candidates for acceptance
         uses: actions/upload-artifact@v7
         with:
@@ -264,12 +367,10 @@ jobs:
             dist/*.zip
             dist/tailnet-updates/*
 
-  # Separate dependency edges let macOS acceptance start as soon as its own
-  # package is ready. Step anchors keep the two platform pipelines identical.
-  build-macos:
-    name: ${{ matrix.platform }} / ${{ matrix.arch }}
+  package-macos:
+    name: Package / ${{ matrix.platform }} / ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 45
     env: *desktop-build-env
     strategy:
       fail-fast: false
@@ -278,10 +379,58 @@ jobs:
           - platform: macos
             runner: macos-15
             arch: arm64
-            thinking_jobs: 4
             command: dist:mac
             bundle: dist/mac-arm64/Camellia.app
-    steps: *desktop-build-steps
+    steps: *desktop-package-steps
+
+  # Keep the existing required check names as aggregate gates: each gate runs
+  # even when a dependency fails or is cancelled, and fails unless that
+  # platform's package and smoke jobs both succeeded.
+  build:
+    name: ${{ matrix.platform }} / ${{ matrix.arch }}
+    needs:
+      - package
+      - smoke
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            arch: x64
+    steps:
+      - name: Require package and smoke jobs to pass
+        env:
+          PACKAGE_RESULT: ${{ needs.package.result }}
+          SMOKE_RESULT: ${{ needs.smoke.result }}
+        run: |
+          test "$PACKAGE_RESULT" = success
+          test "$SMOKE_RESULT" = success
+
+  build-macos:
+    name: ${{ matrix.platform }} / ${{ matrix.arch }}
+    needs:
+      - package-macos
+      - smoke-macos
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            arch: arm64
+    steps:
+      - name: Require package and smoke jobs to pass
+        env:
+          PACKAGE_RESULT: ${{ needs.package-macos.result }}
+          SMOKE_RESULT: ${{ needs.smoke-macos.result }}
+        run: |
+          test "$PACKAGE_RESULT" = success
+          test "$SMOKE_RESULT" = success
 
   acceptance:
     name: Acceptance / ${{ matrix.platform }} / ${{ matrix.arch }}
@@ -304,7 +453,7 @@ jobs:
           architecture: ${{ matrix.arch }}
           cache: npm
       # Only verification libraries are needed here; the app and its Electron
-      # runtime come from the build job's release ZIP, not npm lifecycle hooks.
+      # runtime come from the package job's release ZIP, not npm lifecycle hooks.
       - name: Install package verification dependencies
         run: npm ci --ignore-scripts
       - uses: actions/setup-go@v6

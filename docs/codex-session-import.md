@@ -1,6 +1,7 @@
-# Local Codex session import
+# Local Codex session transfer
 
-Open **Import local Codex sessions** in the desktop conversation sidebar. The
+Open **Manage Codex data** in the desktop conversation sidebar and choose
+**From Codex**. The
 dialog scans the local Codex `state_5.sqlite` index only when opened. It shows
 active parent sessions with a name, title, first user message or preview,
 grouped by workspace and ordered by their latest activity. The display title
@@ -48,3 +49,31 @@ imports, restart recovery, concurrent writes, changed/corrupt source history,
 incomplete tails and large rollouts. `tests/shared-chat-ui.py` checks the dialog,
 workspace selection, incremental update refresh, English/Chinese failure
 messages, scrolling and the manual sync entry.
+
+## Export Camellia conversations to Codex
+
+Open **Manage Codex data** and choose **To Codex**. Camellia lists conversations
+that contain user or assistant text and writes only the selected ones. Each
+conversation becomes a standard rollout under the local Codex `sessions`
+directory, and the desktop index receives a matching `threads` row. Workspace
+paths become Codex projects when the folder still exists.
+
+Export refreshes an existing imported or exported conversation in place. The
+same Camellia conversation therefore keeps one Codex ID, and a later export
+after a new Camellia reply replaces that rollout with the updated transcript.
+Codex may have appended messages after the last import; if its rollout has more
+user/assistant messages than Camellia, export stops instead of discarding them.
+Archived Codex threads are left untouched.
+
+Before changing `state_5.sqlite`, Camellia copies the database and its WAL into
+`.codex/session-exports/<timestamp>/`. The index update runs in one SQLite
+transaction. Rollout files are written first and removed if the transaction or
+index validation fails. Existing rows with an unexpected schema required
+column stop the export rather than guessing a value.
+
+Verification: `tests/codex-desktop-import.test.js` covers rollout creation,
+index insertion, refresh with the stable ID, re-export after a local reply,
+rollback handling and the import round trip. `tests/codex-export-smoke.cjs`
+exports into an isolated home and asks the pinned Codex CLI to resume the
+generated thread; the expected result is a login prompt, which proves the
+thread was found without contacting an account.

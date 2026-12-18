@@ -113,10 +113,12 @@ a task refuses to start while the window is open, and the window refuses to
 open while a web task is running. **Clear login state** removes Camellia's
 Chrome profile directory when neither is active.
 
-A task starts with only its approved target origin allowed. Navigating or
-redirecting to another origin pauses before the new page is read or acted on
-and asks the user to confirm that origin; denial blocks the action without
-calling the upstream. Approval is scoped to the current task. Uploads also
+A task starts with only its approved target site allowed. Navigating or
+redirecting to another site pauses before the new page is read or acted on
+and asks the user to confirm that site; denial blocks the action without
+calling the upstream. An automatic `http` to `https` upgrade for the same
+host is the same site and does not prompt; a different host, subdomain or
+port still does. Approval is scoped to the current task. Uploads also
 require a per-action confirmation showing the absolute source files and the
 destination page. Only after approval does Camellia copy those files into a
 temporary staging folder and pass the staged paths to Chrome DevTools MCP;
@@ -218,8 +220,15 @@ confirmation dialog is waiting for a decision.
 The same dialog handles mid-task confirmations. A **Website access** dialog
 shows the requested URL and warns that it can use logins saved in Camellia's
 web profile; a **File upload** dialog lists the exact source paths and the
-destination page. These confirmations are always one-time and do not offer
-session-wide approval.
+destination page. File upload confirmations are always one-time. Website
+access offers **Always allow this site in this conversation**, which remembers
+that host for the conversation so later tasks do not prompt for the same
+site. A website redirect can request a
+confirmation during the start call itself; that dialog shares the five-minute
+approval budget, so an unanswered prompt ends the task and releases its
+browser instead of leaving `start` pending beyond the tool timeout. Finishing
+or stopping the task cancels a pending website confirmation without recording
+an approval or a denial.
 
 While a task is starting, running or stopping, the card shows one **Current
 step** line instead of a replay of internal tool calls. The latest bounded

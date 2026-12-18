@@ -14,7 +14,7 @@ const { validateTool } = require('../src/engines/goal-tools');
 
 function fixtureClient({ kind = 'web', errors = [], minimized = false, multiPage = false,
   echo = false, errorText = 'background_unavailable', structuredSecret = '',
-  screenshotData = 'iVBORw0KGgo=' } = {}) {
+  screenshotData = 'iVBORw0KGgo=', navigateAway = false, secureUpgrade = false } = {}) {
   const calls = [];
   let pageUrl = '';
   let pendingAction = null;
@@ -23,6 +23,7 @@ function fixtureClient({ kind = 'web', errors = [], minimized = false, multiPage
   const client = {
     calls,
     uploaded,
+    closed: false,
     serverVersion: kind === 'web' ? '1.16.0' : '',
     get pending() { return pendingAction; },
     setMinimized(value) { windowState.minimized = value; },
@@ -36,6 +37,7 @@ function fixtureClient({ kind = 'web', errors = [], minimized = false, multiPage
     },
     async start() { return this; },
     async close() {
+      this.closed = true;
       if (pendingAction) { pendingAction.reject(new Error('Fixture stopped')); pendingAction = null; }
     },
     async listTools() {
@@ -51,7 +53,13 @@ function fixtureClient({ kind = 'web', errors = [], minimized = false, multiPage
         errors.shift();
         return { isError: true, content: [{ type: 'text', text: errorText }] };
       }
-      if (name === 'new_page') { pageUrl = args.url; }
+      if (name === 'new_page') {
+        // Model a search page that redirects to a captcha origin after it
+        // loads. The start flow observes that new origin before it marks the
+        // task running, so its confirmation must share the approval budget.
+        pageUrl = navigateAway ? 'https://challenge.test/verify'
+          : secureUpgrade ? String(args.url).replace(/^http:\/\//i, 'https://') : args.url;
+      }
       if (name === 'navigate_page') { pageUrl = args.url; }
       if (name === 'upload_file') {
         for (const file of args.filePaths || []) uploaded.push(fs.readFileSync(file, 'utf8'));
@@ -133,7 +141,8 @@ function fakeChromeChild(pid) {
 
 function build(t, { kind = 'web', errors = [], minimized = false, multiPage = false,
   echo = false, errorText = 'background_unavailable', structuredSecret = '',
-  screenshotData = 'iVBORw0KGgo=', requireApproval = false, omitApproval = false } = {}) {
+  screenshotData = 'iVBORw0KGgo=', requireApproval = false, omitApproval = false,
+  navigateAway = false, secureUpgrade = false, approvalTimeoutMs = undefined } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-computer-use-'));
   t.after(() => removeTree(root));
   const clients = [];
@@ -142,6 +151,7 @@ function build(t, { kind = 'web', errors = [], minimized = false, multiPage = fa
   const browsers = [];
   const computer = createComputerUse({
     dataDir: root,
+    approvalTimeoutMs,
     loadConfig: () => ({ computerUse: { enabled: true,
       ...(omitApproval ? {} : { requireApproval }),
       cuaDriver: 'cua-driver', chromeDevToolsMcp: 'chrome-devtools-mcp' } }),
@@ -151,7 +161,8 @@ function build(t, { kind = 'web', errors = [], minimized = false, multiPage = fa
     createWebBrowser: fakeWebBrowserFactory(browsers),
     createMcpProcess: options => {
       mcpOptions.push(options);
-      const client = fixtureClient({ kind, errors, minimized, multiPage, echo, errorText, structuredSecret, screenshotData });
+      const client = fixtureClient({ kind, errors, minimized, multiPage, echo, errorText, structuredSecret,
+        screenshotData, navigateAway, secureUpgrade });
       clients.push(client);
       return client;
     },
@@ -710,6 +721,106 @@ test('web navigation to another origin requires explicit confirmation', async t 
   assert.equal(audit.some(entry => entry.action === 'confirm-origin' && entry.result === 'approved'), true);
   assert.equal(audit.some(entry => entry.action === 'confirm-origin' && entry.result === 'denied'), true);
   await computer.finish(active, { task_id: started.task_id, outcome: 'completed', summary: 'Origin checks complete' });
+});
+
+test('an automatic http to https upgrade stays on the approved site without a prompt', async t => {
+  const { computer, active, clients } = build(t, { secureUpgrade: true });
+  const started = await computer.start(active, {
+    ...startArgs({ kind: 'web', url: 'http://site.test/page' }),
+  });
+  assert.equal(started.ok, true);
+  assert.equal(computer.view('session-fixture').confirmation, null);
+  const audited = computer.history('session-fixture', 20);
+  assert.equal(audited.some(entry => entry.action === 'confirm-origin'), false,
+    'the transport upgrade must not be presented as a new website');
+  const navigated = await computer.act(active, { task_id: started.task_id, action: 'navigate',
+    url: 'https://site.test/next' });
+  assert.equal(navigated.result.ok, true);
+  assert.equal(clients[0].calls.some(([name, args]) => name === 'navigate_page'
+    && args.url === 'https://site.test/next'), true);
+});
+
+test('a website allowed for the conversation skips later prompts for that site only', async t => {
+  const { computer, active, clients } = build(t);
+  const started = await computer.start(active, startArgs());
+  const navigating = computer.act(active, { task_id: started.task_id, action: 'navigate',
+    url: 'https://other.test/path' });
+  const pending = await waitForConfirmation(computer, 'session-fixture');
+  const confirmed = await computer.confirm('session-fixture', started.task_id, pending.id, true, 'session');
+  assert.equal(confirmed.ok, true);
+  await navigating;
+  const audit = computer.history('session-fixture', 20);
+  assert.equal(audit.some(entry => entry.action === 'confirm-origin' && entry.result === 'approved_session'), true);
+  await computer.finish(active, { task_id: started.task_id, outcome: 'completed', summary: 'Done' });
+
+  const next = await computer.start(active, startArgs());
+  const allowed = await computer.act(active, { task_id: next.task_id, action: 'navigate',
+    url: 'https://other.test/second' });
+  assert.equal(allowed.result.ok, true);
+  assert.equal(computer.view('session-fixture').confirmation, null,
+    'the same site must not prompt again in this conversation');
+  const stillGated = computer.act(active, { task_id: next.task_id, action: 'navigate',
+    url: 'https://third.test/page' });
+  const unknown = await waitForConfirmation(computer, 'session-fixture');
+  assert.equal(unknown.origin, 'https://third.test');
+  await computer.confirm('session-fixture', next.task_id, unknown.id, false);
+  await assert.rejects(() => stillGated, /denied/);
+  assert.equal(clients[0].calls.some(([name, args]) => name === 'navigate_page'
+    && args.url === 'https://third.test/page'), false);
+  await computer.finish(active, { task_id: next.task_id, outcome: 'completed', summary: 'Done' });
+});
+
+test('file upload confirmations cannot be allowed for the conversation', async t => {
+  const { root, computer, active } = build(t);
+  const started = await computer.start(active, startArgs());
+  const source = path.join(root, 'upload.txt');
+  fs.writeFileSync(source, 'payload');
+  const uploading = computer.act(active, { task_id: started.task_id, action: 'upload',
+    uid: 'file1', file_paths: [source] });
+  const pending = await waitForConfirmation(computer, 'session-fixture');
+  assert.equal(pending.kind, 'upload');
+  const refused = await computer.confirm('session-fixture', started.task_id, pending.id, true, 'session');
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /Only website access/);
+  await computer.confirm('session-fixture', started.task_id, pending.id, false);
+  await assert.rejects(() => uploading, /denied/);
+  await computer.finish(active, { task_id: started.task_id, outcome: 'cancelled', summary: 'Not needed' });
+});
+
+test('an unanswered website confirmation during start times out and closes the upstream', async t => {
+  const { computer, active, clients } = build(t, { navigateAway: true, approvalTimeoutMs: 80 });
+  const starting = computer.start(active, startArgs());
+  const started = await starting;
+  assert.equal(started.ok, false);
+  assert.equal(started.task.status, 'failed');
+  assert.match(started.error, /timed out/);
+  assert.equal(clients[0].closed, true, 'the upstream must be released after the timeout');
+  assert.equal(computer.status().profile.busy, false);
+  const audit = computer.history('session-fixture', 20);
+  assert.equal(audit.some(entry => entry.action === 'confirm-origin' && entry.result === 'timed_out'), true);
+  assert.equal(audit.some(entry => entry.action === 'finish' && entry.result === 'failed'), false);
+});
+
+test('finish cancels a pending website confirmation instead of waiting for the response', async t => {
+  const { computer, active, clients } = build(t);
+  const started = await computer.start(active, startArgs());
+  const navigating = computer.act(active, { task_id: started.task_id, action: 'navigate',
+    url: 'https://other.test/path' });
+  navigating.catch(() => {});
+  const pending = await waitForConfirmation(computer, 'session-fixture');
+  const finished = await computer.finish(active, { task_id: started.task_id, outcome: 'completed',
+    summary: 'Finished while the confirmation was open' });
+  // Finish cancels the gate and closes cleanly; only the waiting action is
+  // refused, with no navigation delivered to the upstream.
+  assert.equal(finished.ok, true);
+  assert.equal(finished.status, 'completed');
+  await assert.rejects(() => navigating, /finished before the action was confirmed/);
+  assert.equal(clients[0].calls.some(([name, args]) => name === 'navigate_page' && args.url === pending.url), false);
+  assert.equal(clients[0].closed, true);
+  const audit = computer.history('session-fixture', 20);
+  // Cancelling a prompt on finish must not claim the user approved or denied
+  // it; the finish and stop rows carry the terminal outcome instead.
+  assert.equal(audit.some(entry => entry.action === 'confirm-origin'), false);
 });
 
 test('web uploads require confirmation and pass only staged copies to the upstream', async t => {

@@ -1791,17 +1791,23 @@
 
   .composer-metrics {
     display: flex; align-items: center; justify-content: center; gap: 12px;
-    max-width: 100%; min-width: 0; padding: 4px 2px 0;
+    box-sizing: border-box; block-size: 25px; max-width: 100%; min-width: 0;
+    padding: 4px 2px 0; overflow: hidden;
     color: var(--dsw-alias-label-tertiary);
     font: var(--f-xs-13); font-variant-numeric: tabular-nums;
   }
-  .composer-metrics[hidden] { display: none; }
+  /* The dock stays in flow while readings load or a conversation has none.
+     Collapsing it moved the composer after a session switch. */
+  .composer-metrics.is-empty {
+    visibility: hidden; visibility: collapse;
+  }
+  .main:has(.empty-state) .composer-metrics[hidden] { display: none; }
   .composer-metrics-summary {
     display: inline-flex; align-items: center; justify-content: center; gap: 12px;
-    max-width: 100%; min-width: 0;
+    max-width: 100%; min-width: 0; white-space: nowrap;
   }
   .composer-metric {
-    display: inline-flex; align-items: center; gap: 6px; flex: none;
+    display: inline-flex; align-items: center; gap: 6px; flex: 0 1 auto;
     box-sizing: border-box; max-width: 100%; padding: 1px 8px;
     border: 0; border-radius: 8px; background: transparent;
     color: var(--dsw-alias-label-tertiary); font: inherit; font-variant-numeric: tabular-nums;
@@ -1818,6 +1824,7 @@
   }
   .composer-metric:focus-visible { outline: 2px solid var(--dsw-static-deepseek-400); outline-offset: 2px; }
   .composer-metric svg { width: 14px; height: 14px; flex: none; }
+  .composer-metric[data-pending="true"] svg { animation: pulse 1.2s ease-in-out infinite; }
   .composer-metric-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .composer-metrics .ctx-ring {
     width: auto; height: auto; flex: none; gap: 6px; display: inline-flex; align-items: center;
@@ -1841,13 +1848,16 @@
   .ctx-track { fill: none; stroke: var(--dsw-alias-border-l3); stroke-width: 2; }
   .ctx-fill { fill: none; stroke: var(--dsw-alias-label-tertiary); stroke-width: 2; stroke-linecap: round; transition: stroke-dasharray .3s ease; }
   .ctx-tip { position: fixed; z-index: 40; padding: 6px 10px; border-radius: 8px; background: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-base); font-size: 12px; box-sizing: border-box; max-width: calc(100vw - 16px); overflow-wrap: anywhere; box-shadow: 0 4px 16px rgba(0,0,0,.18); pointer-events: none; }
-  @media (prefers-reduced-motion: reduce) { .ctx-fill { transition: none; } }
+  @media (prefers-reduced-motion: reduce) {
+    .ctx-fill { transition: none; }
+    .composer-metric[data-pending="true"] svg { animation: none; }
+  }
 
   @container composer (max-width: 640px) {
     .composer-metrics-summary { gap: 10px; }
   }
   @container composer (max-width: 340px) {
-    .composer-metrics-summary { gap: 2px; flex-wrap: wrap; }
+    .composer-metrics-summary { gap: 2px; }
     .composer-metric, .composer-metrics .ctx-ring { padding-inline: 6px; }
   }
 
@@ -2198,7 +2208,25 @@
 .import-hint { display: block; width: 100%; margin: 4px 0 10px; padding: 7px 10px; border: 1px dashed var(--dsw-alias-border-l2); border-radius: 10px; background: none; color: var(--dsw-alias-label-tertiary); font-size: 12px; text-align: left; cursor: pointer; }
 .import-hint:hover { color: var(--dsw-static-deepseek-500); border-color: var(--dsw-static-deepseek-500); }
 .import-hint .import-dismiss { float: right; padding: 0 4px; color: var(--dsw-alias-label-caption); }
-.import-all { margin-top: 10px; padding: 4px 10px; border: 0; font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
+.import-all, .export-all { margin-top: 10px; padding: 4px 10px; border: 0; font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
+.codex-data-switch {
+  display: inline-flex; width: fit-content; max-width: 100%; gap: 2px;
+  margin: 12px 0 8px; padding: 2px;
+  border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px;
+  background: var(--dsw-alias-bg-module-platform);
+}
+.codex-data-switch button {
+  min-height: 30px; padding: 0 12px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--dsw-alias-label-tertiary);
+  font: var(--f-xxs-strong-12); white-space: nowrap; cursor: pointer;
+}
+.codex-data-switch button[aria-selected="true"] {
+  background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary);
+  box-shadow: 0 1px 3px light-dark(#00000014, #00000044);
+}
+.codex-data-switch button:focus-visible { outline: 2px solid var(--dsw-static-deepseek-400); outline-offset: 1px; }
+.codex-export-location { overflow-wrap: anywhere; }
+.import-row-engine { flex: none; color: var(--dsw-alias-label-caption); font: var(--f-xxxs-11); text-transform: capitalize; }
 .import-list { max-height: 320px; overflow-y: auto; margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
 .import-list > * { flex-shrink: 0; }
 .import-project-group { border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; overflow: hidden; }
@@ -2331,7 +2359,15 @@
 .queue-editor form { display: flex; flex-direction: column; gap: 12px; padding: 24px; max-height: calc(100dvh - 36px); box-sizing: border-box; overflow: auto; }
 .queue-editor h2 { margin: 0; font: var(--f-m-18); }
 .queue-editor p { margin: 0; color: var(--dsw-alias-label-secondary); font: var(--f-xs-13); line-height: 1.5; }
-.queue-editor .queue-editor-files { overflow-wrap: anywhere; }
+.queue-editor-attachments-actions { display: flex; align-items: center; gap: 8px; }
+.queue-editor-add {
+  display: inline-flex; align-items: center; gap: 6px;
+  min-height: 32px; padding: 0 11px 0 9px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px;
+  background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font: var(--f-xxs-12); cursor: pointer;
+}
+.queue-editor-add:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.queue-editor-add:focus-visible { outline: 2px solid var(--dsw-static-deepseek-500); outline-offset: 1px; }
+.queue-editor-add svg { flex: none; }
 .queue-editor textarea { box-sizing: border-box; width: 100%; min-height: 120px; resize: vertical; padding: 10px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font: var(--f-s-14); }
 .queue-editor textarea:focus-visible { outline: 2px solid var(--dsw-static-deepseek-500); outline-offset: 1px; }
 .queue-editor .queue-editor-status { color: var(--dsw-alias-state-error-primary); }

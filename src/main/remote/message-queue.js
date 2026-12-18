@@ -80,6 +80,12 @@ class RemoteMessageQueue {
       .map(entry => {
         const payload = entry.payload || {};
         const desktop = entry.source === 'desktop';
+        // The host desktop editor must retain full attachment paths for every
+        // queued source so editing a phone-queued message can preserve or
+        // replace its files. Remote device responses always redact them.
+        const attachments = !redactAttachments
+          ? (payload.attachments || []).map(file => ({ ...file }))
+          : (payload.attachments || []).map(file => ({ name: file.name, isImage: file.isImage === true }));
         return {
           id: entry.id,
           source: entry.source,
@@ -94,12 +100,8 @@ class RemoteMessageQueue {
             editingBy: entry.editingBy === 'desktop' ? 'desktop' : 'mobile',
             editExpiresAt: entry.editExpiresAt,
           } : {}),
-          ...(desktop && !redactAttachments ? {
-            displayText: payload.displayText ?? payload.text ?? '',
-            attachments: (payload.attachments || []).map(file => ({ ...file })),
-          } : {
-            attachments: (payload.attachments || []).map(file => ({ name: file.name, isImage: file.isImage === true })),
-          }),
+          ...(desktop && !redactAttachments ? { displayText: payload.displayText ?? payload.text ?? '' } : {}),
+          attachments,
         };
       });
   }
@@ -230,20 +232,32 @@ class RemoteMessageQueue {
     return { ok: true, editToken, ...this.snapshot(id) };
   }
 
-  saveEdit(id, queueId, text, editToken, { source, deviceId } = {}) {
+  saveEdit(id, queueId, text, editToken, { source, deviceId, attachments, preparedPrompt } = {}) {
     const entry = this.entries.find(entry => entry.conversationId === id && entry.id === queueId);
     if (!entry || source && entry.source !== source) fail(409, 'Queued message changed; refresh before editing it');
     if (entry.state === 'starting') fail(409, 'This message is already starting');
     if (entry.state !== 'editing' || !editToken || entry.editToken !== editToken
       || entry.editingBy !== source || entry.editingDeviceId !== deviceId)
       fail(409, 'This edit is no longer active; reopen the message before saving');
-    if (typeof text !== 'string' || !text.trim() || text.length > 16_000) fail(400, 'Enter a message of at most 16000 characters');
+    if (typeof text !== 'string' || text.length > 16_000) fail(400, 'Enter a message of at most 16000 characters');
+    if (preparedPrompt !== undefined && (typeof preparedPrompt !== 'string' || !preparedPrompt.trim() || preparedPrompt.length > 200_000))
+      fail(400, 'The message is too large to send');
+    if (attachments !== undefined && (!Array.isArray(attachments) || attachments.length > 50
+      || attachments.some(file => !file || typeof file !== 'object' || typeof file.path !== 'string' || !file.path
+        || typeof file.name !== 'string' || !file.name))) {
+      fail(400, 'Invalid queued attachments');
+    }
+    if (!text.trim() && !(attachments || entry.payload.attachments || []).length) fail(400, 'Enter a message first');
     const previous = entry.payload;
-    const prompt = String(previous.prompt || '');
+    const previousPrompt = String(previous.prompt || '');
     const original = String(previous.text ?? previous.displayText ?? previous.prompt ?? '');
-    const boundary = original.length || prompt.indexOf('\n\n');
-    const suffix = boundary >= 0 ? prompt.slice(boundary) : '';
-    entry.payload = { ...previous, prompt: text.trim() + suffix, displayText: text.trim(),
+    const boundary = original.length || previousPrompt.indexOf('\n\n');
+    const suffix = boundary >= 0 ? previousPrompt.slice(boundary) : '';
+    const nextPrompt = typeof preparedPrompt === 'string' ? preparedPrompt
+      : attachments === undefined ? text.trim() + suffix : text.trim();
+    const nextAttachments = attachments === undefined ? previous.attachments : attachments.map(file => ({ ...file }));
+    entry.payload = { ...previous, prompt: nextPrompt, displayText: text.trim(),
+      ...(nextAttachments === undefined ? {} : { attachments: nextAttachments }),
       ...(entry.source === 'desktop' ? { text: text.trim() } : {}) };
     const previousState = entry.editPriorState || 'queued';
     entry.state = previousState;

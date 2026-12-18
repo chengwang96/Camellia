@@ -2,9 +2,59 @@ name: Android
 on:
   push:
     branches: [main]
-    paths: ['android/**', 'src/**', 'tests/**', 'scripts/android-ci-shards.cjs', 'scripts/verify-tailnet-isolation.cjs', 'assets/**', '.node-version', '.github/workflows/android.yml']
+    paths:
+      # Narrowed from tests/**: this workflow only runs the host tests listed
+      # below (plus Gradle instrumentation under android/). Keep in sync with
+      # the test files invoked in job steps; tests/ci-parallel.test.js fails if
+      # an invoked test or one of its local helpers is missing from this list.
+      - 'android/**'
+      - 'src/**'
+      - 'tests/android-integration-cleanup.test.js'
+      - 'tests/mobile-ui-consistency.test.js'
+      - 'tests/remote-access.test.js'
+      - 'tests/remote-account-usage.test.js'
+      - 'tests/remote-approvals.test.js'
+      - 'tests/remote-conversation-preview.test.js'
+      - 'tests/remote-desktop.test.js'
+      - 'tests/remote-discussions.test.js'
+      - 'tests/remote-settings.test.js'
+      - 'tests/android-pairing-smoke.cjs'
+      - 'tests/android-gateway-smoke.cjs'
+      - 'tests/android-discussions-smoke.cjs'
+      - 'tests/test-fs.cjs'
+      - 'tests/bad-ports.cjs'
+      - 'scripts/android-ci-shards.cjs'
+      - 'scripts/verify-tailnet-isolation.cjs'
+      - 'assets/**'
+      - '.node-version'
+      - '.github/workflows/android.yml'
   pull_request:
-    paths: ['android/**', 'src/**', 'tests/**', 'scripts/android-ci-shards.cjs', 'scripts/verify-tailnet-isolation.cjs', 'assets/**', '.node-version', '.github/workflows/android.yml']
+    paths:
+      # Narrowed from tests/**: this workflow only runs the host tests listed
+      # below (plus Gradle instrumentation under android/). Keep in sync with
+      # the test files invoked in job steps; tests/ci-parallel.test.js fails if
+      # an invoked test or one of its local helpers is missing from this list.
+      - 'android/**'
+      - 'src/**'
+      - 'tests/android-integration-cleanup.test.js'
+      - 'tests/mobile-ui-consistency.test.js'
+      - 'tests/remote-access.test.js'
+      - 'tests/remote-account-usage.test.js'
+      - 'tests/remote-approvals.test.js'
+      - 'tests/remote-conversation-preview.test.js'
+      - 'tests/remote-desktop.test.js'
+      - 'tests/remote-discussions.test.js'
+      - 'tests/remote-settings.test.js'
+      - 'tests/android-pairing-smoke.cjs'
+      - 'tests/android-gateway-smoke.cjs'
+      - 'tests/android-discussions-smoke.cjs'
+      - 'tests/test-fs.cjs'
+      - 'tests/bad-ports.cjs'
+      - 'scripts/android-ci-shards.cjs'
+      - 'scripts/verify-tailnet-isolation.cjs'
+      - 'assets/**'
+      - '.node-version'
+      - '.github/workflows/android.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -151,14 +201,14 @@ jobs:
           }
           trap finish_emulator EXIT
           timeout 180 "$ADB" -s "$ANDROID_SERIAL" wait-for-device
-          for i in $(seq 1 90); do
+          for _ in $(seq 1 90); do
             if [ "$("$ADB" -s "$ANDROID_SERIAL" shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
             sleep 2
           done
           test "$("$ADB" -s "$ANDROID_SERIAL" shell getprop sys.boot_completed | tr -d '\r')" = 1
           # adbd can close its first connection while the guest finishes booting
           # or switches to root. Verify the resulting identity, not that reply.
-          for i in $(seq 1 5); do
+          for _ in $(seq 1 5); do
             timeout 15 "$ADB" -s "$ANDROID_SERIAL" root || true
             if timeout 30 "$ADB" -s "$ANDROID_SERIAL" wait-for-device &&
               [ "$(timeout 10 "$ADB" -s "$ANDROID_SERIAL" shell id -u | tr -d '\r')" = 0 ]; then break; fi

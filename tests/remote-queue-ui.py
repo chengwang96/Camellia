@@ -18,7 +18,9 @@ window.queueState = {queue: [
   {id:'q2',source:'mobile',text:'Package the final files',state:'paused',at:3,order:3,attachments:[]}
 ],queueVersion:1};
 window.queueCommands = [];
+window.savedQueueEdit = null;
 window.dshDesktop.onConversationEvent = fn => { window.deliverQueueEvent=fn; };
+window.dshDesktop.pickAttachments = async () => ({canceled:false,paths:['D:/Fixture/queued-added.txt']});
 const originalCommand = window.dshDesktop.conversationCommand;
 window.dshDesktop.conversationCommand = async request => {
   const {action,payload} = request;
@@ -42,7 +44,9 @@ window.dshDesktop.conversationCommand = async request => {
     }
     if(payload.action==='save') {
       if(!entry || entry.editToken!==payload.editToken) return {ok:false,error:'This edit is no longer active; reopen the message before saving'};
+      savedQueueEdit=payload;
       entry.text=payload.prompt.trim(); entry.state='queued'; delete entry.editToken; delete entry.editingBy;
+      if(payload.attachments) entry.attachments=payload.attachments;
       queueState.queueVersion++;
       return {ok:true,...queueState};
     }
@@ -67,7 +71,9 @@ window.dshDesktop.conversationCommand = async request => {
     }
     if(action==='message-queue-edit-save') {
       if(!entry || entry.editToken!==payload.editToken) return {ok:false,error:'This edit is no longer active; reopen the message before saving'};
+      savedQueueEdit=payload;
       entry.text=payload.prompt.trim(); entry.state='queued'; delete entry.editToken; delete entry.editingBy;
+      if(payload.attachments) entry.attachments=payload.attachments;
       queueState.queueVersion++;
       return {ok:true,...queueState};
     }
@@ -126,7 +132,7 @@ with sync_playwright() as p:
             queue.locator('.queue-edit').nth(1).click()
             editor = page.get_by_role('dialog', name='Edit queued message')
             expect(editor).to_contain_text('Mobile queued')
-            expect(editor).to_contain_text('notes.txt')
+            expect(editor.locator('.attachment-ref-chip')).to_contain_text('notes.txt')
             expect(editor.get_by_role('textbox')).to_have_value('Review the completed results <img src=x onerror=alert(1)>')
             editor.get_by_role('textbox').fill('Phone revised on computer')
             editor.get_by_role('button', name='Cancel', exact=True).click()
@@ -139,12 +145,34 @@ with sync_playwright() as p:
             expect(page.locator('#input')).to_have_value('Keep my unsent draft')
             assert page.evaluate("queueState.queue[1].source==='mobile' && queueState.queue[1].order===2 && queueState.queue[1].attachments[0].name==='notes.txt'")
 
+            # The editor can add a file, renders it as a chip, and saves the
+            # new attachment list with a prompt rebuilt from those files.
+            page.evaluate("queueState.queue[1].state='queued'")
+            queue.locator('.queue-edit').nth(1).click()
+            expect(editor.locator('.attachment-ref-chip')).to_contain_text('notes.txt')
+            page.evaluate('''() => {
+              const area=document.querySelector('.queue-editor .attachment-editor');
+              area.focus();
+              const selection=getSelection();
+              selection.selectAllChildren(area); selection.collapseToEnd();
+            }''')
+            editor.get_by_role('button', name='Add attachments').click()
+            expect(editor.locator('.attachment-ref-chip')).to_contain_text(['notes.txt', 'queued-added.txt'])
+            assert page.evaluate("document.querySelector('.queue-editor textarea').value.endsWith('[Attachment #2]')")
+            editor.get_by_role('button', name='Save', exact=True).click()
+            expect(editor).to_have_count(0)
+            assert page.evaluate("savedQueueEdit.attachments.map(file=>file.name).join(',')") == 'notes.txt,queued-added.txt'
+            assert page.evaluate("savedQueueEdit.prompt.endsWith('[Attachment #2]')")
+            assert page.evaluate("savedQueueEdit.preparedPrompt.includes('queued-added.txt')")
+            assert page.evaluate("savedQueueEdit.preparedPrompt.includes('/Fixture/notes.txt')") is False
+
             # A newer edit arriving from the phone wins over the open editor.
             queue.locator('.queue-edit').nth(1).click()
             editor.get_by_role('textbox').fill('Stale overwrite')
             page.evaluate("queueState.queue[1].text='Newer phone edit';queueState.queueVersion++;deliverQueueEvent({type:'conversation:remote-queue',session_id:'shared-fixture',...queueState})")
             editor.get_by_role('button', name='Save', exact=True).click()
             expect(editor).to_have_count(0)
+            page.evaluate("queueState.queue[1].state='queued'")
             expect(queue.locator('.queue-text').nth(1)).to_have_text('Stale overwrite')
 
             resume = queue.get_by_role('button', name='Resume mobile queue')

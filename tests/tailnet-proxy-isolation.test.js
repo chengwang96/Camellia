@@ -33,16 +33,17 @@ test('the embedded network helper receives no inherited proxy settings', () => {
 });
 
 test('desktop CI verifies proxy isolation before and after packaging', () => {
-  for (const job of ['build', 'build-macos']) {
-    const steps = workflow('desktop').jobs[job].steps;
-    const build = steps.findIndex(step => step.name === 'Build embedded network helper');
-    const buildCheck = steps.findIndex(step => step.name === 'Verify embedded network proxy isolation');
-    const packaged = steps.findIndex(step => step.name === 'Verify packaged embedded network proxy isolation');
-    const pkg = steps.findIndex(step => step.name === 'Verify lightweight package and download manifests');
-    assert.ok(build >= 0 && buildCheck > build, job);
-    assert.ok(pkg >= 0 && packaged > pkg, job);
-    assert.match(steps[buildCheck].run, /verify-tailnet-isolation\.cjs/);
-    assert.match(steps[packaged].run, /verify-tailnet-isolation\.cjs/);
+  for (const [smokeJob, packageJob] of [['smoke', 'package'], ['smoke-macos', 'package-macos']]) {
+    const smokeSteps = workflow('desktop').jobs[smokeJob].steps;
+    const build = smokeSteps.findIndex(step => step.name === 'Build embedded network helper');
+    const buildCheck = smokeSteps.findIndex(step => step.name === 'Verify embedded network proxy isolation');
+    assert.ok(build >= 0 && buildCheck > build, smokeJob);
+    assert.match(smokeSteps[buildCheck].run, /verify-tailnet-isolation\.cjs/);
+    const packageSteps = workflow('desktop').jobs[packageJob].steps;
+    const pkg = packageSteps.findIndex(step => step.name === 'Verify lightweight package and download manifests');
+    const packaged = packageSteps.findIndex(step => step.name === 'Verify packaged embedded network proxy isolation');
+    assert.ok(pkg >= 0 && packaged > pkg, packageJob);
+    assert.match(packageSteps[packaged].run, /verify-tailnet-isolation\.cjs/);
   }
 });
 
@@ -70,7 +71,7 @@ test('Android CI verifies the AAR and the packaged APK', () => {
 });
 
 test('CI checks actual embedded-network artifacts, not only build arguments', () => {
-  const desktop = workflow('desktop').jobs.build.steps;
+  const desktop = [...workflow('desktop').jobs.package.steps, ...workflow('desktop').jobs.smoke.steps];
   const android = workflow('android').jobs.package.steps;
   const ios = workflow('ios').jobs.build.steps;
   const artifactChecks = [...desktop, ...android, ...ios].filter(step => /verify-tailnet-isolation/.test(step.run || ''));

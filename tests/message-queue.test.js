@@ -204,6 +204,21 @@ test('busy and stale queue edit actions cannot consume a message or overwrite a 
   assert.equal(state.messageQueue.length, 2);
 });
 
+test('queue editor saves the rebuilt prompt with the current attachment list', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/renderer/chat/chat.js'), 'utf8');
+  const edit = source.slice(source.indexOf('  async function editUnifiedQueuedMessage('),
+    source.indexOf('  function canQueueComposerMessage('));
+  assert.match(edit, /files: \(\) => queuedAttachments/);
+  assert.match(edit, /removeComposerAttachments\(numbers\)/);
+  assert.match(edit, /queueEditor\.remember\(true\)/);
+  assert.match(edit, /attachmentReferences\.rebase\(before, queuedAttachments, next\)/);
+  assert.match(edit, /queuedAttachments = next\.map\(\(file, index\) => \(\{ \.\.\.file, attachmentNumber: index \+ 1 \}\)\)/);
+  assert.match(edit, /const nextFiles = next\.map\(\(file, index\) => \(\{ \.\.\.file, attachmentNumber: index \+ 1 \}\)\);/);
+  assert.match(edit, /queueEditor\.remember\(\);\s*queuedAttachments = nextFiles;/);
+  assert.match(edit, /prompt, preparedPrompt: buildPrompt\(prompt, queuedAttachments\), editToken, attachments: queuedAttachments/);
+  assert.match(edit, /pickAttachments\(\)/);
+});
+
 test('queue remains intact until a send is accepted, and drains in order once', async () => {
   const sent = [];
   let accept;

@@ -125,6 +125,8 @@ contextBridge.exposeInMainWorld('dshDesktop', {
   codexDesktopSessions: () => ipcRenderer.invoke('dsh:codex-desktop-sessions'),
   codexDesktopImport: (ids) => ipcRenderer.invoke('dsh:codex-desktop-import', { ids }),
   codexDesktopSync: (id) => ipcRenderer.invoke('dsh:codex-desktop-sync', { id }),
+  codexDataExportSessions: () => ipcRenderer.invoke('dsh:codex-data-export-sessions'),
+  codexDataExport: (ids) => ipcRenderer.invoke('dsh:codex-data-export', { ids }),
   switchMode: (mode) => ipcRenderer.invoke('dsh:switch-mode', mode),
   onHarnessNavigate: callback => subscribe('dsh:harness-navigate', callback),
   conversationCommand: payload => ipcRenderer.invoke('dsh:conversation-command', payload),

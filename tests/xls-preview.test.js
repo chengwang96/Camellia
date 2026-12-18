@@ -14,6 +14,8 @@ const { isOleWorkbook, readXlsPreview, extractXlsText } = require('../src/main/x
 // percentage number format, a merged range, a boolean and a numeric formula.
 // It exercises the container walk and every record the reader decodes.
 const FIXTURE = path.join(__dirname, 'fixtures', 'biff-sample.xls');
+const BORDER_FIXTURE = path.join(__dirname, 'fixtures', 'biff-borders.xls');
+const HIDDEN_FIXTURE = path.join(__dirname, 'fixtures', 'biff-hidden-sheets.xls');
 
 function fixturePath(t, name, bytes) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-xls-'));
@@ -51,5 +53,45 @@ test('BIFF8 workbooks render cells, formats, merges and booleans', t => {
   // (with Excel's placeholder font at index 4) and the BIFF8 colour table
   // both resolve to the right entry.
   assert.match(preview.html, /<td style="font-weight:700;background:#c0c0c0[^"]*">Completion<\/td>/);
+  // General alignment follows Excel: the percentage number right-aligns and
+  // the boolean centers; font heights render as point sizes.
+  assert.match(preview.html, /text-align:right[^"]*">25\.00%<\//);
+  assert.match(preview.html, /text-align:center[^"]*">TRUE<\//);
+  assert.match(preview.html, /font-size:10pt/);
   assert.ok(extractXlsText(file).includes('Merged cells'));
+});
+
+test('BIFF8 XF border lines and palette colours render per side', t => {
+  const preview = readXlsPreview(fixturePath(t, 'borders.xls', fs.readFileSync(BORDER_FIXTURE)));
+  const html = preview.html;
+  // Thin black box: all four sides resolve through the invariant palette.
+  assert.match(html, /border-left:1px solid #000000/);
+  assert.match(html, /border-right:1px solid #000000/);
+  assert.match(html, /border-top:1px solid #000000/);
+  assert.match(html, /border-bottom:1px solid #000000/);
+  // Thick red top + double blue bottom; unstyled sides suppress the grid.
+  assert.match(html, /border-top:3px solid #ff0000/);
+  assert.match(html, /border-bottom:3px double #0000ff/);
+  assert.match(html, /border-left:none/);
+  // Dashed bright-green left + dotted yellow right.
+  assert.match(html, /border-left:1px dashed #00ff00/);
+  assert.match(html, /border-right:1px dotted #ffff00/);
+  // Hair (1px solid) magenta top/bottom + medium (2px solid) cyan left/right.
+  assert.match(html, /border-left:2px solid #00ffff/);
+  assert.match(html, /border-top:1px solid #ff00ff/);
+  // Plain cells carry no border CSS and keep the default preview grid.
+  assert.match(html, /<td style="background:#fff;text-align:left[^"]*">Plain<\/td>/);
+});
+
+test('BIFF hidden sheets are skipped and embedded graphics get a placeholder note', t => {
+  const preview = readXlsPreview(fixturePath(t, 'hidden.xls', fs.readFileSync(HIDDEN_FIXTURE)));
+  // Visibility 0=visible, 1=hidden, 2=strongly hidden; only visible sheets surface.
+  assert.deepEqual(preview.sections.map(section => section.title), ['Visible', 'Graphics']);
+  assert.deepEqual(preview.sheets.map(sheet => sheet.title), ['Visible', 'Graphics']);
+  assert.doesNotMatch(preview.html, /Should not appear/);
+  const graphics = preview.sheets.find(sheet => sheet.title === 'Graphics');
+  const visible = preview.sheets.find(sheet => sheet.title === 'Visible');
+  assert.match(graphics.html, /sheet-note/);
+  assert.doesNotMatch(visible.html, /sheet-note/);
+  assert.match(preview.html, /Charts and images are not shown in this preview\./);
 });

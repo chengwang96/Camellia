@@ -175,8 +175,9 @@ class RemoteCommands {
     if (action === 'send' && payload.queue !== undefined) fields.push('queue');
     if (QUEUE_ACTIONS.includes(action)) fields.splice(3, fields.length - 3, ...(action === 'queue-resume' ? [] : ['queueId']),
       ...(action === 'queue-edit' ? ['prompt', 'expectedText', 'action'] : action === 'queue-edit-begin' ? ['expectedText']
-        : action === 'queue-edit-save' ? ['editToken', 'prompt']
+        : action === 'queue-edit-save' ? ['editToken', 'prompt', ...(payload.attachments === undefined ? [] : ['attachments'])]
           : action === 'queue-edit-cancel' ? ['editToken'] : action === 'queue-steer' ? ['runId', 'goalId'] : []));
+    if (action === 'queue-edit-save' && payload.preparedPrompt !== undefined) fields.push('preparedPrompt');
     if (action === 'stop-start') fields.splice(3, fields.length - 3, 'startId');
     if (action === 'stop-background-work') {
       fields.splice(3, fields.length - 3, 'tasks');
@@ -400,7 +401,8 @@ class RemoteCommands {
       if (typeof payload.queueId !== 'string' || typeof payload.editToken !== 'string')
         fail(400, 'Queued message edit token required');
       const result = this.queue.saveEdit(id, payload.queueId, payload.prompt, payload.editToken, {
-        source: 'mobile', deviceId });
+        source: 'mobile', deviceId, ...(payload.attachments === undefined ? {} : { attachments: payload.attachments }),
+        ...(payload.preparedPrompt === undefined ? {} : { preparedPrompt: payload.preparedPrompt }) });
       return { ...result, ...this.queue.snapshot(id, { redactAttachments: true }), state: 'accepted' };
     }
     if (payload.action === 'queue-edit-cancel') {

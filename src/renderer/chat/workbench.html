@@ -47,9 +47,9 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         Settings
       </button>
-      <button class="btn-footer" id="importBtn" title="Import local Codex sessions" data-i18n data-i18n-attrs="title">
+      <button class="btn-footer" id="importBtn" title="Manage Codex data" data-i18n data-i18n-attrs="title">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        Import
+        <span data-i18n>Manage Codex data</span>
       </button>
       <button class="btn-footer" id="backToHome" title="Home (Ctrl/Cmd+Shift+H)" data-i18n data-i18n-attrs="title">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg>
@@ -320,14 +320,29 @@
 </div>
 <div class="ws-mask" id="importMask">
   <div class="ws-dialog" role="dialog" aria-modal="true" aria-labelledby="importTitle">
-    <div class="perm-title" id="importTitle" data-i18n>Import local Codex sessions</div>
+    <div class="perm-title" id="importTitle" data-i18n>Manage Codex data</div>
+    <div class="codex-data-switch" id="codexDataSwitch" role="tablist" aria-label="Codex data direction" data-i18n-attrs="aria-label">
+      <button type="button" role="tab" data-codex-tab="import" aria-selected="true"><span data-i18n>From Codex</span></button>
+      <button type="button" role="tab" data-codex-tab="export" aria-selected="false"><span data-i18n>To Codex</span></button>
+    </div>
+    <div id="codexImportPane">
     <p class="ws-hint" data-i18n>Scanning starts only when you open this dialog. Large histories are streamed; only user and assistant text is copied into Camellia. Originals stay untouched. Each conversation is limited to 64 MiB of extracted text or 100,000 messages.</p>
     <p class="ws-hint" data-i18n>Previously imported sessions can be updated here. Only new messages are added; existing Camellia messages are kept.</p>
     <label class="import-row import-all"><input type="checkbox" id="importAll"><span data-i18n>Select all available sessions</span></label>
     <div class="import-list" id="importList"></div>
+    </div>
+    <div id="codexExportPane" hidden>
+      <p class="ws-hint" data-i18n>Exports selected conversations as standard Codex sessions in the local Codex folder. A database backup is created first.</p>
+      <p class="ws-hint" data-i18n>Already imported or exported conversations are refreshed. If Codex has newer messages, export stops so nothing is lost.</p>
+      <p class="ws-hint codex-export-location" id="codexExportLocation"></p>
+      <p class="ws-hint" id="codexExportProgress" role="status" aria-live="polite" hidden></p>
+      <label class="import-row export-all"><input type="checkbox" id="exportAll"><span data-i18n>Select all available conversations</span></label>
+      <div class="import-list" id="exportList"></div>
+    </div>
+    <div class="ws-error" id="importError" role="alert" hidden></div>
     <div class="perm-actions" style="margin-top:14px">
       <button type="button" class="perm-deny" id="importCancel" data-i18n>Cancel</button>
-      <button type="button" class="perm-allow" id="importConfirm" data-i18n>Import / update selected</button>
+      <button type="button" class="perm-allow" id="importConfirm">Import / update selected</button>
     </div>
   </div>
 </div>

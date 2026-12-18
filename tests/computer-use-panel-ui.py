@@ -594,11 +594,25 @@ def check(browser, theme, width, height):
     expect(page.locator('#computerUseApprovalTitle')).to_have_text('Allow access to this website?')
     expect(page.locator('#computerUseApprovalTarget')).to_have_text('https://other.test/path')
     expect(page.locator('#computerUseApprovalOnce')).to_be_visible()
-    expect(page.locator('#computerUseApprovalSession')).to_be_hidden()
+    expect(page.locator('#computerUseApprovalSession')).to_be_visible()
+    expect(page.locator('#computerUseApprovalSession')).to_have_text('Always allow this site in this conversation')
     page.locator('#computerUseApprovalOnce').focus()
     page.keyboard.press('Enter')
     page.wait_for_function('computerCommands.length === 10')
-    assert page.evaluate("computerCommands[9].action === 'confirm' && computerCommands[9].payload.confirmationId === 'origin-1' && computerCommands[9].payload.allow === true")
+    assert page.evaluate("computerCommands[9].action === 'confirm' && computerCommands[9].payload.confirmationId === 'origin-1' && computerCommands[9].payload.allow === true && computerCommands[9].payload.scope === 'once'")
+    expect(page.locator('#computerUseApprovalDialog')).to_be_hidden()
+
+    page.evaluate("""task => {
+      const next = {...task, task_id:'confirm-fixture', status:'running',
+        confirmation:{id:'origin-2', kind:'origin', origin:'https://other.test', url:'https://other.test/path'}};
+      window.currentComputerTask = next;
+      window.deliverComputerUseFor('second-conversation', next, 'confirmation');
+    }""", task)
+    expect(page.locator('#computerUseApprovalDialog')).to_be_visible()
+    page.locator('#computerUseApprovalSession').focus()
+    page.keyboard.press('Enter')
+    page.wait_for_function('computerCommands.length === 11')
+    assert page.evaluate("computerCommands[10].action === 'confirm' && computerCommands[10].payload.confirmationId === 'origin-2' && computerCommands[10].payload.allow === true && computerCommands[10].payload.scope === 'session'")
     expect(page.locator('#computerUseApprovalDialog')).to_be_hidden()
 
     page.evaluate("""task => {
@@ -616,8 +630,8 @@ def check(browser, theme, width, height):
     expect(page.locator('#computerUseApprovalSession')).to_be_hidden()
     page.locator('#computerUseApprovalDeny').focus()
     page.keyboard.press('Enter')
-    page.wait_for_function('computerCommands.length === 11')
-    assert page.evaluate("computerCommands[10].action === 'confirm' && computerCommands[10].payload.confirmationId === 'upload-1' && computerCommands[10].payload.allow === false")
+    page.wait_for_function('computerCommands.length === 12')
+    assert page.evaluate("computerCommands[11].action === 'confirm' && computerCommands[11].payload.confirmationId === 'upload-1' && computerCommands[11].payload.allow === false")
     expect(page.locator('#computerUseApprovalDialog')).to_be_hidden()
 
     page.evaluate("""async () => {

@@ -949,7 +949,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     return window.CamelliaComposerUsage.exactTokens(Number(value) || 0) + ' tok';
   }
   function syncComposerMetricsDock() {
-    $('composerMetrics').hidden = $('composerSpeed').hidden && $('composerTokens').hidden && $('ctxRing').hidden;
+    const empty = $('composerSpeed').hidden && $('composerTokens').hidden && $('ctxRing').hidden;
+    $('composerMetrics').hidden = empty;
+    $('composerMetrics').classList.toggle('is-empty', empty);
   }
   function renderComposerMetrics() {
     const t = window.CamelliaI18n.t;
@@ -971,11 +973,17 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       ? t('{0} turns {1} steps').replace('{0}', String(activityStats.turns || 0)).replace('{1}', String(activityStats.steps))
       : '';
     const activityLabel = [countsText, speedText].filter(Boolean).join(' · ');
+    // A new turn has not reported its first speed sample yet. Keep the dock
+    // legible instead of leaving an unexplained empty strip under the composer.
+    const pendingLabel = !activityLabel && running ? t('Generating…') : '';
+    const activityReading = activityLabel || pendingLabel;
     const activityButton = $('composerSpeed');
-    activityButton.hidden = !activityLabel;
-    if (activityLabel) {
-      $('composerSpeedText').textContent = activityLabel;
-      activityButton.setAttribute('aria-label', activityLabel);
+    activityButton.hidden = !activityReading;
+    if (activityReading) {
+      if (!activityLabel) activityButton.setAttribute('data-pending', 'true');
+      else activityButton.removeAttribute('data-pending');
+      $('composerSpeedText').textContent = activityReading;
+      activityButton.setAttribute('aria-label', activityReading);
       const rows = [];
       if (activityStats && activityStats.llmMs > 0)
         rows.push({ label: t('LLM time'), value: fmtStatsDuration(activityStats.llmMs) });
@@ -989,6 +997,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         title: t('Session statistics'), titleValue: countsText || speedText, rows,
       } : null);
     } else {
+      activityButton.removeAttribute('data-pending');
       $('composerSpeedText').textContent = '';
       window.CamelliaTurnDetails.composerActivity?.(activityButton, null);
     }
@@ -1042,6 +1051,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     setComposerMetrics(null);
     hideContextTip();
   }
+
   function recordComposerResult(ev) {
     if (ev.composerMetrics) return setComposerMetrics(ev.composerMetrics);
     const request = ev.requestUsage || ev.usage;
@@ -1889,13 +1899,27 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     const detail = document.createElement('p');
     detail.textContent = t(message.source === 'desktop' ? 'Computer queued' : 'Mobile queued') + ' · '
       + t('Saving keeps this message\'s source, queue position and attachments.');
-    const files = document.createElement('p');
-    files.className = 'queue-editor-files';
-    files.textContent = (message.attachments || []).map(file => file.name).join(', ');
-    files.hidden = !files.textContent;
     const editor = document.createElement('textarea');
     editor.value = message.text || ''; editor.maxLength = 16000; editor.rows = 6;
     editor.setAttribute('aria-label', t('Queued message'));
+    const rawQueuedAttachments = (message.attachments || []).map((file, index) => ({
+      ...file, attachmentNumber: Number(file.attachmentNumber) || index + 1,
+      attachmentId: file.attachmentId || crypto.randomUUID(),
+    }));
+    const queuedItems = attachmentReferences.numbered(rawQueuedAttachments);
+    if (queuedItems.some(({ number }, index) => number !== index + 1)) {
+      const compact = rawQueuedAttachments.map((file, index) => ({ ...file, attachmentNumber: index + 1 }));
+      editor.value = attachmentReferences.rebase(editor.value, rawQueuedAttachments, compact);
+    }
+    let queuedAttachments = rawQueuedAttachments.map((file, index) => ({ ...file, attachmentNumber: index + 1 }));
+    const addFiles = document.createElement('button');
+    addFiles.type = 'button'; addFiles.className = 'queue-editor-add';
+    addFiles.textContent = t('Add attachments');
+    addFiles.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg><span></span>';
+    addFiles.querySelector('span').textContent = t('Add attachments');
+    const attachmentActions = document.createElement('div');
+    attachmentActions.className = 'queue-editor-attachments-actions';
+    attachmentActions.append(addFiles);
     const status = document.createElement('p');
     status.className = 'queue-editor-status'; status.setAttribute('role', 'status');
     const actions = document.createElement('div'); actions.className = 'queue-editor-actions';
@@ -1903,9 +1927,10 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     cancel.type = 'button'; cancel.textContent = t('Cancel'); cancel.onclick = () => dialog.close();
     const save = document.createElement('button');
     save.type = 'submit'; save.textContent = t('Save');
-    const validate = () => { save.disabled = !editor.value.trim() || editor.value.length > 16000; };
-    editor.addEventListener('input', validate); validate();
-    actions.append(cancel, save); form.append(title, detail, files, editor, status, actions); dialog.append(form);
+    // A file-only message remains valid, and an attachment chip can be the
+    // only visible text after the user removes the last typed character.
+    const validate = () => { save.disabled = editor.value.length > 16000; };
+    actions.append(cancel, save); form.append(title, detail, editor);
     let released = false;
     const release = () => {
       if (released) return;
@@ -1921,8 +1946,14 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       if (context.sessionId !== sessionId || sessionOpenSeq !== openSeq) { dialog.close(); return; }
       save.disabled = true; editor.disabled = true;
       try {
+        const prompt = editor.value.trim();
+        if (!prompt && !queuedAttachments.length) {
+          save.disabled = false; validate();
+          status.textContent = t('Enter a message first');
+          return;
+        }
         const result = await chatApi.messageQueueEditSave({ sessionId, queueId: message.id,
-          prompt: editor.value, editToken });
+          prompt, preparedPrompt: buildPrompt(prompt, queuedAttachments), editToken, attachments: queuedAttachments });
         if (!result?.ok) throw new Error(result?.error || t('Could not edit the queued message'));
         released = true;
         if (context.sessionId === sessionId && sessionOpenSeq === openSeq) applyRemoteQueue(result);
@@ -1932,8 +1963,70 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         editor.disabled = false; validate();
       }
     };
+    const queueEditor = window.CamelliaAttachmentEditor.create(editor, {
+      files: () => queuedAttachments,
+      preview: path => { if (path) void openFilePreview(path); },
+      onChange: () => validate(),
+      removeComposerAttachments(numbers) {
+        const remove = new Set(numbers.map(Number));
+        const next = attachmentReferences.numbered(queuedAttachments)
+          .filter(({ number }) => !remove.has(number)).map(({ file }) => file);
+        if (next.length === queuedAttachments.length) return;
+        queueEditor.remember(true);
+        const before = editor.value;
+        editor.value = attachmentReferences.rebase(before, queuedAttachments, next);
+        queuedAttachments = next.map((file, index) => ({ ...file, attachmentNumber: index + 1 }));
+        const caret = Math.min(String(before).length, editor.value.length);
+        editor.setSelectionRange(caret, caret);
+        queueEditor.sync(true);
+        validate();
+        queueEditor.focus(caret, caret);
+      },
+      restoreFiles(files) {
+        queuedAttachments = files;
+        queueEditor.sync(true);
+        validate();
+      },
+    });
+    addFiles.onclick = async () => {
+      try {
+        const result = await window.dshDesktop.pickAttachments();
+        if (result.canceled) return;
+        const next = queuedAttachments.slice();
+        const added = [];
+        let caret = queueEditor.selection().end;
+        for (const path of result.paths || []) {
+          if (!path) continue;
+          let file = next.find(item => item.path === path);
+          if (!file) {
+            file = { path, name: String(path).split(/[\\/]/).pop(), isImage: isImagePath(path), isVideo: isVideoPath(path),
+              attachmentNumber: next.length + 1, attachmentId: crypto.randomUUID() };
+            next.push(file);
+          }
+          added.push(file);
+        }
+        if (!added.length) return;
+        // Renumber only after every file is in the list so a repeated path
+        // reuses its chip instead of shifting the numbers of later files.
+        const nextFiles = next.map((file, index) => ({ ...file, attachmentNumber: index + 1 }));
+        const references = added.map(file => attachmentReferences.promptReference(
+          nextFiles.find(item => item.path === file.path).attachmentNumber)).join('');
+        queueEditor.remember();
+        queuedAttachments = nextFiles;
+        editor.value = editor.value.slice(0, caret) + references + editor.value.slice(caret);
+        caret += references.length;
+        editor.setSelectionRange(caret, caret);
+        queueEditor.sync(true);
+        validate();
+        queueEditor.focus(caret, caret);
+      } catch (error) {
+        status.textContent = error.message || t('Could not add attachments');
+      }
+    };
+    form.append(attachmentActions, status, actions);
+    dialog.append(form);
     document.body.append(dialog);
-    const queueEditor = window.CamelliaAttachmentEditor.create(editor, { files: () => message.attachments || [] });
+    validate();
     dialog.showModal(); queueEditor.focus(editor.value.length);
     return true;
   }
@@ -4541,9 +4634,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (confirmation) {
       computerUseApprovalMode = 'confirmation';
       computerUseApprovalConfirmationId = String(confirmation.id || '');
-      session.hidden = true;
       once.textContent = t('Allow once');
       if (confirmation.kind === 'upload') {
+        session.hidden = true;
         $('computerUseApprovalKind').textContent = t('File upload');
         $('computerUseApprovalTitle').textContent = t('Allow this file upload?');
         $('computerUseApprovalTarget').textContent = (confirmation.filePaths || []).join('\n');
@@ -4551,6 +4644,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         $('computerUseApprovalGoal').textContent = confirmation.url ? t('Current site') + ': ' + confirmation.url : '';
         $('computerUseApprovalNote').textContent = t('Camellia copies the selected files to a temporary folder for this upload and deletes it afterward.');
       } else {
+        session.hidden = false;
+        session.textContent = t('Always allow this site in this conversation');
         $('computerUseApprovalKind').textContent = t('Website access');
         $('computerUseApprovalTitle').textContent = t('Allow access to this website?');
         $('computerUseApprovalTarget').textContent = confirmation.url || confirmation.origin || '';
@@ -4595,7 +4690,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       if (!window.dshDesktop.computerUseCommand) throw new Error(t('The computer-use controls need the desktop application.'));
       const result = confirmationMode
         ? await window.dshDesktop.computerUseCommand('confirm', {
-          sessionId, taskId, confirmationId, allow: decision === 'approve' })
+          sessionId, taskId, confirmationId, allow: decision === 'approve', scope })
         : await window.dshDesktop.computerUseCommand(decision, { sessionId, taskId, scope });
       if (!result?.ok) throw new Error(result?.error || t('Could not update computer use'));
       const stillCurrent = computerUseApprovalTaskId === taskId;
@@ -4603,7 +4698,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       const nextTask = result.task || result;
       if (context.sessionId === sessionId && stillCurrent && nextTask?.task_id) workPanel.computerUse(nextTask);
       if (context.sessionId === sessionId) setStatus(t(confirmationMode
-        ? decision === 'approve' ? 'Computer use action approved' : 'Computer use action denied'
+        ? decision === 'approve'
+          ? scope === 'session' ? 'Website allowed for this conversation' : 'Computer use action approved'
+          : 'Computer use action denied'
         : decision === 'approve'
           ? scope === 'session' ? 'Computer use approved for this session' : 'Computer use approved'
           : 'Computer use denied'));
