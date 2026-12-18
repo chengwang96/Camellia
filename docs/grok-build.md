@@ -25,6 +25,12 @@ Model metadata includes the default model, context window, supported reasoning e
 
 Grok runs its own agent loop, tools, session persistence, permission requests, and model usage reporting. Camellia maps those events into the shared conversation UI, including text and thinking streams, tools, plans, images, stop, resume, fork, and permission responses. Native session IDs are not transferred between accounts.
 
+Each main-session `response_completed` notification carries provider usage for
+that model call. Camellia forwards it as a step bill so the composer can show
+the same settled-step generation speed as the other engines, excluding prompt
+latency and tool execution. Subagent responses stay with their own task cards
+and are not added to the main composer's step bill.
+
 Camellia's Goal, scheduled-task, web, file-search, and conversation tools are supplied through the same conversation-scoped MCP bridge as the other ACP engines. Global instructions are passed with Grok's `--rules` option rather than overwriting account files.
 
 Subscription usage statistics are separate from provider balance queries. Any API-equivalent cost shown in Usage is an estimate from reported token metadata, not the actual subscription invoice or remaining balance.

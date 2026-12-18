@@ -99,7 +99,8 @@ function patchKimiRuntime(source) {
   const steered = patchKimiSteer(history || source);
   const background = history && patchKimiBackground(steered || history);
   return { patched: background || steered || history, nativeHistory: Boolean(history), nativeSteer: Boolean(steered),
-    ...(background ? { nativeBackgroundTasks: true } : {}) };
+    ...(background ? { nativeBackgroundTasks: true } : {}),
+    ...(history?.includes('session/camellia_stats') ? { nativeComposerStats: true } : {}) };
 }
 function prepareKimiRuntime(runtime) {
   try {

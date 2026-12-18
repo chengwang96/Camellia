@@ -155,11 +155,38 @@ test('DSH session stats arrive as their own update without replacing context occ
   session.sessionId = 'dsh-stats'; session.spec.modeEngine = 'dsh';
   session.running = true; session.replayEvents = []; session.onEvent = event => events.push(event);
   session.update({ sessionUpdate: 'usage_update', used: 123, size: 1000,
-    _meta: { camelliaStats: { decodeMs: 500, decodeTokens: 25 } } });
+    _meta: { camelliaStats: { turns: 2, steps: 3, llmMs: 600, toolMs: 100, ttftMs: 150,
+      ttftSteps: 2, decodeMs: 500, decodeTokens: 25 } } });
   const statsEvent = events.find(event => event.type === 'gui:usage');
-  assert.deepEqual(statsEvent.usage, { session_stats: { decodeMs: 500, decodeTokens: 25 } });
+  assert.deepEqual(statsEvent.usage, { session_stats: { turns: 2, steps: 3, llmMs: 600, toolMs: 100,
+    ttftMs: 150, ttftSteps: 2, decodeMs: 500, decodeTokens: 25 } });
+  session.update({ sessionUpdate: 'usage_update', used: 0, size: 1,
+    _meta: { camelliaStats: { turns: 1, steps: 1 } } });
+  assert.deepEqual(events.at(-1).usage, { session_stats: { turns: 1, steps: 1 } });
   session.update({ sessionUpdate: 'usage_update', used: 123, size: 1000 });
-  assert.equal(events.filter(event => event.type === 'gui:usage').length, 1);
+  assert.deepEqual(events.filter(event => event.type === 'gui:usage').map(event => event.usage),
+    [statsEvent.usage, { session_stats: { turns: 1, steps: 1 } }, { input_tokens: 123, context_window: 1000 }]);
+  session.update({ sessionUpdate: 'usage_update', used: 0, size: 1,
+    _meta: { camelliaUsage: { inputTokens: 40, outputTokens: 5, cacheReadTokens: 100 },
+      camelliaStep: { decodeMs: 90, decodeTokens: 5 } } });
+  assert.deepEqual(events.at(-1).stepUsage, { input_tokens: 40, output_tokens: 5, cache_read_input_tokens: 100 });
+  assert.deepEqual(events.at(-1).nativeStep, { decodeMs: 90, decodeTokens: 5 });
+  assert.equal(events.at(-1).usage.context_window, undefined, 'the transport placeholder is never a context window');
+});
+
+test('Antigravity reports the latest call without turning snapshots into step bills', t => {
+  const { session } = fixture(t), events = [];
+  session.sessionId = 'antigravity-usage'; session.spec.modeEngine = 'antigravity';
+  session.running = true; session.replayEvents = []; session.onEvent = event => events.push(event);
+  session.update({ sessionUpdate: 'camellia_usage', stepId: 1,
+    usage: { inputTokens: 40, outputTokens: 10, cacheReadTokens: 20 } });
+  session.update({ sessionUpdate: 'camellia_usage', stepId: 2,
+    usage: { inputTokens: 60, outputTokens: 15, cacheReadTokens: 30 } });
+  assert.deepEqual(events.map(event => event.lastCallUsage), [
+    { input_tokens: 40, output_tokens: 10, cache_read_input_tokens: 20 },
+    { input_tokens: 60, output_tokens: 15, cache_read_input_tokens: 30 },
+  ]);
+  assert.equal(events.some(event => event.stepUsage), false);
 });
 
 test('DSH restores historical composer stats once the native session is open', async t => {
@@ -169,13 +196,15 @@ test('DSH restores historical composer stats once the native session is open', a
   const calls = [];
   session.request = async (method, params) => {
     calls.push([method, params.sessionId]);
-    return { decodeMs: 750, decodeTokens: 30 };
+    return { turns: 1, steps: 2, llmMs: 900, toolMs: 0, ttftMs: 120, ttftSteps: 1,
+      decodeMs: 750, decodeTokens: 30 };
   };
   await session.restoreComposerStats();
   await session.restoreComposerStats();
   assert.deepEqual(calls, [['session/camellia_stats', 'dsh-stored']]);
   assert.deepEqual(events.find(event => event.type === 'gui:usage').usage,
-    { session_stats: { decodeMs: 750, decodeTokens: 30 } });
+    { session_stats: { turns: 1, steps: 2, llmMs: 900, toolMs: 0, ttftMs: 120, ttftSteps: 1,
+      decodeMs: 750, decodeTokens: 30 } });
 });
 
 test('Kimi waits for a task follow-up that races the original prompt response', async t => {

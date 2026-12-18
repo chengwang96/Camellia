@@ -66,6 +66,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   // A harness handoff keeps running while the user opens another conversation.
   // Track each origin separately so unrelated conversations stay usable.
   const handoffSessions = new Map();
+  // A harness chosen in the selector is only a pending selection for existing
+  // conversations. Sending the next message confirms and performs the switch.
+  const pendingSwitches = new Map();
   const manualCompactions = new Set();
   const storageCompactions = new Map();
   // A stalled native handoff must not leave its origin locked indefinitely.
@@ -81,20 +84,11 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   let pendingTools = {};      // tool_use_id -> card handle
   let runStartedAt = 0;
   let runTimer = null;
-  let lastUsage = null;       // usage object from the last result event
-  let lastCallUsage = null;   // usage of the latest single API call in the turn
+  let lastCallUsage = null;
   let contextUsage = null;
-  let conversationTokenTotal = 0;
-  // Durable per-request totals keep the composer panel exact across background
-  // replies, child agents and cache buckets instead of only a running sum.
-  let conversationUsageRequests = [];
-  // DSH-compatible session decode throughput. Each settled assistant message
-  // contributes its provider output tokens over first-token -> completion; the
-  // reading deliberately ignores prompt time, tool time and idle between steps.
-  let composerSpeedStats = { decodeMs: 0, decodeTokens: 0 };
-  let speedStepStartedAt = 0;
-  let speedFirstTokenAt = 0;
-  let speedSessionStats = null;
+  let composerMetrics = {};
+  // Older bridges send individual request views instead of a session snapshot.
+  const usageRequests = new Map();
   let attachments = [];       // [{ path, name, isImage }]
   let cardActionDraft = null;
   let messageQueue = [];
@@ -252,6 +246,38 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     }
     if (kind === 'draft' && saved && cacheDraftPresence(key, value)) sidebar.draftChanged(key);
     return saved;
+  }
+  function pendingSwitchFor(sessionId = context.sessionId) {
+    if (!sessionId) return null;
+    const saved = pendingSwitches.get(sessionId) || readUi('pending-switch:' + sessionId);
+    if (!saved || !Object.hasOwn(ENGINE_SHORT_NAMES, saved.engine)) return null;
+    const value = { engine: saved.engine, mode: saved.mode === 'markdown' ? 'markdown' : 'direct' };
+    pendingSwitches.set(sessionId, value);
+    return value;
+  }
+  function savePendingSwitch(sessionId, value) {
+    if (!sessionId) return;
+    if (!value) {
+      pendingSwitches.delete(sessionId);
+      writeUi('pending-switch:' + sessionId, null);
+      return;
+    }
+    const normalized = { engine: value.engine, mode: value.mode === 'markdown' ? 'markdown' : 'direct' };
+    pendingSwitches.set(sessionId, normalized);
+    writeUi('pending-switch:' + sessionId, normalized);
+  }
+  function adoptCommittedEngine(sessionId, engine) {
+    if (!sessionId || !Object.hasOwn(ENGINE_SHORT_NAMES, engine)) return false;
+    const pending = pendingSwitchFor(sessionId);
+    if (pending && pending.engine === engine) savePendingSwitch(sessionId, null);
+    if (sessionId !== context.sessionId) return true;
+    if (pending && pending.engine !== engine && engine !== loadedEngine) return false;
+    loadedEngine = engine;
+    if (harnessId !== engine) { applyChatHarness(engine); void loadSettings(); }
+    $('engineSwitch').value = engine;
+    updateSwitchHint();
+    updateConversationControls();
+    return true;
   }
   let draftSaveTimer = 0;
   function scheduleDraftSave() {
@@ -898,8 +924,13 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
 
   function fmtTokens(n) {
     n = Number(n) || 0;
-    if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
-    if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+    const compact = window.CamelliaComposerUsage?.compactTokens;
+    if (compact) return compact(n);
+    const scaled = candidate => candidate >= 100
+      ? String(Math.round(candidate))
+      : String(Math.round(candidate * 10) / 10);
+    if (n >= 1e6) return scaled(n / 1e6) + 'M';
+    if (n >= 1e3) return scaled(n / 1e3) + 'K';
     return String(n);
   }
   function fmtDuration(ms) {
@@ -907,76 +938,131 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (s < 60) return s + 's';
     return Math.floor(s / 60) + 'm' + (s % 60) + 's';
   }
-  function usageTotal(usage) {
-    if (!usage) return 0;
-    return (usage.input_tokens || 0) + (usage.output_tokens || 0)
-      + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0);
+  function fmtStatsDuration(ms) {
+    const t = window.CamelliaI18n.t;
+    const seconds = Math.max(0, Number(ms) || 0) / 1000;
+    if (seconds < 60) return String(Math.round(seconds * 10) / 10) + t('s');
+    const whole = Math.round(seconds);
+    return Math.floor(whole / 60) + t('m') + (whole % 60) + t('s');
   }
-  function recordConversationUsage(usage) {
-    if (usage && typeof usage === 'object' && !Array.isArray(usage)) conversationUsageRequests.push(usage);
-    const total = usageTotal(usage);
-    if (total > 0) conversationTokenTotal += total;
-    renderComposerMetrics();
+  function exactTokenText(value) {
+    return window.CamelliaComposerUsage.exactTokens(Number(value) || 0) + ' tok';
+  }
+  function syncComposerMetricsDock() {
+    $('composerMetrics').hidden = $('composerSpeed').hidden && $('composerTokens').hidden && $('ctxRing').hidden;
   }
   function renderComposerMetrics() {
-    const speed = $('composerSpeed');
-    const speedText = $('composerSpeedText');
-    // A sessionStats reading is authoritative for engines that report it; the
-    // local fold is only the fallback for engines that do not.
-    const reading = window.CamelliaComposerSpeed?.composerSpeed(
-      speedSessionStats || (composerSpeedStats.decodeMs > 0 ? composerSpeedStats : null));
-    // Keep both meters in the composer from the first frame. Before provider
-    // usage arrives they explicitly say they are still calculating, rather
-    // than disappearing or claiming zero.
-    const speedLabel = window.CamelliaComposerSpeed?.composerSpeedText(reading)
-      || window.CamelliaI18n.t('Calculating…');
-    speed.hidden = false;
-    speedText.textContent = speedLabel;
-    speed.setAttribute('aria-label', reading
-      ? `${window.CamelliaI18n.t('Generation speed')}: ${speedText.textContent}. `
-        + `${Math.round(reading.tokens)} ${window.CamelliaI18n.t('output tokens in')} ${fmtDuration(reading.elapsedMs)}`
-      : `${window.CamelliaI18n.t('Generation speed')}: ${window.CamelliaI18n.t('Calculating…')}`);
-    speed.title = reading ? '' : window.CamelliaI18n.t('Generation speed is calculated after the reply settles.');
-    const total = $('composerTokens');
-    const totalText = $('composerTokensText');
-    const count = Math.max(0, Number(conversationTokenTotal) || 0);
-    total.hidden = false;
-    total.title = '';
-    if (count > 0) {
-      totalText.textContent = fmtTokens(count) + ' tok';
-      total.setAttribute('aria-label', `${window.CamelliaI18n.t('Conversation tokens')}: ${fmtTokens(count)}`);
-      window.CamelliaTurnDetails?.conversationUsage?.(total, conversationUsageRequests);
-      total.disabled = false;
+    const t = window.CamelliaI18n.t;
+    const composerUsage = window.CamelliaComposerUsage;
+    const { formatTokensPerSecond } = window.CamelliaComposerSpeed;
+
+    const statsFor = raw => {
+      const stats = composerUsage.normalizeStats(raw);
+      if (!stats) return null;
+      const speed = stats.decodeMs > 0
+        ? t('{0} tok/s').replace('{0}', formatTokensPerSecond(stats.decodeTokens / (stats.decodeMs / 1000)))
+        : '';
+      return { stats, speed };
+    };
+    const activity = statsFor(composerMetrics.sessionStats) || statsFor(composerMetrics.speedStats);
+    const activityStats = activity?.stats || null;
+    const speedText = activity?.speed || '';
+    const countsText = activityStats && activityStats.steps > 0
+      ? t('{0} turns {1} steps').replace('{0}', String(activityStats.turns || 0)).replace('{1}', String(activityStats.steps))
+      : '';
+    const activityLabel = [countsText, speedText].filter(Boolean).join(' · ');
+    const activityButton = $('composerSpeed');
+    activityButton.hidden = !activityLabel;
+    if (activityLabel) {
+      $('composerSpeedText').textContent = activityLabel;
+      activityButton.setAttribute('aria-label', activityLabel);
+      const rows = [];
+      if (activityStats && activityStats.llmMs > 0)
+        rows.push({ label: t('LLM time'), value: fmtStatsDuration(activityStats.llmMs) });
+      if (activityStats && activityStats.toolMs > 0)
+        rows.push({ label: t('Tool time'), value: fmtStatsDuration(activityStats.toolMs) });
+      if (activityStats && activityStats.ttftSteps > 0)
+        rows.push({ label: t('Avg time to first token (TTFT)'), value: fmtStatsDuration(activityStats.ttftMs / activityStats.ttftSteps) });
+      if (speedText) rows.push({ label: t('Tokens per second (TPS)'), value: speedText });
+      activityButton.setAttribute('aria-disabled', String(rows.length === 0));
+      window.CamelliaTurnDetails.composerActivity?.(activityButton, rows.length ? {
+        title: t('Session statistics'), titleValue: countsText || speedText, rows,
+      } : null);
     } else {
-      totalText.textContent = window.CamelliaI18n.t('Calculating…');
-      total.setAttribute('aria-label', `${window.CamelliaI18n.t('Conversation tokens')}: ${window.CamelliaI18n.t('Calculating…')}`);
-      total.disabled = false;
-      total.title = window.CamelliaI18n.t('Token usage is calculated after the reply settles.');
+      $('composerSpeedText').textContent = '';
+      window.CamelliaTurnDetails.composerActivity?.(activityButton, null);
     }
-    if (ctxTip) ctxTip.textContent = $('ctxRing').dataset.tip || '';
+
+    const summary = window.CamelliaTurnDetails.conversationUsageDetails([composerMetrics, ...usageRequests.values()]);
+    const model = summary?.model;
+    const numberOrZero = value => Number.isFinite(value) && value >= 0 ? value : 0;
+    const uncached = numberOrZero(model?.input);
+    const cacheRead = numberOrZero(model?.cacheRead);
+    const cacheWrite = numberOrZero(model?.cacheWrite);
+    const billed = uncached + cacheRead + cacheWrite;
+    const output = numberOrZero(model?.output);
+    const total = summary?.total || 0;
+    const childTokens = summary?.childTokens || 0;
+    const usageVisible = Boolean(summary) && (billed + output > 0 || childTokens > 0);
+    const totalButton = $('composerTokens');
+    totalButton.hidden = !usageVisible;
+    if (usageVisible) {
+      const cacheHit = billed > 0 ? composerUsage.formatCacheHitPercent(cacheRead, billed, 0) : null;
+      const totalText = fmtTokens(total) + ' tok';
+      const cacheText = cacheHit !== null ? t('Cache hit {0}%').replace('{0}', cacheHit) : '';
+      const label = [totalText, cacheText].filter(Boolean).join(' · ');
+      $('composerTokensText').textContent = label;
+      totalButton.setAttribute('aria-label', label);
+      const rows = [];
+      if (cacheHit !== null) rows.push({ label: t('Cache hit'), value: cacheHit + '%' });
+      rows.push({ label: t('Uncached input'), value: exactTokenText(uncached) });
+      rows.push({ label: t('Cache read'), value: exactTokenText(cacheRead) });
+      if (cacheWrite !== 0) rows.push({ label: t('Cache write'), value: exactTokenText(cacheWrite) });
+      rows.push({ label: t('Output'), value: exactTokenText(output) });
+      if (summary.childTasks > 0)
+        rows.push({ label: t('Subagents · {0}').replace('{0}', String(summary.childTasks)), value: exactTokenText(childTokens) });
+      window.CamelliaTurnDetails.composerUsage?.(totalButton, {
+        title: t('Token usage'), titleValue: exactTokenText(total), rows,
+      });
+    } else {
+      $('composerTokensText').textContent = '';
+      window.CamelliaTurnDetails.composerUsage?.(totalButton, null);
+    }
+    syncComposerMetricsDock();
+  }
+  function setComposerMetrics(snapshot) {
+    usageRequests.clear();
+    composerMetrics = snapshot || {};
+    lastCallUsage = null;
+    contextUsage = snapshot?.context ? { ...snapshot.context, model: snapshot.contextModel, engine: snapshot.contextEngine } : null;
+    renderComposerMetrics();
+    updateCtxRing();
   }
   function resetComposerMetrics() {
-    conversationTokenTotal = 0;
-    conversationUsageRequests = [];
-    composerSpeedStats = { decodeMs: 0, decodeTokens: 0 };
-    speedStepStartedAt = 0;
-    speedFirstTokenAt = 0;
-    speedSessionStats = null;
+    setComposerMetrics(null);
+    hideContextTip();
+  }
+  function recordComposerResult(ev) {
+    if (ev.composerMetrics) return setComposerMetrics(ev.composerMetrics);
+    const request = ev.requestUsage || ev.usage;
+    if (request) usageRequests.set(ev.userSeq ?? ev.assistantSeq ?? Symbol(), request);
+    const speedStats = ev.turnMetrics?.speedStats || ev.speedStats;
+    composerMetrics = window.CamelliaComposerUsage.addReply(composerMetrics, { turnMetrics: { speedStats } });
     renderComposerMetrics();
   }
-  function startSpeedStep(at = Date.now()) {
-    speedStepStartedAt = at;
-    speedFirstTokenAt = 0;
-  }
-  function noteSpeedToken(at = Date.now()) {
-    if (speedStepStartedAt && !speedFirstTokenAt) speedFirstTokenAt = at;
-  }
-  function settleSpeedStep(usage, at = Date.now()) {
-    if (!usage) return;
-    const step = { startedAt: speedStepStartedAt, firstTokenAt: speedFirstTokenAt || at, completedAt: at, usage };
-    composerSpeedStats = window.CamelliaComposerSpeed?.addStep(composerSpeedStats, step) || composerSpeedStats;
-    speedStepStartedAt = 0;
-    speedFirstTokenAt = 0;
+  function restoreComposerMetrics(messages, snapshot, sessionStats) {
+    if (snapshot) return setComposerMetrics(snapshot);
+    const covered = new Map();
+    for (const row of messages) if (row.requestUsage) covered.set(row.userSeq, row.requestUsage);
+    let metrics = { sessionStats };
+    for (const row of messages) {
+      if (row.role !== 'assistant' || row.internal) continue;
+      metrics = window.CamelliaComposerUsage.addReply(metrics, row);
+      if (!covered.has(row.userSeq) && row.usage) covered.set(row.seq == null ? Symbol() : 'row-' + row.seq, row.usage);
+    }
+    // Legacy responses have no engine/model binding for the latest sample.
+    setComposerMetrics({ sessionStats, speedStats: metrics.speedStats, context: metrics.context });
+    for (const [key, request] of covered) usageRequests.set(key, request);
     renderComposerMetrics();
   }
 
@@ -1092,6 +1178,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   }
   window.addEventListener('camellia:language', () => {
     renderModelPill();
+    renderComposerMetrics();
     updateCtxRing();
     renderMessageQueue();
     if (!context.sessionId) $('headerTitle').textContent = window.CamelliaI18n.t('New session');
@@ -2907,9 +2994,13 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     const atts = state.div.messageData.attachments.filter(item => !item.autoOverflow || text === state.div.messageData.text);
     if (!text && !atts.length) { showMessageEditStatus(state, 'Message cannot be empty', true); return; }
     const originalText = state.div.messageData.text, originalAt = state.div.messageData.at;
-    const sendContext = { sessionId: state.sessionId, openSeq: sessionOpenSeq, dispatched: true, cancelled: false };
+    const pendingSwitch = pendingSwitchFor(state.sessionId);
+    const switchNow = Boolean(pendingSwitch && pendingSwitch.engine === harnessId && loadedEngine !== harnessId);
+    const sendContext = { sessionId: state.sessionId, openSeq: sessionOpenSeq, dispatched: true, cancelled: false,
+      engine: harnessId, ...(switchNow ? { switchMode: pendingSwitch.mode, switchFrom: loadedEngine } : {}) };
     pendingConversationSends.set(state.sessionId, sendContext);
     sending = true; restoringRun = true; acceptSessionEvents = true;
+    clearTransientHandoffStatus();
     // Hide the old reply until the backend accepts the revision. Keeping its
     // nodes connected preserves iframe state and resource listeners if the
     // edit is rejected. Actual removal is permanent and triggers disposal.
@@ -2932,7 +3023,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     suspendMessageEditor(state, text, Date.now());
     const pendingRow = showPendingSend(state.sessionId, state.div, 'Restarting this turn…', 'Stop resending');
     turnEl = null; blocks = {}; pendingTools = {}; todoItems = null; todoPanelEl = null;
-    turnEngine = loadedEngine || harnessId;
+    turnEngine = harnessId;
     setRunning(true);
     scrollToLatest();
     updateConversationControls();
@@ -2940,13 +3031,16 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     try {
       sendContext.dispatched = true;
       res = await chatApi.send({ sessionId: state.sessionId, workspaceId: context.workspaceId, editSeq: state.div.messageData.seq,
-        prompt: buildPrompt(text, atts), displayText: text, attachments: atts });
+        prompt: buildPrompt(text, atts), displayText: text, attachments: atts,
+        ...(sendContext.switchMode ? { switchMode: sendContext.switchMode, switchFrom: sendContext.switchFrom } : {}) });
     } catch (error) { res = { ok: false, error: error.message }; }
     if (pendingConversationSends.get(state.sessionId) === sendContext) pendingConversationSends.delete(state.sessionId);
     if (sendContext.openSeq !== sessionOpenSeq) {
       discardPreviousReply();
       pendingRow.remove();
       void sidebar.load();
+      if (res?.ok || (res?.engine && pendingSwitchFor(state.sessionId)?.engine === res.engine))
+        savePendingSwitch(state.sessionId, null);
       if (!res?.ok) {
         const cancelled = res?.cancelled || window.CamelliaContextOverflow.requestCancelledText(res?.error);
         failedMessageEdits.set(state.sessionId, { seq: state.div.messageData.seq, text: draftText,
@@ -2961,6 +3055,12 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     }
     sending = false;
     if (!res?.ok) {
+      if (res?.engine && (res.engine === pendingSwitchFor(state.sessionId)?.engine || res.engine !== loadedEngine)) {
+        const adopted = adoptCommittedEngine(state.sessionId, res.engine);
+        if (adopted && sendContext.switchMode && res.engine === sendContext.engine)
+          void Promise.resolve(window.dshDesktop.conversationSwitch?.({ engine: res.engine,
+            sessionId: state.sessionId, navigate: true, inPlace: true })).catch(() => {});
+      }
       pendingRow.remove();
       for (let node = state.div.nextSibling; node;) {
         const next = node.nextSibling;
@@ -2988,7 +3088,12 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     state.div.messageData.seq = res.userSeq;
     if (res.overflowAttachments || state.div.messageData.attachments.some(item => item.autoOverflow))
       syncOverflowAttachments(state.div, res.overflowAttachments || atts);
-    currentRunId = res.runId; acceptSessionEvents = true; loadedEngine = harnessId;
+    if (sendContext.switchMode || pendingSwitchFor(state.sessionId)) {
+      adoptCommittedEngine(state.sessionId, harnessId);
+      void Promise.resolve(window.dshDesktop.conversationSwitch?.({ engine: harnessId,
+        sessionId: state.sessionId, navigate: true, inPlace: true })).catch(() => {});
+    } else loadedEngine = harnessId;
+    currentRunId = res.runId; acceptSessionEvents = true;
     followRunOutput = true; restoringRun = false;
     for (const event of eventsDuringRestore.splice(0)) handleEvent(event);
     updateConversationControls(); void sidebar.load();
@@ -3901,7 +4006,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   }
   let compactionClockTimer = null;
   function refreshCompactionClocks() {
-    const rows = chat.querySelectorAll('.context-compaction[data-state="running"]');
+    const rows = chat.querySelectorAll('.context-compaction[data-state="running"], .handoff-progress[data-state="running"]');
     for (const row of rows) {
       const element = row.querySelector('.context-compaction-duration');
       if (!element) continue;
@@ -4003,6 +4108,80 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (running && !compactionClockTimer) compactionClockTimer = setInterval(refreshCompactionClocks, 1000);
     if (historyBefore === undefined) maybeScroll(was);
   }
+  function handoffLabel(handoff) {
+    const from = ENGINE_SHORT_NAMES[handoff.from] || handoff.from || '';
+    const to = ENGINE_SHORT_NAMES[handoff.to] || handoff.to || '';
+    if (handoff.state === 'running')
+      return handoff.text || (handoff.mode === 'markdown'
+        ? 'Starting a new session in the target engine with the handoff…' : 'Preparing engine…');
+    if (handoff.mode === 'direct') {
+      if (handoff.state === 'completed') return 'Continuing with {0}'.replace('{0}', to || from || 'Harness');
+      return handoff.state === 'cancelled' ? 'Switching harness canceled' : 'Switching harness failed';
+    }
+    if (handoff.state === 'completed')
+      return 'Markdown handoff: {0} → {1}'.replace('{0}', from || 'Harness').replace('{1}', to || 'Harness');
+    return handoff.state === 'cancelled' ? 'Markdown handoff canceled' : 'Markdown handoff failed';
+  }
+  function clearTransientHandoffStatus() {
+    chat.querySelectorAll('.handoff-progress[data-state="failed"]:not([data-seq]), .handoff-progress[data-state="cancelled"]:not([data-seq])')
+      .forEach(row => row.remove());
+  }
+  function renderHandoffStatus(handoff, historyBefore, { replay = false } = {}) {
+    if (!handoff) return;
+    const was = historyBefore === undefined && nearBottom();
+    if (historyBefore === undefined && handoff.state === 'running') clearTransientHandoffStatus();
+    let row = handoff.seq ? chat.querySelector('.handoff-progress[data-seq="' + handoff.seq + '"]') : null;
+    if (!row && historyBefore === undefined) row = chat.querySelector('.handoff-progress[data-state="running"]:not([data-seq])');
+    if (!row && replay && historyBefore === undefined && ['failed', 'cancelled'].includes(handoff.state))
+      row = [...chat.querySelectorAll('.handoff-progress:not([data-seq])')].filter(el => el.dataset.state === handoff.state).at(-1) || null;
+    if (!row) {
+      row = document.createElement('div');
+      row.className = 'handoff-progress';
+      row.setAttribute('role', 'status');
+      row.setAttribute('aria-live', 'polite');
+      row.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 7h13l-3-3m3 3-3 3M20 17H7l3-3m-3 3 3 3"/></svg><span data-i18n></span>';
+      chat.insertBefore(row, (historyBefore === undefined ? turnEl : historyBefore) || null);
+    }
+    row.dataset.state = handoff.state;
+    if (handoff.seq) row.dataset.seq = String(handoff.seq);
+    else delete row.dataset.seq;
+    row.querySelector('span').textContent = handoffLabel(handoff);
+    let errorEl = row.querySelector('.context-compaction-error');
+    if (handoff.state === 'failed' && handoff.error) {
+      row.dataset.handoffError = String(handoff.error);
+      if (!errorEl) { errorEl = document.createElement('div'); errorEl.className = 'context-compaction-error'; row.appendChild(errorEl); }
+      errorEl.textContent = handoff.error;
+    } else {
+      delete row.dataset.handoffError;
+      errorEl?.remove();
+    }
+    let open = row.querySelector('.handoff-open');
+    if (handoff.state === 'completed' && handoff.mode === 'markdown' && handoff.file) {
+      if (!open) {
+        open = document.createElement('button');
+        open.type = 'button'; open.className = 'handoff-open'; open.dataset.i18n = ''; open.textContent = 'Open Markdown';
+        row.appendChild(open);
+      }
+      open.onclick = () => window.dshDesktop.conversationOpenHandoff({ sessionId: context.sessionId, file: handoff.file });
+    } else open?.remove();
+    const running = handoff.state === 'running';
+    if (running) row.dataset.compactionStartedAt = Number.isFinite(handoff.startedAt) ? handoff.startedAt
+      : Number.isFinite(handoff.elapsedMs) ? Date.now() - handoff.elapsedMs : row.dataset.compactionStartedAt || Date.now();
+    const durationMs = running ? Math.max(0, Date.now() - Number(row.dataset.compactionStartedAt))
+      : handoff.durationMs ?? handoff.elapsedMs
+        ?? (row.dataset.compactionStartedAt ? Math.max(0, Date.now() - Number(row.dataset.compactionStartedAt)) : NaN);
+    let durationEl = row.querySelector('.context-compaction-duration');
+    if (Number.isFinite(durationMs) && durationMs >= 0) {
+      if (!durationEl) { durationEl = document.createElement('span'); durationEl.className = 'context-compaction-duration'; durationEl.setAttribute('aria-live', 'off'); row.appendChild(durationEl); }
+      durationEl.dataset.compactionMs = durationMs;
+      durationEl.dataset.running = running;
+      compactionDurationText(durationEl);
+    } else if (durationEl) durationEl.remove();
+    if (!running) delete row.dataset.compactionStartedAt;
+    refreshCompactionClocks();
+    if (running && !compactionClockTimer) compactionClockTimer = setInterval(refreshCompactionClocks, 1000);
+    if (historyBefore === undefined) maybeScroll(was);
+  }
   function backgroundWorkText(tasks) {
     const first = tasks[0] || {};
     const detail = tasks.length > 1 ? window.CamelliaI18n.t('{0} background tasks').replace('{0}', tasks.length)
@@ -4076,8 +4255,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     } catch { /* diagnostics must never break the transcript */ }
   }
   function handleConversationStatus(status) {
-    let { sessionId, text, compaction, replay = false } = status;
-    if (!replay && compaction && historyOpening && restoringRun && sessionId === context.sessionId) {
+    let { sessionId, text, compaction, handoff, replay = false } = status;
+    if (handoff && handoff.text === undefined && text) handoff = { ...handoff, text };
+    if (!replay && (compaction || handoff) && historyOpening && restoringRun && sessionId === context.sessionId) {
       compactionStatusesDuringRestore.push(status);
       return;
     }
@@ -4094,15 +4274,27 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     // The transcript marker owns the compaction progress. Mirroring its text
     // into the in-turn run row would print the same sentence twice inside the
     // transcript, so the row keeps its own neutral placeholder meanwhile.
-    const runText = compaction?.state === 'running' ? 'Working…' : text;
+    const runText = compaction?.state === 'running' || handoff?.state === 'running' ? 'Working…' : text;
     if (text && compaction?.native && compaction.state === 'running') text = compactionLabel(compaction);
     if (pending) pending.phase = text;
     if (compaction && ['failed', 'cancelled'].includes(compaction.state))
       discardRestoredPendingSend(sessionId, compaction.error || (compaction.state === 'cancelled' ? 'Compaction canceled' : 'Compaction failed'));
+    if (handoff && ['failed', 'cancelled'].includes(handoff.state))
+      discardRestoredPendingSend(sessionId, handoff.error || (handoff.state === 'cancelled' ? 'Handoff canceled' : 'Handoff failed'));
+    if (handoff?.state === 'completed' && handoff.to && sessionId === context.sessionId
+        && pendingSwitchFor(sessionId)?.engine === handoff.to) {
+      // The handoff commits the new engine before the user's message is sent,
+      // so adopt it here even if that message later fails or is cancelled.
+      adoptCommittedEngine(sessionId, handoff.to);
+    }
     if (sessionId !== context.sessionId) return;
     conversationPhase = text; conversationPhaseSessionId = sessionId;
     updateHandoffStop();
-    if (statusText === 'Stopping…') { renderCompactionStatus(compaction, undefined, { replay }); return; }
+    if (statusText === 'Stopping…') {
+      renderCompactionStatus(compaction, undefined, { replay });
+      renderHandoffStatus(handoff, undefined, { replay });
+      return;
+    }
     if (text) {
       setStatus(text);
       if (running || pending) setRunStatus(runText);
@@ -4111,16 +4303,12 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       setRunStatus('Waiting for the engine to respond…');
     }
     renderCompactionStatus(compaction, undefined, { replay });
+    renderHandoffStatus(handoff, undefined, { replay });
   }
   function startRunTicker() {
     runStartedAt = Date.now();
-    composerSpeedStats = { decodeMs: 0, decodeTokens: 0 };
-    startSpeedStep(runStartedAt);
-    speedSessionStats = null;
-    renderComposerMetrics();
     clearInterval(runTimer);
     runTimer = setInterval(() => {
-      renderComposerMetrics();
       if (statusText === 'Stopping…' || pendingQuestion) return;
       setStatus((conversationPhase || 'Running…') + " · Elapsed " + fmtDuration(Date.now() - runStartedAt));
     }, 1000);
@@ -4128,90 +4316,94 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   }
   function stopRunTicker() {
     clearInterval(runTimer); runTimer = null; conversationPhase = ''; conversationPhaseSessionId = null;
-    renderComposerMetrics();
   }
 
   // ---------- context usage ring ----------
   let modelCtxCaps = new Map();
   let ctxTip = null;
-  function contextTokens(usage) {
-    return usage ? (usage.input_tokens || usage.prompt_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0) : 0;
-  }
+  const CTX_CIRCUMFERENCE = 2 * Math.PI * 5.5;
   function updateCtxRing() {
     const ring = $('ctxRing');
-    if (contextTokens(lastCallUsage) > 0) contextUsage = lastCallUsage;
-    else if (!contextUsage && !lastCallUsage && contextTokens(lastUsage) > 0) contextUsage = lastUsage;
-    const usage = contextUsage;
+    const { contextTokens } = window.CamelliaComposerUsage;
+    if (lastCallUsage && lastCallUsage !== contextUsage && window.CamelliaComposerUsage.contextSample({ lastCallUsage })) {
+      contextUsage = lastCallUsage = { ...lastCallUsage, model: currentModel, engine: harnessId };
+    }
+    const matches = (!contextUsage?.model || contextUsage.model === currentModel)
+      && (!contextUsage?.engine || contextUsage.engine === harnessId);
+    const usage = matches ? contextUsage : null;
     const limits = accountSubscription()
       ? { contextWindow: accountModels.find(model => model.id === currentModel)?.contextWindow }
       : modelCtxCaps.get(currentModel) || modelCtxCaps.get(currentModel.replace(/:cloud$/, ''));
-    const cap = usage?.context_window || limits?.effectiveWindow || limits?.contextWindow || limits?.maxContext;
-    const used = contextTokens(usage);
-    // The ring only means something when the selected model has a known
-    // window. Unknown windows stay absent; a known window waits for usage.
-    if (!cap) {
+    const cap = [usage?.context_window, limits?.effectiveWindow, limits?.contextWindow, limits?.maxContext]
+      .find(value => Number.isFinite(value) && value > 0);
+    const used = usage ? contextTokens(usage) : null;
+    // DSH ContextMeter renders only once both pressure and capacity are known.
+    // Missing route capacity or missing usage keeps the ring absent.
+    if (!usage || !cap) {
       ring.hidden = true;
       $('ctxRingLabel').textContent = '';
       delete ring.dataset.tip;
-      ring.removeAttribute('title');
-      ctxTip?.remove(); ctxTip = null;
+      ring.removeAttribute('aria-label');
+      hideContextTip();
+      syncComposerMetricsDock();
       return;
     }
-    if (!used) {
-      ring.hidden = false;
-      $('ctxRingLabel').textContent = '';
-      ring.setAttribute('aria-label', window.CamelliaI18n.t('Context usage: {0}').replace('{0}', window.CamelliaI18n.t('Calculating…')));
-      $('ctxFill').style.strokeDasharray = '0 97.39';
-      $('ctxFill').classList.remove('hot');
-      $('ctxFill').classList.add('calculating');
-      ring.dataset.tip = window.CamelliaI18n.t('Context used: {0} / {1} tokens ({2}%)')
-        .replace('{0}', window.CamelliaI18n.t('Calculating…')).replace('{1}', fmtTokens(cap)).replace('{2}', '—');
-      return;
-    }
-    const pct = cap ? Math.min(100, Math.round(used / cap * 100)) : 0;
+    const pct = Math.min(100, Math.round(used / cap * 100));
     ring.hidden = false;
     $('ctxRingLabel').textContent = pct + '%';
-    ring.setAttribute('aria-label', window.CamelliaI18n.t('Context usage: {0}%').replace('{0}', pct));
-    $('ctxFill').classList.remove('calculating');
-    $('ctxFill').style.strokeDasharray = (97.39 * pct / 100) + ' 97.39';
-    $('ctxFill').classList.toggle('hot', pct >= 80);
-    const translate = window.CamelliaI18n.t;
-    const details = [
-      translate('Context used: {0} / {1} tokens ({2}%)').replace('{0}', fmtTokens(used)).replace('{1}', fmtTokens(cap)).replace('{2}', pct)];
-    if (usage?.context_window) details.push(translate('Engine window: {0} tokens').replace('{0}', fmtTokens(usage.context_window)));
-    else if (limits?.contextWindow) details.push(translate('Configured window: {0} tokens').replace('{0}', fmtTokens(limits.contextWindow)));
-    details.push(limits?.maxContext
-      ? translate('Model maximum (catalog): {0} tokens').replace('{0}', fmtTokens(limits.maxContext))
-      : translate('Model maximum: unknown'));
-    ring.dataset.tip = details.join(' · ');
-    if (ctxTip) ctxTip.textContent = ring.dataset.tip;
+    const reading = window.CamelliaI18n.t('{0} of context used').replace('{0}', pct + '%');
+    ring.setAttribute('aria-label', reading);
+    $('ctxFill').classList.remove('calculating', 'hot');
+    $('ctxFill').style.strokeDasharray = (CTX_CIRCUMFERENCE * pct / 100) + ' ' + CTX_CIRCUMFERENCE;
+    ring.dataset.tip = reading;
+    positionContextTip();
+    if (ctxTip) ctxTip.textContent = reading;
+    syncComposerMetricsDock();
   }
-  $('ctxRing').addEventListener('mouseenter', () => {
-    const text = $('ctxRing').dataset.tip;
-    if (!text) return;
-    ctxTip = document.createElement('div');
-    ctxTip.className = 'ctx-tip';
-    ctxTip.textContent = text;
-    document.body.appendChild(ctxTip);
+  function positionContextTip() {
+    if (!ctxTip || !$('ctxRing').dataset.tip) return;
+    ctxTip.textContent = $('ctxRing').dataset.tip;
     const rect = $('ctxRing').getBoundingClientRect();
-    ctxTip.style.left = Math.max(8, rect.left + rect.width / 2 - ctxTip.offsetWidth / 2) + 'px';
+    ctxTip.style.left = Math.max(8, Math.min(innerWidth - ctxTip.offsetWidth - 8,
+      rect.left + rect.width / 2 - ctxTip.offsetWidth / 2)) + 'px';
     ctxTip.style.bottom = (innerHeight - rect.top + 8) + 'px';
-  });
-  $('ctxRing').addEventListener('mouseleave', () => { ctxTip?.remove(); ctxTip = null; });
+  }
+  function showContextTip() {
+    if (contextPanel?.isOpen?.()) return;
+    if (!$('ctxRing').dataset.tip) return;
+    if (!ctxTip) {
+      ctxTip = document.createElement('div');
+      ctxTip.className = 'ctx-tip';
+      ctxTip.id = 'contextUsageTip';
+      ctxTip.setAttribute('role', 'tooltip');
+      document.body.appendChild(ctxTip);
+    }
+    $('ctxRing').setAttribute('aria-describedby', ctxTip.id);
+    positionContextTip();
+  }
+  function hideContextTip() {
+    ctxTip?.remove(); ctxTip = null;
+    $('ctxRing').removeAttribute('aria-describedby');
+  }
+  $('ctxRing').addEventListener('mouseenter', showContextTip);
+  $('ctxRing').addEventListener('focus', showContextTip);
+  $('ctxRing').addEventListener('mouseleave', hideContextTip);
+  $('ctxRing').addEventListener('blur', hideContextTip);
+  $('ctxRing').addEventListener('click', hideContextTip);
+  document.addEventListener('keydown', event => { if (event.key === 'Escape' && ctxTip) hideContextTip(); });
+  window.addEventListener('resize', positionContextTip);
 
   function resultStats(ev, updateUsage = true) {
     const parts = [];
     if (ev.num_turns != null) parts.push(ev.num_turns + " ");
     if (ev.duration_ms != null || updateUsage) parts.push("Elapsed " + (ev.duration_ms != null ? fmtDuration(ev.duration_ms) : fmtDuration(Date.now() - runStartedAt)));
     if (ev.total_cost_usd != null) parts.push('$' + Number(ev.total_cost_usd).toFixed(4));
-    const u = ev.usage;
+    if (updateUsage && !ev.composerMetrics) {
+      const sample = ev.lastCallUsage || (!lastCallUsage && window.CamelliaComposerUsage.contextSample(ev));
+      if (sample) { lastCallUsage = sample; updateCtxRing(); }
+    }
+    const u = window.CamelliaComposerUsage.normalize(ev.usage);
     if (u) {
-      if (updateUsage) {
-        lastUsage = u;
-        if (ev.lastCallUsage) lastCallUsage = ev.lastCallUsage;
-        if (!lastCallUsage && contextTokens(u) > 0) contextUsage = u;
-        updateCtxRing();
-      }
       const input = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
       parts.push("Input " + fmtTokens(input) + ' tok');
       parts.push("Output " + fmtTokens(u.output_tokens) + ' tok');
@@ -4290,6 +4482,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     } else {
       stopRunTicker();
     }
+    renderComposerMetrics();
+    updateCtxRing();
     updateSendEnabled();
     renderBackgroundWork();
   }
@@ -4460,8 +4654,10 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       return;
     }
     if (ev.type === 'gui:subagent') {
+      if (restoringRun) { eventsDuringRestore.push(ev); return; }
       if (ev.session_id === context.sessionId) workPanel.update(ev.tasks);
       if (ev.session_id === context.sessionId && ev.requestUsage && Number.isSafeInteger(ev.userSeq)) {
+        recordComposerResult(ev);
         const lead = requestTurns.get(ev.userSeq);
         if (lead?.isConnected) window.CamelliaTurnDetails.update(lead, ev.requestUsage);
       }
@@ -4596,6 +4792,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       return;
     }
     if (ev.type === 'conversation:started') {
+      if (ev.composerMetrics) setComposerMetrics(ev.composerMetrics);
       context.draftOnly = false;
       if (ev.runId !== currentRunId) {
         clearTextChoice();
@@ -4643,16 +4840,19 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     }
 
     if (ev.type === 'gui:usage') {
-      if (ev.usage?.session_stats) {
-        const stats = ev.usage.session_stats;
-        if (Number.isFinite(stats.decodeMs) && Number.isFinite(stats.decodeTokens)) {
-          speedSessionStats = { decodeMs: Math.max(0, stats.decodeMs), decodeTokens: Math.max(0, stats.decodeTokens) };
+      if (replayingLiveSnapshot) return;
+      if (ev.composerMetrics) setComposerMetrics(ev.composerMetrics);
+      else {
+        const stats = window.CamelliaComposerUsage.normalizeStats(ev.usage?.session_stats);
+        if (stats) {
+          composerMetrics.sessionStats = stats;
           renderComposerMetrics();
         }
       }
-      if (!ev.usage?.session_stats || contextTokens(ev.usage) > 0) lastCallUsage = ev.usage;
-      updateCtxRing();
-      contextPanel?.refresh();
+      if (window.CamelliaComposerUsage.contextSample({ lastCallUsage: ev.usage })) {
+        if (!ev.composerMetrics) { lastCallUsage = ev.usage; updateCtxRing(); }
+        contextPanel?.refresh();
+      }
       return;
     }
 
@@ -4686,9 +4886,6 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       const e = ev.event;
       if (e.type === 'message_start') {
         if (!running) setRunning(true);
-        // setRunning(true) already opened this run's first step. Later message
-        // starts are tool-call or background sub-steps, not a fresh run.
-        if (!speedStepStartedAt) startSpeedStep(Date.now());
         const body = turnEl?.querySelector('.turn-body');
         if (body?.processBlocks) {
           body.processBoundary = body.processBlocks.length;
@@ -4699,18 +4896,12 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         setRunStatus("Working…");
       } else if (e.type === 'content_block_start') {
         const b = e.content_block || {};
-        // A step that settled earlier can continue with a new assistant block;
-        // open a fresh decode window before recording its first token.
-        if (!speedStepStartedAt) startSpeedStep(Date.now());
-        if (['text', 'thinking', 'tool_use'].includes(b.type)) noteSpeedToken(Date.now());
         if (conversationPhase === 'Background work in progress · request queued') handleConversationStatus({ sessionId: ev.session_id, text: '' });
         if (b.type === 'thinking') setRunStatus("Thinking…");
         else if (b.type === 'text') setRunStatus("Writing a response…");
         else if (b.type === 'tool_use') setRunStatus("Preparing tool " + (b.name || '') + '…');
         onBlockStart(b, e.index);
       } else if (e.type === 'content_block_delta' && e.delta) {
-        if (!speedStepStartedAt) startSpeedStep(Date.now());
-        noteSpeedToken(Date.now());
         onBlockDelta(e.delta, e.index);
       } else if (e.type === 'content_block_stop') {
         const b = blocks[e.index];
@@ -4726,17 +4917,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     }
 
     if (ev.type === 'assistant' && ev.message) {
-      // Per-call usage reflects the real context footprint of the latest API
-      // request; the result event sums it across every call in the turn.
-      if (ev.message.usage) {
-        lastCallUsage = ev.message.usage;
-        settleSpeedStep(ev.message.usage, Date.now());
-        if (turnEl && composerSpeedStats.decodeMs > 0) {
-          const speedStats = { decodeMs: composerSpeedStats.decodeMs, decodeTokens: composerSpeedStats.decodeTokens };
-          turnEl.turnSpeedStats = speedStats;
-          ev.speedStats = speedStats;
-        }
-        updateCtxRing();
+      if (!replayingLiveSnapshot && ev.message.usage) {
+        if (ev.composerMetrics) setComposerMetrics(ev.composerMetrics);
+        else { lastCallUsage = ev.message.usage; updateCtxRing(); }
       }
       rebuildTurn(ev.message.content || [], ev.message.id);
       return;
@@ -4827,28 +5010,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       clearRunStatus();
       consolidateFinishedTurn();
       const { chip, stats, stopped, ok } = runResultChip(ev, true, ev.userSeq);
-      recordConversationUsage(ev.requestUsage?.total ?? ev.usage);
-      const speedBeforeSettle = composerSpeedStats.decodeMs;
-      // Engines that report only a request total have no per-step assistant
-      // usage. Close the open decode window with that total once; a step that
-      // already settled leaves no open window, so this cannot double count.
-      if (!speedSessionStats && (speedFirstTokenAt || speedStepStartedAt)) {
-        settleSpeedStep(ev.usage, Date.now());
-        // Keep the completed window on the stored turn so a restart can
-        // restore the same reading instead of falling back to "Not reported".
-        if (turnEl && composerSpeedStats.decodeMs > 0) {
-          const speedStats = { decodeMs: composerSpeedStats.decodeMs, decodeTokens: composerSpeedStats.decodeTokens };
-          turnEl.turnSpeedStats = speedStats;
-          // The shared main process persists this result event into the
-          // assistant row and therefore owns the durable copy.
-          ev.speedStats = speedStats;
-        }
-      }
-      // A result may not need settlement when the provider reported no
-      // usage, but the turn's window is still useful to persist when present.
-      if (!ev.speedStats && turnEl && speedBeforeSettle === composerSpeedStats.decodeMs
-          && turnEl.turnSpeedStats) ev.speedStats = turnEl.turnSpeedStats;
-      renderComposerMetrics();
+      recordComposerResult(ev);
       for (const card of Object.values(pendingTools)) if (!card.finished) card.setOutput(stopped ? 'Stopped before a tool result was received.' : 'No tool result was received before the response ended.', true);
       // A turn that ends without any visible block means its output was never
       // attached to the transcript. A detached turn cannot be repaired in
@@ -5045,6 +5207,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   async function send(queuedMessage = null) {
     const pendingSend = pendingConversationSend();
     const handoffHere = handoffSessions.has(context.sessionId);
+    const pendingSwitch = pendingSwitchFor(context.sessionId);
     const composerHasMessage = Boolean(input.value.trim() || attachments.length || textQuotes?.hasQuotes());
     if ((loadingSession && !((running || conversationActivity || pendingSend) && !queuedMessage && !composerHasMessage))
         || (sending && !(pendingSend && !queuedMessage))) return;
@@ -5070,10 +5233,12 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     }
     if (editingMessage || handoffHere || !canChangeContext() || (conversationBusy() && !waitingGoalId)) return;
     if (context.sessionId && loadedEngine !== harnessId) {
-      // A conversation keeps its own harness. A stale renderer must reopen it
-      // there instead of turning Send into an implicit harness switch.
-      await openHistorySession(context.sessionId);
-      return;
+      if (!pendingSwitch || pendingSwitch.engine !== harnessId) {
+        // A conversation keeps its own harness unless the user deliberately
+        // chose another one in the selector. Reopen stale harness state.
+        await openHistorySession(context.sessionId);
+        return;
+      }
     }
     const text = queuedMessage ? queuedMessage.text : input.value.trim();
     const quoteDraft = queuedMessage ? [] : textQuotes?.getQuotes() || [];
@@ -5121,14 +5286,17 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         if (message?.messageData?.seq) row.remove(); else message?.remove();
       });
       clearTransientCompactionStatus();
+      clearTransientHandoffStatus();
     }
     const sentAt = Date.now();
     const baselineSeq = [...chat.querySelectorAll('.msg-user')].reduce((max, row) =>
       Number.isSafeInteger(row.messageData?.seq) ? Math.max(max, row.messageData.seq) : max, 0);
+    const switchNow = Boolean(pendingSwitch && pendingSwitch.engine === harnessId && loadedEngine !== harnessId);
     const sendContext = { id: newSendId(), text, displayText, promptText: actionPrompt, basePrompt, quotes: sentQuotes,
       attachments: atts.slice(), at: sentAt, baselineSeq,
       sessionId: context.sessionId || null, workspaceId: context.workspaceId, engine: harnessId,
       fork: Boolean(pendingForkId), openSeq: sessionOpenSeq, dispatched: false, cancelled: false, fastMode: currentFastMode,
+      ...(switchNow ? { switchMode: pendingSwitch.mode, switchFrom: loadedEngine } : {}),
       ...(waitingGoalId ? { goalId: waitingGoalId } : {}) };
     if (sendContext.sessionId && !sendContext.fork) {
       latestConversationSends.set(sendContext.sessionId, sendContext.id);
@@ -5169,6 +5337,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         sessionId: sendContext.sessionId,
         workspaceId: sendContext.workspaceId,
         fork: sendContext.fork,
+        ...(sendContext.switchMode ? { switchMode: sendContext.switchMode, switchFrom: sendContext.switchFrom } : {}),
         ...(sendContext.goalId ? { goalId: sendContext.goalId } : {}),
         ...(sendContext.engine === 'codex' && !sendContext.sessionId ? { fastMode: sendContext.fastMode } : {}),
         settings,
@@ -5184,6 +5353,10 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       at: userMessage.messageData.at, cancelled };
     if (sendContext.openSeq !== sessionOpenSeq) {
       void sidebar.load();
+      if (sendContext.sessionId) {
+        const pendingNow = pendingSwitchFor(sendContext.sessionId);
+        if (pendingNow && (res.ok || pendingNow.engine === res.engine)) savePendingSwitch(sendContext.sessionId, null);
+      }
       if (!res.ok && !queuedMessage && sendContext.sessionId && sendContext.dispatched) {
         writeUi('failed-send:' + sendContext.sessionId, attempt);
         const saved = readUi('draft:' + sentDraftKey);
@@ -5218,6 +5391,15 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     }
     sending = false;
     if (!res.ok) watchConversation();
+    if (!res.ok && sendContext.sessionId && context.sessionId === sendContext.sessionId) {
+      const pendingNow = pendingSwitchFor(sendContext.sessionId);
+      if (res.engine && (res.engine === pendingNow?.engine || res.engine !== loadedEngine)) {
+        const adopted = adoptCommittedEngine(sendContext.sessionId, res.engine);
+        if (adopted && sendContext.switchMode && res.engine === sendContext.engine)
+          void Promise.resolve(window.dshDesktop.conversationSwitch?.({ engine: res.engine,
+            sessionId: sendContext.sessionId, navigate: true, inPlace: true })).catch(() => {});
+      }
+    }
     // The run is dispatched: refresh the controls so a model change can be
     // queued behind it even if the engine has not emitted an event yet.
     updateConversationControls();
@@ -5266,7 +5448,13 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     userMessage.messageData.seq = res.userSeq;
     if (res.overflowAttachments) syncOverflowAttachments(userMessage, res.overflowAttachments);
     if (res.userSeq) userMessage.dataset.seq = String(res.userSeq);
-    loadedEngine = harnessId;
+    if (sendContext.sessionId && (sendContext.switchMode || pendingSwitchFor(sendContext.sessionId))) {
+      adoptCommittedEngine(sendContext.sessionId, harnessId);
+      void Promise.resolve(window.dshDesktop.conversationSwitch?.({ engine: harnessId,
+        sessionId: sendContext.sessionId, navigate: true, inPlace: true })).catch(() => {});
+    } else {
+      loadedEngine = harnessId;
+    }
     restoringRun = false;
     if (typeof canUseUnifiedQueue === 'function' && typeof migrateLocalQueueToUnified === 'function'
         && canUseUnifiedQueue() && messageQueue.length) void migrateLocalQueueToUnified();
@@ -5571,8 +5759,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     turnEngine = null;
     blocks = {};
     pendingTools = {};
-    contextUsage = null;
-    lastUsage = null; lastCallUsage = null; resetComposerMetrics(); updateCtxRing();
+    resetComposerMetrics();
     todoItems = null;
     if (todoPanelEl) { todoPanelEl.remove(); todoPanelEl = null; }
     $('headerTitle').textContent = window.CamelliaI18n.t("New session");
@@ -5641,7 +5828,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     textChoice = null;
   }
   function offerTextChoice(turn, reply, autoOpen = false, live = false, sourceBlock = null) {
-    if (!turn?.isConnected || pendingQuestion || loadedEngine !== harnessId) return false;
+    if (!turn?.isConnected || pendingQuestion || (loadedEngine !== harnessId && pendingSwitchFor()?.engine !== harnessId)) return false;
     if (live && (!context.sessionId || currentRunId == null)) return false;
     const choice = window.CamelliaAssistantChoice.parse(reply);
     if (!choice) return false;
@@ -6052,9 +6239,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     sending = false;
     drainingQueue = false;
     closePops();
-    contextUsage = null;
-    lastUsage = null; lastCallUsage = null; resetComposerMetrics(); updateCtxRing();
-    ctxTip?.remove(); ctxTip = null;
+    resetComposerMetrics();
+    hideContextTip();
     closeSlash();
     cancelMessageEdit();
     clearTextChoice();
@@ -6081,6 +6267,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     newSession, openHistorySession, openDiscussions, forkSession, openActionMenu, closePops,
     noteLocalDelete: (id) => {
       draftPresence.delete('draft:' + id);
+      pendingSwitches.delete(id);
       for (const key of Object.keys(localStorage)) if (key.startsWith('camellia-chat-') && key.endsWith(':' + id)) localStorage.removeItem(key);
       selfDeletedIds.add(id);
       setTimeout(() => selfDeletedIds.delete(id), 5000);
@@ -6162,7 +6349,11 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       cardFinder.setAvailable(false);
     }
   }
-  $('ctxRing').addEventListener('click', () => contextPanel?.setOpen(!contextPanel.isOpen()));
+  $('ctxRing').addEventListener('click', () => {
+    const open = !contextPanel?.isOpen?.();
+    contextPanel?.setOpen(open);
+    $('ctxRing').setAttribute('aria-expanded', String(Boolean(open)));
+  });
   // A side panel reserves room beside the chat only while the remaining
   // column still fits inline media at its fixed size. When the window narrows
   // past that budget the panel gives way first, before the conversation list
@@ -6433,7 +6624,11 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       $('conversationOrigin').hidden = !conversationPrefs.showOrigin || !res.origin;
       $('conversationOrigin').textContent = res.origin === harnessId ? 'Created in this engine' : 'Created in ' + res.origin;
       if (res.settings) applySessionSettings(res.settings);
+      const savedPending = pendingSwitchFor(id);
+      if (savedPending?.engine === loadedEngine) savePendingSwitch(id, null);
+      else if (savedPending && savedPending.engine !== harnessId) applyChatHarness(savedPending.engine);
       void loadSettings();
+      updateConversationControls();
       acceptSessionEvents = false;
       currentRunId = null;
       pendingForkId = null;
@@ -6452,7 +6647,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       // reports it as the current boundary (not after a successful handoff or
       // once the conversation moved on).
       const historyOptions = { recoverFailure: Boolean(res.compaction), requestUsage: res.requestUsage || null,
-        sessionStats: res.sessionStats || null };
+        sessionStats: res.sessionStats || null, metrics: res.composerMetrics };
       if (!res.live && !await renderHistoryMessages(res.messages, res.historyPage, historyOptions)) return false;
       if (!res.live) {
         const last = res.messages.findLast(message => ['user', 'assistant'].includes(message.role));
@@ -6497,13 +6692,16 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         // A live run already carries its own committed user row.
         if (res.live || pendingSendCommitted(res.messages, storedPending)) {
           clearPendingSend(id, storedPending.id);
-        } else if (livePending || res.activity === 'running' || res.compaction?.state === 'running') {
+        } else if (livePending || res.activity === 'running' || res.compaction?.state === 'running' || res.handoff?.state === 'running') {
           renderPendingSend(storedPending);
-        } else if (['failed', 'cancelled'].includes(res.compaction?.state)) {
+        } else if (['failed', 'cancelled'].includes(res.compaction?.state) || ['failed', 'cancelled'].includes(res.handoff?.state)) {
+          const failure = ['failed', 'cancelled'].includes(res.compaction?.state) ? res.compaction : res.handoff;
           const attempt = { text: storedPending.promptText ?? storedPending.text, displayText: storedPending.displayText,
             composerText: storedPending.text, basePrompt: storedPending.basePrompt, quotes: storedPending.quotes || [],
             attachments: storedPending.attachments || [], at: storedPending.at,
-            error: res.compaction.error || (res.compaction.state === 'cancelled' ? 'Compaction canceled' : 'Compaction failed') };
+            error: failure.error || (failure.state === 'cancelled'
+              ? (failure === res.handoff ? 'Handoff canceled' : 'Compaction canceled')
+              : (failure === res.handoff ? 'Handoff failed' : 'Compaction failed')) };
           clearPendingSend(id, storedPending.id);
           writeUi('failed-send:' + id, attempt);
           showFailedSend(attempt);
@@ -6512,9 +6710,12 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         }
       }
       const pending = pendingConversationSend();
-      if (pending?.phase || res.compaction) handleConversationStatus({ sessionId: id, replay: true,
-        text: pending?.phase || (res.compaction?.state === 'running' ? 'Compacting context…' : ''), compaction: res.compaction });
+      if (pending?.phase || res.compaction || res.handoff) handleConversationStatus({ sessionId: id, replay: true,
+        text: pending?.phase || (res.compaction?.state === 'running' ? 'Compacting context…'
+          : res.handoff?.state === 'running' ? res.handoff.text || 'Handoff in progress…' : ''),
+        compaction: res.compaction, handoff: res.handoff });
       for (const status of compactionStatusesDuringRestore.splice(0)) handleConversationStatus(status);
+      updateSwitchHint();
       if (handoffForCurrentSession()) {
         updateHandoffStop();
         if (!conversationPhase) setStatus('Handoff in progress…');
@@ -6564,33 +6765,12 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     });
   }
 
-  async function renderHistoryMessages(messages, pagination, { recoverFailure = true, requestUsage = null, sessionStats = null } = {}) {
+  async function renderHistoryMessages(messages, pagination, { recoverFailure = true, requestUsage = null, sessionStats = null, metrics } = {}) {
       messages = attachRequestUsage(messages, requestUsage);
       const openSeq = sessionOpenSeq;
-      const latest = messages.findLast(message => message.role === 'assistant'
-        && (contextTokens(message.lastCallUsage) > 0 || contextTokens(message.usage) > 0));
       const latestAssistant = messages.findLast(message => message.role === 'assistant');
       const latestUser = messages.findLast(message => message.role === 'user');
-      contextUsage = null;
-      lastUsage = latest?.usage || null;
-      lastCallUsage = latest?.lastCallUsage || null;
-      conversationTokenTotal = messages.reduce((sum, message) => sum + (message.role === 'assistant'
-        ? (message.requestUsage?.total || usageTotal(message.usage)) : 0), 0);
-      conversationUsageRequests = messages.filter(message => message.role === 'assistant')
-        .map(message => message.requestUsage || message.usage).filter(Boolean);
-      // A stored turn's decode window is exact; sum only those turns whose
-      // provider reported both a first token and a settled completion.
-      composerSpeedStats = messages.reduce((stats, message) => {
-        const value = message.turnMetrics?.speedStats;
-        if (!value || !Number.isFinite(value.decodeMs) || !Number.isFinite(value.decodeTokens) || !(value.decodeMs > 0)) return stats;
-        return { decodeMs: stats.decodeMs + value.decodeMs, decodeTokens: stats.decodeTokens + value.decodeTokens };
-      }, { decodeMs: 0, decodeTokens: 0 });
-      speedStepStartedAt = 0;
-      speedFirstTokenAt = 0;
-      speedSessionStats = sessionStats && Number.isFinite(sessionStats.decodeMs) && Number.isFinite(sessionStats.decodeTokens)
-        ? { decodeMs: Math.max(0, sessionStats.decodeMs), decodeTokens: Math.max(0, sessionStats.decodeTokens) } : null;
-      renderComposerMetrics();
-      updateCtxRing();
+      restoreComposerMetrics(messages, metrics, sessionStats);
       const pageSize = 100;
       let start = Math.max(0, messages.length - pageSize);
       if (start || pagination?.nextBefore != null) {
@@ -6642,6 +6822,13 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
             if (m.compaction || ['Context compacted automatically', 'Context compacted: summary saved'].includes(m.text)) {
               renderCompactionStatus({ ...m.compaction, engine: m.engine, state: m.compaction?.state || 'completed', error: m.compaction?.error || (m.compaction?.state === 'failed' ? m.text : ''), seq: m.seq }, before,
                 { recoverable: recoverFailure });
+              continue;
+            }
+            if (m.handoff || /^Markdown handoff:/i.test(String(m.text || ''))) {
+              const match = /^Markdown handoff:\s*([\w-]+)\s*→\s*([\w-]+)/i.exec(String(m.text || ''));
+              renderHandoffStatus({ from: m.handoff?.from || match?.[1], to: m.handoff?.to || match?.[2],
+                mode: m.handoff?.mode || 'markdown', state: 'completed', seq: m.seq, file: m.file,
+                durationMs: m.handoff?.durationMs }, before);
               continue;
             }
             if (!conversationPrefs.showOrigin) continue;
@@ -6809,9 +6996,13 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (!context.sessionId || !loadedEngine || loadedEngine === harnessId) return;
     const hint = document.createElement('div');
     hint.className = 'switch-hint';
-    const mode = conversationPrefs.mode === 'markdown' ? 'Markdown handoff' : 'Continue directly';
+    const pending = pendingSwitchFor(context.sessionId);
+    const waiting = pending?.engine === harnessId;
+    const mode = (waiting ? pending.mode : conversationPrefs.mode) === 'markdown' ? 'Markdown handoff' : 'Continue directly';
     const t = window.CamelliaI18n.t;
-    hint.textContent = t('Last reply from {0} · Continuing with {1}: {2}').replace('{0}', ENGINE_SHORT_NAMES[loadedEngine] || loadedEngine)
+    hint.textContent = t(waiting ? 'Last reply from {0} · Next message continues with {1}: {2}'
+      : 'Last reply from {0} · Continuing with {1}: {2}')
+      .replace('{0}', ENGINE_SHORT_NAMES[loadedEngine] || loadedEngine)
       .replace('{1}', chatProfile.name).replace('{2}', t(mode));
     chat.appendChild(hint);
   }
@@ -6826,7 +7017,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     replayingLiveSnapshot = true;
   }
 
-  async function applyLiveRun(live, { recoverFailure = true, requestUsage = null, sessionStats = null } = {}) {
+  async function applyLiveRun(live, historyOptions) {
     if (!live) { acceptSessionEvents = true; return true; }
     const openSeq = sessionOpenSeq;
     setConversationSessionId(live.sessionId); context.workspaceId = live.workspaceId;
@@ -6836,18 +7027,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     followRunOutput = true;
     requestTurns.clear();
     chat.innerHTML = '';
-    if (!await renderHistoryMessages(live.messages, live.historyPage, { recoverFailure, requestUsage, sessionStats })) return false;
-    addUser(live.displayText ?? live.prompt, live.attachments || [], { seq: live.userSeq, at: live.startedAt });
-    const restoredStats = sessionStats && Number.isFinite(sessionStats.decodeMs) && Number.isFinite(sessionStats.decodeTokens)
-      ? { decodeMs: Math.max(0, sessionStats.decodeMs), decodeTokens: Math.max(0, sessionStats.decodeTokens) } : null;
+    if (!await renderHistoryMessages(live.messages, live.historyPage, historyOptions)) return false;
+    if (!live.background) addUser(live.displayText ?? live.prompt, live.attachments || [], { seq: live.userSeq, at: live.startedAt });
     setRunning(true);
-    // Resuming a live run opens a new local step, but the completed steps in
-    // this session remain authoritative until the next settled step replaces
-    // the snapshot.
-    if (restoredStats?.decodeMs > 0) {
-      speedSessionStats = restoredStats;
-      renderComposerMetrics();
-    }
     runStartedAt = live.startedAt || Date.now();
     sidebar.render();
     scrollToLatest();
@@ -7163,18 +7345,57 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       if (background && completed && context.sessionId === sessionId && !discussionVisible) await openHistorySession(sessionId);
     }
   }
+  async function selectHarnessForConversation(target, mode = conversationPrefs.mode) {
+    if (!Object.hasOwn(ENGINE_SHORT_NAMES, target)) return { ok: false, error: 'Unknown engine' };
+    const sessionId = context.sessionId;
+    if (!sessionId) return switchConversation(target, mode);
+    const handoffHere = handoffForCurrentSession();
+    if (switchingEngine || handoffHere || conversationBusy() || sending || loadingSession) {
+      setStatus(handoffHere ? 'A handoff is still running. Stop it before switching again.'
+        : 'Available when this conversation stops working');
+      $('engineSwitch').value = pendingSwitchFor()?.engine || harnessId;
+      return { ok: false, error: 'The conversation is busy' };
+    }
+    if (target === loadedEngine) {
+      savePendingSwitch(sessionId, null);
+      clearTransientHandoffStatus();
+      if (harnessId !== loadedEngine) applyChatHarness(loadedEngine);
+      await loadSettings();
+      updateSwitchHint();
+      updateConversationControls();
+      $('engineSwitch').value = harnessId;
+      return { ok: true, pending: false };
+    }
+    const value = { engine: target, mode: mode === 'markdown' ? 'markdown' : 'direct' };
+    savePendingSwitch(sessionId, value);
+    clearTransientHandoffStatus();
+    if (harnessId !== target) {
+      applyChatHarness(target);
+      await loadSettings();
+    }
+    updateSwitchHint();
+    updateConversationControls();
+    $('engineSwitch').value = harnessId;
+    return { ok: true, pending: true, engine: target, mode: value.mode };
+  }
   async function switchOptions(target) {
     const handoffHere = handoffForCurrentSession();
     if (switchingEngine || handoffHere || conversationBusy() || sending || loadingSession) {
       setStatus(handoffHere
         ? 'A handoff is still running. Stop it before switching again.'
         : 'Available when this conversation stops working');
+      $('engineSwitch').value = pendingSwitchFor()?.engine || harnessId;
       return;
     }
     const settings = await window.dshDesktop.workbenchSettings(); conversationPrefs = settings.conversations || conversationPrefs;
-    if (conversationPrefs.warnOnSwitch && context.sessionId) {
-      $('switchTarget').value = target; $('switchMethod').value = conversationPrefs.mode; $('switchDialog').showModal();
-    } else await switchConversation(target, conversationPrefs.mode);
+    if (context.sessionId && conversationPrefs.warnOnSwitch) {
+      $('switchTarget').value = target; $('switchMethod').value = conversationPrefs.mode;
+      $('switchDialog').showModal();
+    } else if (context.sessionId) {
+      await selectHarnessForConversation(target, conversationPrefs.mode);
+    } else {
+      await switchConversation(target, conversationPrefs.mode);
+    }
   }
   async function openDiscussions(navigation) {
     if (!uiReady || !canChangeContext()) return;
@@ -7291,13 +7512,26 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     onRename: row => sidebar.renameDiscussion(row), onSidebarToggle: toggleWorkbenchSidebar,
   });
   $('engineSwitch').onchange = () => {
-    const target = $('engineSwitch').value; $('engineSwitch').value = harnessId;
-    if (target !== harnessId) void switchOptions(target);
+    const target = $('engineSwitch').value;
+    const current = pendingSwitchFor()?.engine || harnessId;
+    $('engineSwitch').value = current;
+    if (target !== current) void switchOptions(target);
   };
-  window.dshDesktop.onHarnessNavigate?.(target => { if (discussionVisible) void navigateFromDiscussion(target); else if (target !== harnessId) void switchOptions(target); });
+  window.dshDesktop.onHarnessNavigate?.(target => {
+    if (discussionVisible) void navigateFromDiscussion(target);
+    else if (target !== (pendingSwitchFor()?.engine || harnessId)) void switchOptions(target);
+  });
   window.dshDesktop.onDiscussionNavigate?.(openDiscussions);
-  $('switchCancel').onclick = () => $('switchDialog').close();
-  $('switchConfirm').onclick = () => { $('switchDialog').close(); void switchConversation($('switchTarget').value, $('switchMethod').value); };
+  $('switchCancel').onclick = () => {
+    $('switchDialog').close();
+    $('engineSwitch').value = pendingSwitchFor()?.engine || harnessId;
+  };
+  $('switchConfirm').onclick = () => {
+    $('switchDialog').close();
+    const target = $('switchTarget').value, mode = $('switchMethod').value;
+    if (context.sessionId) void selectHarnessForConversation(target, mode);
+    else void switchConversation(target, mode);
+  };
   $('handoffStop').onclick = () => {
     const sessionId = stopHandoffSessionId();
     if (!sessionId) return;

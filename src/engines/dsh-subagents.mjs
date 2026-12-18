@@ -41,7 +41,14 @@ export function apply(ctx) {
     if (event.type === 'user/message') {
       const goal = words(event.data.content || event.data.message?.content);
       if (goal) send(record, { goal, title: goal.split('\n')[0].slice(0, 90) });
-    } else if (event.type === 'assistant/message') progress = words(event.data.message?.content);
+    } else if (event.type === 'assistant/message') {
+      const usage = event.data.usage;
+      const tokens = [usage?.inputTokens, usage?.outputTokens, usage?.cacheReadTokens, usage?.cacheWriteTokens]
+        .reduce((total, value) => total + (Number.isFinite(value) && value > 0 ? value : 0), 0);
+      if (tokens) record.task.usage = (record.task.usage || 0) + tokens;
+      progress = words(event.data.message?.content);
+      if (tokens && !progress) send(record, {});
+    }
     else if (event.type === 'tool/call') progress = event.data.name;
     else if (event.type === 'tool/result') progress = words(event.data.message?.content);
     if (progress) send(record, { progress: progress.slice(-16000), history: [

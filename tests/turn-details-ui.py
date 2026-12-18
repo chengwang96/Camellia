@@ -45,6 +45,14 @@ with sync_playwright() as p:
         assert footer.locator('button').first.get_attribute('class') == 'message-copy'
         trigger = footer.locator('.turn-usage-trigger')
         expect(trigger).to_contain_text('12K tok')
+        tokens = page.locator('#composerTokens')
+        speed = page.locator('#composerSpeedText')
+        tokens.click()
+        aggregate = page.locator('.composer-turn-usage-panel:popover-open')
+        expect(aggregate.locator('strong')).to_have_text('12,001 tok')
+        expect(tokens).to_have_attribute('aria-expanded', 'true')
+        assert tokens.locator('button').count() == 0
+        page.keyboard.press('Escape')
         trigger.focus()
         trigger.press('Enter')
         panel = page.locator('.turn-usage-panel:popover-open')
@@ -104,8 +112,9 @@ with sync_playwright() as p:
         page.locator('#chatScroll').evaluate('el => el.dispatchEvent(new Event("scroll"))')
         expect(page.locator('.turn-usage-panel:popover-open')).to_have_count(0)
 
-        # Legacy usage without cache/model facts must omit those rows, not
-        # display zeros or borrow a model from the current composer.
+        # Legacy usage without cache/model facts still gets the DSH session
+        # usage rows; the per-turn panel below must omit those rows instead of
+        # displaying zeros or borrowing a model from the current composer.
         page.evaluate("""() => {
           delete chatFixture.messages[1].turnMetrics;
           chatFixture.messages[1].usage = {input_tokens:100,output_tokens:20};
@@ -114,6 +123,9 @@ with sync_playwright() as p:
         page.wait_for_function("context.sessionId === 'another-session' && !loadingSession")
         page.evaluate("openHistorySession('shared-fixture')")
         page.wait_for_function("context.sessionId === 'shared-fixture' && !loadingSession")
+        tokens.click()
+        expect(aggregate.locator('dd')).to_have_text(['0%', '100 tok', '0 tok', '20 tok'])
+        page.keyboard.press('Escape')
         page.locator('.turn-usage-trigger').first.click()
         panel = page.locator('.turn-usage-panel:popover-open')
         expect(panel.locator('strong')).to_have_text('120 tok')
@@ -139,12 +151,18 @@ with sync_playwright() as p:
         turn = page.locator('#chat .turn').last
         trigger = turn.locator('.turn-usage-trigger')
         expect(trigger).to_contain_text('10.2K tok')
+        tokens.click()
+        expect(aggregate.locator('strong')).to_have_text('10,320 tok')
+        page.locator('#chatScroll').evaluate('el => el.dispatchEvent(new Event("scroll"))')
+        expect(aggregate).to_be_visible()
         page.evaluate("""() => emit({type:'gui:subagent', userSeq:9, tasks:[],
           task:{id:'child-1',title:'Inspect',status:'completed',usage:60},
           requestUsage:{main:{input_tokens:1000,output_tokens:200,cache_read_input_tokens:9000,cache_creation_input_tokens:0},
             background:{input_tokens:500,output_tokens:100,cache_read_input_tokens:0,cache_creation_input_tokens:0,turns:1},
             children:{tokens:60,tasks:1},total:10860}})""")
         expect(trigger).to_contain_text('10.9K tok')
+        expect(aggregate.locator('strong')).to_have_text('10,980 tok')
+        page.keyboard.press('Escape')
         trigger.click()
         panel = page.locator('.turn-usage-panel:popover-open')
         expect(panel.locator('strong')).to_have_text('10,860 tok')
@@ -171,8 +189,116 @@ with sync_playwright() as p:
         followUp = page.locator('#chat .turn').nth(count - 1)
         expect(lead.locator('.turn-usage-trigger')).to_contain_text('10.9K tok')
         expect(followUp.locator('.turn-usage-trigger')).to_contain_text('600 tok')
+        tokens.click()
+        expect(aggregate.locator('strong')).to_have_text('10,980 tok')
+        page.keyboard.press('Escape')
+
+        # The authoritative session snapshot includes earlier pages and live
+        # steps. A replay must never replace it with earlier progress or
+        # measure how long it took the renderer to paint the backlog.
+        page.evaluate("""async () => {
+          window.fixtureConversation = { ...chatFixture, currentEngine:'codex',
+            composerMetrics: {main:{input_tokens:980,output_tokens:90},children:{tasks:1,tokens:60},
+              speedStats:{decodeMs:1500,decodeTokens:90},context:{input_tokens:800,context_window:1000}},
+            live:{sessionId:'shared-fixture',engine:'codex',prompt:'Continue',userSeq:9,runId:93,
+              messages:chatFixture.messages,startedAt:Date.now()-6000,eventSeq:2,events:[
+                {type:'stream_event',session_id:'shared-fixture',runId:93,event:{type:'message_start'}},
+                {type:'gui:usage',session_id:'shared-fixture',runId:93,
+                  usage:{input_tokens:50,context_window:1000},
+                  composerMetrics:{main:{input_tokens:55},speedStats:{decodeMs:100,decodeTokens:5}}}]}};
+          await openHistorySession('shared-fixture');
+        }""")
+        expect(speed).to_have_text('60 tok/s')
+        expect(page.locator('#ctxRingLabel')).to_have_text('80%')
+        expect(page.locator('#ctxFill')).to_have_class('ctx-fill')
+        tokens.press('Enter')
+        expect(aggregate.locator('strong')).to_have_text('1,130 tok')
+        page.evaluate("""() => {
+          window.emit = event => deliverEvent({session_id:'shared-fixture', engine:'codex', runId:93, ...event});
+          onBlockStart({type:'text',phase:'final_answer',text:'Done'}, 0); onBlockStop(0);
+          const metrics = {...fixtureConversation.composerMetrics, speedStats:{decodeMs:2000,decodeTokens:160},
+            main:{input_tokens:1480,output_tokens:160},context:{input_tokens:20,context_window:1000}};
+          emit({type:'result',subtype:'success',userSeq:9,usage:{input_tokens:500,output_tokens:70},composerMetrics:metrics});
+          fixtureConversation.composerMetrics = metrics;
+          delete fixtureConversation.live;
+          emit({type:'conversation:started',runId:94,prompt:'Another question',userSeq:11});
+        }""")
+        expect(speed).to_have_text('80 tok/s')
+        expect(aggregate.locator('strong')).to_have_text('1,700 tok')
+        expect(page.locator('#ctxRingLabel')).to_have_text('2%')
+        page.evaluate("""() => {
+          emit({type:'stream_event',event:{type:'message_start'}});
+          emit({type:'stream_event',event:{type:'content_block_delta',index:0,
+            delta:{type:'text_delta',text:'Answering the new turn'}}});
+        }""")
+        expect(speed).to_have_text('80 tok/s')
+        page.keyboard.press('Escape')
+        page.locator('#ctxRing').hover()
+        tip_box = page.locator('.ctx-tip').bounding_box()
+        assert tip_box['x'] >= 0 and tip_box['x'] + tip_box['width'] <= width, tip_box
+        page.evaluate("""async () => {
+          const saved = fixtureConversation;
+          window.fixtureConversation = {...saved, id:'another-session',messages:[],composerMetrics:{}};
+          await openHistorySession('another-session');
+          window.fixtureConversation = saved;
+        }""")
+        expect(tokens).to_be_hidden()
+        expect(speed).to_have_text('')
+        expect(aggregate).to_have_count(0)
+        page.evaluate("openHistorySession('shared-fixture')")
+        expect(aggregate).to_have_count(0)
+        expect(speed).to_have_text('80 tok/s')
+        expect(tokens).to_be_visible()
+        tokens.click()
+        expect(aggregate.locator('strong')).to_have_text('1,700 tok')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.set_viewport_size({'width': width, 'height': 949})
+        expect(aggregate).to_have_count(0)
+        page.set_viewport_size({'width': width, 'height': 950})
         page.close()
+    waiting = browser.new_page(viewport={'width': 1000, 'height': 800})
+    waiting.on('pageerror', lambda error: errors.append(str(error)))
+    waiting.add_init_script(bridge)
+    waiting.goto((repo / 'src/renderer/chat/workbench.html').as_uri() + '?harness=codex&conversation=shared-fixture', wait_until='networkidle')
+    waiting.wait_for_function('uiReady && !loadingSession')
+    waiting.evaluate("""() => {
+      window.emit = event => deliverEvent({session_id:'shared-fixture',engine:'codex',runId:96,...event});
+      emit({type:'conversation:started',prompt:'Wait without generation',userSeq:20});
+      emit({type:'stream_event',event:{type:'message_start'}});
+    }""")
+    expect(waiting.locator('#composerSpeed')).to_be_hidden()
+    waiting.evaluate("""() => emit({type:'stream_event',event:{type:'content_block_delta',index:0,
+      delta:{type:'text_delta',text:'Working'}}})""")
+    expect(waiting.locator('#composerSpeed')).to_be_hidden()
+    waiting.evaluate("emit({type:'gui:tool',id:'wait-tool',name:'Read',status:'in_progress',input:{}})")
+    expect(waiting.locator('#composerSpeed')).to_be_hidden()
+    waiting.evaluate("emit({type:'result',subtype:'success',result:'Done'})")
+    expect(waiting.locator('#composerSpeed')).to_be_hidden()
+    waiting.close()
+    touch = browser.new_page(viewport={'width': 393, 'height': 873}, has_touch=True, is_mobile=True)
+    touch.on('pageerror', lambda error: errors.append(str(error)))
+    touch.add_init_script(bridge + """
+      chatFixture.messages[1].lastCallUsage = {input_tokens:40,output_tokens:10,context_window:100};
+      chatFixture.messages[1].turnMetrics.model = 'fixture-model';
+    """)
+    touch.goto((repo / 'src/renderer/chat/workbench.html').as_uri() + '?harness=codex&conversation=shared-fixture', wait_until='networkidle')
+    touch.wait_for_function('uiReady && !loadingSession')
+    touch.locator('#ctxRing').tap()
+    expect(touch.locator('#contextPanel')).to_be_visible()
+    expect(touch.locator('#ctxRing')).to_have_attribute('aria-expanded', 'true')
+    expect(touch.locator('.ctx-tip')).to_have_count(0)
+    touch.locator('#ctxRing').tap()
+    expect(touch.locator('#contextPanel')).to_be_hidden()
+    expect(touch.locator('#ctxRing')).to_have_attribute('aria-expanded', 'false')
+    touch.locator('#composerTokens').tap()
+    composer_panel = touch.locator('.composer-turn-usage-panel:popover-open')
+    expect(composer_panel).to_be_visible()
+    composer_box = composer_panel.bounding_box()
+    assert composer_box['x'] >= 11 and composer_box['x'] + composer_box['width'] <= 393 - 11, composer_box
+    assert composer_box['y'] >= 11 and composer_box['y'] + composer_box['height'] <= 873 - 11, composer_box
+    touch.keyboard.press('Escape')
+    expect(composer_panel).to_have_count(0)
+    touch.close()
     browser.close()
     assert not errors, errors
-print('PASS: completion process toggle, live/history per-turn usage, exact accounting, unknown cache fields, keyboard/light dismiss, bilingual responsive light/dark layout')
+print('PASS: completion process toggle, live/history per-turn usage, exact accounting, unknown cache fields, DSH composer stats, keyboard/light dismiss, touch context details, resize, bilingual responsive light/dark layout')

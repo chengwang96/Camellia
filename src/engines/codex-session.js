@@ -313,7 +313,7 @@ class CodexSession extends StreamingSession {
     // Usage spans all requests in the reply. Context pressure uses the last prompt.
     if (sample && !this.turnUsage) this.turnUsage = sample;
     else if (sample) for (const [key, count] of Object.entries(sample)) this.turnUsage[key] += count;
-    this.emit({ type: 'gui:usage', usage: { ...displayUsage(last),
+    this.emit({ type: 'gui:usage', ...(sample ? { stepUsage: displayUsage(sample) } : {}), usage: { ...displayUsage(last),
       ...(raw.modelContextWindow ? { context_window: raw.modelContextWindow } : {}) } });
   }
   notify(method, params) {

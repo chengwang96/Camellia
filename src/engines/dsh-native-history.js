@@ -14,8 +14,8 @@ const { nativeHistoryModule } = require('./native-history-module');
 const composerStatsHandlers = `
   function camelliaTokenDelta(chunk) {
     if (!chunk || typeof chunk !== "object") return false;
-    if (chunk.type === "text-delta" || chunk.type === "reasoning-delta") return chunk.text !== "";
-    if (chunk.type === "tool-call-delta") return chunk.argumentsDelta !== "" || chunk.name !== undefined;
+    if (chunk.type === "text-delta" || chunk.type === "reasoning-delta") return typeof chunk.text === "string" && chunk.text !== "";
+    if (chunk.type === "tool-call-delta") return Boolean(chunk.argumentsDelta) || chunk.name !== undefined;
     return false;
   }
   function camelliaFirstToken(stream) {
@@ -28,16 +28,18 @@ const composerStatsHandlers = `
         if (camelliaTokenDelta(record.chunk)) return record.time;
         continue;
       }
+      if (record.type === "tool-call-chunks" && record.name !== undefined && Number.isFinite(record.time0))
+        return record.time0;
       const fragments = record.type === "tool-call-chunks" ? record.args : record.texts;
       if (!Array.isArray(fragments)) continue;
       let time = record.time0;
       for (let index = 0; index < fragments.length; index++) {
-        if (index > 0) time += record.dt[index - 1];
+        if (index > 0) time += record.dt?.[index - 1];
         const fragment = fragments[index];
         const accepts = record.type === "tool-call-chunks"
           ? fragment !== "" || (index === 0 && record.name !== undefined)
           : typeof fragment === "string" && fragment !== "";
-        if (accepts) return time;
+        if (accepts && Number.isFinite(time)) return time;
       }
     }
     return null;
@@ -47,40 +49,112 @@ const composerStatsHandlers = `
     const value = usage.outputTokens;
     return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
   }
+  function camelliaEmptyStats() {
+    return {
+      turns: 0, steps: 0, llmMs: 0, toolMs: 0, ttftMs: 0, ttftSteps: 0,
+      decodeMs: 0, decodeTokens: 0, lastTurn: null, open: null, pendingCalls: {},
+    };
+  }
+  function camelliaStatsView(state) {
+    return {
+      turns: state.turns || 0, steps: state.steps || 0, llmMs: state.llmMs || 0,
+      toolMs: state.toolMs || 0, ttftMs: state.ttftMs || 0, ttftSteps: state.ttftSteps || 0,
+      decodeMs: state.decodeMs || 0, decodeTokens: state.decodeTokens || 0,
+    };
+  }
+  function camelliaHasStats(stats) {
+    return stats.turns > 0 || stats.steps > 0 || stats.llmMs > 0 || stats.toolMs > 0
+      || stats.ttftMs > 0 || stats.ttftSteps > 0 || stats.decodeMs > 0 || stats.decodeTokens > 0;
+  }
   function camelliaStatsFold(state, event) {
     if (!event || typeof event !== "object") return state;
     const data = event.data || {};
-    if (event.type === "step/start") return { ...state, open: { turn: data.turn, step: data.step, start: event.time, first: null } };
-    if (event.type === "assistant/attempt") {
-      const open = state.open;
-      if (!open || open.turn !== data.turn || open.step !== data.step || open.first !== null) return state;
-      const first = camelliaFirstToken(data.stream);
-      return first === null ? state : { ...state, open: { ...open, first } };
+    switch (event.type) {
+      case "step/start":
+        return { ...state, open: { turn: data.turn, step: data.step, startTime: event.time, first: null } };
+      case "assistant/attempt": {
+        const open = state.open;
+        if (!open || open.turn !== data.turn || open.step !== data.step || open.first !== null) return state;
+        const first = camelliaFirstToken(data.stream);
+        return first === null ? state : { ...state, open: { ...open, first } };
+      }
+      case "assistant/message": {
+        const open = state.open;
+        if (!open || open.turn !== data.turn || open.step !== data.step) return state;
+        const first = open.first ?? camelliaFirstToken(data.stream);
+        const next = { ...state, open: null };
+        if (!Number.isFinite(event.time) || !Number.isFinite(open.startTime)) return next;
+        next.llmMs = (state.llmMs || 0) + Math.max(0, event.time - open.startTime);
+        if (first !== null && Number.isFinite(first)) {
+          next.ttftMs = (state.ttftMs || 0) + Math.max(0, first - open.startTime);
+          next.ttftSteps = (state.ttftSteps || 0) + 1;
+          const tokens = camelliaOutputTokens(data.usage);
+          if (tokens !== null) {
+            next.decodeMs = (state.decodeMs || 0) + Math.max(0, event.time - first);
+            next.decodeTokens = (state.decodeTokens || 0) + tokens;
+          }
+        }
+        return next;
+      }
+      case "tool/call":
+        return { ...state, pendingCalls: { ...(state.pendingCalls || {}), [data.callId]: event.time } };
+      case "tool/result": {
+        const pendingCalls = state.pendingCalls || {};
+        const callId = data.message?.source?.callId;
+        const dispatched = Object.hasOwn(pendingCalls, callId) ? pendingCalls[callId] : undefined;
+        if (dispatched === undefined) return state;
+        const remaining = Object.fromEntries(Object.entries(pendingCalls).filter(([id]) => id !== callId));
+        return { ...state, toolMs: (state.toolMs || 0) + Math.max(0, event.time - dispatched), pendingCalls: remaining };
+      }
+      case "step/end":
+        return {
+          ...state,
+          turns: state.lastTurn === data.turn ? state.turns : (state.turns || 0) + 1,
+          steps: (state.steps || 0) + 1,
+          lastTurn: data.turn,
+          open: null,
+        };
+      case "turn/end":
+        return Object.keys(state.pendingCalls || {}).length === 0 ? state : { ...state, pendingCalls: {} };
+      default:
+        return state;
     }
-    if (event.type === "assistant/message") {
-      const open = state.open;
-      if (!open || open.turn !== data.turn || open.step !== data.step) return state;
-      const first = open.first ?? camelliaFirstToken(data.stream);
-      const next = { ...state, open: null };
-      if (first === null) return next;
-      const tokens = camelliaOutputTokens(data.usage);
-      if (tokens === null) return next;
-      return { ...next, decodeMs: state.decodeMs + Math.max(0, event.time - first), decodeTokens: state.decodeTokens + tokens };
-    }
-    if (event.type === "step/end") return state.open ? { ...state, open: null } : state;
-    return state;
   }
   function camelliaStats(events) {
-    return (events || []).reduce(camelliaStatsFold, { decodeMs: 0, decodeTokens: 0, open: null });
+    return camelliaStatsView((events || []).reduce(camelliaStatsFold, camelliaEmptyStats()));
   }
-  function camelliaEmitStats(session) {
+  const camelliaProjections = new WeakMap();
+  function camelliaEmitStats(session, event) {
     try {
-      const events = session?.readonlyView?.().snapshotEvents?.() || session?.snapshotEvents?.();
-      if (!Array.isArray(events)) return;
-      const stats = camelliaStats(events);
-      if (stats.decodeMs > 0) notify({ sessionId: session.header.id, update: {
+      if (!event || !Number.isFinite(event.seq) || event.seq < 0) return;
+      // The log is append-only. Replay the prefix once on reattachment,
+      // then read only events since the preceding session event.
+      const view = session.readonlyView?.() || session;
+      const cached = camelliaProjections.get(session);
+      const from = cached?.offset ?? 0;
+      if (event.seq < from) return;
+      const prefix = view.snapshotEvents(from, event.seq);
+      const before = cached ? (prefix || []).reduce(camelliaStatsFold, cached.stats)
+        : (prefix || []).reduce(camelliaStatsFold, camelliaEmptyStats());
+      const stats = camelliaStatsFold(before, event);
+      camelliaProjections.set(session, { offset: event.seq + 1, stats });
+      const beforeView = camelliaStatsView(before), afterView = camelliaStatsView(stats);
+      const changed = Object.keys(afterView).some(key => afterView[key] !== beforeView[key]);
+      const usage = event.type === "assistant/message" ? event.data?.usage : undefined;
+      if (!changed && !usage) return;
+      const meta = {};
+      if (camelliaHasStats(afterView)) meta.camelliaStats = afterView;
+      if (usage) {
+        meta.camelliaUsage = { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
+          cacheReadTokens: usage.cacheReadTokens, cacheWriteTokens: usage.cacheWriteTokens };
+        meta.camelliaStep = {
+          decodeMs: afterView.decodeMs - beforeView.decodeMs,
+          decodeTokens: afterView.decodeTokens - beforeView.decodeTokens,
+        };
+      }
+      if (usage || meta.camelliaStats) notify({ sessionId: session.header.id, update: {
         sessionUpdate: "usage_update", used: 0, size: 1,
-        _meta: { camelliaStats: { decodeMs: stats.decodeMs, decodeTokens: stats.decodeTokens } } } })
+        _meta: meta } })
         .catch(() => {});
     } catch {}
   }
@@ -234,7 +308,7 @@ function patchDshHistory(source, hostFile, version = '0.2.1-rc.2') {
       .replace(capability, capability + ',\n\t\t\t\t\t\tfork: {}')
       .replace(apply, selectedForkHandlers + '\n' + composerStatsHandlers + '\n' + apply)
       .replace('if (record?.ownsSession(session) === true) record.onSessionEvent(session, event)',
-        'if (record?.ownsSession(session) === true) { record.onSessionEvent(session, event); if (event.type === "assistant/message") camelliaEmitStats(session) }')
+        'if (record?.ownsSession(session) === true) { record.onSessionEvent(session, event); camelliaEmitStats(session, event) }')
       .replace(chain, chain
         + '.onRequest("session/camellia_history_boundary", params => params, ({ params }) => camelliaBoundary(params))'
         + '.onRequest("session/camellia_stats", params => params, async ({ params }) => {'

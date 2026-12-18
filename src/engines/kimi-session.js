@@ -9,8 +9,23 @@ const { validSessionId } = require('./claude-history');
 const { prepareKimiRuntime } = require('./kimi-steer');
 const { matchesPrompt, nativeEditOptions } = require('./native-edit-boundary');
 const { harnessThinkingRoute } = require('../api/harness-thinking');
+const { normalizeStats } = require('../shared/composer-usage');
 
 class KimiSession extends AcpSession {
+  async restoreComposerStats() {
+    if (!this.spec.nativeComposerStats || !this.sessionId || this.composerStatsRestored) return;
+    this.composerStatsRestored = true;
+    try {
+      await (this.ready || Promise.resolve());
+      const stats = await this.request('session/camellia_stats', { sessionId: this.sessionId });
+      const normalized = normalizeStats(stats);
+      if (this.composerStatsUpdated || !normalized) return;
+      this.emit({ type: 'gui:usage', usage: { session_stats: normalized } });
+    } catch (error) {
+      this.log(this.name + ': composer stats restore failed: ' + error.message);
+    }
+  }
+
   async stopBackgroundTasks(taskIds) {
     if (!this.spec.nativeBackgroundTasks || this.dead || !this.sessionId)
       throw new Error('Background task control is unavailable. Update the engine and retry.');
@@ -160,6 +175,7 @@ function kimiSpawnSpec({ home, runtime, model, contextWindow = 131072, outputLim
   const bridge = preparedRuntime || prepareKimiRuntime(runtime);
   return { args: [bridge.file, 'acp'], env: { ...kimiEnvironment(home, env), KIMI_DISABLE_TELEMETRY: merged.telemetry ? '0' : '1' }, modeEngine: 'kimi',
     nativeHistory: bridge.nativeHistory, nativeSteer: bridge.nativeSteer, nativeBackgroundTasks: bridge.nativeBackgroundTasks === true,
+    ...(bridge.nativeComposerStats ? { nativeComposerStats: true } : {}),
     ...(connection !== 'subscription' && thinkingBudget !== undefined ? { applyThinking: false } : {}) };
 }
 

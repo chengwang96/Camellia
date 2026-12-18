@@ -13,13 +13,15 @@ const setRunningSource = source.slice(source.indexOf('  function setRunning(v) {
 // Only the in-turn run-status row proves an agent reply is on its way.
 function fixture() {
   const state = {
-    running: false, startTicker: 0, stopTicker: 0, controls: 0, labels: 0, sendEnabled: 0,
+    running: false, composerMetrics: {}, startTicker: 0, stopTicker: 0, controls: 0, labels: 0, sendEnabled: 0,
     lastCallUsage: { input_tokens: 9 }, runStatus: [], statusRow: null, turnEl: null,
     updateConversationControls() { state.controls++; },
     sidebar: { updateLabel() { state.labels++; } },
     startRunTicker() { state.startTicker++; },
     stopRunTicker() { state.stopTicker++; },
     updateSendEnabled() { state.sendEnabled++; },
+    renderComposerMetrics() {},
+    updateCtxRing() {},
     renderBackgroundWork() {},
     turnAcceptsBlocks: turn => Boolean(turn),
     setRunStatus(text) { state.runStatus.push(text); state.statusRow = { text: text || 'Working…' }; },
@@ -75,7 +77,7 @@ test('a native background follow-up starts a fresh reply without repeating the u
   const handle = source.slice(start, end);
   for (const background of [false, true]) {
     const users = [], state = { context: { draftOnly: true }, ev: { type: 'conversation:started', runId: 2, userSeq: 1, prompt: 'Build', background },
-      currentRunId: 1, turnEl: {}, blocks: {}, pendingTools: {}, deferredVisualCards: new Map(), clearTextChoice() {},
+      currentRunId: 1, turnEl: {}, blocks: {}, pendingTools: {}, deferredVisualCards: new Map(), clearTextChoice() {}, setSpeedPending() {},
       adoptPendingSendUser: () => false, addUser: text => users.push(text), setRunning(value) { state.running = value; } };
     vm.createContext(state);
     vm.runInContext('(function () {' + handle + '})()', state);

@@ -16,6 +16,7 @@ const { validSessionId } = require('./claude-history');
 const { copyDshFork } = require('./native-fork');
 const { harnessThinkingRoute } = require('../api/harness-thinking');
 const { withSessionAffinity } = require('../api/session-affinity');
+const { normalizeStats } = require('../shared/composer-usage');
 
 class DshSession extends AcpSession {
   async editBoundary(prompt) {
@@ -30,10 +31,9 @@ class DshSession extends AcpSession {
     try {
       await (this.ready || Promise.resolve());
       const stats = await this.request('session/camellia_stats', { sessionId: this.sessionId });
-      if (!Number.isFinite(stats?.decodeMs) || !Number.isFinite(stats?.decodeTokens) || !(stats.decodeMs > 0)) return;
-      this.emit({ type: 'gui:usage', usage: { session_stats: {
-        decodeMs: Math.max(0, stats.decodeMs), decodeTokens: Math.max(0, stats.decodeTokens),
-      } } });
+      const normalized = normalizeStats(stats);
+      if (this.composerStatsUpdated || !normalized) return;
+      this.emit({ type: 'gui:usage', usage: { session_stats: normalized } });
     } catch (error) {
       this.log(this.name + ': composer stats restore failed: ' + error.message);
     }

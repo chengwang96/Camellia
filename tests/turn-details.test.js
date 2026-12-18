@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { usageDetails, requestUsageDetails, conversationUsageDetails } = require('../src/renderer/chat/turn-details');
+const { addReply } = require('../src/shared/composer-usage');
 
 test('turn usage counts uncached input, cache reads, cache writes and output exactly once', () => {
   const result = usageDetails({ input_tokens: 1000, cache_read_input_tokens: 7500,
@@ -92,4 +93,33 @@ test('conversation usage accepts a bare call total from engines without request 
   assert.equal(details.main.total, 12);
   assert.equal(details.model.input, 10);
   assert.equal(details.model.output, 2);
+});
+
+test('the composer preserves unknown buckets and accepts normalized provider aliases', () => {
+  const unknown = conversationUsageDetails([{ prompt_tokens: 40, completion_tokens: 10 }]);
+  assert.equal(unknown.total, 50);
+  assert.equal(unknown.model.cacheHit, null);
+  assert.equal(unknown.model.cacheWrite, null);
+  const known = conversationUsageDetails([{ inputTokens: 40, outputTokens: 10, cacheReadTokens: 0 }]);
+  assert.equal(known.model.cacheHit, 0);
+  assert.equal(known.model.cacheWrite, null);
+});
+
+test('mixed known and unknown cache buckets never produce a precise hit rate', () => {
+  let metrics = addReply({}, { usage: { input_tokens: 100, output_tokens: 10 } });
+  metrics = addReply(metrics, { usage: { input_tokens: 100, output_tokens: 10,
+    cache_read_input_tokens: 100, cache_creation_input_tokens: 0 } });
+  const details = conversationUsageDetails([metrics]);
+  assert.equal(details.total, 320);
+  assert.equal(details.model.cacheHit, null);
+  assert.equal(details.model.cacheRead, null);
+  assert.equal(details.model.cacheWrite, null);
+});
+
+test('a provider-reported zero total is distinct from missing usage', () => {
+  const details = conversationUsageDetails([{ main: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0 } }]);
+  assert.equal(details.total, 0);
+  assert.equal(details.requests, 1);
+  assert.equal(details.model.cacheHit, 0);
+  assert.equal(conversationUsageDetails([{ main: {}, background: {}, children: {} }]), null);
 });

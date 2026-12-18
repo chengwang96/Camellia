@@ -28,6 +28,18 @@ test('DSH child events stop at the active ordinary fork instead of its historica
   }
 });
 
+test('DSH child usage sums settled steps within each activation, even when a step has no text', () => {
+  const h = fixture({ root: {}, child: { parentSession: 'root', origin: 'subagent' } });
+  const step = () => h.emit('session/event', { id: 'child' }, { type: 'assistant/message',
+    data: { usage: { inputTokens: 10, outputTokens: 2, cacheReadTokens: 5, totalTokens: 17 } } });
+  h.emit('subagent/start', { id: 'child', runId: 'first' });
+  step(); step();
+  assert.equal(h.updates.at(-1).update.task.usage, 34);
+  h.emit('subagent/start', { id: 'child', runId: 'second' });
+  step();
+  assert.equal(h.updates.at(-1).update.task.usage, 17);
+});
+
 test('DSH current user-message shape supplies the child goal and title', () => {
   const h = fixture({ root: {}, child: { parentSession: 'root', origin: 'subagent' } });
   h.emit('subagent/start', { id: 'child', runId: 'run' });

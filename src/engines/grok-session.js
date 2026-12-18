@@ -18,6 +18,17 @@ const { appVersion } = require('../shared/app-version');
 
 // Allow the native CLI's cold Windows startup before its ACP server is ready.
 const GROK_STARTUP_TIMEOUT_MS = 60000;
+const GROK_USAGE_KEYS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'];
+
+function grokStepUsage(usage) {
+  if (!usage || typeof usage !== 'object') return null;
+  const counts = {};
+  for (const key of GROK_USAGE_KEYS) {
+    const value = usage[key];
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) counts[key] = value;
+  }
+  return Object.keys(counts).length ? counts : null;
+}
 
 function grokEnvironment(home, inherited = process.env, proxyUrl, { subscription = false } = {}) {
   const env = { ...inherited, GROK_HOME: home };
@@ -104,6 +115,11 @@ class GrokSession extends AcpSession {
   receive(message) {
     if (this.dead) return;
     const params = message.params, update = params?.update;
+    if (this.running && message.method === '_x.ai/session_notification' && update?.sessionUpdate === 'response_completed'
+        && params.sessionId === this.sessionId) {
+      const stepUsage = grokStepUsage(update.usage);
+      if (stepUsage) this.emit({ type: 'gui:usage', stepUsage, usage: {} });
+    }
     if (message.method === '_x.ai/session_notification' && update?.sessionUpdate === 'subagent_spawned'
         && (params.sessionId === this.sessionId || this.childSessions?.has(params.sessionId))) {
       this.childSessions ||= new Map(); this.childText ||= new Map();

@@ -8,81 +8,57 @@
   else root.CamelliaTurnDetails = api;
 })(typeof window === 'object' ? window : globalThis, function () {
   const databaseIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/></svg>';
+  const gaugeIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 18a9 9 0 1 1 15.6 0"/><path d="m12 13 4-5"/><circle cx="12" cy="14" r="1.3" fill="currentColor" stroke="none"/></svg>';
   const chevron = '<svg class="completion-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>';
   let nextId = 0, openPanel = null;
-  // The composer meter is redrawn by the run ticker and by each usage update.
-  // Updating its text in place keeps an open popover, its focus and its
-  // scroll position attached to the same DOM node.
-  const composerPanels = new WeakMap();
+  const composerStatPanels = new WeakMap();
+  const { normalize, sum } = typeof module === 'object' && module.exports
+    ? require('../../shared/composer-usage') : window.CamelliaComposerUsage;
 
-  // Harness adapters normalize input_tokens as uncached input. Cache reads
-  // and writes are separate buckets; counting them twice inflates the total.
-  // An omitted bucket is unknown, whereas an explicitly reported zero is zero.
-  function usageDetails(usage) {
+  function usageDetails(raw) {
+    const usage = normalize(raw);
     if (!usage) return null;
-    const count = key => Number.isFinite(usage[key]) && usage[key] >= 0 ? usage[key] : null;
-    const input = count('input_tokens'), output = count('output_tokens');
-    const cacheRead = count('cache_read_input_tokens'), cacheWrite = count('cache_creation_input_tokens');
-    if ([input, output, cacheRead, cacheWrite].every(value => value === null)) return null;
-    const inputTotal = (input || 0) + (cacheRead || 0) + (cacheWrite || 0);
+    const input = usage.input_tokens ?? null, output = usage.output_tokens ?? null;
+    const cacheRead = usage._cacheReadIncomplete ? null : usage.cache_read_input_tokens ?? null;
+    const cacheWrite = usage._cacheWriteIncomplete ? null : usage.cache_creation_input_tokens ?? null;
+    const inputTotal = (usage.input_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0);
+    const completeHit = input !== null && cacheRead !== null
+      && !usage._inputIncomplete && !usage._cacheReadIncomplete && !usage._cacheWriteIncomplete;
     return { input, output, cacheRead, cacheWrite, total: inputTotal + (output || 0),
-      cacheHit: input !== null && cacheRead !== null ? (inputTotal ? cacheRead / inputTotal * 100 : 0) : null };
+      cacheHit: completeHit ? (inputTotal ? usage.cache_read_input_tokens / inputTotal * 100 : 0) : null };
   }
 
-  // A request total spans the initiating reply, later background follow-up
-  // replies and native child agents. Child totals have no input/output split,
-  // so they stay a single reported number rather than invented buckets.
+  // A request total includes background replies and native children. Child
+  // totals have no input/output split and cannot be used to infer cache hits.
   function requestUsageDetails(request) {
     if (!request) return null;
-    const bucket = value => usageDetails(value) || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
-    const main = bucket(request.main), background = bucket(request.background);
-    const backgroundTurns = Number.isFinite(request.background?.turns) && request.background.turns > 0 ? request.background.turns : 0;
-    const childTasks = Number.isFinite(request.children?.tasks) && request.children.tasks > 0 ? request.children.tasks : 0;
-    const childTokens = Number.isFinite(request.children?.tokens) && request.children.tokens > 0 ? request.children.tokens : 0;
-    const add = (first, second) => first === null && second === null ? null : (first || 0) + (second || 0);
-    const model = { input: add(main.input, background.input), output: add(main.output, background.output),
-      cacheRead: add(main.cacheRead, background.cacheRead), cacheWrite: add(main.cacheWrite, background.cacheWrite) };
-    const inputTotal = (model.input || 0) + (model.cacheRead || 0) + (model.cacheWrite || 0);
-    model.total = inputTotal + (model.output || 0);
-    model.cacheHit = model.input !== null && model.cacheRead !== null ? (inputTotal ? model.cacheRead / inputTotal * 100 : 0) : null;
+    const empty = { input: null, output: null, cacheRead: null, cacheWrite: null, total: 0, cacheHit: null };
+    const main = usageDetails(request.main) || empty, background = usageDetails(request.background) || empty;
+    const positive = value => Number.isFinite(value) && value > 0 ? value : 0;
+    const backgroundTurns = positive(request.background?.turns);
+    const childTasks = positive(request.children?.tasks), childTokens = positive(request.children?.tokens);
+    const model = usageDetails(sum(normalize(request.main), normalize(request.background))) || empty;
     return { main, background, backgroundTurns, childTasks, childTokens, model,
-      total: main.total + background.total + childTokens,
-      breakdown: Boolean(backgroundTurns || childTasks) };
+      total: model.total + childTokens, breakdown: Boolean(backgroundTurns || childTasks) };
   }
 
-  // Conversation-wide usage is the sum of every stored request. A request
-  // already owns its background replies and child agents, so summing their
-  // `total` values keeps each token counted once.
   function conversationUsageDetails(requests) {
-    const buckets = ['input', 'output', 'cacheRead', 'cacheWrite'];
-    const main = Object.fromEntries(buckets.map(name => [name, 0]));
-    const background = Object.fromEntries(buckets.map(name => [name, 0]));
-    let backgroundTurns = 0, childTasks = 0, childTokens = 0, requestsCount = 0, total = 0;
-    for (const raw of Array.isArray(requests) ? requests : []) {
-    // A request may arrive as a bare usage object (engines that report only a
-    // call total). Treat it as its own main reply instead of dropping it.
-    const request = requestUsageDetails(raw?.main || raw?.background ? raw : { main: raw });
-      if (!request || !(request.total > 0)) continue;
-      requestsCount += 1;
-      for (const name of buckets) {
-        main[name] += request.main[name] || 0;
-        background[name] += request.background[name] || 0;
-      }
-      backgroundTurns += request.backgroundTurns;
-      childTasks += request.childTasks;
-      childTokens += request.childTokens;
-      total += request.total;
+    let main = {}, background = {}, turns = 0, tasks = 0, tokens = 0, count = 0;
+    for (const raw of requests || []) {
+      const request = raw?.main || raw?.background || raw?.children ? raw : { main: raw };
+      const details = requestUsageDetails(request);
+      const reported = normalize(request.main) || normalize(request.background);
+      if (!reported && !details.childTasks && !details.childTokens) continue;
+      count++;
+      main = sum(main, normalize(request.main));
+      background = sum(background, normalize(request.background));
+      turns += details.backgroundTurns;
+      tasks += details.childTasks;
+      tokens += details.childTokens;
     }
-    if (!(total > 0)) return null;
-    for (const bucket of [main, background]) {
-      bucket.total = bucket.input + bucket.output + bucket.cacheRead + bucket.cacheWrite;
-    }
-    const model = Object.fromEntries(buckets.map(name => [name, main[name] + background[name]]));
-    const inputTotal = model.input + model.cacheRead + model.cacheWrite;
-    model.total = inputTotal + model.output;
-    model.cacheHit = inputTotal ? model.cacheRead / inputTotal * 100 : 0;
-    return { main, background, backgroundTurns, childTasks, childTokens, model,
-      requests: requestsCount, total, breakdown: true };
+    if (!count) return null;
+    const summary = requestUsageDetails({ main, background: { ...background, turns }, children: { tasks, tokens } });
+    return { ...summary, requests: count, breakdown: true };
   }
 
   function text(tag, className, value, translate = false) {
@@ -95,8 +71,12 @@
     return seconds < 60 ? seconds + 's' : Math.floor(seconds / 60) + 'm ' + seconds % 60 + 's';
   }
   function compactTokens(value) {
+    value = Number(value) || 0;
+    const scaled = candidate => candidate >= 100
+      ? String(Math.round(candidate))
+      : String(Math.round(candidate * 10) / 10);
     if (value < 1000) return String(value);
-    return new Intl.NumberFormat('en', { maximumFractionDigits: 1 }).format(value / (value < 1e6 ? 1000 : 1e6)) + (value < 1e6 ? 'K' : 'M');
+    return value < 1e6 ? scaled(value / 1000) + 'K' : scaled(value / 1e6) + 'M';
   }
   const exactTokens = value => value.toLocaleString('en-US') + ' tok';
 
@@ -134,36 +114,49 @@
     panel.style.top = Math.max(12, Math.min(top >= 12 ? top : anchor.bottom + 8, innerHeight - rect.height - 12)) + 'px';
   }
 
-  function usagePanel(container, info) {
-    const own = usageDetails(info.usage);
-    const request = requestUsageDetails(info.requestUsage);
-    const conversation = info.conversationUsage || null;
-    const aggregate = conversation || (request?.breakdown ? request : null);
-    const usage = conversation ? conversation.model : request?.breakdown ? request.model : own;
-    const total = conversation ? conversation.total : request?.breakdown ? request.total : own?.total;
-    if (!usage || !Number.isFinite(total)) return;
-    container.querySelector(':scope > .turn-usage')?.remove();
-    const root = document.createElement('span'); root.className = 'turn-usage';
-    // The conversation meter lives in a flex footer and should not stretch or
-    // inherit the 28px transcript action height.
-    root.classList.toggle('composer-turn-usage', container.matches?.('.composer-metrics-summary'));
-    const trigger = document.createElement('button'); trigger.type = 'button'; trigger.className = 'turn-usage-trigger';
-    trigger.innerHTML = databaseIcon;
-    trigger.appendChild(text('span', '', 'Usage ' + compactTokens(total) + ' tok', true));
-    trigger.setAttribute('aria-haspopup', 'dialog'); trigger.setAttribute('aria-expanded', 'false');
-    const panel = document.createElement('div'); panel.className = 'turn-usage-panel'; panel.popover = 'auto';
-    if (info.conversationUsage) panel.classList.add('composer-turn-usage-panel');
+  function createPanel(trigger, conversation) {
+    const panel = document.createElement('div');
+    panel.className = 'turn-usage-panel';
+    panel.classList.toggle('composer-turn-usage-panel', conversation);
+    panel.popover = 'auto';
+    panel.style.visibility = 'hidden';
     panel.id = 'turn-usage-' + ++nextId; panel.setAttribute('role', 'dialog');
-    panel.setAttribute('aria-label', conversation ? 'Conversation usage' : 'Turn usage'); panel.dataset.i18nAttrs = 'aria-label';
+    const label = conversation ? 'Conversation usage' : 'Turn usage';
+    panel.setAttribute('aria-label', label); panel.dataset.i18nAttrs = 'aria-label';
     panel.tabIndex = -1;
+    trigger.setAttribute('aria-haspopup', 'dialog'); trigger.setAttribute('aria-expanded', 'false');
     trigger.setAttribute('aria-controls', panel.id); trigger.popoverTargetElement = panel;
     const heading = document.createElement('div'); heading.className = 'turn-usage-heading';
     const title = document.createElement('span'); title.innerHTML = databaseIcon;
-    title.appendChild(text('span', '', conversation ? 'Conversation usage' : 'Turn usage', true));
-    heading.append(title, text('strong', '', exactTokens(total))); panel.appendChild(heading);
+    title.appendChild(text('span', '', label, true));
+    const total = document.createElement('strong');
+    heading.append(title, total);
     const details = document.createElement('dl'); details.className = 'turn-usage-details';
+    panel.append(heading, details);
+    panel.addEventListener('beforetoggle', event => {
+      const opening = event.newState === 'open';
+      trigger.setAttribute('aria-expanded', String(opening));
+      if (opening) { openPanel = panel; panel.style.visibility = 'hidden'; }
+      else if (openPanel === panel) openPanel = null;
+    });
+    panel.addEventListener('toggle', event => {
+      if (event.newState !== 'open') return;
+      positionPanel(panel, trigger);
+      panel.getBoundingClientRect();
+      panel.style.visibility = '';
+    });
+    return { trigger, panel, total, details };
+  }
+
+  function fillPanel({ trigger, panel, total, details }, usage, aggregate, info = {}) {
+    total.textContent = usage ? exactTokens(aggregate?.total ?? usage.total) : '';
+    details.replaceChildren();
     const row = (name, value, className = '') => details.append(text('dt', '', name, true), text('dd', className, value));
-    // Historical turns never borrow the currently selected model.
+    if (!usage) {
+      details.append(text('dt', 'turn-usage-empty', info.pending
+        ? 'Token usage is calculated after the reply settles.' : 'No token usage was reported for this conversation.', true));
+      return;
+    }
     if (info.model) row('Model', info.model, 'turn-usage-model');
     if (usage.cacheHit !== null) row('Cache hit rate', new Intl.NumberFormat('en', { maximumFractionDigits: 1 }).format(usage.cacheHit) + '%');
     if (aggregate) {
@@ -176,27 +169,23 @@
     if (usage.cacheWrite !== null) row('Cache write', exactTokens(usage.cacheWrite));
     if (usage.output !== null) row('Output', exactTokens(usage.output));
     if (Number.isFinite(info.total_cost_usd)) row('Cost', '$' + info.total_cost_usd.toFixed(4));
-    panel.appendChild(details); root.append(trigger, panel);
+    if (panel.matches(':popover-open')) positionPanel(panel, trigger);
+  }
+
+  function usagePanel(container, info) {
+    const request = requestUsageDetails(info.requestUsage);
+    const aggregate = request?.breakdown ? request : null;
+    const usage = aggregate?.model || usageDetails(info.usage);
+    if (!usage) return;
+    container.querySelector(':scope > .turn-usage')?.remove();
+    const root = document.createElement('span'); root.className = 'turn-usage';
+    const trigger = document.createElement('button'); trigger.type = 'button'; trigger.className = 'turn-usage-trigger';
+    trigger.innerHTML = databaseIcon;
+    trigger.appendChild(text('span', '', 'Usage ' + compactTokens(aggregate?.total ?? usage.total) + ' tok', true));
+    const state = createPanel(trigger, false);
+    fillPanel(state, usage, aggregate, info);
+    root.append(trigger, state.panel);
     container.insertBefore(root, container.querySelector(':scope > time'));
-    // The composer meter is itself the trigger; its click and state handlers
-    // live in conversationUsage so the transcript panel stays independent.
-    if (container.matches?.('.composer-metric')) {
-      trigger.hidden = true;
-      container.setAttribute('aria-controls', panel.id);
-      container.popoverTargetElement = panel;
-      return;
-    }
-    container.setAttribute('aria-controls', panel.id);
-    container.popoverTargetElement = panel;
-    panel.addEventListener('beforetoggle', event => {
-      const opening = event.newState === 'open';
-      trigger.setAttribute('aria-expanded', String(opening));
-      if (opening) openPanel = panel;
-      else if (openPanel === panel) openPanel = null;
-    });
-    panel.addEventListener('toggle', event => {
-      if (event.newState === 'open') positionPanel(panel, trigger);
-    });
   }
 
   function render(turn, info) {
@@ -225,73 +214,99 @@
       if (openPanel?.classList.contains('composer-turn-usage-panel')) return;
       dismiss(event);
     }, true);
-    window.addEventListener('resize', dismiss);
+    window.addEventListener('resize', () => {
+      if (openPanel?.matches(':popover-open')) openPanel.hidePopover();
+    });
   }
-  // The conversation panel owns its own popover; keep its click behavior out of
-  // the transcript panel's shared listeners.
-  function bindConversationPanel(container) {
-    const panel = container.querySelector(':scope > .turn-usage .turn-usage-panel');
-    if (!panel) return;
-    container.setAttribute('aria-controls', panel.id);
-    container.popoverTargetElement = panel;
+  // DSH-style composer stats dialogs (activity and usage) share one anchored
+  // popover seat and one row layout. The renderer receives localized rows so
+  // it never owns wording or numeric conventions.
+  function createComposerStatPanel(trigger, kind) {
+    const panel = document.createElement('div');
+    panel.className = 'turn-usage-panel composer-turn-usage-panel';
+    panel.popover = 'auto';
+    panel.style.visibility = 'hidden';
+    panel.id = 'turn-usage-' + ++nextId;
+    panel.setAttribute('role', 'dialog');
+    panel.tabIndex = -1;
+    trigger.setAttribute('aria-haspopup', 'dialog');
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.setAttribute('aria-controls', panel.id);
+    trigger.popoverTargetElement = panel;
+    const heading = document.createElement('div');
+    heading.className = 'turn-usage-heading';
+    const title = document.createElement('span');
+    title.className = 'turn-usage-title';
+    title.innerHTML = kind === 'activity' ? gaugeIcon : databaseIcon;
+    const label = document.createElement('span');
+    title.appendChild(label);
+    const value = document.createElement('strong');
+    heading.append(title, value);
+    const details = document.createElement('dl');
+    details.className = 'turn-usage-details composer-stat-details';
+    panel.append(heading, details);
     panel.addEventListener('beforetoggle', event => {
-      container.setAttribute('aria-expanded', String(event.newState === 'open'));
-      if (event.newState === 'open') openPanel = panel;
+      const opening = event.newState === 'open';
+      trigger.setAttribute('aria-expanded', String(opening));
+      if (opening) { openPanel = panel; panel.style.visibility = 'hidden'; }
       else if (openPanel === panel) openPanel = null;
     });
     panel.addEventListener('toggle', event => {
-      if (event.newState === 'open') positionPanel(panel, container);
+      if (event.newState !== 'open') return;
+      positionPanel(panel, trigger);
+      panel.getBoundingClientRect();
+      panel.style.visibility = '';
     });
+    document.body.appendChild(panel);
+    return { panel, label, value, details };
   }
-  // Replace only the readings; the popover host, trigger and listeners stay
-  // alive while the agent streams or the run ticker redraws the meter.
-  function updateConversationPanel(state, summary) {
-    const { panel } = state;
-    const usage = summary.model;
-    const total = summary.total;
-    const strong = panel.querySelector('.turn-usage-heading strong');
-    if (strong) strong.textContent = exactTokens(total);
-    const details = panel.querySelector('.turn-usage-details');
-    if (!details) return;
-    const rows = [];
-    const add = (name, value, className = '') => rows.push([name, value, className]);
-    if (usage.cacheHit !== null) add('Cache hit rate', new Intl.NumberFormat('en', { maximumFractionDigits: 1 }).format(usage.cacheHit) + '%');
-    add('Main reply', exactTokens(summary.main.total));
-    if (summary.backgroundTurns) add('Background replies · ' + summary.backgroundTurns, exactTokens(summary.background.total));
-    if (summary.childTasks) add('Subagents · ' + summary.childTasks, exactTokens(summary.childTokens));
-    if (usage.input !== null) add('Uncached input', exactTokens(usage.input));
-    if (usage.cacheRead !== null) add('Cache read', exactTokens(usage.cacheRead));
-    if (usage.cacheWrite !== null) add('Cache write', exactTokens(usage.cacheWrite));
-    if (usage.output !== null) add('Output', exactTokens(usage.output));
-    const children = rows.map(([name, value, className]) => [
-      text('dt', '', name, true), text('dd', className, value),
-    ]).flat();
-    details.replaceChildren(...children);
+
+  function closeComposerStat(trigger, state) {
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.popoverTargetElement = null;
+    trigger.removeAttribute('aria-haspopup');
+    trigger.removeAttribute('aria-controls');
+    if (state?.panel.matches(':popover-open')) state.panel.hidePopover();
   }
-  // The composer footer reuses the same accounting panel with a conversation
-  // aggregate, so both entry points keep one set of labels and formatting.
-  function conversationUsage(container, requests) {
-    if (!container) return;
-    const summary = conversationUsageDetails(requests);
-    const existing = composerPanels.get(container);
-    if (!summary) {
-      existing?.root.remove();
-      composerPanels.delete(container);
-      container.onclick = null;
-      container.removeAttribute('aria-controls');
+
+  function composerStat(trigger, config) {
+    if (!trigger) return;
+    let state = composerStatPanels.get(trigger);
+    if (!config || !config.rows?.length) {
+      closeComposerStat(trigger, state);
       return;
     }
-    if (existing) {
-      updateConversationPanel(existing, summary);
-      return;
+    const kind = config.kind === 'activity' ? 'activity' : 'usage';
+    if (!state || state.kind !== kind) {
+      state?.panel.remove();
+      state = { ...createComposerStatPanel(trigger, kind), kind };
+      composerStatPanels.set(trigger, state);
     }
-    usagePanel(container, { conversationUsage: summary });
-    const panel = container.querySelector(':scope > .turn-usage .turn-usage-panel');
-    const root = container.querySelector(':scope > .turn-usage');
-    if (!panel || !root) return;
-    panel.classList.add('composer-turn-usage-panel');
-    composerPanels.set(container, { panel, root });
-    bindConversationPanel(container, panel);
+    trigger.setAttribute('aria-haspopup', 'dialog');
+    trigger.setAttribute('aria-expanded', String(state.panel.matches(':popover-open')));
+    trigger.setAttribute('aria-controls', state.panel.id);
+    trigger.popoverTargetElement = state.panel;
+    state.label.textContent = config.title;
+    state.value.textContent = config.titleValue || '';
+    state.value.hidden = !config.titleValue;
+    state.panel.setAttribute('aria-label', config.title);
+    state.details.replaceChildren();
+    for (const row of config.rows) {
+      const dt = document.createElement('dt'); dt.textContent = row.label;
+      const dd = document.createElement('dd'); dd.textContent = row.value;
+      state.details.append(dt, dd);
+    }
+    if (state.panel.matches(':popover-open')) positionPanel(state.panel, trigger);
   }
-  return { usageDetails, requestUsageDetails, conversationUsageDetails, render, update, conversationUsage };
+
+  function composerActivity(trigger, config) {
+    composerStat(trigger, config ? { ...config, kind: 'activity' } : null);
+  }
+
+  function composerUsage(trigger, config) {
+    composerStat(trigger, config ? { ...config, kind: 'usage' } : null);
+  }
+
+  return { usageDetails, requestUsageDetails, conversationUsageDetails, render, update,
+    composerActivity, composerUsage };
 });

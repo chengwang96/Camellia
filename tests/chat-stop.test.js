@@ -17,6 +17,7 @@ function harness(cancel, overrides = {}) {
     context: { sessionId: 'conversation-a' }, sharedChat: true, restoringRun: false,
     messageQueue: [], messageQueuePaused: false, conversationQueues: new Map(),
     draftKey: () => state.context.sessionId, writeUi() {}, renderMessageQueue() {},
+    pendingSwitchFor: () => null,
     pendingConversationSend: () => null,
     textQuotes: { getQuotes: () => [], hasQuotes: () => false, setQuotes() {}, clear() {} },
     goalUI: { waitingId: () => null },

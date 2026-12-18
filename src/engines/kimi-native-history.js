@@ -4,6 +4,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { nativeHistoryModule } = require('./native-history-module');
 const { patchKimiAcpTurns } = require('./kimi-acp-turns');
+const { patchKimiComposerStats } = require('./kimi-composer-stats');
 
 const kimiAcpVersions = new Set(['2.4.0', '2.4.1', '2.5.1', '2.5.2', '2.6.2', '2.6.3', '2.7.0', '2.8.1', '2.9.0', '2.9.1', '2.10.0', '2.10.1']);
 function kimiAcpVerificationFile(runtime) {
@@ -106,7 +107,7 @@ function patchKimiHistory(source) {
   const bridgeHandlers = modern ? handlers.replace(
     /  const history = \(await server\.klient[\s\S]*?return \{ undoCount: 1,[^\n]+\n/,
     '  return server.camelliaHistoryState(params.sessionId);\n') : handlers;
-  return source.replace(owner, `
+  const patched = source.replace(owner, `
   ${modern ? `server.camelliaHistoryState = async sessionId => {
     const native = getLiveSessionById(core.accessor, sessionId);
     const agent = native?.accessor.get(IAgentLifecycleService).handleOf("main");
@@ -136,6 +137,7 @@ function patchKimiHistory(source) {
     + '.onRequest("session/camellia_history_boundary", camelliaHistoryParams, async ctx => camelliaHistoryState(await getServer(), ctx.params))'
     + '.onRequest("session/camellia_fork_undo", camelliaHistoryParams, async ctx => camelliaForkUndo(await getServer(), ctx.params))'
     + '.onRequest("session/camellia_generate_title", camelliaTitleParams, async ctx => camelliaGenerateTitle(await getServer(), ctx.params))');
+  return patchKimiComposerStats(patched);
 }
 
 const cache = new Map();

@@ -56,3 +56,11 @@ the engine and CLI flag behavior. Thinking controls appear only when ACP adverti
 them for the selected model. In API mode the configurable context window
 defaults to 131072 tokens; set it to the actual limit of the selected model.
 Subscription context limits come from the account's official model metadata.
+
+Composer generation speed uses Kimi's native per-step `usage.output` token count
+and first-token-to-settled-stream duration (`llmStreamDurationMs`), the same
+decode window the CLI reports as TPS. The runtime forwards each completed step
+over ACP and seeds the session total from `agents/main/wire.jsonl` when resuming,
+so prompt latency, tool execution and inter-step idle time stay out of the
+average. The standard ACP `usage_update` remains the separate context-occupancy
+sample.

@@ -50,6 +50,7 @@ try:
         page.evaluate("""() => {
           currentModel = 'custom-provider/model-with-a-long-name';
           lastCallUsage = {input_tokens: 50, context_window: 10000};
+          $('composerMetrics').hidden = false;
           renderModelPill(); updateCtxRing();
           return openFilePreview('C:/fixture/preview.txt');
         }""")

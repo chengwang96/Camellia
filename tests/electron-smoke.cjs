@@ -605,7 +605,9 @@ async function main() {
     await waitWindow("document.querySelector('#recentSessions .session-card[data-session-id=switch-fixture-a]')");
     await home.webContents.executeJavaScript("document.querySelector('#recentSessions .session-card[data-session-id=switch-fixture-a]').click()");
     await waitWindow("document.body.dataset.harness === 'dsh' && typeof uiReady !== 'undefined' && uiReady && !loadingSession && context.sessionId === 'switch-fixture-a'");
-    assert.equal((await home.webContents.executeJavaScript('chatApi.loadSession("switch-fixture-a")')).currentEngine, 'dsh');
+    assert.equal((await home.webContents.executeJavaScript('chatApi.loadSession("switch-fixture-a")')).currentEngine, 'claude');
+    assert.equal(await home.webContents.executeJavaScript('pendingSwitchFor()?.engine'), 'dsh');
+    assert.match(await home.webContents.executeJavaScript("document.querySelector('#chat .switch-hint')?.textContent || ''"), /Next message continues with DeepSeek Harness/);
     assert.equal(await home.webContents.executeJavaScript('currentModel'), 'shared-api-a');
     assert.equal(await home.webContents.executeJavaScript('input.value'), 'Keep this unsent draft[Attachment #1]');
     switchPageLoads = 0;

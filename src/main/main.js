@@ -3139,7 +3139,7 @@ if (!gotSingleInstanceLock) {
   });
   ipcMain.handle('dsh:conversation-command', async (_event, { engine, action, payload, historyPage }) => {
     try { return await sharedConversations.command(engine, action, payload, { historyPage }); }
-    catch (error) { return { ok: false, error: error.message }; }
+    catch (error) { return { ok: false, error: error.message, ...(error.engine ? { engine: error.engine } : {}) }; }
     finally {
       if (!READ_ONLY_REMOTE_COMMANDS.has(action)) remoteDesktop?.publish();
     }

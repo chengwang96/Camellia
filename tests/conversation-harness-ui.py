@@ -21,6 +21,7 @@ bridge = r"""(() => {
     currentEngine:engineFor(row),workspaceId:null,mtimeMs:Date.now(),
     messages:[{role:'assistant',engine:row.origin,text:row.message}]});
   window.switchCalls = [];
+  window.sendCalls = [];
   window.receiveEvent = () => {};
   window.dshDesktop = new Proxy({
     sharedConversations:true,
@@ -59,6 +60,18 @@ bridge = r"""(() => {
       return {ok:true};
     },
     conversationCommand:async ({engine,action,payload})=>{
+      if (action==='send') {
+        sendCalls.push({engine,payload});
+        if (payload.sessionId && payload.switchMode)
+          localStorage.setItem('fixture-harness:' + payload.sessionId, engine);
+        const runId = window.fixtureSendRun = (window.fixtureSendRun || 0) + 1;
+        const sessionId = payload.sessionId, prompt = payload.prompt, displayText = payload.displayText;
+        setTimeout(()=>receiveEvent({type:'conversation:started',session_id:sessionId,engine,runId,prompt,
+          displayText,userSeq:77,attachments:payload.attachments||[]}),0);
+        setTimeout(()=>receiveEvent({type:'result',subtype:'success',is_error:false,result:'Claude answer',
+          session_id:sessionId,engine,runId,userSeq:77,assistantSeq:78}),10);
+        return {ok:true,sessionId,userSeq:77,runId};
+      }
       if (action==='list-sessions') return {ok:true,sessions:rows.map(session),workspaces:[],pagination:{}};
       if (action==='load-session') {
         const result={ok:true,...session(rows.find(row=>row.id===payload)),settings:settingsFor(engine),
@@ -138,11 +151,18 @@ with sync_playwright() as playwright:
     expect(page.locator('#input')).to_have_value('Codex unsent draft')
     expect(page.locator('#inputCard .attachment-ref-chip')).to_contain_text('codex-notes.txt')
     page.select_option('#engineSwitch', 'claude')
-    page.wait_for_function('switchCalls.some(call => !call.navigate && call.engine === "claude" && call.sessionId === "codex-session")')
-    assert page.evaluate('localStorage.getItem("fixture-harness:codex-session")') == 'claude'
-
-    page.wait_for_function('uiReady && harnessId === "claude" && !loadingSession && handoffSessions.size === 0')
     expect(page.locator('#engineSwitch')).to_have_value('claude')
+    expect(page.locator('#chat .switch-hint')).to_contain_text('Next message continues with Claude')
+    assert page.evaluate('pendingSwitchFor()') == {'engine':'claude','mode':'direct'}
+    assert page.evaluate('switchCalls.filter(call => !call.navigate).length') == 0
+    assert page.evaluate('localStorage.getItem("fixture-harness:codex-session")') is None
+    # Selecting the conversation's own harness again cancels the pending switch.
+    page.select_option('#engineSwitch', 'codex')
+    page.wait_for_function('pendingSwitchFor() === null')
+    expect(page.locator('#engineSwitch')).to_have_value('codex')
+    expect(page.locator('#chat .switch-hint')).to_have_count(0)
+    assert page.evaluate('localStorage.getItem("fixture-harness:codex-session")') is None
+    expect(page.locator('#input')).to_have_value('Codex unsent draft')
     expect(page.locator('#chat')).to_contain_text('Codex answer')
     assert page.evaluate('switchCalls.every(call => call.inPlace)'), 'Every switch must stay in the same document'
     for engine, name in [('kimi', 'Kimi Code'), ('dsh', 'DeepSeek Harness'), ('antigravity', 'Antigravity'), ('grok', 'Grok Build')]:
@@ -183,8 +203,25 @@ with sync_playwright() as playwright:
     expect(page.locator('#chat')).to_contain_text('Kimi live answer still streaming')
     expect(page.locator('#engineSwitch')).to_be_disabled()
     page.locator('[data-sid="codex-session"]').click()
-    page.wait_for_function('harnessId === "claude" && !loadingSession')
+    page.wait_for_function('harnessId === "codex" && !loadingSession')
     expect(page.locator('#input')).to_have_value('Codex unsent draft')
+
+    # A pending harness is confirmed by sending the next message.
+    page.evaluate("void document.querySelector('#input').focus()")
+    page.locator('#input').fill('Continue in Claude')
+    page.select_option('#engineSwitch', 'claude')
+    expect(page.locator('#engineSwitch')).to_have_value('claude')
+    page.locator('#input').press('Enter')
+    page.wait_for_function('!running && loadedEngine === "claude" && pendingSwitchFor() === null')
+    assert page.evaluate('sendCalls.length === 1')
+    assert page.evaluate('sendCalls[0].engine') == 'claude'
+    assert page.evaluate('sendCalls[0].payload.switchMode') == 'direct'
+    assert page.evaluate('sendCalls[0].payload.switchFrom') == 'codex'
+    assert page.evaluate('localStorage.getItem("fixture-harness:codex-session")') == 'claude'
+    expect(page.locator('#engineSwitch')).to_have_value('claude')
+    expect(page.locator('#chat .switch-hint')).to_have_count(0)
+    expect(page.locator('#chat')).to_contain_text('Continue in Claude')
+    expect(page.locator('#chat .turn-meta').last).to_contain_text('Claude')
 
     # A handoff completes in the background after navigating away; only the
     # conversation that started it changes engine.

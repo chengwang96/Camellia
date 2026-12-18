@@ -22,6 +22,7 @@ function fixture() {
     sending: false, loadingSession: false, switchingEngine: false, handoffSessions: new Map(), manualCompactions: new Set(), running: false, conversationActivity: null,
     editingMessage: null, turnEl: null, harnessId: 'codex', loadedEngine: 'codex', pendingForkId: null, currentRunId: null, currentFastMode: false,
     input: { value: 'Continue' }, attachments: [], chatProfile: {}, statusText: '', eventsDuringRestore: [],
+    pendingSwitchFor: () => null, clearTransientHandoffStatus() {}, savePendingSwitch() {}, adoptCommittedEngine() { return false; },
     attachmentReferences: require('../src/renderer/shared/attachment-references'),
     messageQueue: [], messageQueuePaused: false, conversationQueues: new Map(), drainingQueue: false,
     sendBtn: { classList: { toggle() {} }, dataset: {} }, pendingConversationSends: new Map(), latestConversationSends: new Map(),

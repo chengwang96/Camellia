@@ -275,6 +275,8 @@ test('web computer use starts an isolated page, observes, and returns a task-sco
   assert.equal(started.task.status, 'running');
   assert.equal(clients[0].calls[0][0], 'new_page');
   assert.equal(clients[0].calls[0][1].background, true);
+  assert.equal(clients[0].calls[0][1].timeout, 60000,
+    'the initial page must pass an explicit navigation budget instead of the upstream 10 s default');
   const observed = await computer.observe(active, { task_id: started.task_id, query: 'Submit' });
   assert.equal(observed.ok, true);
   assert.equal(observed.observation.pageId, 1);
@@ -680,6 +682,8 @@ test('web navigation to another origin requires explicit confirmation', async t 
   const sameOrigin = await computer.act(active, { task_id: started.task_id, action: 'navigate',
     url: 'https://example.com/other' });
   assert.equal(sameOrigin.result.ok, true);
+  assert.equal(clients[0].calls.find(([name]) => name === 'navigate_page')[1].timeout, 60000,
+    'an in-task navigation must pass an explicit navigation budget');
 
   const navigating = computer.act(active, { task_id: started.task_id, action: 'navigate',
     url: 'https://other.test/path' });

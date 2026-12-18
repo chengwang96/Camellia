@@ -105,6 +105,8 @@ async function run() {
     assert.ok(requests.some(r => r.body.messages.some(m => m.role === 'tool' && JSON.stringify(m.content).includes('grok-read-marker-7391'))));
     assert.ok(events.some(e => e.type === 'gui:tool' && e.status === 'completed'));
     assert.ok(events.some(e => e.type === 'stream_event' && e.event.delta?.type === 'thinking_delta'));
+    assert.ok(events.some(e => e.type === 'gui:usage' && e.stepUsage?.input_tokens === 50 && e.stepUsage?.output_tokens === 10),
+      'Main-session response usage must reach the composer step meter');
     const sourceId = session.sessionId;
     assert.equal(title, 'Grok integration fixture', 'Read the real runtime generated title with polling started during the first turn');
     assert.equal((await turn('GROK_SMOKE write written.txt')).subtype, 'success');

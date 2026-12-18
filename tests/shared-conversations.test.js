@@ -1198,6 +1198,20 @@ test('request usage includes native children and background replies under one us
   assert.equal(updated.requestUsage[run.userSeq].children.tasks, 2);
   assert.equal(updated.requestUsage[run.userSeq].children.tokens, 100);
   assert.equal(updated.requestUsage[run.userSeq].leadSeq, view.leadSeq);
+  const summary = updated.composerMetrics;
+  assert.equal(summary.main.input_tokens, 100);
+  assert.equal(summary.background.input_tokens, 50);
+  assert.equal(summary.background.turns, 1);
+  assert.deepEqual(summary.children, { tokens: 100, tasks: 2 });
+  assert.deepEqual(h.events.findLast(event => event.type === 'gui:subagent').composerMetrics, summary);
+  const branch = h.manager.fork('claude', { sessionId: run.sessionId });
+  assert.deepEqual(h.manager.load('claude', branch.id).composerMetrics, summary);
+  h.drivers.claude.sessions.get = opts => opts.conversationId === run.sessionId ? session : null;
+  await h.manager.deleteMessages(branch.id, [replies[1].seq]);
+  const reduced = h.manager.load('claude', branch.id);
+  assert.equal(reduced.composerMetrics.background, undefined);
+  assert.equal(reduced.requestUsage[run.userSeq].total, 1020);
+  assert.deepEqual(h.manager.load('claude', run.sessionId).composerMetrics, summary);
 });
 
 test('a background follow-up is attributed to the request that launched its task', async t => {
@@ -1218,6 +1232,10 @@ test('a background follow-up is attributed to the request that launched its task
     usage: { input_tokens: 20, output_tokens: 4, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } });
   assert.notEqual(second.userSeq, first.userSeq);
   assert.equal(emit({ type: 'gui:background-turn', originUserSeq: first.userSeq, taskId: 'child-a' }), true);
+  const live = h.manager.load('claude', first.sessionId, {});
+  assert.equal(live.live.background, true);
+  assert.equal(live.live.messages.at(-1).text, 'Unrelated answer');
+  assert.equal(live.composerMetrics.main.input_tokens, 30);
   emit({ type: 'result', subtype: 'success', result: 'Check A finished.',
     usage: { input_tokens: 5, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } });
   const loaded = await h.manager.command('claude', 'load-session', first.sessionId);
@@ -1242,6 +1260,288 @@ test('DSH session speed is saved without replacing context occupancy', async t =
   assert.deepEqual(loaded.sessionStats, { decodeMs: 900, decodeTokens: 90 });
   assert.equal(loaded.messages.at(-1).lastCallUsage.input_tokens, 1200,
     'the stats update must not replace the latest API call usage');
+});
+
+test('DSH settled steps supply conversation usage even when ACP returns only stopReason', async t => {
+  const h = fixture(t), run = await h.manager.send('dsh', { prompt: 'Two steps' });
+  const session = h.sent.at(-1).session;
+  const emit = event => h.manager.capture('dsh', { conversationId: run.sessionId, session_id: session.sessionId, runId: session.gen, ...event });
+  for (let i = 1; i <= 2; i++) {
+    emit({ type: 'gui:usage', stepUsage: { input_tokens: i * 100, output_tokens: 20, cache_read_input_tokens: 50 },
+      nativeStep: { decodeMs: 200, decodeTokens: 20 },
+      usage: { session_stats: { decodeMs: 1000 + 200 * i, decodeTokens: 90 + 20 * i } } });
+    emit({ type: 'gui:usage', usage: { input_tokens: i * 200, context_window: 4096 } });
+  }
+  const active = h.manager.load('dsh', run.sessionId, {}).composerMetrics;
+  assert.deepEqual(active.main, { input_tokens: 300, output_tokens: 40, cache_read_input_tokens: 100 });
+  assert.deepEqual(active.context, { input_tokens: 400, context_window: 4096 });
+  assert.deepEqual(active.speedStats, { decodeMs: 400, decodeTokens: 40 });
+  assert.deepEqual(active.sessionStats, { decodeMs: 1400, decodeTokens: 130 });
+  h.finish('dsh');
+  const result = h.events.findLast(event => event.type === 'result');
+  assert.deepEqual(result.composerMetrics, active);
+  assert.equal(result.requestUsage.total, 440);
+  assert.deepEqual(h.restart().load('dsh', run.sessionId, {}).composerMetrics, active);
+});
+
+test('DSH full session stats survive capture, live metrics and reload', async t => {
+  const h = fixture(t), run = await h.manager.send('dsh', { prompt: 'Measure whole session' });
+  const session = h.sent.at(-1).session;
+  const emit = event => h.manager.capture('dsh', { conversationId: run.sessionId,
+    session_id: session.sessionId, runId: session.gen, ...event });
+  const stats = { turns: 2, steps: 4, llmMs: 1800, toolMs: 300, ttftMs: 250, ttftSteps: 2,
+    decodeMs: 900, decodeTokens: 90 };
+  emit({ type: 'gui:usage', usage: { session_stats: stats } });
+  assert.deepEqual(h.manager.load('dsh', run.sessionId, {}).sessionStats, stats);
+  assert.deepEqual(h.manager.load('dsh', run.sessionId, {}).composerMetrics.sessionStats, stats);
+  session.running = false;
+  emit({ type: 'result', subtype: 'success', result: 'Done', usage: { input_tokens: 100, output_tokens: 20 } });
+  await run.done;
+  h.manager.flushPendingSaves();
+  const loaded = await h.manager.command('dsh', 'load-session', run.sessionId);
+  assert.deepEqual(loaded.sessionStats, stats);
+  assert.deepEqual(h.restart().load('dsh', run.sessionId, {}).composerMetrics.sessionStats, stats);
+});
+
+test('Kimi settled steps supply session speed and persist without replacing context', async t => {
+  const h = fixture(t), run = await h.manager.send('kimi', { prompt: 'Measure Kimi' });
+  const session = h.sent.at(-1).session;
+  const emit = event => h.manager.capture('kimi', { conversationId: run.sessionId,
+    session_id: session.sessionId, runId: session.gen, ...event });
+  emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0,
+    delta: { type: 'text_delta', text: 'Measured' } } });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  emit({ type: 'gui:usage', stepUsage: { input_tokens: 90, output_tokens: 30, cache_read_input_tokens: 10 },
+    nativeStep: { decodeMs: 1000, decodeTokens: 30 },
+    usage: { session_stats: { decodeMs: 3200, decodeTokens: 90 } } });
+  emit({ type: 'gui:usage', usage: { input_tokens: 1000, context_window: 4096 } });
+  const active = h.manager.load('kimi', run.sessionId).composerMetrics;
+  assert.deepEqual(active.main, { input_tokens: 90, output_tokens: 30, cache_read_input_tokens: 10 });
+  assert.deepEqual(active.context, { input_tokens: 1000, context_window: 4096 });
+  assert.deepEqual(active.speedStats, { decodeMs: 1000, decodeTokens: 30 });
+  assert.deepEqual(active.sessionStats, { decodeMs: 3200, decodeTokens: 90 });
+  session.running = false;
+  emit({ type: 'result', subtype: 'success', is_error: false, result: 'Measured' });
+  await run.done;
+  const loaded = await h.manager.command('kimi', 'load-session', run.sessionId);
+  assert.deepEqual(loaded.sessionStats, { decodeMs: 3200, decodeTokens: 90 });
+  assert.deepEqual(loaded.messages.at(-1).turnMetrics.speedStats, { decodeMs: 1000, decodeTokens: 30 });
+  assert.equal(loaded.messages.at(-1).lastCallUsage.input_tokens, 1000);
+});
+
+test('Codex thread token updates time the streamed step without inventing a clock', async t => {
+  const h = fixture(t), run = await h.manager.send('codex', { prompt: 'Measure Codex' });
+  const session = h.sent.at(-1).session;
+  const emit = event => h.manager.capture('codex', { conversationId: run.sessionId,
+    session_id: session.sessionId, runId: session.gen, ...event });
+  emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0,
+    delta: { type: 'text_delta', text: 'Measured' } } });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  emit({ type: 'gui:usage', stepUsage: { input_tokens: 100, output_tokens: 40, cache_read_input_tokens: 20 },
+    usage: { input_tokens: 100, output_tokens: 40, cache_read_input_tokens: 20 } });
+  session.running = false;
+  emit({ type: 'result', subtype: 'success', is_error: false, result: 'Measured',
+    usage: { input_tokens: 100, output_tokens: 40, cache_read_input_tokens: 20 } });
+  await run.done;
+  const loaded = h.manager.load('codex', run.sessionId);
+  assert.equal(loaded.composerMetrics.speedStats.decodeTokens, 40);
+  assert.ok(loaded.composerMetrics.speedStats.decodeMs >= 15);
+  assert.deepEqual(loaded.messages.at(-1).turnMetrics.speedStats, loaded.composerMetrics.speedStats);
+});
+
+test('Kimi session speed does not transfer when switching engines', async t => {
+  const h = fixture(t), run = await h.manager.send('kimi', { prompt: 'Measure Kimi' });
+  h.manager.get(run.sessionId).sessionStats = { decodeMs: 900, decodeTokens: 90 };
+  h.finish('kimi');
+  await h.manager.switchEngine(run.sessionId, 'dsh');
+  assert.equal(h.manager.get(run.sessionId).sessionStats, undefined);
+});
+
+test('Grok completed response usage times the streamed step', async t => {
+  const h = fixture(t), run = await h.manager.send('grok', { prompt: 'Measure Grok' });
+  const session = h.sent.at(-1).session;
+  const emit = event => h.manager.capture('grok', { conversationId: run.sessionId,
+    session_id: session.sessionId, runId: session.gen, ...event });
+  emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0,
+    delta: { type: 'text_delta', text: 'Measured' } } });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  emit({ type: 'gui:usage', stepUsage: { input_tokens: 50, output_tokens: 10,
+    cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, usage: {} });
+  session.running = false;
+  emit({ type: 'result', subtype: 'success', is_error: false, result: 'Measured' });
+  await run.done;
+  const loaded = h.manager.load('grok', run.sessionId);
+  assert.equal(loaded.composerMetrics.speedStats.decodeTokens, 10);
+  assert.ok(loaded.composerMetrics.speedStats.decodeMs >= 15);
+  assert.equal(loaded.messages.at(-1).turnMetrics.speedStats.decodeTokens, 10);
+});
+
+test('Claude assistant usage times its streamed step', async t => {
+  const h = fixture(t), run = await h.manager.send('claude', { prompt: 'Measure Claude' });
+  const session = h.sent.at(-1).session;
+  const emit = event => h.manager.capture('claude', { conversationId: run.sessionId,
+    session_id: session.sessionId, runId: session.gen, ...event });
+  emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0,
+    delta: { type: 'text_delta', text: 'Measured' } } });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  emit({ type: 'assistant', message: { content: [{ type: 'text', text: 'Measured' }],
+    usage: { input_tokens: 100, output_tokens: 30 } } });
+  session.running = false;
+  emit({ type: 'result', subtype: 'success', result: 'Measured',
+    usage: { input_tokens: 100, output_tokens: 30 } });
+  await run.done;
+  const loaded = h.manager.load('claude', run.sessionId);
+  assert.equal(loaded.composerMetrics.speedStats.decodeTokens, 30);
+  assert.ok(loaded.composerMetrics.speedStats.decodeMs >= 15);
+});
+
+test('a new turn keeps the previous settled speed until its own step settles', async t => {
+  const h = fixture(t), first = await h.manager.send('codex', { prompt: 'First answer' });
+  const session = h.sent.at(-1).session;
+  const emit = (owner, event) => h.manager.capture('codex', { conversationId: first.sessionId,
+    session_id: owner.sessionId, runId: owner.gen, ...event });
+  emit(session, { type: 'stream_event', event: { type: 'content_block_delta', index: 0,
+    delta: { type: 'text_delta', text: 'One' } } });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  emit(session, { type: 'gui:usage', stepUsage: { input_tokens: 100, output_tokens: 40 },
+    usage: { input_tokens: 100, output_tokens: 40 } });
+  session.running = false;
+  emit(session, { type: 'result', subtype: 'success', result: 'One',
+    usage: { input_tokens: 100, output_tokens: 40 } });
+  await first.done;
+  const settled = h.manager.load('codex', first.sessionId).composerMetrics.speedStats;
+  assert.equal(settled.decodeTokens, 40);
+  assert.ok(settled.decodeMs >= 15);
+  await h.manager.send('codex', { sessionId: first.sessionId, prompt: 'Second answer' });
+  const secondSession = h.sent.at(-1).session;
+  const started = h.manager.load('codex', first.sessionId).composerMetrics;
+  assert.deepEqual(started.speedStats, settled);
+  emit(secondSession, { type: 'stream_event', event: { type: 'content_block_delta', index: 0,
+    delta: { type: 'text_delta', text: 'Two' } } });
+  const streaming = h.manager.load('codex', first.sessionId).composerMetrics;
+  assert.equal(streaming.speedPending, undefined, 'streaming never invents a pending speed state');
+  assert.deepEqual(streaming.speedStats, settled);
+  await new Promise(resolve => setTimeout(resolve, 15));
+  emit(secondSession, { type: 'gui:usage', stepUsage: { input_tokens: 100, output_tokens: 60 },
+    usage: { input_tokens: 100, output_tokens: 60 } });
+  const updated = h.manager.load('codex', first.sessionId).composerMetrics;
+  assert.equal(updated.speedStats.decodeTokens, 100);
+  assert.ok(updated.speedStats.decodeMs > settled.decodeMs);
+});
+
+test('ACP cumulative usage is converted to turn deltas and survives restart', async t => {
+  const h = fixture(t);
+  let sessionId;
+  const send = async (manager, prompt, usage) => {
+    const run = await manager.send('kimi', { sessionId, prompt });
+    const session = h.sent.at(-1).session;
+    manager.capture('kimi', { type: 'stream_event', session_id: session.sessionId, runId: session.gen,
+      event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Done' } } });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(manager.load('kimi', run.sessionId).composerMetrics.speedPending, undefined);
+    session.running = false;
+    manager.capture('kimi', { type: 'result', subtype: 'success', is_error: false, result: 'Done',
+      session_id: session.sessionId, runId: session.gen, usage });
+    await run.done;
+    sessionId = run.sessionId;
+    const metrics = manager.load('kimi', sessionId).composerMetrics;
+    assert.equal(metrics.speedPending, undefined);
+    return metrics;
+  };
+  const firstUsage = { totalTokens: 150, inputTokens: 100, outputTokens: 50, cachedReadTokens: 20, cachedWriteTokens: 10 };
+  let metrics = await send(h.manager, 'First', firstUsage);
+  assert.deepEqual(metrics.main, { input_tokens: 70, output_tokens: 50,
+    cache_read_input_tokens: 20, cache_creation_input_tokens: 10 });
+  assert.equal(metrics.speedStats.decodeTokens, 50);
+  const manager = h.restart();
+  metrics = await send(manager, 'Second', { totalTokens: 280, inputTokens: 200, outputTokens: 80,
+    cachedReadTokens: 50, cachedWriteTokens: 20 });
+  assert.deepEqual(metrics.main, { input_tokens: 130, output_tokens: 80,
+    cache_read_input_tokens: 50, cache_creation_input_tokens: 20 });
+  assert.equal(metrics.speedStats.decodeTokens, 80);
+  assert.equal(metrics.context, undefined);
+  const rows = manager.messages(manager.get(sessionId));
+  assert.equal(rows.at(-1).turnMetrics.usageScope, 'turn');
+});
+
+test('ACP upgrade uses a matching legacy native total as its first baseline', async t => {
+  const h = fixture(t), c = h.manager.create('kimi', null, 'Legacy ACP', h.root);
+  h.manager.appendAll(c, [{ role: 'user', text: 'Old request' }, { role: 'assistant', engine: 'kimi', text: 'Old answer',
+    usage: { totalTokens: 150, inputTokens: 100, outputTokens: 50, cachedReadTokens: 20, cachedWriteTokens: 10 } }]);
+  const settings = h.manager.settings('kimi', c.id);
+  c.segments.kimi = { nativeId: 'kimi-legacy', cursor: c.seq, isolated: true,
+    contextSettings: settings, bindingKey: h.manager.bindingKey('kimi', settings) };
+  h.manager.save(c);
+  const run = await h.manager.send('kimi', { sessionId: c.id, prompt: 'Continue' });
+  assert.equal(h.manager.active.get(c.id).acpUsageHistoryEligible, 'kimi-legacy');
+  const session = h.sent.at(-1).session;
+  assert.equal(session.sessionId, 'kimi-legacy');
+  session.running = false;
+  h.manager.capture('kimi', { type: 'result', subtype: 'success', result: 'Continued', session_id: session.sessionId, runId: session.gen,
+    usage: { totalTokens: 280, inputTokens: 200, outputTokens: 80, cachedReadTokens: 50, cachedWriteTokens: 20 } });
+  await run.done;
+  const metrics = h.manager.load('kimi', c.id).composerMetrics;
+  assert.equal(metrics.main.input_tokens, 160);
+  assert.equal(metrics.main.output_tokens, 80);
+  assert.equal(metrics.main.cache_read_input_tokens, 30);
+  assert.equal(metrics.main.cache_creation_input_tokens, 10);
+  assert.equal(metrics.main._cacheReadIncomplete, true);
+  assert.equal(metrics.context, undefined);
+});
+
+test('Antigravity keeps latest-call context separate from its whole-turn bill', async t => {
+  const h = fixture(t), run = await h.manager.send('antigravity', { prompt: 'Use two steps' });
+  const session = h.sent.at(-1).session;
+  const emit = event => h.manager.capture('antigravity', { session_id: session.sessionId, runId: session.gen, ...event });
+  emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Done' } } });
+  emit({ type: 'gui:usage', usage: {}, lastCallUsage: { input_tokens: 40, output_tokens: 10, cache_read_input_tokens: 20 } });
+  emit({ type: 'gui:usage', usage: {}, lastCallUsage: { input_tokens: 60, output_tokens: 15, cache_read_input_tokens: 30 } });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  session.running = false;
+  emit({ type: 'result', subtype: 'success', result: 'Done',
+    usage: { input_tokens: 100, output_tokens: 25, cache_read_tokens: 50 } });
+  await run.done;
+  const loaded = h.manager.load('antigravity', run.sessionId);
+  assert.deepEqual(loaded.composerMetrics.main, { input_tokens: 100, output_tokens: 25, cache_read_input_tokens: 50 });
+  assert.deepEqual(loaded.composerMetrics.context, { input_tokens: 90 });
+  assert.deepEqual(loaded.messages.at(-1).lastCallUsage, { input_tokens: 60, output_tokens: 15, cache_read_input_tokens: 30 });
+  assert.equal(loaded.messages.at(-1).turnMetrics.usageScope, 'turn');
+  assert.equal(loaded.composerMetrics.speedStats.decodeTokens, 25);
+});
+
+test('a paged composer includes older replies once, survives live reattachment and rolls edits back', async t => {
+  const h = fixture(t), c = h.manager.create('codex', null, 'Many turns', h.root);
+  h.manager.appendAll(c, Array.from({ length: 60 }, (_, index) => [
+    { role: 'user', text: 'Question ' + index },
+    { role: 'assistant', userSeq: 2 * index + 1, text: 'Answer ' + index, engine: 'codex',
+      usage: { input_tokens: 100, output_tokens: 20 }, turnMetrics: { speedStats: { decodeMs: 200, decodeTokens: 20 } } },
+  ]).flat());
+  h.manager.append(c, { role: 'assistant', internal: true, usage: { input_tokens: 1000000 } });
+  h.manager.save(c);
+  const page = h.manager.load('codex', c.id, {});
+  assert.equal(page.messages.length, 100);
+  assert.deepEqual(page.composerMetrics.main, { input_tokens: 6000, output_tokens: 1200 });
+  assert.deepEqual(page.composerMetrics.speedStats, { decodeMs: 12000, decodeTokens: 1200 });
+  assert.equal(h.manager.load('codex', c.id, { before: page.historyPage.nextBefore }).composerMetrics, undefined);
+  const run = await h.manager.send('codex', { sessionId: c.id, prompt: 'New turn' });
+  const session = h.sent.at(-1).session;
+  const emit = event => h.manager.capture('codex', { session_id: session.sessionId, runId: session.gen, ...event });
+  const usage = { input_tokens: 200, output_tokens: 60 };
+  emit({ type: 'gui:usage', stepUsage: usage, usage: { ...usage, context_window: 5000 } });
+  const active = h.manager.load('codex', c.id, {}).composerMetrics;
+  assert.deepEqual(active.main, { input_tokens: 6200, output_tokens: 1260 });
+  assert.deepEqual(active, h.events.findLast(event => event.type === 'gui:usage').composerMetrics);
+  session.running = false;
+  emit({ type: 'result', subtype: 'success', result: 'Result', usage, speedStats: { decodeMs: 2000, decodeTokens: 60 } });
+  await run.done;
+  const settled = h.manager.load('codex', c.id, {}).composerMetrics;
+  assert.deepEqual(settled.main, active.main);
+  assert.deepEqual(settled.speedStats, { decodeMs: 14000, decodeTokens: 1260 });
+  assert.deepEqual(h.events.findLast(event => event.type === 'result').composerMetrics, settled);
+  await h.manager.send('codex', { sessionId: c.id, editSeq: run.userSeq, prompt: 'Replacement' });
+  assert.deepEqual(h.events.findLast(event => event.type === 'conversation:started').composerMetrics, page.composerMetrics);
+  h.finish('codex');
+  assert.deepEqual(h.restart().load('codex', c.id, {}).composerMetrics, page.composerMetrics);
 });
 
 test('session speed belongs to the engine and fork that produced it', async t => {
@@ -6477,6 +6777,52 @@ test('Markdown handoff is exported locally and a fresh target gets it automatica
   assert.ok(restored.handoffFiles(restored.get(first.sessionId)).has(handoff.file));
   assert.ok(restored.handoffFiles(restored.get(first.sessionId)).has(handoff.fullPath));
 });
+test('a confirmed switch on send applies direct or Markdown handoff before the prompt', async t => {
+  const statuses = [];
+  const f = fixture(t, { onStatus: event => statuses.push(event) });
+  const first = await f.manager.send('claude', { prompt: 'Original task' });
+  f.finish('claude', 'success', 'Original answer'); await first.done;
+  await assert.rejects(f.manager.command('kimi', 'send', { sessionId: first.sessionId, prompt: 'Unconfirmed' }), /another harness/);
+  await assert.rejects(f.manager.command('kimi', 'send', { sessionId: first.sessionId, prompt: 'Stale', switchMode: 'direct', switchFrom: 'codex' }), /another harness/);
+  assert.equal(f.manager.get(first.sessionId).currentEngine, 'claude');
+  const direct = await f.manager.command('kimi', 'send', { sessionId: first.sessionId, prompt: 'Continue directly',
+    switchMode: 'direct', switchFrom: 'claude' });
+  assert.equal(direct.ok, true);
+  assert.equal(f.manager.get(first.sessionId).currentEngine, 'kimi');
+  assert.equal(f.sent.at(-1).engine, 'kimi');
+  assert.match(f.sent.at(-1).prompt, /Original task[\s\S]*Continue directly$/);
+  assert.equal(statuses.some(status => status.handoff), false);
+  f.finish('kimi'); await direct.done;
+
+  const second = await f.manager.send('claude', { prompt: 'Second task' });
+  f.finish('claude', 'success', 'Second answer'); await second.done;
+  statuses.length = 0;
+  const pending = f.manager.command('codex', 'send', { sessionId: second.sessionId, prompt: 'Continue with Markdown',
+    switchMode: 'markdown', switchFrom: 'claude' });
+  await f.flush();
+  assert.equal(f.sent.at(-1).engine, 'codex');
+  assert.match(f.sent.at(-1).prompt, /locally exported Markdown handoff/);
+  const progress = f.manager.load('claude', second.sessionId).handoff;
+  assert.equal(progress?.state, 'running');
+  assert.equal(progress?.from, 'claude'); assert.equal(progress?.to, 'codex'); assert.equal(progress?.mode, 'markdown');
+  assert.equal(f.manager.get(second.sessionId).currentEngine, 'claude');
+  f.finish('codex', 'success', 'Handoff accepted');
+  await f.flush();
+  assert.equal(f.sent.at(-1).engine, 'codex');
+  assert.equal(f.sent.at(-1).prompt, 'Continue with Markdown');
+  assert.equal(f.manager.get(second.sessionId).currentEngine, 'codex');
+  f.finish('codex', 'success', 'Continued');
+  assert.equal((await pending).ok, true);
+  const handoffs = statuses.filter(status => status.handoff);
+  assert.ok(handoffs.some(status => status.handoff.state === 'running' && status.handoff.stage === 'exporting'));
+  assert.ok(handoffs.some(status => status.handoff.state === 'running' && status.handoff.stage === 'starting'));
+  const completed = handoffs.find(status => status.handoff.state === 'completed');
+  assert.equal(Number.isSafeInteger(completed?.handoff.seq), true);
+  assert.ok(completed?.handoff.file && fs.existsSync(completed.handoff.file));
+  const notice = f.manager.rows(f.manager.get(second.sessionId)).find(row => row.role === 'notice' && row.handoff);
+  assert.deepEqual({ from: notice.handoff.from, to: notice.handoff.to, mode: notice.handoff.mode },
+    { from: 'claude', to: 'codex', mode: 'markdown' });
+});
 test('Markdown handoff preserves every visible turn and deduplicates tool snapshots', async t => {
   const f = fixture(t), c = f.manager.create('kimi');
   for (let turn = 0; turn < 6; turn++) {
@@ -9180,6 +9526,22 @@ test('a turn decode window persists with the assistant row for later speed', asy
   assert.deepEqual(row.turnMetrics.speedStats, { decodeMs: 600, decodeTokens: 60 });
   assert.equal(row.text, 'Measured');
   assert.doesNotMatch(manager.context(manager.get(run.sessionId), 'codex'), /speedStats|decodeMs/);
+});
+
+test('speed survives switching away from a completed Codex turn', async t => {
+  const h = fixture(t);
+  const run = await h.manager.send('codex', { prompt: 'Measure the live turn' });
+  const session = h.sent.at(-1).session;
+  const emit = event => h.manager.capture('codex', { conversationId: run.sessionId, session_id: session.sessionId,
+    runId: session.gen, ...event });
+  emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Measured' } } });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  emit({ type: 'result', subtype: 'success', result: 'Measured',
+    usage: { input_tokens: 100, output_tokens: 60 } });
+  await run.done;
+  const loaded = await h.manager.command('codex', 'load-session', run.sessionId);
+  assert.ok(loaded.messages.at(-1).turnMetrics.speedStats.decodeMs > 0);
+  assert.equal(loaded.messages.at(-1).turnMetrics.speedStats.decodeTokens, 60);
 });
 
 test('terminal errors keep their result styling after history reload and stay out of model context', async context => {

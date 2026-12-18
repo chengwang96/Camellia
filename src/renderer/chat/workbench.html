@@ -213,20 +213,20 @@
             </div>
           </div>
         </div>
-        <footer class="composer-metrics" id="composerMetrics">
+        <footer class="composer-metrics" id="composerMetrics" hidden>
           <div class="composer-metrics-summary">
-            <div class="composer-metric composer-metric-speed" id="composerSpeed" role="status" aria-label="Generation speed" data-i18n-attrs="aria-label">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg>
-              <span id="composerSpeedText">Calculating…</span>
-            </div>
-            <button type="button" class="composer-metric composer-metric-tokens" id="composerTokens" aria-haspopup="dialog" aria-expanded="false" aria-label="Conversation tokens" data-i18n-attrs="aria-label">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><ellipse cx="12" cy="5" rx="7.5" ry="2.8"/><path d="M4.5 5v7c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8V5"/><path d="M4.5 12v7c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8v-7"/></svg>
-              <span id="composerTokensText">Calculating…</span>
+            <button type="button" class="composer-metric" id="composerSpeed" data-composer-stat="activity" aria-haspopup="dialog" aria-expanded="false" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 18a9 9 0 1 1 15.6 0"/><path d="m12 13 4-5"/><circle cx="12" cy="14" r="1.3" fill="currentColor" stroke="none"/></svg>
+              <span class="composer-metric-label" id="composerSpeedText"></span>
             </button>
-            <button class="ctx-ring" id="ctxRing" hidden aria-label="Context usage" data-i18n-attrs="aria-label"><svg viewBox="0 0 36 36"><circle class="ctx-track" cx="18" cy="18" r="15.5"/><circle class="ctx-fill" id="ctxFill" cx="18" cy="18" r="15.5"/></svg><span class="ctx-ring-label" id="ctxRingLabel"></span></button>
+            <button type="button" class="composer-metric" id="composerTokens" data-composer-stat="usage" aria-haspopup="dialog" aria-expanded="false" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="7.5" ry="2.8"/><path d="M4.5 5v7c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8V5"/><path d="M4.5 12v7c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8v-7"/></svg>
+              <span class="composer-metric-label" id="composerTokensText"></span>
+            </button>
+            <button type="button" class="ctx-ring" id="ctxRing" hidden aria-label="Context usage" aria-expanded="false" aria-controls="contextPanel" data-i18n-attrs="aria-label"><svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle class="ctx-track" cx="7" cy="7" r="5.5"/><circle class="ctx-fill" id="ctxFill" cx="7" cy="7" r="5.5" transform="rotate(-90 7 7)"/></svg><span class="ctx-ring-label" id="ctxRingLabel"></span></button>
           </div>
-          <div class="sr-only" id="statusLine" role="status" aria-live="polite">Ready</div>
         </footer>
+        <div class="sr-only" id="statusLine" role="status" aria-live="polite">Ready</div>
       </div>
     </div>
   </main>
@@ -374,6 +374,7 @@
   <label data-i18n>Engine <select id="switchTarget"><option value="claude">Claude Code</option><option value="codex">Codex CLI</option><option value="dsh">DeepSeek Harness</option><option value="kimi">Kimi Code</option><option value="antigravity">Antigravity</option><option value="grok">Grok Build</option></select></label>
   <label data-i18n>Continue using <select id="switchMethod"><option value="direct" data-i18n>Shared conversation history</option><option value="markdown" data-i18n>Markdown handoff · new native session</option></select></label>
   <p class="switch-hint" data-i18n>Markdown exports the saved conversation locally, then opens a new session in the target engine with the exported file. The conversation stays in this shared list.</p>
+  <p class="switch-hint" data-i18n>The switch starts when you send your next message.</p>
   <div class="perm-actions"><button id="switchCancel" class="btn-secondary" data-i18n>Cancel</button><button id="switchConfirm" class="btn-primary" data-i18n>Continue</button></div>
 </dialog>
 <dialog id="tasksDialog" class="tasks-dialog" aria-labelledby="tasksTitle">
@@ -434,6 +435,7 @@
 <script src="../shared/action-menu.js"></script>
 <script src="../shared/network-notice.js"></script>
 <script src="./chat-runtime.js"></script>
+<script src="../../shared/composer-usage.js"></script>
 <script src="./turn-details.js"></script>
 <script src="../../shared/turn-artifacts.js"></script>
 <script src="../shared/workbench-navigation.js"></script>

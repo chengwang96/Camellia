@@ -73,8 +73,9 @@ with sync_playwright() as p:
             page.add_init_script(bridge)
             page.goto((repo/'src/renderer/chat/workbench.html').as_uri()+f'?harness={engine}', wait_until='networkidle')
             page.wait_for_function('uiReady')
-            expect(page.locator('#composerSpeedText')).to_have_text('Calculating…')
-            expect(page.locator('#composerTokensText')).to_have_text('Calculating…')
+            expect(page.locator('#composerMetrics')).to_be_hidden()
+            expect(page.locator('#composerSpeed')).to_be_hidden()
+            expect(page.locator('#composerTokens')).to_be_hidden()
             expect(page.locator('#handoffBtn')).to_have_count(0)
             assert page.locator('.logo-icon img').evaluate('(img) => img.complete && img.naturalWidth > 0'), engine
             empty = page.locator('#inputCard').bounding_box()
@@ -89,6 +90,7 @@ with sync_playwright() as p:
             }""", engine)
             page.locator('[data-sid="shared-fixture"]').click()
             expect(page.locator('#chat')).to_contain_text('Experiment review')
+            expect(page.locator('#composerMetrics')).to_be_hidden()
             page.wait_for_function('fixtureReads.length === 1')
             assert page.evaluate('fixtureReads[0]') == {'id': 'shared-fixture', 'at': 2000}
             expect(page.locator('[data-sid="shared-fixture"] .session-item-time')).not_to_contain_text('Unread reply')
@@ -135,17 +137,27 @@ with sync_playwright() as p:
             page.locator('.dsh-pop .pop-row',has_text='Remove goal').click()
             expect(page.locator('#goalChipRow')).to_be_hidden()
             expect(page.locator('#goalToggle')).to_have_attribute('aria-pressed','false')
-            page.select_option('#engineSwitch', 'kimi' if engine != 'kimi' else 'codex')
+            pending = 'kimi' if engine != 'kimi' else 'codex'
+            page.select_option('#engineSwitch', pending)
             expect(page.locator('#switchDialog')).not_to_be_visible()
-            page.wait_for_function('window.switches.filter(call => !call.navigate).length === 1 && !loadingSession && handoffSessions.size === 0')
-            assert page.evaluate('switches.find(call => !call.navigate).sessionId') == 'shared-fixture'
+            expect(page.locator('#engineSwitch')).to_have_value(pending)
+            expect(page.locator('#chat .switch-hint')).to_be_visible()
+            assert page.evaluate('pendingSwitchFor()') == {'engine': pending, 'mode': 'direct'}
+            assert page.evaluate('window.switches.filter(call => !call.navigate).length') == 0
+            assert page.evaluate('localStorage.getItem("camellia-chat-pending-switch:shared-fixture")') is not None
             page.evaluate('fixturePreferences.warnOnSwitch = true; fixturePreferences.mode = "markdown"')
             page.select_option('#engineSwitch', 'dsh' if engine != 'dsh' else 'claude')
             expect(page.locator('#switchDialog')).to_be_visible()
             expect(page.locator('#switchMethod')).to_have_value('markdown')
             page.screenshot(path=str(preview/f'handoff-{theme}.png'))
             page.locator('#switchCancel').click()
-            assert page.evaluate('window.switches.filter(call => !call.navigate).length') == 1
+            expect(page.locator('#engineSwitch')).to_have_value(pending)
+            assert page.evaluate('window.switches.filter(call => !call.navigate).length') == 0
+            page.evaluate('fixturePreferences.warnOnSwitch = false')
+            page.select_option('#engineSwitch', engine)
+            page.wait_for_function('pendingSwitchFor() === null')
+            expect(page.locator('#engineSwitch')).to_have_value(engine)
+            expect(page.locator('#chat .switch-hint')).to_have_count(0)
             page.evaluate('fixturePreferences.showOrigin=true; openHistorySession("shared-fixture")')
             expect(page.locator('#conversationOrigin')).to_be_visible()
             page.locator('#input').fill('Unsent notes for the shared task')
@@ -1291,15 +1303,12 @@ with sync_playwright() as p:
     expect(page.locator('#usageDot')).to_have_count(0)
     page.evaluate("receiveEvent({type:'result',subtype:'success',session_id:'shared-fixture',engine:'claude',result:'done',usage:{input_tokens:100000,cache_read_input_tokens:5000,output_tokens:500}})")
     expect(page.locator('#composerTokens')).to_be_visible()
-    assert page.locator('#composerTokensText').inner_text() == '105.5K tok'
-    expect(page.locator('#composerSpeed')).to_be_visible()
-    expect(page.locator('#composerSpeedText')).to_have_text('Calculating…')
+    assert page.locator('#composerTokensText').inner_text() == '106K tok · Cache hit 5%'
+    expect(page.locator('#composerSpeed')).to_be_hidden()
     expect(page.locator('#ctxRing')).to_be_hidden()
     # The last API call's own usage wins over the turn's summed result usage.
     page.evaluate("receiveEvent({type:'conversation:started',session_id:'shared-fixture',engine:'claude',runId:41,prompt:'Continue'});receiveEvent({type:'assistant',session_id:'shared-fixture',engine:'claude',message:{role:'assistant',content:[{type:'text',text:'partial'}],usage:{input_tokens:40000,cache_read_input_tokens:5000,output_tokens:100}}})")
-    expect(page.locator('#composerSpeed')).to_be_visible()
-    text = page.locator('#composerSpeedText').inner_text()
-    assert 'tok/s' in text or text == 'Calculating…'
+    expect(page.locator('#composerSpeed')).to_be_hidden()
     page.evaluate("receiveEvent({type:'result',subtype:'success',session_id:'shared-fixture',engine:'claude',result:'done',usage:{input_tokens:1300000,cache_read_input_tokens:0,output_tokens:500}})")
     expect(page.locator('#ctxRing')).to_be_hidden()
     page.close()
@@ -1313,21 +1322,26 @@ with sync_playwright() as p:
     page.goto((repo/'src/renderer/chat/workbench.html').as_uri()+'?harness=codex&conversation=shared-fixture',wait_until='networkidle')
     page.wait_for_function('uiReady')
     expect(page.locator('#ctxRing')).to_be_visible()
-    assert '45.0K / 128.0K' in page.locator('#ctxRing').get_attribute('data-tip')
+    expect(page.locator('#ctxRingLabel')).to_have_text('35%')
+    assert page.locator('#ctxRing').get_attribute('data-tip') == '35% of context used'
     expect(page.locator('#usageDot')).to_have_count(0)
     page.evaluate("receiveEvent({type:'gui:usage',session_id:'shared-fixture',engine:'codex',usage:{input_tokens:60000,cache_read_input_tokens:4000,context_window:128000}})")
-    assert '64.0K / 128.0K' in page.locator('#ctxRing').get_attribute('data-tip')
+    expect(page.locator('#ctxRingLabel')).to_have_text('50%')
+    assert page.locator('#ctxRing').get_attribute('data-tip') == '50% of context used'
     page.locator('#ctxRing').hover()
     page.evaluate("receiveEvent({type:'conversation:started',session_id:'shared-fixture',engine:'codex',runId:42,prompt:'Continue'});receiveEvent({type:'result',subtype:'error',session_id:'shared-fixture',engine:'codex',runId:42,result:'Request failed',usage:{input_tokens:0,output_tokens:0}})")
-    assert '64.0K / 128.0K' in page.locator('#ctxRing').get_attribute('data-tip')
+    expect(page.locator('#ctxRingLabel')).to_have_text('50%')
     page.evaluate("changeLanguage('zh-CN')")
-    expect(page.locator('.ctx-tip')).to_contain_text('已用上下文')
+    expect(page.locator('.ctx-tip')).to_contain_text('上下文已用 50%')
     assert page.locator('#ctxRingLabel').inner_text() == '50%'
     page.evaluate("document.querySelector('#newSessionBtn').click()")
+    expect(page.locator('#composerMetrics')).to_be_hidden()
     expect(page.locator('.ctx-tip')).to_have_count(0)
     assert page.locator('#ctxRing').get_attribute('data-tip') is None
-    expect(page.locator('#composerTokensText')).to_have_text('正在计算…')
-    expect(page.locator('#composerSpeedText')).to_have_text('正在计算…')
+    expect(page.locator('#composerTokensText')).to_have_text('')
+    expect(page.locator('#composerSpeedText')).to_have_text('')
+    expect(page.locator('#composerTokens')).to_be_hidden()
+    expect(page.locator('#composerSpeed')).to_be_hidden()
     page.evaluate("changeLanguage('en')")
     page.locator('#newSessionBtn').click()
     expect(page.locator('#ctxRing')).to_be_hidden()
@@ -1342,14 +1356,15 @@ with sync_playwright() as p:
     page.evaluate("receiveEvent({type:'gui:usage',session_id:'shared-fixture',engine:'claude',usage:{input_tokens:40000}})")
     expect(page.locator('#ctxRing')).to_be_hidden()
     page.evaluate("updateRouter({enabled:true,models:['fixture-model'],providers:[{models:[{id:'fixture-model',contextWindow:128000}]}]})")
-    assert '40.0K / 128.0K' in page.locator('#ctxRing').get_attribute('data-tip')
+    expect(page.locator('#ctxRingLabel')).to_have_text('31%')
+    assert page.locator('#ctxRing').get_attribute('data-tip') == '31% of context used'
     page.evaluate("updateRouter({enabled:true,models:['fixture-model'],providers:[{models:[{id:'fixture-model'}]}]})")
     expect(page.locator('#ctxRing')).to_be_hidden()
     page.evaluate("updateRouter({enabled:true,models:['fixture-model'],providers:[{models:[{id:'fixture-model',maxContext:1000000}]}]})")
-    assert '40.0K / 1.0M' in page.locator('#ctxRing').get_attribute('data-tip')
+    expect(page.locator('#ctxRingLabel')).to_have_text('4%')
     page.evaluate("receiveEvent({type:'gui:usage',session_id:'shared-fixture',engine:'claude',usage:{input_tokens:40000,context_window:258400}})")
-    tip = page.locator('#ctxRing').get_attribute('data-tip')
-    assert 'Engine window: 258.4K' in tip and 'Model maximum (catalog): 1.0M' in tip, tip
+    expect(page.locator('#ctxRingLabel')).to_have_text('15%')
+    assert page.locator('#ctxRing').get_attribute('data-tip') == '15% of context used'
     page.close()
     # Goal draft mode: the criterion chip feeds into goal-start.
     page = browser.new_page(viewport={'width':1200,'height':820})

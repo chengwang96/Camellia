@@ -28,6 +28,10 @@ const PROFILE_STATE_FILENAME = '.camellia_profile_state.json';
 const SESSION_COOKIE_KEYS = ['name', 'value', 'domain', 'path', 'secure', 'httpOnly', 'sameSite',
   'priority', 'sourceScheme', 'sourcePort', 'partitionKey'];
 const WEB_ACTION_TIMEOUT_MS = 150000;
+// Chrome DevTools MCP defaults a page load to 10 s. Real marketing sites often
+// take longer for the load event, so pass Camellia's own budget explicitly
+// while leaving headroom for the MCP transport and the follow-up snapshot.
+const WEB_NAVIGATION_TIMEOUT_MS = 60000;
 const DESKTOP_ACTION_TIMEOUT_MS = 120000;
 // Approval is a human decision, not a tool call. Leave enough time to notice
 // the work panel, read the target, and choose Allow or Deny.
@@ -1352,7 +1356,8 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
       throw new Error('Chrome DevTools MCP ' + client.serverVersion + ' is installed; Camellia requires ' + CHROME_DEVTOOLS_MCP_VERSION);
     for (const required of ['new_page', 'select_page', 'list_pages', 'take_snapshot', 'take_screenshot', 'click', 'fill', 'type_text', 'press_key'])
       if (!names.has(required)) throw new Error('The installed Chrome DevTools MCP does not expose ' + required);
-    const opened = await call(client, 'new_page', { url: target.url, background: true },
+    const opened = await call(client, 'new_page',
+      { url: target.url, background: true, timeout: WEB_NAVIGATION_TIMEOUT_MS },
       WEB_ACTION_TIMEOUT_MS, task);
     if (!opened.ok)
       throw new Error('The requested page could not be opened: ' + opened.text);
@@ -1554,7 +1559,7 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
       switch (args.action) {
         case 'navigate':
           if (!isUrl(args.url)) throw new Error('navigate requires an http(s) URL');
-          return ['navigate_page', { pageId, type: 'url', url: args.url }];
+          return ['navigate_page', { pageId, type: 'url', url: args.url, timeout: WEB_NAVIGATION_TIMEOUT_MS }];
         case 'click':
           if (args.uid) return ['click', { pageId, uid: args.uid }];
           throw new Error('Web click needs a snapshot uid');

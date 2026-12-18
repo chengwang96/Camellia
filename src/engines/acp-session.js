@@ -10,6 +10,7 @@ const { nativeMode } = require('./permission-levels');
 const { NativeSubagents, nativeStatus } = require('./native-subagents');
 const { BackgroundTaskMonitor } = require('./background-task-monitor');
 const { appVersion } = require('../shared/app-version');
+const { normalize, normalizeStats } = require('../shared/composer-usage');
 
 function outputLimitMismatch(response, output, maxOutputTokens) {
   if (response.stopReason !== 'max_tokens' || !(maxOutputTokens >= 1024) || output.tool) return false;
@@ -383,14 +384,28 @@ class AcpSession extends StreamingSession {
       this.subagents.update(child.id, { progress: detail, history: [...(child.history || []), { type: kind, text: detail }] });
       return;
     }
-    if (kind === 'camellia_usage') { this.usageMeter?.antigravityStep(update.stepId, update.usage); return; }
-    if (kind === 'usage_update' && update._meta?.camelliaStats) {
-      const stats = update._meta.camelliaStats;
-      if (Number.isFinite(stats.decodeMs) && Number.isFinite(stats.decodeTokens)) {
-        this.emit({ type: 'gui:usage', usage: { session_stats: {
-          decodeMs: Math.max(0, stats.decodeMs), decodeTokens: Math.max(0, stats.decodeTokens),
-        } } });
+    if (kind === 'camellia_usage') {
+      this.usageMeter?.antigravityStep(update.stepId, update.usage);
+      const lastCallUsage = normalize(update.usage);
+      if (lastCallUsage) this.emit({ type: 'gui:usage', usage: {}, lastCallUsage });
+      return;
+    }
+    if (kind === 'usage_update' && (update._meta?.camelliaStats || update._meta?.camelliaUsage)) {
+      const stats = normalizeStats(update._meta.camelliaStats);
+      const stepUsage = normalize(update._meta.camelliaUsage);
+      if (stats || stepUsage) {
+        this.composerStatsUpdated = true;
+        this.emit({ type: 'gui:usage', usage: {
+          ...(stats ? { session_stats: stats } : {}),
+        }, ...(stepUsage ? { stepUsage, nativeStep: update._meta.camelliaStep || {} } : {}) });
       }
+      return;
+    }
+    if (kind === 'usage_update') {
+      // Standard ACP used/size describes the current context alone. It is
+      // never a provider bill, including when the server supplies no bill.
+      if (!this.compaction && Number.isFinite(update.used) && update.used >= 0 && Number.isFinite(update.size) && update.size > 0)
+        this.emit({ type: 'gui:usage', usage: { input_tokens: update.used, context_window: update.size } });
       return;
     }
     if (kind === 'available_commands_update') { this.availableCommands = update.availableCommands; return; }

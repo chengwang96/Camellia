@@ -89,6 +89,36 @@ test('Grok opens and resumes native sessions with authentication, model, effort 
   assert.deepEqual(calls[4].params, { sessionId, configId: 'reasoning_effort', value: 'high' });
 });
 
+test('Grok forwards main-session response usage as a step bill without counting children', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-grok-usage-'));
+  try {
+    const events = [];
+    const session = new GrokSession({ gen: 1, settings: { cwd: home, permissionMode: 'full' },
+      opts: { workspaceId: 'ws' }, exe: '/fixture/grok', spec: { args: [], env: {} },
+      spawn: () => assert.fail('no process expected'), log() {}, history: { root: home, find: () => null },
+      onEvent: event => events.push(event), onSessionId() {}, onResult() {} });
+    session.sessionId = 'grok-main';
+    session.running = true;
+    session.replayEvents = [];
+    session.receive({ method: '_x.ai/session_notification', params: { sessionId: 'grok-main',
+      update: { sessionUpdate: 'response_completed', usage: { input_tokens: 50, output_tokens: 10,
+        cache_read_input_tokens: 0, cache_creation_input_tokens: 0, reasoning_tokens: 4 } } } });
+    session.receive({ method: '_x.ai/session_notification', params: { sessionId: 'grok-main',
+      update: { sessionUpdate: 'response_completed', usage: { input_tokens: -1, output_tokens: -1 } } } });
+    assert.deepEqual(events.filter(event => event.type === 'gui:usage').map(event => event.stepUsage), [
+      { input_tokens: 50, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    ]);
+    session.childSessions = new Map([['grok-child', 1]]);
+    session.childText = new Map();
+    session.receive({ method: '_x.ai/session_notification', params: { sessionId: 'grok-child',
+      update: { sessionUpdate: 'response_completed', usage: { input_tokens: 5, output_tokens: 2 } } } });
+    assert.equal(events.filter(event => event.type === 'gui:usage').length, 1,
+      'subagent responses do not become main-composer step bills');
+  } finally {
+    removeTree(home);
+  }
+});
+
 test('Grok keeps automatic modes in session metadata and uses only supported ACP mode IDs', async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-grok-modes-'));
   t.after(() => removeTree(home));

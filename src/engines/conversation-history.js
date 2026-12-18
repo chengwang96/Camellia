@@ -7,14 +7,15 @@ const { randomUUID, createHash } = require('node:crypto');
 const { writeText } = require('../shared/json-store');
 const { openSync, appendText, retryOpen } = require('../shared/file-open');
 const { INLINE_CHARS, projectRow, isStreamingToolRow } = require('./tool-history');
+const { addReply } = require('../shared/composer-usage');
 
 // The JSONL remains authoritative. This disposable index contains offsets and
 // cumulative statistics, never message bodies. Fixed-size records allow paging
 // without loading an entire conversation's index into the heap.
 const HEADER = 4096, RECORD = 80, BLOCK = RECORD * 512, READ = 128 * 1024;
-const VERSION = 5;
+const VERSION = 7;
 const REFERENCE_IDS = /[a-f0-9]{64}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/gi;
-const FLAGS = { public: 1, visible: 2, remote: 4, user: 8, summary: 16, preview: 32, sequence: 64, tool: 128, file: 256 };
+const FLAGS = { public: 1, visible: 2, remote: 4, user: 8, summary: 16, preview: 32, sequence: 64, tool: 128, file: 256, metrics: 512 };
 const signature = stat => stat ? [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':') : 'missing';
 const tokens = text => {
   const value = String(text || '');
@@ -103,7 +104,8 @@ class ConversationHistory {
   }
   empty(id, source) {
     return { version: VERSION, id, generation: randomUUID(), source: signature(source), size: source?.size || 0, count: 0, total: 0,
-      userSeq: 0, userAt: 0, maxSeq: 0, lastSeq: 0, lastSummary: -1, hasFiles: false, ordered: true, tail: null, repaired: false };
+      userSeq: 0, userAt: 0, maxSeq: 0, lastSeq: 0, lastSummary: -1, hasFiles: false, ordered: true, tail: null, repaired: false,
+      composer: {} };
   }
   header(fd, value) {
     const { index, indexStamp, ...saved } = value;
@@ -227,6 +229,9 @@ class ConversationHistory {
         if (record.flags & FLAGS.user && record.seq === row.replacesSeq) { found = i; break; }
       }
       if (found < 0) throw Object.assign(new Error('Conversation revision target is missing: ' + value.id), { historyDamage: true });
+      // Camellia edits the last public user message. Imported journals can
+      // replace an older one; for those use the surviving index records.
+      value.composer = row.replacesSeq === value.userSeq ? value.beforeUser ?? null : null;
       value.count = found; row.role = 'user';
       const previous = found ? read(found - 1) : null;
       Object.assign(value, { total: previous?.total || 0, userSeq: previous?.userSeq || 0, userAt: previous?.userAt || 0,
@@ -239,6 +244,11 @@ class ConversationHistory {
     if (row.role === 'tool') flags |= FLAGS.tool;
     const streamingTool = isStreamingToolRow(row);
     if (!row.internal) {
+      if (row.role === 'user') value.beforeUser = value.composer;
+      if (row.role === 'assistant' && (row.usage || row.lastCallUsage || row.turnMetrics?.speedStats)) {
+        flags |= FLAGS.metrics;
+        if (value.composer) value.composer = addReply(value.composer, row);
+      }
       if (!streamingTool) flags |= FLAGS.public;
       if (['user', 'assistant', 'notice'].includes(row.role)) flags |= FLAGS.visible;
       if (!streamingTool && ['user', 'assistant', 'notice', 'tool'].includes(row.role)) flags |= FLAGS.remote;
@@ -545,6 +555,15 @@ class ConversationHistory {
     }
   }
   rows(id, options) { return [...this.iterate(id, options)]; }
+  composerMetrics(id) {
+    const state = this.ensure(id).composer;
+    if (state) return structuredClone(state);
+    return this.projection(id, 'composer', () => {
+      let summary = {};
+      for (const row of this.iterate(id, { mask: FLAGS.metrics })) summary = addReply(summary, row);
+      return summary;
+    });
+  }
   projection(id, key, build) {
     const info = this.ensure(id), name = id + ':projection:' + info.source + ':' + key;
     let result = this.get(name);

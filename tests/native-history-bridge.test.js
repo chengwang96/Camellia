@@ -194,7 +194,7 @@ test('pinned DSH history bridge materializes against the installed ACP contract'
   assert.match(output, /session\/camellia_fork/);
   assert.match(output, /camelliaStatsFold/);
   assert.match(output, /camelliaEmitStats/);
-  assert.match(output, /record\.onSessionEvent\(session, event\); if \(event\.type === "assistant\/message"\) camelliaEmitStats\(session\)/);
+  assert.match(output, /record\.onSessionEvent\(session, event\); camelliaEmitStats\(session, event\)/);
   assert.match(output, /sessionUpdate: "usage_update"/);
   const start = output.indexOf('function camelliaTokenDelta');
   const end = output.indexOf('function camelliaEmitStats');
@@ -211,6 +211,9 @@ test('pinned DSH history bridge materializes against the installed ACP contract'
   ]);
   assert.equal(stats.decodeMs, 300);
   assert.equal(stats.decodeTokens, 60);
+  assert.equal(stats.llmMs, 375);
+  assert.equal(stats.ttftMs, 75);
+  assert.equal(stats.ttftSteps, 1);
   const whitespace = box.api.camelliaStats([
     { type: 'step/start', time: 100, data: { turn: 1, step: 1 } },
     { type: 'assistant/attempt', data: { turn: 1, step: 1, stream: [
@@ -228,6 +231,59 @@ test('pinned DSH history bridge materializes against the installed ACP contract'
   ]);
   assert.equal(malformed.decodeMs, 0);
   assert.equal(malformed.decodeTokens, 0);
+  assert.equal(malformed.llmMs, 375);
+  const full = box.api.camelliaStats([
+    { type: 'step/start', time: 100, data: { turn: 1, step: 1 } },
+    { type: 'assistant/attempt', data: { turn: 1, step: 1, stream: [
+      { type: 'chunk', time: 150, chunk: { type: 'text-delta', text: 'a' } },
+    ] } },
+    { type: 'assistant/message', time: 500, data: { turn: 1, step: 1, usage: { outputTokens: 60 } } },
+    { type: 'step/end', time: 510, data: { turn: 1, step: 1 } },
+    { type: 'step/start', time: 1000, data: { turn: 1, step: 2 } },
+    { type: 'tool/call', time: 1100, data: { callId: 'call-1' } },
+    { type: 'tool/result', time: 1400, data: { message: { source: { callId: 'call-1' } } } },
+    { type: 'assistant/attempt', data: { turn: 1, step: 2, stream: [
+      { type: 'chunk', time: 1450, chunk: { type: 'text-delta', text: 'b' } },
+    ] } },
+    { type: 'assistant/message', time: 1700, data: { turn: 1, step: 2, usage: { outputTokens: 40 } } },
+    { type: 'step/end', time: 1710, data: { turn: 1, step: 2 } },
+    { type: 'step/start', time: 2000, data: { turn: 2, step: 1 } },
+    { type: 'step/end', time: 2100, data: { turn: 2, step: 1 } },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(full)), {
+    turns: 2, steps: 3, llmMs: 1100, toolMs: 300, ttftMs: 500, ttftSteps: 2,
+    decodeMs: 600, decodeTokens: 100,
+  });
+  const log = [], reads = [], updates = [];
+  const session = { header: { id: 'active' }, snapshotEvents(from, to) { reads.push([from, to]); return log.slice(from, to); } };
+  const plugin = { notify: async value => updates.push(value.update._meta) };
+  vm.runInNewContext(output.slice(start, output.indexOf('const implementation = {', end))
+    + '\nthis.emit = camelliaEmitStats;', plugin);
+  for (const step of [1, 2]) {
+    log.push({ type: 'step/start', time: 1000 * step, data: { turn: 1, step } });
+    const message = { type: 'assistant/message', seq: log.length, time: 1000 * step + 250,
+      data: { turn: 1, step, usage: { inputTokens: 25, cacheReadTokens: 20, outputTokens: 10 },
+        stream: [{ type: 'chunk', time: 1000 * step + 50, chunk: { type: 'text-delta', text: 'x' } }] } };
+    log.push(message);
+    plugin.emit(session, message);
+    plugin.emit(session, message);
+  }
+  assert.deepEqual(reads, [[0, 1], [2, 3]]);
+  assert.equal(updates.length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(updates.at(-1))), {
+    camelliaStats: { turns: 0, steps: 0, llmMs: 500, toolMs: 0, ttftMs: 100, ttftSteps: 2,
+      decodeMs: 400, decodeTokens: 20 },
+    camelliaStep: { decodeMs: 200, decodeTokens: 10 },
+    camelliaUsage: { inputTokens: 25, outputTokens: 10, cacheReadTokens: 20 },
+  });
+  const ended = { type: 'step/end', seq: 4, time: 2251, data: { turn: 1, step: 2 } };
+  log.push(ended);
+  plugin.emit(session, ended);
+  assert.equal(updates.length, 3);
+  assert.deepEqual(JSON.parse(JSON.stringify(updates.at(-1))), {
+    camelliaStats: { turns: 1, steps: 1, llmMs: 500, toolMs: 0, ttftMs: 100, ttftSteps: 2,
+      decodeMs: 400, decodeTokens: 20 },
+  });
   assert.equal(fs.readFileSync(acp, 'utf8'), original, 'The upstream ACP module remains unchanged');
 });
 
@@ -236,7 +292,9 @@ test('DSH composer stats remain valid ACP usage updates', async () => {
   if (!fs.existsSync(schema)) return t.skip('ACP SDK is not installed');
   const { zSessionUpdate } = await import(pathToFileURL(schema).href);
   const result = zSessionUpdate.safeParse({ sessionUpdate: 'usage_update', used: 0, size: 1,
-    _meta: { camelliaStats: { decodeMs: 300, decodeTokens: 60 } } });
+    _meta: { camelliaStats: { turns: 1, steps: 2, llmMs: 400, toolMs: 50, ttftMs: 100, ttftSteps: 2,
+      decodeMs: 300, decodeTokens: 60 } } });
   assert.equal(result.success, true);
-  assert.deepEqual(result.data._meta.camelliaStats, { decodeMs: 300, decodeTokens: 60 });
+  assert.deepEqual(result.data._meta.camelliaStats, { turns: 1, steps: 2, llmMs: 400, toolMs: 50,
+    ttftMs: 100, ttftSteps: 2, decodeMs: 300, decodeTokens: 60 });
 });

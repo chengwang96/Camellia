@@ -108,7 +108,7 @@ const AUTOCOMPACT_THRASHING = /autocompact is thrashing|context refilled to the 
 
 // Match cancellation outcomes, not arbitrary failures that happen to mention
 // cancellation (for example, "Could not cancel compaction: connection lost").
-const requestCancelledText = value => /^(?:(?:Failed to start|Could not resend):\s*)?(?:(?:Compaction|Request) cancel(?:l)?ed(?: before sending|; the original conversation is retained\.)?|cancel(?:l)?ed)[.!]?$/i.test(String(value ?? '').trim());
+const requestCancelledText = value => /^(?:(?:Failed to start|Could not resend):\s*)?(?:(?:(?:Compaction|Request) cancel(?:l)?ed(?: before sending|; the original conversation is retained\.)?|Handoff cancel(?:l)?ed(?:\. The Markdown file and original conversation are retained\.)?)|cancel(?:l)?ed)[.!]?$/i.test(String(value ?? '').trim());
 
 // Recovery choices also apply when summarization itself failed, even though
 // that failure must never be treated as a provider context-overflow signal.
