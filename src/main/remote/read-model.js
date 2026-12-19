@@ -9,6 +9,7 @@ const { normalizeSchedule, taskNotice } = require('../../shared/task-schedule');
 const { settingsView } = require('./settings');
 const { latestFilePreview } = require('./conversation-preview');
 const { MAX_COUNT: MAX_ATTACHMENTS } = require('./attachments');
+const { projectTask: projectComputerUse } = require('./computer-use');
 
 const TEXT_LIMIT = 256 * 1024;
 const REMOTE_TAIL_ROWS = 32;
@@ -391,6 +392,13 @@ class RemoteReadModel {
     const active = this.manager.recovering.get(id) || this.manager.active.get(id);
     const output = this.activeOutput(active);
     const apiRoute = apiRouteView(active?.events?.findLast?.(event => event?.type === 'gui:api-route'));
+    let computerUse = null;
+    if (this.manager.computerUse?.tools) {
+      try {
+        const value = this.manager.computerUse.view(id);
+        computerUse = value ? projectComputerUse(value, permission) : null;
+      } catch { computerUse = null; }
+    }
     const live = !before && active && !active.internal ? { runId: active.facade.gen, eventSeq: active.eventSeq,
       startedAt: active.startedAt, userSeq: active.userSeq, ...text(output ? output.text : active.text || active.assistant.join('\n\n')),
       ...(output?.process.length ? { process: output.process } : {}),
@@ -413,6 +421,7 @@ class RemoteReadModel {
       canRestore: this.canRestore(device, conversation),
       ...(state.archived ? { archived: state.archived } : {}),
       subagents,
+      ...(computerUse ? { computerUse } : {}),
       preparation: start && !start.cancelled && typeof start.startId === 'string' ? { startId: start.startId } : null,
       compaction,
       ...(pressure ? { context: { used: Math.max(0, Math.round(pressure.used)), cap: pressure.cap, source: pressure.source,

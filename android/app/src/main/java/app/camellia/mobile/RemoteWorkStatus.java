@@ -33,6 +33,18 @@ final class RemoteWorkStatus {
         return value;
     }
 
+    /** Computer use outranks ordinary tool approvals: it is a whole task, not one command. */
+    static String computerUse(JSONObject task, boolean zh) {
+        if (!RemoteComputerUse.present(task)) return "";
+        if (RemoteComputerUse.needsAction(task)) return RemoteComputerUse.title(task, zh);
+        String status = task.optString("status");
+        if (status.equals("running")) return label(zh, "computer use 进行中", "Computer use running");
+        if (status.equals("starting")) return label(zh, "computer use 正在启动", "Computer use starting");
+        if (status.equals("stopping")) return label(zh, "computer use 正在停止", "Computer use stopping");
+        if (status.equals("needs_login")) return label(zh, "computer use 需要登录", "Computer use needs sign-in");
+        return "";
+    }
+
     /** The tasks the desktop still runs after its reply, or null when it sent none. */
     private static JSONArray backgroundTasks(JSONObject conversation) {
         JSONObject work = conversation == null ? null : conversation.optJSONObject("backgroundWork");

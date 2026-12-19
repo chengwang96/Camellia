@@ -43,10 +43,10 @@ final class ChatNotifications {
     }
 
     void conversation(Activity activity, JSONObject credentials, String instance, JSONObject conversation,
-            JSONObject live, JSONArray rows, boolean viewing) {
+            JSONObject live, JSONObject computerUse, JSONArray rows, boolean viewing) {
         String id = conversation.optString("id"); if (id.isEmpty()) return;
         String scope = scope(credentials, instance, "conversation", id);
-        List<String> fresh = events(activity).conversation(scope, conversation, live, rows);
+        List<String> fresh = events(activity).conversation(scope, conversation, live, computerUse, rows);
         save(activity);
         Intent open = new Intent(activity, MainActivity.class).putExtra("noticeAddress", credentials.optString("address"))
             .putExtra("noticeConversation", id);
@@ -80,8 +80,9 @@ final class ChatNotifications {
     private void show(Activity activity, String type, String scope, String title, boolean viewing, Intent open) {
         if (!enabled(activity) || !categoryEnabled(activity, type) || !allowed(activity)
                 || viewing && !MobilePreferences.get(activity, "notifyForeground").equals("enabled")) return;
-        String label = type.equals("approval") ? tr(activity, "等待审批或回答问题", "Approval or answer needed")
-            : type.equals("error") ? tr(activity, "执行失败", "Execution failed") : tr(activity, "回复完成", "Reply completed");
+        String label = type.equals("computer-use") ? tr(activity, "Computer use 等待确认", "Computer use needs you")
+            : type.equals("approval") ? tr(activity, "等待审批或回答问题", "Approval or answer needed")
+                : type.equals("error") ? tr(activity, "执行失败", "Execution failed") : tr(activity, "回复完成", "Reply completed");
         NotificationManager manager = activity.getSystemService(NotificationManager.class);
         String channel = PREFIX + type;
         NotificationChannel category = new NotificationChannel(channel, label, NotificationManager.IMPORTANCE_DEFAULT);
@@ -103,7 +104,7 @@ final class ChatNotifications {
         } catch (SecurityException ignored) { /* Permission can be revoked between the check and notify. */ }
     }
 
-    static void clear(Context context) { for (String type : new String[]{"reply", "approval", "error"}) clear(context, type); }
+    static void clear(Context context) { for (String type : new String[]{"reply", "approval", "computer-use", "error"}) clear(context, type); }
     static void clear(Context context, String type) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         var tags = posted.iterator();

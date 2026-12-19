@@ -1650,7 +1650,7 @@ remoteDesktop = require('./remote/desktop').createRemoteDesktop({ app, BrowserWi
   getMainWindow: () => mainWindow,
   getDiscussions: ['win32', 'darwin'].includes(process.platform) ? discussions : null,
   prepareRestart: prepareCamelliaRestart, log, verboseLog: log.verbose,
-  manager: sharedConversations, rendererRoot: RENDERER_ROOT, loadConfig, getSettingsWindow: () => settingsWindow, apiRoutes: apiRoutesBundle,
+  manager: sharedConversations, computerUse, rendererRoot: RENDERER_ROOT, loadConfig, getSettingsWindow: () => settingsWindow, apiRoutes: apiRoutesBundle,
   computerName, networkHostname: () => networkHostname(loadConfig()), tailscaleFollow: () => followsTailscaleName(loadConfig()),
   downloadConnection: () => require('./download-network').createDownloadConnection(loadConfig().downloadProxy),
   assertTailnetUpdateAllowed: () => {

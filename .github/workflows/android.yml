@@ -228,7 +228,7 @@ jobs:
           ui_classes=(
             ArtifactInstallTest ChatPreferencesTest InlineVideoTest ModelMenuWidthTest NavigationGlassTest
             RemoteHistoryLoadingTest RemoteUsageTest SentImageGalleryTest WorkbenchScrollTest
-            RemoteStartupTest WorkbenchRefreshTest RemoteAutomationTest PendingCommandTest
+            RemoteStartupTest WorkbenchRefreshTest RemoteAutomationTest RemoteComputerUseTest PendingCommandTest
             RemoteRichControlsTest MobileLayoutRefinementTest RemoteSettingsTest RemoteConnectionTest
             RemoteDiscussionRecoveryTest
             ComputerSelectionTest ConnectionTestDialogTest RemoteComposerInputTest RemoteViewportTest

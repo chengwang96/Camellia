@@ -7,7 +7,7 @@ const { createLanFirewall } = require('./lan-firewall');
 const { createMacLanPermissions } = require('./mac-lan-permissions');
 const { createTailnetUpdates } = require('./tailnet-updates');
 
-function createRemoteDesktop({ app, BrowserWindow, ipcMain, nativeTheme, windowChrome, manager, rendererRoot, loadConfig, getSettingsWindow = () => null, getMainWindow = () => null, networkFactory, apiRoutes = null, getDiscussions = null,
+function createRemoteDesktop({ app, BrowserWindow, ipcMain, nativeTheme, windowChrome, manager, computerUse = null, rendererRoot, loadConfig, getSettingsWindow = () => null, getMainWindow = () => null, networkFactory, apiRoutes = null, getDiscussions = null,
   computerName = () => '', saveComputerName = () => {}, networkHostname, tailscaleFollow = () => true, saveTailscaleFollow = () => {}, downloadConnection, createUpdates = createTailnetUpdates, assertTailnetUpdateAllowed = () => {},
   prepareRestart = async () => {}, accountUsage = null, guard = null, log = () => {}, verboseLog = null }) {
   let window = null, tailnetOperation = false;
@@ -21,7 +21,7 @@ function createRemoteDesktop({ app, BrowserWindow, ipcMain, nativeTheme, windowC
   };
   const desktopRestart = require('./desktop-restart').createDesktopRestart({ file: path.join(app.getPath('userData'), 'remote', 'desktop-restarts.json'),
     prepare: prepareRestart, restart: () => { app.relaunch(); app.quit(); }, log });
-  const service = createRemoteService({ dataDir: app.getPath('userData'), manager, apiRoutes, setComputerName, getDiscussions, desktopRestart, accountUsage, guard, log, verboseLog,
+  const service = createRemoteService({ dataDir: app.getPath('userData'), manager, apiRoutes, setComputerName, getDiscussions, desktopRestart, accountUsage, computerUse, guard, log, verboseLog,
     lanFirewall: createLanFirewall(),
     macLanPermissions: createMacLanPermissions({ openExternal: url => require('electron').shell.openExternal(url) }),
     safeStorage: require('electron').safeStorage, openExternal: url => require('electron').shell.openExternal(url),

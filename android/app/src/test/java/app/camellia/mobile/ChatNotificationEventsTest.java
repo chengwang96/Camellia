@@ -14,11 +14,11 @@ public class ChatNotificationEventsTest {
     }
     @Test public void historyIsQuietAndNewCompletionEmitsOnceAcrossRepeatedAndStaleSnapshots() throws Exception {
         ChatNotificationEvents events = new ChatNotificationEvents("{}");
-        assertTrue(events.conversation("host/chat", conversation(10), null, terminal(2, "complete")).isEmpty());
-        assertEquals(List.of("reply"), events.conversation("host/chat", conversation(20), null, terminal(4, "complete")));
-        assertTrue(events.conversation("host/chat", conversation(20), null, terminal(4, "complete")).isEmpty());
-        assertTrue(events.conversation("host/chat", conversation(10), null, terminal(2, "complete")).isEmpty());
-        assertTrue(events.conversation("host/chat", conversation(20), null, terminal(4, "complete")).isEmpty());
+        assertTrue(events.conversation("host/chat", conversation(10), null, null, terminal(2, "complete")).isEmpty());
+        assertEquals(List.of("reply"), events.conversation("host/chat", conversation(20), null, null, terminal(4, "complete")));
+        assertTrue(events.conversation("host/chat", conversation(20), null, null, terminal(4, "complete")).isEmpty());
+        assertTrue(events.conversation("host/chat", conversation(10), null, null, terminal(2, "complete")).isEmpty());
+        assertTrue(events.conversation("host/chat", conversation(20), null, null, terminal(4, "complete")).isEmpty());
     }
     @Test public void failuresAreNotSuccessfulRepliesAndDelayedReplyMetadataDoesNotAlertTwice() throws Exception {
         ChatNotificationEvents events = new ChatNotificationEvents("{}");
@@ -35,25 +35,25 @@ public class ChatNotificationEventsTest {
         assertEquals(List.of("reply"), events.conversation("chat", conversation(20), null, null));
         assertTrue(events.conversation("chat", conversation(20), null, terminal(4, "complete")).isEmpty());
         assertTrue(events.conversation("legacy", conversation(0), null, new JSONArray()).isEmpty());
-        assertEquals(List.of("reply"), events.conversation("legacy", conversation(0), null, terminal(2, "complete")));
+        assertEquals(List.of("reply"), events.conversation("legacy", conversation(0), null, null, terminal(2, "complete")));
     }
     @Test public void approvalsPersistAcrossRecreationAndRemainScopedToComputerAndRun() throws Exception {
         ChatNotificationEvents events = new ChatNotificationEvents("{}");
         JSONObject request = new JSONObject().put("requestId", "a").put("runId", 1);
         JSONObject live = new JSONObject().put("approvals", new JSONArray().put(request));
-        assertEquals(List.of("approval"), events.conversation("host-a/chat", conversation(0), live, new JSONArray()));
+        assertEquals(List.of("approval"), events.conversation("host-a/chat", conversation(0), live, null, new JSONArray()));
         events = new ChatNotificationEvents(events.serialize());
-        assertTrue(events.conversation("host-a/chat", conversation(0), live, new JSONArray()).isEmpty());
-        assertEquals(List.of("approval"), events.conversation("host-b/chat", conversation(0), live, new JSONArray()));
+        assertTrue(events.conversation("host-a/chat", conversation(0), live, null, new JSONArray()).isEmpty());
+        assertEquals(List.of("approval"), events.conversation("host-b/chat", conversation(0), live, null, new JSONArray()));
         request.put("runId", 2);
-        assertEquals(List.of("approval"), events.conversation("host-a/chat", conversation(0), live, new JSONArray()));
+        assertEquals(List.of("approval"), events.conversation("host-a/chat", conversation(0), live, null, new JSONArray()));
     }
     @Test public void newSessionBaselinesUnseenOfflineHistory() throws Exception {
         ChatNotificationEvents first = new ChatNotificationEvents("{}");
-        first.conversation("chat", conversation(10), null, terminal(2, "complete"));
+        first.conversation("chat", conversation(10), null, null, terminal(2, "complete"));
         ChatNotificationEvents restarted = new ChatNotificationEvents(first.serialize());
-        assertTrue(restarted.conversation("chat", conversation(999), null, terminal(200, "error")).isEmpty());
-        assertEquals(List.of("reply"), restarted.conversation("chat", conversation(1000), null, terminal(202, "complete")));
+        assertTrue(restarted.conversation("chat", conversation(999), null, null, terminal(200, "error")).isEmpty());
+        assertEquals(List.of("reply"), restarted.conversation("chat", conversation(1000), null, null, terminal(202, "complete")));
     }
     @Test public void discussionBaselinesPastDeliveriesAndDeduplicatesLaterEvents() throws Exception {
         ChatNotificationEvents events = new ChatNotificationEvents("{}");

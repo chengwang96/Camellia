@@ -30,7 +30,7 @@ final class ChatNotificationEvents {
         trim(seen);
     }
 
-    List<String> conversation(String scope, JSONObject conversation, JSONObject live, JSONArray rows) {
+    List<String> conversation(String scope, JSONObject conversation, JSONObject live, JSONObject computerUse, JSONArray rows) {
         ArrayList<String> result = new ArrayList<>();
         long reply = Math.max(0, conversation.optLong("lastReplyAt"));
         long seq = 0; String state = "";
@@ -54,7 +54,17 @@ final class ChatNotificationEvents {
         markers.put(scope, previous); trimMarkers();
         JSONArray pending = live == null ? null : live.optJSONArray("approvals");
         if (approvals.observe(scope, pending)) { result.add("approval"); revision++; }
+        JSONObject task = computerUse;
+        if (task != null && (task.optString("status").equals("awaiting_approval") || task.optJSONObject("confirmation") != null)) {
+            String identity = task.optString("taskId") + ":" + task.optString("fingerprint");
+            if (claim(scope, "computer-use", identity)) { result.add("computer-use"); revision++; }
+        }
         return result;
+    }
+
+    /** Existing conversations without a computer-use card keep the same call shape. */
+    List<String> conversation(String scope, JSONObject conversation, JSONObject live, JSONArray rows) {
+        return conversation(scope, conversation, live, null, rows);
     }
 
     List<String> discussion(String scope, JSONObject group) {

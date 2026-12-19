@@ -261,6 +261,7 @@ public final class MainActivity extends Activity {
     private TextView retryMessage;
     private LinearLayout approvals;
     private LinearLayout automationBar;
+    private LinearLayout computerUseBar;
     private JSONObject remoteGoal;
     private JSONArray remoteTasks = new JSONArray();
     private final java.util.Set<String> expandedTaskDetails = new java.util.HashSet<>();
@@ -311,6 +312,7 @@ public final class MainActivity extends Activity {
     private String approvalSignature = "";
     private android.app.AlertDialog remoteApprovalDialog;
     private String remoteApprovalKey = "";
+    private JSONObject remoteComputerUse;
     private VisualizationDialog visualizationDialog;
     private boolean retainingDialogsForConfiguration;
     private boolean networkScreen;
@@ -6261,6 +6263,8 @@ public final class MainActivity extends Activity {
         // existing composer footer, without a separate summary row.
         automationBar = column(); automationBar.setTag("remoteAutomation");
         automationBar.setVisibility(View.GONE); workInline.addView(automationBar);
+        computerUseBar = column(); computerUseBar.setTag("remoteComputerUse");
+        computerUseBar.setVisibility(View.GONE); workInline.addView(computerUseBar);
         LinearLayout composerBar = bottomBar("composerBar");
         boolean stackBackgroundControls = getResources().getConfiguration().screenWidthDp < 360 || getResources().getConfiguration().fontScale > 1.15f;
         backgroundWorkBar = new LinearLayout(this); backgroundWorkBar.setOrientation(stackBackgroundControls ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
@@ -6407,7 +6411,7 @@ public final class MainActivity extends Activity {
         cursor = cached.optLong("cursor", -1); historyVersion = cached.optString("historyVersion");
         latestHistoryPage = cached;
         nextBefore = cached.isNull("nextBefore") ? null : cached.optLong("nextBefore");
-        connected = false; controlAllowed = false; lastLive = null; remoteSettings = null;
+        connected = false; controlAllowed = false; lastLive = null; remoteSettings = null; remoteComputerUse = null;
         trimHistory(false); renderMessages(null);
         updateOlderControl(); updateWorkStatus();
         return true;
@@ -6432,7 +6436,7 @@ public final class MainActivity extends Activity {
             TextView pageTitle = root.findViewWithTag("pageTitle");
             if (pageTitle != null) pageTitle.setText(conversationTitle);
         }
-        connected = false; controlAllowed = false; lastLive = null; remoteSettings = null;
+        connected = false; controlAllowed = false; lastLive = null; remoteSettings = null; remoteComputerUse = null;
         trimHistory(false); renderMessages(null); updateOlderControl(); updateWorkStatus();
         return true;
     }
@@ -6541,7 +6545,7 @@ public final class MainActivity extends Activity {
             JSONObject row = rows.optJSONObject(i); if (row == null) continue;
             // The detail stream supplies terminal state and approvals for the open chat.
             if (screen.equals("detail") && row.optString("id").equals(conversationId)) continue;
-            chatNotifications.conversation(this, credentials, page.optString("instanceId", screen.equals("list") ? listInstance : instance), row, null, null, false);
+            chatNotifications.conversation(this, credentials, page.optString("instanceId", screen.equals("list") ? listInstance : instance), row, null, null, null, false);
         }
     }
 
@@ -6704,10 +6708,11 @@ public final class MainActivity extends Activity {
         trimHistory(false);
         }
         lastLive = snapshot.optJSONObject("live");
+        remoteComputerUse = snapshot.optJSONObject("computerUse");
         remotePreparation = snapshot.optJSONObject("preparation");
         remoteCompaction = ContextCompactionView.fromSnapshot(snapshot, remoteCompaction, conversationSeq);
         displayedConversation = conversation;
-        chatNotifications.conversation(this, credentials, instance, conversation, lastLive, rows,
+        chatNotifications.conversation(this, credentials, instance, conversation, lastLive, remoteComputerUse, rows,
             foreground && screen.equals("detail") && hasWindowFocus());
         canQueue = snapshot.has("queue");
         JSONObject queueSteering = snapshot.optJSONObject("queueSteering");
@@ -6716,6 +6721,7 @@ public final class MainActivity extends Activity {
         applyQueue(snapshot);
         renderMessages(lastLive);
         renderArchivedDetail();
+        renderComputerUse();
         renderAutomation(snapshot);
         if (foreground && snapshot.optJSONArray("messages") != null && snapshot.optJSONArray("messages").length() > 0) replies().markRead(credentials, conversation);
         syncReplyRead(conversation);
@@ -6938,12 +6944,12 @@ public final class MainActivity extends Activity {
 
     private void clearUnavailableDetail() {
         connected = false; controlAllowed = false; clearSubtasks(); clearHistory();
-        lastLive = null; remotePreparation = null; remoteSettings = null;
+        lastLive = null; remotePreparation = null; remoteSettings = null; remoteComputerUse = null;
         remoteQueue = new JSONArray(); canQueue = false; queueVersion = -1; queueSteeringGoalId = "";
         archivedConversation = null;
         archivedRestorable = false;
         if (messages != null) messages.removeAllViews();
-        renderApprovals(); renderArchivedDetail(); renderAutomation(new JSONObject()); updateControls();
+        renderApprovals(); renderArchivedDetail(); renderAutomation(new JSONObject()); renderComputerUse(); updateControls();
     }
 
     private void clearMessageScroll() {
@@ -7415,7 +7421,7 @@ public final class MainActivity extends Activity {
         messages = null; older = null; remoteEmptyState = null;
         archivedBar = null;
         composer = null; chatComposer = null; sendButton = null; stopButton = null;
-        retryMessage = null; approvals = null; automationBar = null; queueBar = null; workInline = null;
+        retryMessage = null; approvals = null; automationBar = null; computerUseBar = null; queueBar = null; workInline = null;
         backgroundWorkBar = null; backgroundWorkLabel = null; backgroundWorkStop = null;
         imageTray = null; imageStrip = null; attachButton = null; modelButton = null; permissionButton = null;
         addressInput = null; portInput = null; nameInput = null; codeInput = null; pairButton = null; scanButton = null;
@@ -7741,7 +7747,10 @@ public final class MainActivity extends Activity {
             value = payload != null && payload.optString("action").startsWith("stop") ? tr("正在停止…", "Stopping…")
                 : tr("操作待确认…", "Awaiting action confirmation…");
         } else if (commandBusy) value = tr("正在提交操作…", "Submitting action…");
-        else value = RemoteWorkStatus.conversation(displayedConversation, lastLive, remoteCompaction, chinese);
+        else {
+            String computerUse = RemoteWorkStatus.computerUse(remoteComputerUse, chinese);
+            value = computerUse.isEmpty() ? RemoteWorkStatus.conversation(displayedConversation, lastLive, remoteCompaction, chinese) : computerUse;
+        }
         if (value.isEmpty()) value = loadingImages ? attachmentReads.label(attachmentReadKey(conversationId, credentials.optString("address")), chinese)
             : archivedConversation != null ? tr("已在电脑归档 · 只读", "Archived on your computer · Read-only")
             : editingSeq > 0 ? tr("正在编辑上一条消息", "Editing previous message")
@@ -7749,6 +7758,7 @@ public final class MainActivity extends Activity {
             : remoteQueue.length() > 0 ? tr("等待处理队列…", "Waiting for queued messages…") : tr("就绪", "Ready");
         JSONArray approvalRows = lastLive == null ? null : lastLive.optJSONArray("approvals");
         int approvalsCount = approvalRows == null ? 0 : approvalRows.length();
+        boolean computerUseNeedsAction = RemoteComputerUse.needsAction(remoteComputerUse);
         int backgroundCount = RemoteWorkStatus.backgroundCount(displayedConversation);
         boolean automation = remoteGoal != null || remoteTasks.length() > 0;
         JSONObject pendingAction = pendingCommand();
@@ -7757,9 +7767,12 @@ public final class MainActivity extends Activity {
             String delivery = outgoingMessage.optString("delivery");
             failed |= delivery.equals("failed") || delivery.equals("unconfirmed");
         }
-        String priority = archivedConversation == null ? workPriority(approvalsCount, failed, automation, backgroundCount) : "none";
+        String priority = archivedConversation == null
+            ? (computerUseNeedsAction ? "computer-use" : workPriority(approvalsCount, failed, automation, backgroundCount)) : "none";
         if (connected && !commandBusy) {
-            if (priority.equals("approvals") && pending == null) {
+            if (priority.equals("computer-use") && pending == null) {
+                value = RemoteWorkStatus.computerUse(remoteComputerUse, chinese);
+            } else if (priority.equals("approvals") && pending == null) {
                 value = RemoteWorkStatus.approval(approvalRows, chinese) + tr(" · " + approvalsCount + " 项", " · " + approvalsCount);
             } else if (priority.equals("failed")) {
                 value = tr("发送未确认", "Send unconfirmed");
@@ -7780,6 +7793,7 @@ public final class MainActivity extends Activity {
     }
 
     private void updateControls() {
+        renderComputerUse();
         updateWorkStatus();
         updateBackgroundWorkControls();
         renderWorkApprovals();
@@ -7835,9 +7849,11 @@ public final class MainActivity extends Activity {
             if (child instanceof Button) child.setEnabled(available && !pending);
         }
         syncAutomationControls();
+        syncComputerUseControls();
         renderQueue();
         updateWorkStatus();
         renderWorkAutomation();
+        renderComputerUse();
     }
 
     /** Refreshes only the enabled state of goal/task controls as connectivity changes. */
@@ -7852,6 +7868,28 @@ public final class MainActivity extends Activity {
                 Object tag = view.getTag();
                 if ("remoteGoalToggle".equals(tag) || "remoteTaskToggle".equals(tag)
                         || "remoteTaskCancel".equals(tag)) {
+                    view.setEnabled(enabled);
+                    view.setAlpha(enabled ? 1f : .45f);
+                    continue;
+                }
+                if (view instanceof ViewGroup group) {
+                    for (int index = 0; index < group.getChildCount(); index++) pending.add(group.getChildAt(index));
+                }
+            }
+        }
+    }
+
+    private void syncComputerUseControls() {
+        boolean enabled = connected && controlAllowed && archivedConversation == null && !commandBusy
+            && pendingCommand() == null;
+        for (ViewGroup root : new ViewGroup[] { computerUseBar }) {
+            if (root == null) continue;
+            ArrayList<View> pending = new ArrayList<>();
+            pending.add(root);
+            while (!pending.isEmpty()) {
+                View view = pending.remove(pending.size() - 1);
+                Object tag = view.getTag();
+                if (tag != null && (tag.toString().startsWith("computerUse:"))) {
                     view.setEnabled(enabled);
                     view.setAlpha(enabled ? 1f : .45f);
                     continue;
@@ -7932,6 +7970,11 @@ public final class MainActivity extends Activity {
         renderWorkApprovals();
         added = approvalRows != null && approvalRows.length() > 0;
         JSONObject pending = pendingCommand();
+        if (RemoteComputerUse.present(remoteComputerUse)) {
+            added = true;
+            panel.addView(sheetSection(tr("Computer use", "Computer use")));
+            panel.addView(computerUseCard(remoteComputerUse));
+        }
         boolean failed = pending != null && (pending.optBoolean("uncertain") || pending.optBoolean("timedOut"));
         if (failed) {
             added = true;
@@ -8032,7 +8075,8 @@ public final class MainActivity extends Activity {
     private void renderWorkApprovals() {
         if (workApprovalSection == null) return;
         JSONArray requests = controlAllowed && lastLive != null ? lastLive.optJSONArray("approvals") : null;
-        boolean enabled = connected && controlAllowed && !commandBusy && pendingCommand() == null;
+        boolean enabled = connected && controlAllowed && archivedConversation == null
+            && !commandBusy && pendingCommand() == null;
         long runId = lastLive == null ? 0 : lastLive.optLong("runId");
         String server = instance, target = conversationId;
         String signature = target + ":" + server + ":" + runId + ":" + requests + ":" + enabled + ":" + chinese;
@@ -9755,6 +9799,201 @@ public final class MainActivity extends Activity {
         remoteGoal = hasGoal ? goal : null;
         remoteTasks = tasks == null ? new JSONArray() : tasks;
         renderAutomationViews();
+    }
+
+    private void renderComputerUse() {
+        if (computerUseBar == null) return;
+        computerUseBar.removeAllViews();
+        JSONObject task = remoteComputerUse;
+        if (!RemoteComputerUse.present(task) || archivedConversation != null) {
+            computerUseBar.setVisibility(View.GONE);
+            return;
+        }
+        computerUseBar.setVisibility(View.VISIBLE);
+        computerUseBar.setPadding(0, dp(4), 0, dp(4));
+        computerUseBar.addView(computerUseCard(task));
+    }
+
+    private View computerUseCard(JSONObject task) {
+        LinearLayout card = automationCard();
+        card.setTag("remoteComputerUseCard");
+        if (!controlAllowed) {
+            TextView note = text(tr("只读设备可以查看进度，审批请回到电脑处理。",
+                "This device can follow progress; approve on the computer."), Palette.TEXT_SMALL, muted);
+            note.setPadding(dp(14), 0, dp(14), dp(8));
+            card.addView(note);
+        }
+        Palette palette = Palette.of(this);
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        head.setPadding(dp(14), dp(10), dp(14), dp(4));
+        TextView title = text(RemoteComputerUse.title(task, chinese), Palette.TEXT_ROW_STRONG, ink);
+        title.setTag("remoteComputerUseTitle");
+        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView state = text(RemoteComputerUse.summary(task, chinese), Palette.TEXT_SMALL,
+            RemoteComputerUse.needsAction(task) ? palette.warning
+                : task.optString("status").equals("failed") ? palette.error : muted);
+        state.setTag("remoteComputerUseState");
+        head.addView(state);
+        card.addView(head);
+
+        String target = RemoteComputerUse.target(task, chinese);
+        if (!target.isEmpty()) {
+            TextView value = text(target, Palette.TEXT_NOTE, muted);
+            value.setPadding(dp(14), 0, dp(14), dp(4));
+            value.setMaxLines(2);
+            value.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            makeReadableCopyable(value, tr("computer use 目标", "Computer-use target"));
+            card.addView(value);
+        }
+        String goal = task.optString("goal");
+        if (!goal.isEmpty()) {
+            TextView value = text(goal, Palette.TEXT_NOTE, ink);
+            value.setPadding(dp(14), 0, dp(14), dp(4));
+            value.setMaxLines(4);
+            value.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            makeReadableCopyable(value, tr("computer use 任务目标", "Computer use goal"));
+            card.addView(value);
+        }
+        String step = RemoteComputerUse.currentStep(task, chinese);
+        if (!step.isEmpty()) {
+            TextView value = text(tr("当前步骤 · ", "Current step · ") + step, Palette.TEXT_SMALL, muted);
+            value.setPadding(dp(14), 0, dp(14), dp(6));
+            value.setMaxLines(2);
+            value.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            card.addView(value);
+        }
+        JSONObject confirmation = task.optJSONObject("confirmation");
+        if (confirmation != null) {
+            String detail = RemoteComputerUse.confirmationTarget(task);
+            if (!detail.isEmpty()) {
+                TextView value = text(detail, Palette.TEXT_NOTE, ink);
+                value.setPadding(dp(14), dp(2), dp(14), dp(6));
+                value.setMaxLines(6);
+                value.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                makeReadableCopyable(value, tr("确认目标", "Confirmation target"));
+                card.addView(value);
+            }
+        }
+        JSONObject preview = controlAllowed ? task.optJSONObject("preview") : null;
+        if (preview != null && !preview.optString("data").isEmpty()) {
+            try {
+                byte[] bytes = android.util.Base64.decode(preview.optString("data"), android.util.Base64.DEFAULT);
+                android.graphics.Bitmap bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                if (bitmap != null) {
+                    ImageView image = new ImageView(this);
+                    image.setImageBitmap(bitmap);
+                    image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    image.setAdjustViewBounds(true);
+                    image.setMinimumHeight(0);
+                    int width = bitmap.getWidth(), height = bitmap.getHeight();
+                    if (width > 0 && height > 0) {
+                        int available = getResources().getDisplayMetrics().widthPixels - dp(56);
+                        int previewWidth = Math.max(dp(200), Math.min(available, dp(720)));
+                        int previewHeight = Math.max(dp(96), Math.round(previewWidth * (height / (float) width)));
+                        LinearLayout.LayoutParams sized = new LinearLayout.LayoutParams(previewWidth, previewHeight);
+                        sized.gravity = android.view.Gravity.CENTER_HORIZONTAL;
+                        sized.setMargins(dp(14), dp(2), dp(14), dp(8));
+                        card.addView(image, sized);
+                        image.setContentDescription(tr("computer use 预览", "Computer-use preview"));
+                        image.setClickable(true);
+                        image.setOnClickListener(view -> openComputerUsePreview(bitmap, tr("computer use 预览", "Computer-use preview")));
+                    }
+                }
+            } catch (Exception ignored) { /* A corrupt preview must not hide the task. */ }
+        }
+        if (task.optString("error").length() > 0 || task.optString("summary").length() > 0) {
+            String note = task.optString("error").length() > 0 ? task.optString("error") : task.optString("summary");
+            TextView value = text(note, Palette.TEXT_SMALL, palette.error);
+            value.setPadding(dp(14), 0, dp(14), dp(6));
+            value.setMaxLines(4);
+            value.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            makeReadableCopyable(value, tr("computer use 状态", "Computer-use status"));
+            card.addView(value);
+        }
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.VERTICAL);
+        actions.setPadding(dp(14), dp(4), dp(14), dp(12));
+        boolean enabled = connected && controlAllowed && !commandBusy && pendingCommand() == null;
+        if (confirmation != null) {
+            actions.addView(computerUseAction(tr("拒绝", "Deny"), false, enabled,
+                () -> submitComputerUse("confirm", task, confirmation, false)));
+            actions.addView(computerUseAction(tr("允许一次", "Allow once"), true, enabled,
+                () -> submitComputerUse("confirm", task, confirmation, true)));
+        } else if (task.optString("status").equals("awaiting_approval")) {
+            actions.addView(computerUseAction(tr("拒绝", "Deny"), false, enabled,
+                () -> submitComputerUse("deny", task, null, false)));
+            actions.addView(computerUseAction(tr("允许一次", "Allow once"), true, enabled,
+                () -> submitComputerUse("approve", task, null, true)));
+        } else if (task.optString("status").equals("running") || task.optString("status").equals("starting")
+                || task.optString("status").equals("failed")) {
+            actions.addView(computerUseAction(tr("停止 computer use", "Stop computer use"), false, enabled,
+                () -> submitComputerUse("stop", task, null, false)));
+            if (RemoteComputerUse.isDesktop(task)) {
+                actions.addView(computerUseAction(tr("接管", "Take over"), true, enabled,
+                    () -> submitComputerUse("take-over", task, null, false)));
+            }
+        }
+        if (actions.getChildCount() > 0) card.addView(actions);
+        return card;
+    }
+
+    private TextView computerUseAction(String label, boolean primary, boolean enabled, Runnable action) {
+        TextView button = workAction(label, primary);
+        button.setTag("computerUse:" + label);
+        button.setEnabled(enabled);
+        button.setAlpha(enabled ? 1f : .45f);
+        button.setOnClickListener(view -> { if (button.isEnabled()) action.run(); });
+        return button;
+    }
+
+    private void submitComputerUse(String operation, JSONObject task, JSONObject confirmation, boolean allow) {
+        if (!connected || !controlAllowed || archivedConversation != null || commandBusy
+                || pendingCommand() != null || !RemoteComputerUse.present(task)) return;
+        try {
+            JSONObject payload = command("computer-use").put("instanceId", instance)
+                .put("taskId", task.optString("taskId"))
+                .put("fingerprint", task.optString("fingerprint"))
+                .put("operation", operation)
+                .put("runId", lastLive == null ? 0 : lastLive.optLong("runId"));
+            if (confirmation != null) {
+                payload.put("confirmationId", confirmation.optString("id")).put("allow", allow);
+            }
+            submitCommand(payload);
+        } catch (Exception error) {
+            reportError("无法保存 computer use 操作。", "Could not save the computer-use action.", error);
+        }
+    }
+
+    /** A task preview has no attachment reference, so show the bitmap directly. */
+    private void openComputerUsePreview(android.graphics.Bitmap bitmap, String label) {
+        if (bitmap == null) return;
+        android.app.Dialog dialog = new android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        android.widget.FrameLayout stage = new android.widget.FrameLayout(this);
+        stage.setBackgroundColor(android.graphics.Color.BLACK);
+        ImageView image = new ImageView(this);
+        image.setImageBitmap(bitmap);
+        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        image.setContentDescription(label);
+        stage.addView(image, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        TextView close = text(tr("关闭", "Close"), Palette.TEXT_BODY, android.graphics.Color.WHITE);
+        close.setGravity(android.view.Gravity.CENTER);
+        close.setBackgroundColor(android.graphics.Color.argb(150, 0, 0, 0));
+        android.widget.FrameLayout.LayoutParams closeParams = new android.widget.FrameLayout.LayoutParams(-1, dp(52), android.view.Gravity.BOTTOM);
+        closeParams.setMargins(dp(16), 0, dp(16), dp(20));
+        stage.addView(close, closeParams);
+        close.setOnClickListener(view -> dialog.dismiss());
+        image.setOnClickListener(view -> dialog.dismiss());
+        dialog.setContentView(stage);
+        dialog.setOnShowListener(ignored -> {
+            android.view.Window window = dialog.getWindow();
+            if (window == null) return;
+            window.setLayout(-1, -1);
+            window.setStatusBarColor(android.graphics.Color.BLACK);
+            window.setNavigationBarColor(android.graphics.Color.BLACK);
+        });
+        dialog.show();
     }
 
     private void renderAutomationViews() {

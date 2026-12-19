@@ -56,7 +56,34 @@ Open **Manage Codex data** and choose **To Codex**. Camellia lists conversations
 that contain user or assistant text and writes only the selected ones. Each
 conversation becomes a standard rollout under the local Codex `sessions`
 directory, and the desktop index receives a matching `threads` row. Workspace
-paths become Codex projects when the folder still exists.
+paths become Codex projects when the folder still exists. Names entered through
+Camellia's rename action, the current workspace assignment and its folder take
+priority over any title or working directory saved in the conversation at an
+earlier time. Conversations archived in Camellia, not only those archived in
+Codex, are omitted. Existing Codex projects with the same folder are reused;
+otherwise the export creates a project and records the thread assignment in
+Codex desktop's global state so the conversation appears under the right
+workspace. Codex desktop's current app-server project ID is written to the
+thread row; the legacy global-state project ID and the
+`app-server-project-id-by-legacy-project-id-by-host` translation are updated
+too, so the sidebar does not show the project as empty after a migration.
+Exported rows use the desktop's interactive source kind (`vscode`), because
+Codex's default `thread/list` filters out `exec` automation history. Refreshing
+an older Camellia export upgrades its row in place.
+
+Codex thread IDs are UUIDs and rollout filenames must follow
+`rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl` with no milliseconds or trailing
+`Z`; otherwise the desktop can list the chat but refuses to resume it with a
+"canonical rollout filename" error. Exports also populate the paginated history
+projection tables (`thread_turns`, `thread_items`) in `thread_history_1.sqlite`.
+Older Camellia exports that used a 32-hex digest ID are migrated to a UUID and
+their old rollout is retained as a recovery copy while the index and desktop
+global state switch to the UUID. The legacy last-route and pending project
+assignment IDs are migrated too, so the desktop does not reopen the dead
+digest and show "chat unavailable" after restart. Codex Desktop's separate
+local thread catalog (`sqlite/codex.db`) is also cleaned of the digest entry;
+otherwise the sidebar keeps a duplicate that cannot be opened or deleted
+because its rollout no longer exists.
 
 Export refreshes an existing imported or exported conversation in place. The
 same Camellia conversation therefore keeps one Codex ID, and a later export

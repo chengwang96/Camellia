@@ -32,6 +32,47 @@ const WEB_ACTION_TIMEOUT_MS = 150000;
 // take longer for the load event, so pass Camellia's own budget explicitly
 // while leaving headroom for the MCP transport and the follow-up snapshot.
 const WEB_NAVIGATION_TIMEOUT_MS = 60000;
+// Runs in every document before site scripts start. Background browsing is
+// silent by contract, so new media starts muted even if the browser-level mute
+// is lost (for example when a site restarts a player after a navigation).
+const WEB_AUDIO_MUTE_SCRIPT = `(() => {
+  const silence = (element) => {
+    if (!element) return;
+    try {
+      element.muted = true;
+      element.defaultMuted = true;
+      element.autoplay = false;
+      element.setAttribute('muted', '');
+    } catch { /* A detached media element is already silent. */ }
+  };
+  const silenceTree = (root) => {
+    if (!root?.querySelectorAll) return;
+    root.querySelectorAll('audio, video').forEach(silence);
+    if (root.shadowRoot) silenceTree(root.shadowRoot);
+  };
+  const install = () => {
+    silenceTree(document);
+    if (document.documentElement) {
+      new MutationObserver((rows) => {
+        for (const row of rows) {
+          for (const node of row.addedNodes) {
+            if (node.nodeType === 1) {
+              silence(node);
+              silenceTree(node);
+            }
+          }
+        }
+      }).observe(document.documentElement, { childList: true, subtree: true });
+    }
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function (...args) {
+      silence(this);
+      return play.apply(this, args);
+    };
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', install, { once: true });
+  else install();
+})()`;
 const DESKTOP_ACTION_TIMEOUT_MS = 120000;
 // Approval is a human decision, not a tool call. Leave enough time to notice
 // the work panel, read the target, and choose Allow or Deny.
@@ -128,6 +169,43 @@ function taskView(task, { includePreview = false } = {}) {
     summary: task.summary || '',
     error: task.error || '',
     timeline: task.timeline.slice(-12),
+  };
+}
+
+// Remote snapshots get a bounded projection: no full accessibility tree or
+// tool result text, and a preview only when a control device can act on it.
+function remoteView(task, permission = 'read') {
+  if (!task || typeof task !== 'object') return null;
+  const target = task.target && typeof task.target === 'object' ? task.target : {};
+  const confirmation = task.confirmation && !task.confirmation.settled ? {
+    id: task.confirmation.id, kind: task.confirmation.kind,
+    ...(task.confirmation.origin ? { origin: String(task.confirmation.origin).slice(0, 512) } : {}),
+    ...(task.confirmation.url ? { url: String(task.confirmation.url).slice(0, 2048) } : {}),
+    ...(Array.isArray(task.confirmation.filePaths) ? { filePaths: task.confirmation.filePaths.slice(0, 32).map(String) } : {}),
+  } : null;
+  return {
+    taskId: task.id,
+    kind: task.kind === 'desktop' ? 'desktop' : 'web',
+    status: String(task.status || '').slice(0, 40),
+    title: String(task.title || '').slice(0, 180),
+    goal: String(task.goal || '').slice(0, 12000),
+    target: task.kind === 'desktop'
+      ? { kind: 'desktop', ...(target.app ? { app: String(target.app).slice(0, 512) } : {}),
+        ...(Number.isInteger(target.pid) ? { pid: target.pid } : {}),
+        ...(Number.isInteger(target.window_id) ? { windowId: target.window_id } : {}) }
+      : { kind: 'web', url: String(target.url || '').slice(0, 2048) },
+    ...(confirmation ? { confirmation } : {}),
+    startedAt: Number(task.startedAt) || 0,
+    updatedAt: Number(task.updatedAt) || 0,
+    steps: Number(task.steps) || 0,
+    summary: String(task.summary || '').slice(0, 4000),
+    error: String(task.error || '').slice(0, 4000),
+    timeline: (task.timeline || []).slice(-12).map(entry => ({
+      at: Number(entry?.at) || 0, action: String(entry?.action || '').slice(0, 40),
+      ...(entry?.result ? { result: String(entry.result).slice(0, 40) } : {}),
+    })),
+    ...(permission === 'control' && task.preview?.data ? { preview: task.preview } : {}),
+    ...(permission === 'control' && task.lastObservation ? { lastObservation: task.lastObservation } : {}),
   };
 }
 
@@ -480,6 +558,8 @@ async function launchChromeWebBrowser({ profileDir, findChrome = findChromeExecu
   try {
     child = spawnProcess(executable, [
       '--headless=new',
+      // Background browsing must never play audio through the user's speakers.
+      '--mute-audio',
       '--remote-debugging-port=0',
       '--user-data-dir=' + profileDir,
       '--no-first-run',
@@ -1215,6 +1295,23 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
     return unwrapToolResult(await client.callTool(name, args, { timeoutMs }));
   }
 
+  // The headless browser has --mute-audio, but a site can create a separate
+  // audio context or restart a player after navigation. Re-apply silence at
+  // task start and again before every page action as a second safety layer.
+  async function muteWebPage(client, pageId, guardTask = null) {
+    try {
+      await call(client, 'evaluate_script', {
+        pageId,
+        function: WEB_AUDIO_MUTE_SCRIPT,
+        format: 'script',
+        waitForStableDom: false,
+      }, WEB_ACTION_TIMEOUT_MS, guardTask);
+    } catch {
+      // Older pinned MCP builds may not expose evaluate_script. The
+      // browser-level flag still keeps the task silent in that case.
+    }
+  }
+
   function assertStarting(task) {
     if (task.cancelRequested || task.status !== 'starting')
       throw new Error('Computer use was stopped while starting');
@@ -1412,6 +1509,7 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
         || matches.at(-1);
       if (match) task.pageId = Number(match[1]);
     }
+    await muteWebPage(client, task.pageId, task);
     record(task, { action: 'start', target: target.url, result: 'opened' });
     return opened;
   }
@@ -1682,6 +1780,8 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
         if (requestedPage !== task.pageId) {
           await selectWebPage(task, DESKTOP_ACTION_TIMEOUT_MS, null, requestedPage);
         }
+        task.pageId = requestedPage;
+        await muteWebPage(task.client, requestedPage);
         if (args.action === 'navigate') {
           if (!isUrl(args.url)) throw new Error('navigate requires an http(s) URL');
           await ensureOriginAllowed(task, args.url);
@@ -1999,7 +2099,7 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
   return instance;
 }
 
-module.exports = { createComputerUse, installCuaRuntime };
+module.exports = { createComputerUse, installCuaRuntime, remoteView };
 
 module.exports.__test = { cuaDriverCandidates, resolveCuaDriver, installedWebExecutable,
   managedCuaExecutable, installedCuaVersion, chromeExecutableCandidates, findChromeExecutable,

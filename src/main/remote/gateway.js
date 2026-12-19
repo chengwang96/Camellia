@@ -33,9 +33,9 @@ async function body(request, limit = 4096) {
 }
 
 class RemoteGateway {
-  constructor({ access, reader, commands, apiRoutes = null, desktopRestart = null, discussions = null, accountUsage = null,
+  constructor({ access, reader, commands, apiRoutes = null, desktopRestart = null, discussions = null, accountUsage = null, computerUse = null,
     validateHost = isTailscaleIPv4, lanAccess = null, computerId = '', computerName = '', tailnetTrust = null, transportInfo = null }) {
-    Object.assign(this, { access, reader, commands, apiRoutes, desktopRestart, discussions, accountUsage, validateHost,
+    Object.assign(this, { access, reader, commands, apiRoutes, desktopRestart, discussions, accountUsage, computerUse, validateHost,
       lanAccess, computerId, computerName: typeof computerName === 'function' ? computerName : () => computerName, tailnetTrust, transportInfo });
     this.streams = new Set();
     this.downloads = new Set();
@@ -434,6 +434,7 @@ class RemoteGateway {
     if (this.desktopRestart && fullControl) capabilities.push('desktop-restart');
     if (this.discussions && fullControl) capabilities.push('discussions', 'discussion-rich');
     if (this.commands) capabilities.push('interactive-approvals', 'next-turn-settings', 'subagents');
+    if (this.commands && this.computerUse) capabilities.push('computer-use');
     if (this.commands) capabilities.push('fork', 'switch-engine', 'compact', 'find', 'resend', 'automation-control', 'message-queue');
     if (this.commands) capabilities.push('command-receipts', 'stop-start', 'incremental-snapshots', 'live-deltas');
     if (this.commands && this.reader.manager.stopBackgroundWork) capabilities.push('stop-background-work');
@@ -629,6 +630,14 @@ class RemoteGateway {
   publish(update) {
     this.sequence++;
     const id = update?.session_id || update?.sessionId || update?.discussionId;
+    // A computer-use task revision is itself a conversation snapshot change,
+    // even when no transcript event accompanies it. Without this dirty flag a
+    // phone would keep showing the old step until the next reply event.
+    if (update?.type === 'conversation:computer-use') {
+      for (const stream of this.streams) if (!stream.id || stream.id === id) stream.dirty = true;
+      this.scheduleFlush();
+      return;
+    }
     const listChanged = !update || !update.type || update.type === 'result' || update.type === 'gui:background-work' || update.type.startsWith('conversation:');
     for (const stream of this.streams) if (!id || stream.id === id || !stream.id && listChanged) stream.dirty = true;
     this.scheduleFlush();

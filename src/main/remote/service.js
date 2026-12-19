@@ -13,7 +13,7 @@ const { tailscaleHostname } = require('./embedded-network');
 const { LanAccess, LanDiscovery, LanIdentity, addressSignature, chooseLanAddress } = require('./lan');
 const { FeishuChannel } = require('./feishu');
 
-function createRemoteService({ dataDir, manager, networkFactory, apiRoutes = null, desktopRestart = null, getDiscussions = null, accountUsage = null,
+function createRemoteService({ dataDir, manager, networkFactory, apiRoutes = null, desktopRestart = null, getDiscussions = null, accountUsage = null, computerUse = null,
   guard = null, lanFirewall = null, macLanPermissions = null, preferences = () => ({}), setComputerName = () => '', saveTailscaleFollow = () => {}, safeStorage = null, openExternal = null, onFeishuState = null, log = () => {}, verboseLog = null }) {
   const trace = verboseLog || log.verbose || (() => {});
   let gateway = null, lanGateway = null, access = null, network = null, busy = false, enabled = false, closed = false;
@@ -217,7 +217,7 @@ function createRemoteService({ dataDir, manager, networkFactory, apiRoutes = nul
     if (access && feishuCommands) return;
     access = new RemoteAccess({ file: path.join(dataDir, 'remote', 'devices.json'),
       onRevoke: id => { gateway?.revoke(id); lanGateway?.revoke(id); }, tailnetTrust });
-    const commands = new RemoteCommands({ file: path.join(dataDir, 'remote', 'commands.json'), reader, access, queue: messageQueue,
+    const commands = new RemoteCommands({ file: path.join(dataDir, 'remote', 'commands.json'), reader, access, queue: messageQueue, computerUse,
       managedRoot: dataDir,
       publish: () => { publishAll(); attachmentMaintenance?.markDirty(); } });
     feishuCommands = commands;
@@ -241,10 +241,10 @@ function createRemoteService({ dataDir, manager, networkFactory, apiRoutes = nul
     const discussions = getDiscussions ? new (require('./discussions').RemoteDiscussions)({
       file: path.join(dataDir, 'remote', 'discussion-commands.json'), getService: getDiscussions, access,
       publish: () => { publishAll(); attachmentMaintenance?.markDirty(); } }) : null;
-    gateway = new RemoteGateway({ access, reader, commands, apiRoutes, desktopRestart, discussions, accountUsage,
+    gateway = new RemoteGateway({ access, reader, commands, apiRoutes, desktopRestart, discussions, accountUsage, computerUse,
       computerId: lanIdentity.peek().computerId, computerName: () => preferences().computerName || 'Camellia desktop',
       tailnetTrust, transportInfo });
-    lanGateway = new RemoteGateway({ access, reader, commands, apiRoutes, desktopRestart, discussions, accountUsage,
+    lanGateway = new RemoteGateway({ access, reader, commands, apiRoutes, desktopRestart, discussions, accountUsage, computerUse,
       computerId: lanIdentity.peek().computerId, computerName: () => preferences().computerName || 'Camellia desktop',
       tailnetTrust, transportInfo, lanAccess });
     try { network = networkFactory({ onFailure: () => {

@@ -11,6 +11,7 @@ const { RemoteMessageQueue } = require('./message-queue');
 const { approval, answer } = require('./approvals');
 const { AttachmentBatch, hasAttachmentReferences } = require('./attachment-batch');
 const { codexReset } = require('./codex-reset');
+const { RemoteComputerUse } = require('./computer-use');
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const QUEUE_ACTIONS = ['queue-remove', 'queue-resume', 'queue-edit', 'queue-edit-begin', 'queue-edit-save',
@@ -24,8 +25,10 @@ function findResult(result) {
 }
 
 class RemoteCommands {
-  constructor({ file, reader, access, publish = () => {}, queue = null, managedRoot = null, resolveDevice = null }) {
+  constructor({ file, reader, access, publish = () => {}, queue = null, managedRoot = null, resolveDevice = null, computerUse = null }) {
     Object.assign(this, { file, reader, access, publish, managedRoot, resolveDevice });
+    this.computerUse = computerUse ? new RemoteComputerUse({ engine: computerUse, reader,
+      authorize: (deviceId, id) => this.authorize(deviceId, id), device: deviceId => this.device(deviceId) }) : null;
     this.entries = readJson(file, []);
     this.pending = new Map();
     this.pendingAttachments = new Map();
@@ -161,7 +164,7 @@ class RemoteCommands {
     const managing = ['rename', 'pin', 'delete'].includes(action);
     const validTarget = managing ? id === null : ['archive', 'restore'].includes(action) ? id === null && typeof payload.conversationId === 'string'
       : ['create', 'create-workspace', 'delete-workspace', 'rename-workspace'].includes(action) ? id === null : id !== null;
-    if (typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(requestId) || !['send', 'resend', 'stop', 'stop-start', 'stop-background-work', 'approve', 'create', 'create-workspace', 'delete-workspace', 'rename-workspace', 'configure', 'move', 'archive', 'restore', 'rename', 'pin', 'delete', 'fork', 'switch-engine', 'compact', 'find', 'goal-control', 'task-control', ...QUEUE_ACTIONS, 'subagent-command', 'codex-reset-preview', 'codex-reset-consume'].includes(action) || !validTarget) fail(400, 'Invalid command');
+    if (typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(requestId) || !['send', 'resend', 'stop', 'stop-start', 'stop-background-work', 'approve', 'computer-use', 'create', 'create-workspace', 'delete-workspace', 'rename-workspace', 'configure', 'move', 'archive', 'restore', 'rename', 'pin', 'delete', 'fork', 'switch-engine', 'compact', 'find', 'goal-control', 'task-control', ...QUEUE_ACTIONS, 'subagent-command', 'codex-reset-preview', 'codex-reset-consume'].includes(action) || !validTarget) fail(400, 'Invalid command');
     const fields = ['requestId', 'action', 'instanceId', ...(action === 'move' ? ['workspaceId', 'targetSessionId', 'placement'] : action === 'archive' ? ['conversationId', 'expectedSeq'] : action === 'create-workspace' ? ['name', 'path'] : action === 'configure' ? ['settings', 'expectedSettings'] : action === 'create' ? ['workspaceId', 'engine'] : action === 'send' || action === 'resend' ? ['prompt', 'expectedSeq', ...(payload.editSeq === undefined ? [] : ['editSeq']), ...(payload.image === undefined ? [] : ['image']), ...(payload.images === undefined ? [] : ['images']), ...(payload.conversations === undefined ? [] : ['conversations']), ...(payload.conversationDetails === undefined ? [] : ['conversationDetails'])] : action === 'stop' ? ['runId'] : ['runId', 'approvalId', 'fingerprint', 'allow'])];
     if (managing) fields.splice(3, fields.length - 3, 'targets', ...(action === 'rename' ? ['title'] : action === 'pin' ? ['pinned'] : []));
     if (action === 'delete-workspace') fields.splice(3, fields.length - 3, 'workspaceId', 'expectedName');
@@ -172,6 +175,7 @@ class RemoteCommands {
     if (action === 'subagent-command') fields.splice(3, fields.length - 3, 'taskId', 'engine', 'operation', 'expectedTurnId', 'prompt', 'approvalId', 'fingerprint', 'allow', 'input', 'optionId');
     if (['send', 'resend'].includes(action) && payload.attachments !== undefined) fields.push('attachments');
     if (action === 'approve') fields.push('input', 'optionId');
+    if (action === 'computer-use') fields.push('taskId', 'fingerprint', 'operation', 'runId', 'scope', 'confirmationId', 'allow');
     if (action === 'send' && payload.queue !== undefined) fields.push('queue');
     if (QUEUE_ACTIONS.includes(action)) fields.splice(3, fields.length - 3, ...(action === 'queue-resume' ? [] : ['queueId']),
       ...(action === 'queue-edit' ? ['prompt', 'expectedText', 'action'] : action === 'queue-edit-begin' ? ['expectedText']
@@ -311,6 +315,10 @@ class RemoteCommands {
     const conversation = payload.action === 'restore' ? this.authorizeRestore(deviceId, conversationId, payload.requestId) : this.authorize(deviceId, conversationId), manager = this.reader.manager;
     if (payload.action === 'stop-background-work')
       return { ...await manager.stopBackgroundWork({ sessionId: id, tasks: payload.tasks }), state: 'accepted' };
+    if (payload.action === 'computer-use') {
+      if (!this.computerUse) fail(404, 'Computer use is not available');
+      return this.computerUse.perform(deviceId, id, payload);
+    }
     if (payload.action === 'subagent-command') {
       if (!['reply', 'stop', 'approve'].includes(payload.operation)) fail(400, 'Unsupported subtask action');
       const task = manager.subagentView(id).find(task => task.id === payload.taskId && task.engine === payload.engine);

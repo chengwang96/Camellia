@@ -9,7 +9,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { zstdCompressSync } = require('node:zlib');
 const { SharedConversations } = require('../src/engines/shared-conversations');
 const { listDesktopSessions, listDesktopImportCandidates, readRolloutMessages, importDesktopSessions, syncDesktopSession,
-  exportSessions, desktopStatePath } = require('../src/main/codex-desktop-import');
+  exportSessions, listCamelliaExportSessions, desktopStatePath } = require('../src/main/codex-desktop-import');
 
 function stateFixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-desktop-import-test-'));
@@ -748,9 +748,16 @@ test('export writes standard Codex rollouts and an importable index entry', asyn
   shared.save(conversation);
   const result = await exportSessions(shared, file, [conversation.id]);
   assert.equal(result.exported.length, 1);
+  assert.equal(result.exported[0].title, 'Exported chat');
   assert.equal(fs.existsSync(result.exported[0].file), true);
   assert.equal(path.dirname(result.exported[0].file).startsWith(path.join(root, 'sessions')), true);
   assert.equal(path.basename(result.exported[0].file).startsWith('rollout-'), true);
+  const header = JSON.parse(fs.readFileSync(result.exported[0].file, 'utf8').split('\n')[0]);
+  assert.equal(header.payload.source, 'vscode');
+  const sourceCheck = new DatabaseSync(file, { readOnly: true });
+  try {
+    assert.equal(sourceCheck.prepare('SELECT source FROM threads WHERE id = ?').get(result.exported[0].threadId).source, 'vscode');
+  } finally { sourceCheck.close(); }
   const listed = listDesktopSessions(file);
   assert.equal(listed.length, 1);
   assert.equal(listed[0].title, 'Exported chat');
@@ -824,6 +831,127 @@ test('export supports the current Codex integer flags and project foreign key', 
     assert.ok(thread.project_id);
     assert.ok(check.prepare('SELECT 1 FROM projects WHERE id = ?').get(thread.project_id));
   } finally { check.close(); }
+});
+
+test('export migrates legacy digest routes and pending project assignments', async t => {
+  const { root, file, db, close } = currentStateFixture(t);
+  db.prepare('INSERT INTO projects (id, name, position, metadata, created_at_ms, updated_at_ms) VALUES (?, ?, 0, ?, ?, ?)')
+    .run('project', 'Project', '{}', Date.now(), Date.now());
+  db.prepare('INSERT INTO project_roots (project_id, position, path) VALUES (?, 0, ?)').run('project', root);
+  close();
+  const oldId = '11111111111111111111111111111111';
+  const shared = sharedFixture(root);
+  const conversation = shared.create('codex', null, 'Legacy export', root);
+  shared.append(conversation, { role: 'user', engine: 'codex', text: 'Legacy question', displayText: 'Legacy question', attachments: [] });
+  conversation.importedFrom = 'camellia-export';
+  conversation.importThreadId = oldId;
+  conversation.exportFormat = 'v1';
+  shared.save(conversation);
+  const settings = new DatabaseSync(path.join(root, '.codex-global-state.sqlite'));
+  settings.exec('CREATE TABLE settings (scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (scope, key)) WITHOUT ROWID');
+  settings.prepare('INSERT INTO settings (scope, key, value) VALUES (?, ?, ?)').run('global', 'desktop-last-route-v1',
+    JSON.stringify({ route: '/local/' + oldId, row: { sidebarThreadLocationId: 'unified-project:legacy' } }));
+  const migrationKey = 'electron-owner-value:app-server-projects-migration-by-host:test';
+  settings.prepare('INSERT INTO settings (scope, key, value) VALUES (?, ?, ?)').run('global', migrationKey,
+    JSON.stringify({ ['local:' + root]: { pendingThreadAssignmentIds: [oldId], threadAssignmentsMigrated: false } }));
+  settings.close();
+  const catalogDir = path.join(root, 'sqlite'); fs.mkdirSync(catalogDir);
+  const catalog = new DatabaseSync(path.join(catalogDir, 'codex.db'));
+  catalog.exec(`CREATE TABLE local_thread_catalog (host_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+    display_title TEXT NOT NULL, PRIMARY KEY (host_id, thread_id))`);
+  catalog.exec('CREATE TABLE thread_timeline_ledger (host_id TEXT NOT NULL, thread_id TEXT NOT NULL, record_id TEXT NOT NULL)');
+  catalog.exec('CREATE TABLE local_thread_catalog_metadata (id INTEGER PRIMARY KEY CHECK (id = 1), catalog_revision INTEGER NOT NULL DEFAULT 0)');
+  catalog.prepare('INSERT INTO local_thread_catalog (host_id, thread_id, display_title) VALUES (?, ?, ?)')
+    .run('local', oldId, 'Legacy export');
+  catalog.prepare('INSERT INTO local_thread_catalog_metadata (id, catalog_revision) VALUES (1, 7)').run();
+  catalog.close();
+
+  const result = await exportSessions(shared, file, [conversation.id]);
+  const newId = result.exported[0].threadId;
+  assert.notEqual(newId, oldId);
+  const check = new DatabaseSync(path.join(root, '.codex-global-state.sqlite'), { readOnly: true });
+  try {
+    const route = check.prepare("SELECT value FROM settings WHERE key = 'desktop-last-route-v1'").get();
+    assert.equal(JSON.parse(route.value).route, '/local/' + newId);
+    const migration = check.prepare("SELECT value FROM settings WHERE key = ?").get(migrationKey);
+    assert.deepEqual(JSON.parse(migration.value)['local:' + root].pendingThreadAssignmentIds, [newId]);
+  } finally { check.close(); }
+  const catalogCheck = new DatabaseSync(path.join(catalogDir, 'codex.db'), { readOnly: true });
+  try {
+    assert.equal(catalogCheck.prepare('SELECT 1 FROM local_thread_catalog WHERE thread_id = ?').get(oldId), undefined);
+    assert.equal(catalogCheck.prepare('SELECT catalog_revision FROM local_thread_catalog_metadata WHERE id = 1').get().catalog_revision, 8);
+  } finally { catalogCheck.close(); }
+});
+
+test('export uses the current Camellia title, workspace, and archive metadata', async t => {
+  const { root, file, db, close } = stateFixture(t);
+  const workspaceDir = path.join(root, 'renamed-workspace'); fs.mkdirSync(workspaceDir);
+  const workspacePath = fs.realpathSync(workspaceDir);
+  db.prepare('INSERT INTO projects (id, name) VALUES (?, ?)').run('app-server-project', 'Existing');
+  db.prepare('INSERT INTO project_roots (project_id, position, path) VALUES (?, ?, ?)').run('app-server-project', 0, workspacePath);
+  close();
+  const shared = sharedFixture(root);
+  const workspace = shared.workspaces.metaOp({ op: 'create-workspace', name: 'Current workspace', path: workspacePath }).workspace;
+  fs.writeFileSync(path.join(root, '.codex-global-state.json'), JSON.stringify({
+    'local-projects': { existing: { id: 'existing', name: 'Existing', rootPaths: [workspacePath] } },
+    'thread-project-assignments': {}, 'project-order': ['existing'],
+    'app-server-project-id-by-legacy-project-id-by-host': { ['local:' + root]: { existing: 'app-server-project' } },
+    'thread-project-membership-host-ids': {},
+    ['electron-owner-value:app-server-projects-migration-by-host:test']: {
+      ['local:' + root]: { pendingThreadAssignmentIds: [], projectsMigrated: true,
+        threadAssignmentsMigrated: false, version: 1 },
+    },
+  }));
+  const conversation = shared.create('codex', null, 'Auto title', root);
+  shared.append(conversation, { role: 'user', engine: 'codex', text: 'Export this conversation', displayText: 'Export this conversation', attachments: [] });
+  shared.workspaces.renameSession(conversation.id, 'Renamed conversation');
+  await shared.workspaces.metaOp({ op: 'move-session', sessionId: conversation.id, group: workspace.id });
+  const hidden = shared.create('codex', null, 'Archived conversation', workspacePath);
+  shared.append(hidden, { role: 'user', engine: 'codex', text: 'Do not export', displayText: 'Do not export', attachments: [] });
+  shared.workspaces.archiveSession(hidden.id, true);
+
+  const exported = await exportSessions(shared, file, [conversation.id]);
+  assert.equal(exported.exported[0].title, 'Renamed conversation');
+  const check = new DatabaseSync(file, { readOnly: true });
+  try {
+    const thread = check.prepare('SELECT title, cwd, project_id FROM threads WHERE id = ?').get(exported.exported[0].threadId);
+    assert.equal(thread.title, 'Renamed conversation');
+    assert.equal(thread.cwd, workspacePath);
+    assert.equal(thread.project_id, 'app-server-project');
+  } finally { check.close(); }
+
+  const listed = listCamelliaExportSessions(shared).sessions;
+  assert.deepEqual(listed.map(session => session.id), [conversation.id]);
+  assert.equal(listed[0].title, 'Renamed conversation');
+  assert.equal(listed[0].workspaceId, workspace.id);
+  assert.equal(listed[0].cwd, workspacePath);
+  assert.equal(shared.workspaces.sessionMeta().titles[conversation.id], 'Renamed conversation');
+  assert.equal(shared.workspaces.sessionMeta().archived[hidden.id] > 0, true);
+
+  const result = await exportSessions(shared, file, [conversation.id]);
+  assert.equal(result.exported[0].title, 'Renamed conversation');
+  const checkAgain = new DatabaseSync(file, { readOnly: true });
+  try {
+    const thread = checkAgain.prepare('SELECT title, cwd, project_id FROM threads WHERE id = ?').get(result.exported[0].threadId);
+    assert.equal(thread.title, 'Renamed conversation');
+    assert.equal(thread.cwd, workspacePath);
+    assert.equal(thread.project_id, 'app-server-project');
+    const projectRoot = checkAgain.prepare('SELECT path FROM project_roots WHERE project_id = ?').get('app-server-project');
+    assert.equal(projectRoot.path, workspacePath);
+  } finally { checkAgain.close(); }
+  const desktop = JSON.parse(fs.readFileSync(path.join(root, '.codex-global-state.json'), 'utf8'));
+  assert.deepEqual(Object.keys(desktop['local-projects']), ['existing']);
+  const projectId = 'existing';
+  assert.deepEqual(desktop['local-projects'][projectId].rootPaths, [workspacePath]);
+  assert.equal(desktop['thread-project-assignments'][result.exported[0].threadId].projectId, projectId);
+  assert.equal(desktop['thread-project-assignments'][result.exported[0].threadId].projectKind, 'local');
+  assert.equal(desktop['thread-project-membership-host-ids'][result.exported[0].threadId], 'local');
+  assert.equal(desktop['app-server-project-id-by-legacy-project-id-by-host']['local:' + root].existing, 'app-server-project');
+  const migrationKey = Object.keys(desktop).find(key => key.startsWith('electron-owner-value:app-server-projects-migration-by-host:'));
+  const migration = desktop[migrationKey]?.['local:' + root];
+  assert.deepEqual(migration.pendingThreadAssignmentIds, []);
+  assert.equal(migration.threadAssignmentsMigrated, true);
+  await assert.rejects(() => exportSessions(shared, file, [hidden.id]), /archived in Camellia/);
 });
 
 test('large tool-heavy histories stream into conversations even above the old batch limit', async t => {

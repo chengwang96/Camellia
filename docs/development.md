@@ -42,11 +42,11 @@ The entry point is `src/main/main.js`; `src/main/preload.js` exposes the rendere
 
 | Component | Pinned package | Interface |
 | --- | --- | --- |
-| Claude Code | `@anthropic-ai/claude-code@2.1.352` | stream-json |
+| Claude Code | `@anthropic-ai/claude-code@2.1.353` | stream-json |
 | Codex CLI | `@openai/codex@0.179.0` | app-server over stdin/stdout |
 | DSH | `@deepseek-ai/dsh@0.3.0-rc.3` | Local web backend and embedded UI; ACP with native Host fork bridge |
 | Kimi Code | `@moonshot-ai/kimi-code@2.10.1` | ACP over stdin/stdout with native undo and mid-turn steering bridges |
-| Antigravity | CLI 1.6.0 on desktop; `google-antigravity==0.1.24`, Python 3.13.14, uv 0.12.15 | CLI connection for Google subscriptions; Python SDK for API routing |
+| Antigravity | CLI 1.6.1 on desktop; `google-antigravity==0.1.24`, Python 3.13.14, uv 0.12.15 | CLI connection for Google subscriptions; Python SDK for API routing |
 | Grok Build | `@xai-official/grok@1.0.112` | ACP over stdin/stdout; OAuth subscription or shared API routes |
 | DSH plugin package manager | `pnpm@11.29.0` | Runtime tooling |
 

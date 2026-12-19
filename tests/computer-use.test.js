@@ -503,6 +503,7 @@ test('the headless browser restores sidecar cookies and saves session cookies be
     findChrome: () => '/fake/Google Chrome/chrome.exe', spawnProcess, connectDevTools });
   assert.equal(browser.port, 9333);
   assert.ok(spawned[0].args.includes('--headless=new'));
+  assert.ok(spawned[0].args.includes('--mute-audio'));
   assert.ok(spawned[0].args.includes('--remote-debugging-port=0'));
   assert.ok(spawned[0].args.includes('--user-data-dir=' + profileDir));
   assert.ok(spawned[0].args.includes('--force-device-scale-factor=2'));
@@ -666,6 +667,24 @@ test('web tasks can inspect and act on an explicit second tab', async t => {
   assert.deepEqual({ ...screenshotArgs, filePath: null }, { pageId: 2, fullPage: false, filePath: null });
   assert.equal(typeof screenshotArgs.filePath, 'string');
   assert.equal(fs.existsSync(screenshotArgs.filePath), false, 'temporary screenshot is removed');
+});
+
+test('web tasks silence the page at start and again before every action', async t => {
+  const { computer, active, clients } = build(t, { multiPage: true });
+  const started = await computer.start(active, startArgs());
+  const names = clients[0].calls.map(([name]) => name);
+  assert.ok(names.includes('evaluate_script'), 'the page-level mute guard must run on start');
+  const startMute = clients[0].calls.find(([name]) => name === 'evaluate_script');
+  assert.equal(startMute[1].pageId, 1);
+  assert.equal(startMute[1].format, 'script');
+  assert.match(startMute[1].function, /HTMLMediaElement/);
+  await computer.observe(active, { task_id: started.task_id, page_id: 2, screenshot: false });
+  await computer.act(active, { task_id: started.task_id, page_id: 2, action: 'click', uid: 'submit1' });
+  const actionNames = clients[0].calls.map(([name]) => name);
+  const actionMute = clients[0].calls.findLast(([name, args]) =>
+    name === 'evaluate_script' && args.pageId === 2);
+  assert.ok(actionMute, 'the second tab is silenced before the click');
+  assert.ok(actionNames.lastIndexOf('evaluate_script') < actionNames.lastIndexOf('click'));
 });
 
 test('approval events expose the real web or desktop target', async t => {
