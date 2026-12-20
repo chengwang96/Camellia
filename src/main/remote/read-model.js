@@ -393,7 +393,10 @@ class RemoteReadModel {
     const output = this.activeOutput(active);
     const apiRoute = apiRouteView(active?.events?.findLast?.(event => event?.type === 'gui:api-route'));
     let computerUse = null;
-    if (this.manager.computerUse?.tools) {
+    // An archived conversation is a read-only transcript. Do not advertise a
+    // live task there: downstream notification or action code could otherwise
+    // treat it as a pending decision.
+    if (!state.archived && this.manager.computerUse?.tools) {
       try {
         const value = this.manager.computerUse.view(id);
         computerUse = value ? projectComputerUse(value, permission) : null;

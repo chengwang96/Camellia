@@ -137,13 +137,17 @@ test('review defaults preserve active settings and drop legacy budgets and gates
     assert.equal(first.call('workbench-save-settings', {
       reviewDefaults: { ...legacy, mode: 'standard' },
     }).ok, true);
-    const saved = { ...defaults, mode: 'standard' };
+    assert.equal(first.call('workbench-save-settings', {
+      reviewDefaults: { includeUntracked: false },
+    }).ok, true);
+    const saved = { ...defaults, mode: 'standard', includeUntracked: false };
     assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).reviewDefaults, saved);
     assert.equal(first.call('workbench-save-settings', { theme: 'dark' }).ok, true);
     const reopened = createHarness(first.root);
     assert.deepEqual({ ...reopened.call('workbench-settings').reviewDefaults }, saved);
     for (const reviewDefaults of [
       null, [], { reviewerEngine: 'unknown' }, { mode: 'fast' }, { allowAgentReviews: 'yes' }, { allowSameEngine: 1 },
+      { includeUntracked: 'no' },
     ]) {
       assert.equal(reopened.call('workbench-save-settings', { reviewDefaults }).ok, false);
       assert.deepEqual({ ...reopened.call('workbench-settings').reviewDefaults }, saved);

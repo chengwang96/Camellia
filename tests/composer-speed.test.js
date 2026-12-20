@@ -18,6 +18,7 @@ test('decode speed excludes prompt, tool and inter-step idle time', () => {
 test('a session without a completed timed step has no speed reading', () => {
   assert.equal(composerSpeed(null), null);
   assert.equal(composerSpeed({ decodeMs: 0, decodeTokens: 500 }), null);
+  assert.equal(composerSpeed({ decodeMs: 1_000, decodeTokens: 0 }), null);
   assert.equal(composerSpeed({ decodeMs: -10, decodeTokens: 500 }), null);
   assert.equal(composerSpeedText(null), '');
 });
@@ -132,6 +133,7 @@ test('DSH session stats normalize and merge counts, timings and decode windows',
   assert.deepEqual(normalizeStats({ decodeMs: 900, decodeTokens: 90 }),
     { decodeMs: 900, decodeTokens: 90 });
   assert.equal(normalizeStats({ decodeMs: 900 }), null);
+  assert.deepEqual(normalizeStats({ turns: 1, decodeMs: 900, decodeTokens: 0 }), { turns: 1 });
   assert.equal(normalizeStats({ decodeMs: 0, decodeTokens: 0, steps: 0 }), null);
   assert.deepEqual(normalizeStats({ turns: 1, steps: 1 }), { turns: 1, steps: 1 });
   assert.deepEqual(mergeStats({ turns: 1, steps: 2, llmMs: 300, decodeMs: 200, decodeTokens: 20 },

@@ -82,7 +82,8 @@ function accountUsageSnapshot({ router = {}, insights = {} } = {}, now = new Dat
     usageFailed: Boolean(router.subscriptionUsage?.error) };
 }
 
-function createAccountUsage({ read, refresh, now = () => new Date() }) {
+function createAccountUsage({ read, refresh, now = () => new Date(), timeoutMs = 60_000,
+  setTimer = setTimeout, clearTimer = clearTimeout }) {
   let pending = null, failed = false, lastRefresh = -Infinity;
   const state = () => ({ ...accountUsageSnapshot(read(), now()), refreshing: Boolean(pending),
     refreshAvailable: typeof refresh === 'function', refreshFailed: failed });
@@ -91,7 +92,12 @@ function createAccountUsage({ read, refresh, now = () => new Date() }) {
     refresh() {
       if (refresh && !pending && now().getTime() - lastRefresh >= 60_000) {
         lastRefresh = now().getTime(); failed = false;
-        pending = Promise.resolve().then(refresh).catch(() => { failed = true; }).finally(() => { pending = null; });
+        let timer;
+        const work = Promise.resolve().then(refresh).then(() => false, () => true);
+        const timeout = new Promise(resolve => { timer = setTimer(() => resolve(true), timeoutMs); timer.unref?.(); });
+        pending = Promise.race([work, timeout])
+          .then(timedOut => { failed = timedOut; })
+          .finally(() => { clearTimer(timer); pending = null; });
       }
       return state();
     },

@@ -224,6 +224,21 @@ with sync_playwright() as p:
           emit({type:'conversation:started',runId:94,prompt:'Another question',userSeq:11});
         }""")
         expect(speed).to_have_text('80 tok/s')
+        speed.click()
+        activity = page.locator('.composer-turn-usage-panel:popover-open')
+        expect(activity).to_be_visible()
+        expect(activity.locator('strong')).to_have_text('80 tok/s')
+        activity_values = activity.locator('dd').all_inner_texts()
+        assert activity_values[1:] == ['160 tok', '80 tok/s'], activity_values
+        assert activity_values[0].replace(' ', '') in ('2s', '2秒'), activity_values[0]
+        assert activity.locator('.turn-usage-note').count() == 1
+        box = activity.bounding_box()
+        assert box['x'] >= 11 and box['x'] + box['width'] <= width - 11, box
+        assert box['y'] >= 11 and box['y'] + box['height'] <= 939, box
+        page.keyboard.press('Escape')
+        expect(activity).to_have_count(0)
+        tokens.click()
+        expect(aggregate).to_be_visible()
         expect(aggregate.locator('strong')).to_have_text('1,700 tok')
         expect(page.locator('#ctxRingLabel')).to_have_text('2%')
         page.evaluate("""() => {
@@ -266,12 +281,15 @@ with sync_playwright() as p:
       emit({type:'conversation:started',prompt:'Wait without generation',userSeq:20});
       emit({type:'stream_event',event:{type:'message_start'}});
     }""")
-    expect(waiting.locator('#composerSpeed')).to_be_hidden()
+    expect(waiting.locator('#composerSpeed')).to_be_visible()
+    expect(waiting.locator('#composerSpeedText')).to_have_text('Generating…')
     waiting.evaluate("""() => emit({type:'stream_event',event:{type:'content_block_delta',index:0,
       delta:{type:'text_delta',text:'Working'}}})""")
-    expect(waiting.locator('#composerSpeed')).to_be_hidden()
+    expect(waiting.locator('#composerSpeed')).to_be_visible()
+    expect(waiting.locator('#composerSpeedText')).to_have_text('Generating…')
     waiting.evaluate("emit({type:'gui:tool',id:'wait-tool',name:'Read',status:'in_progress',input:{}})")
-    expect(waiting.locator('#composerSpeed')).to_be_hidden()
+    expect(waiting.locator('#composerSpeed')).to_be_visible()
+    expect(waiting.locator('#composerSpeedText')).to_have_text('Generating…')
     waiting.evaluate("emit({type:'result',subtype:'success',result:'Done'})")
     expect(waiting.locator('#composerSpeed')).to_be_hidden()
     waiting.close()

@@ -92,7 +92,8 @@ public class RemoteComputerUseTest extends InstrumentationTestCase {
             snapshot.put("permission", "read").put("computerUse", value);
             apply();
             View allow = card().findViewWithTag("computerUse:Allow once");
-            if (allow != null) assertFalse(allow.isEnabled());
+            assertNull("A read-only card must not expose an approval button", allow);
+            assertNull("A read-only card must not expose a deny button", card().findViewWithTag("computerUse:Deny"));
             for (ImageView image : views(card(), ImageView.class)) {
                 String description = image.getContentDescription() == null ? "" : image.getContentDescription().toString();
                 assertFalse("A read-only card must not render a task preview", description.contains("preview"));
@@ -125,6 +126,32 @@ public class RemoteComputerUseTest extends InstrumentationTestCase {
             assertNull(root().findViewWithTag("computerUse:Allow once"));
         });
     }
+
+    public void testUploadConfirmationShowsDestinationAndEveryFile() {
+        ui(() -> {
+            JSONArray files = new JSONArray();
+            for (int index = 1; index <= 32; index++) files.put("C:\\work\\file-" + index + ".pdf");
+            JSONObject value = task("running", "web").put("confirmation", new JSONObject()
+                .put("id", "upload-1").put("kind", "upload").put("origin", "https://example.com")
+                .put("url", "https://example.com/form").put("filePaths", files));
+            snapshot.put("computerUse", value);
+            apply();
+            String expected = RemoteComputerUse.confirmationTarget(value, false);
+            TextView target = null;
+            for (TextView view : views(card(), TextView.class)) {
+                if (view.getText().toString().equals(expected)) target = view;
+            }
+            assertNotNull(target);
+            assertEquals(Integer.MAX_VALUE, target.getMaxLines());
+            assertNull(target.getEllipsize());
+            assertTrue(expected.startsWith("Upload to: https://example.com/form\n\nC:\\work\\file-1.pdf\n"));
+            assertTrue(expected.endsWith("\nC:\\work\\file-32.pdf"));
+            target.measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            assertTrue("Expected every file line to be laid out", target.getLayout().getLineCount() >= 34);
+        });
+    }
+
 
     private <T extends View> java.util.List<T> views(View root, Class<T> type) {
         java.util.ArrayList<T> found = new java.util.ArrayList<>();

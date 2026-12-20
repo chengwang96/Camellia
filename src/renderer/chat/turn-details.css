@@ -50,5 +50,10 @@ button.completion-label:hover { color: var(--dsw-alias-label-secondary); }
 .turn-usage-details dd { text-align: right; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .turn-usage-details .turn-usage-model { max-width: 280px; }
 .turn-usage-details .turn-usage-empty { grid-column: 1 / -1; }
+.turn-usage-details .turn-usage-note {
+  grid-column: 1 / -1; margin-top: 4px; padding-top: 9px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-tertiary); line-height: 1.5; text-align: left;
+}
 .completion-label:focus-visible, .turn-usage-panel:focus-visible { outline: 2px solid var(--dsw-static-deepseek-400); outline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) { .completion-chevron { transition: none; } }

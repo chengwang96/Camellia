@@ -30,18 +30,22 @@ public class RemoteComputerUseTest {
             .put("origin", "https://other.test").put("url", "https://other.test/page"));
         assertTrue(RemoteComputerUse.needsAction(value));
         assertEquals("Allow this website?", RemoteComputerUse.title(value, false));
-        assertEquals("https://other.test/page", RemoteComputerUse.confirmationTarget(value));
+        assertEquals("https://other.test/page", RemoteComputerUse.confirmationTarget(value, false));
     }
 
     @Test public void desktopTargetAndUploadFilesAreBoundedAndReadable() throws Exception {
         JSONObject value = task().put("kind", "desktop")
             .put("target", new JSONObject().put("kind", "desktop").put("app", "Notepad").put("pid", 42).put("windowId", 7))
             .put("confirmation", new JSONObject().put("id", "confirm-2").put("kind", "upload")
-                .put("filePaths", new JSONArray().put("C:\\work\\report.csv").put("C:\\work\\image.png")));
+                .put("filePaths", new JSONArray().put("C:\\work\\report.csv").put("C:\\work\\image.png"))
+                .put("url", "https://example.com"));
         assertEquals("Notepad · PID 42 · Window 7", RemoteComputerUse.target(value, false));
         assertTrue(RemoteComputerUse.isDesktop(value));
         assertFalse(RemoteComputerUse.isWeb(value));
-        assertEquals("C:\\work\\report.csv\nC:\\work\\image.png", RemoteComputerUse.confirmationTarget(value));
+        assertEquals("Upload to: https://example.com\n\nC:\\work\\report.csv\nC:\\work\\image.png",
+            RemoteComputerUse.confirmationTarget(value, false));
+        assertEquals("上传到: https://example.com\n\nC:\\work\\report.csv\nC:\\work\\image.png",
+            RemoteComputerUse.confirmationTarget(value, true));
     }
 
     @Test public void missingTasksNeverLookActionable() throws Exception {
@@ -49,7 +53,18 @@ public class RemoteComputerUseTest {
         assertFalse(RemoteComputerUse.needsAction(new JSONObject()));
         assertEquals("", RemoteComputerUse.title(null, true));
         assertEquals("", RemoteComputerUse.target(null, true));
-        assertEquals("", RemoteComputerUse.confirmationTarget(null));
+        assertEquals("", RemoteComputerUse.confirmationTarget(null, false));
         assertEquals("", RemoteComputerUse.currentStep(null, true));
+    }
+
+    @Test public void allThirtyTwoProjectedUploadPathsAreRendered() throws Exception {
+        JSONArray files = new JSONArray();
+        for (int index = 1; index <= 32; index++) files.put("C:\\work\\file-" + index + ".pdf");
+        JSONObject value = task().put("confirmation", new JSONObject().put("id", "upload-32")
+            .put("kind", "upload").put("url", "https://example.com/form").put("filePaths", files));
+        String target = RemoteComputerUse.confirmationTarget(value, false);
+        assertTrue(target.startsWith("Upload to: https://example.com/form\n\nC:\\work\\file-1.pdf\n"));
+        assertTrue(target.endsWith("\nC:\\work\\file-32.pdf"));
+        assertEquals(34, target.split("\n").length);
     }
 }

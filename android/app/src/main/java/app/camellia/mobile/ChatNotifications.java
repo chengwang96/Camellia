@@ -43,10 +43,10 @@ final class ChatNotifications {
     }
 
     void conversation(Activity activity, JSONObject credentials, String instance, JSONObject conversation,
-            JSONObject live, JSONObject computerUse, JSONArray rows, boolean viewing) {
+            JSONObject live, JSONObject computerUse, JSONArray rows, boolean actionable, boolean viewing) {
         String id = conversation.optString("id"); if (id.isEmpty()) return;
         String scope = scope(credentials, instance, "conversation", id);
-        List<String> fresh = events(activity).conversation(scope, conversation, live, computerUse, rows);
+        List<String> fresh = events(activity).conversation(scope, conversation, live, computerUse, rows, actionable);
         save(activity);
         Intent open = new Intent(activity, MainActivity.class).putExtra("noticeAddress", credentials.optString("address"))
             .putExtra("noticeConversation", id);

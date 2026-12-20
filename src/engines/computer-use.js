@@ -163,6 +163,7 @@ function taskView(task, { includePreview = false } = {}) {
     engine: task.engine,
     startedAt: task.startedAt,
     updatedAt: task.updatedAt,
+    runId: Number(task.owner) || 0,
     steps: task.steps.length,
     preview: includePreview ? task.preview : undefined,
     lastObservation: includePreview ? task.lastObservation : undefined,

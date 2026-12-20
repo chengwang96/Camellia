@@ -262,6 +262,7 @@ public final class MainActivity extends Activity {
     private LinearLayout approvals;
     private LinearLayout automationBar;
     private LinearLayout computerUseBar;
+    private String computerUseSignature = "";
     private JSONObject remoteGoal;
     private JSONArray remoteTasks = new JSONArray();
     private final java.util.Set<String> expandedTaskDetails = new java.util.HashSet<>();
@@ -6545,7 +6546,7 @@ public final class MainActivity extends Activity {
             JSONObject row = rows.optJSONObject(i); if (row == null) continue;
             // The detail stream supplies terminal state and approvals for the open chat.
             if (screen.equals("detail") && row.optString("id").equals(conversationId)) continue;
-            chatNotifications.conversation(this, credentials, page.optString("instanceId", screen.equals("list") ? listInstance : instance), row, null, null, null, false);
+            chatNotifications.conversation(this, credentials, page.optString("instanceId", screen.equals("list") ? listInstance : instance), row, null, null, null, false, false);
         }
     }
 
@@ -6713,6 +6714,7 @@ public final class MainActivity extends Activity {
         remoteCompaction = ContextCompactionView.fromSnapshot(snapshot, remoteCompaction, conversationSeq);
         displayedConversation = conversation;
         chatNotifications.conversation(this, credentials, instance, conversation, lastLive, remoteComputerUse, rows,
+            controlAllowed && archivedConversation == null,
             foreground && screen.equals("detail") && hasWindowFocus());
         canQueue = snapshot.has("queue");
         JSONObject queueSteering = snapshot.optJSONObject("queueSteering");
@@ -7970,7 +7972,7 @@ public final class MainActivity extends Activity {
         renderWorkApprovals();
         added = approvalRows != null && approvalRows.length() > 0;
         JSONObject pending = pendingCommand();
-        if (RemoteComputerUse.present(remoteComputerUse)) {
+        if (RemoteComputerUse.present(remoteComputerUse) && archivedConversation == null) {
             added = true;
             panel.addView(sheetSection(tr("Computer use", "Computer use")));
             panel.addView(computerUseCard(remoteComputerUse));
@@ -9357,7 +9359,8 @@ public final class MainActivity extends Activity {
 
         boolean failed = RemoteQueueStatus.hasFailed(remoteQueue);
         boolean paused = RemoteQueueStatus.paused(remoteQueue);
-        boolean enabled = connected && controlAllowed && !commandBusy && pendingCommand() == null;
+        boolean enabled = connected && controlAllowed && archivedConversation == null
+            && !commandBusy && pendingCommand() == null;
         RemoteQueueStatus.Phase phase = RemoteQueueStatus.phase(remoteQueue, lastLive != null,
             !queueSteeringGoalId.isEmpty(), pendingCommand() != null);
         Palette palette = Palette.of(this);
@@ -9803,12 +9806,18 @@ public final class MainActivity extends Activity {
 
     private void renderComputerUse() {
         if (computerUseBar == null) return;
-        computerUseBar.removeAllViews();
         JSONObject task = remoteComputerUse;
         if (!RemoteComputerUse.present(task) || archivedConversation != null) {
+            computerUseBar.removeAllViews();
             computerUseBar.setVisibility(View.GONE);
+            computerUseSignature = "";
             return;
         }
+        String signature = String.valueOf(task) + ":" + connected + ":" + controlAllowed + ":"
+            + commandBusy + ":" + (pendingCommand() != null) + ":" + chinese;
+        if (signature.equals(computerUseSignature)) return;
+        computerUseSignature = signature;
+        computerUseBar.removeAllViews();
         computerUseBar.setVisibility(View.VISIBLE);
         computerUseBar.setPadding(0, dp(4), 0, dp(4));
         computerUseBar.addView(computerUseCard(task));
@@ -9865,13 +9874,15 @@ public final class MainActivity extends Activity {
             card.addView(value);
         }
         JSONObject confirmation = task.optJSONObject("confirmation");
-        if (confirmation != null) {
-            String detail = RemoteComputerUse.confirmationTarget(task);
+        if (!controlAllowed) {
+            // A read-only device sees the state; the decision belongs to a
+            // control device. Do not leave disabled buttons that look like an
+            // approval surface.
+        } else if (confirmation != null && RemoteComputerUse.actionable(task)) {
+            String detail = RemoteComputerUse.confirmationTarget(task, chinese);
             if (!detail.isEmpty()) {
                 TextView value = text(detail, Palette.TEXT_NOTE, ink);
                 value.setPadding(dp(14), dp(2), dp(14), dp(6));
-                value.setMaxLines(6);
-                value.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 makeReadableCopyable(value, tr("确认目标", "Confirmation target"));
                 card.addView(value);
             }
@@ -9912,16 +9923,21 @@ public final class MainActivity extends Activity {
             makeReadableCopyable(value, tr("computer use 状态", "Computer-use status"));
             card.addView(value);
         }
+        boolean enabled = connected && controlAllowed && archivedConversation == null
+            && !commandBusy && pendingCommand() == null;
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.VERTICAL);
         actions.setPadding(dp(14), dp(4), dp(14), dp(12));
-        boolean enabled = connected && controlAllowed && !commandBusy && pendingCommand() == null;
-        if (confirmation != null) {
+        if (!enabled) {
+            // Read-only, archived and busy cards deliberately build no action
+            // views at all. A disabled approval button still reads as an
+            // approval surface and can be announced by accessibility services.
+        } else if (confirmation != null && RemoteComputerUse.actionable(task)) {
             actions.addView(computerUseAction(tr("拒绝", "Deny"), false, enabled,
                 () -> submitComputerUse("confirm", task, confirmation, false)));
             actions.addView(computerUseAction(tr("允许一次", "Allow once"), true, enabled,
                 () -> submitComputerUse("confirm", task, confirmation, true)));
-        } else if (task.optString("status").equals("awaiting_approval")) {
+        } else if (task.optString("status").equals("awaiting_approval") && RemoteComputerUse.actionable(task)) {
             actions.addView(computerUseAction(tr("拒绝", "Deny"), false, enabled,
                 () -> submitComputerUse("deny", task, null, false)));
             actions.addView(computerUseAction(tr("允许一次", "Allow once"), true, enabled,
@@ -9951,12 +9967,15 @@ public final class MainActivity extends Activity {
     private void submitComputerUse(String operation, JSONObject task, JSONObject confirmation, boolean allow) {
         if (!connected || !controlAllowed || archivedConversation != null || commandBusy
                 || pendingCommand() != null || !RemoteComputerUse.present(task)) return;
+        if (operation.equals("approve") || operation.equals("deny") || operation.equals("confirm")) {
+            if (!RemoteComputerUse.actionable(task)) return;
+        }
         try {
             JSONObject payload = command("computer-use").put("instanceId", instance)
                 .put("taskId", task.optString("taskId"))
                 .put("fingerprint", task.optString("fingerprint"))
                 .put("operation", operation)
-                .put("runId", lastLive == null ? 0 : lastLive.optLong("runId"));
+                .put("runId", task.optLong("runId", lastLive == null ? 0 : lastLive.optLong("runId")));
             if (confirmation != null) {
                 payload.put("confirmationId", confirmation.optString("id")).put("allow", allow);
             }

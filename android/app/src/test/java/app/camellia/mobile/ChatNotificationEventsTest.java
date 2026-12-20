@@ -55,6 +55,15 @@ public class ChatNotificationEventsTest {
         assertTrue(restarted.conversation("chat", conversation(999), null, null, terminal(200, "error")).isEmpty());
         assertEquals(List.of("reply"), restarted.conversation("chat", conversation(1000), null, null, terminal(202, "complete")));
     }
+    @Test public void computerUseOnlyAlertsWhenTheDeviceCanAct() throws Exception {
+        JSONObject task = new JSONObject().put("taskId", "task").put("fingerprint", "f").put("status", "awaiting_approval");
+        ChatNotificationEvents readOnly = new ChatNotificationEvents("{}");
+        assertTrue(readOnly.conversation("chat", conversation(0), null, task, new JSONArray(), false).isEmpty());
+        ChatNotificationEvents control = new ChatNotificationEvents("{}");
+        assertEquals(List.of("computer-use"),
+            control.conversation("chat", conversation(0), null, task, new JSONArray(), true));
+        assertTrue(control.conversation("chat", conversation(0), null, task, new JSONArray(), true).isEmpty());
+    }
     @Test public void discussionBaselinesPastDeliveriesAndDeduplicatesLaterEvents() throws Exception {
         ChatNotificationEvents events = new ChatNotificationEvents("{}");
         JSONObject delivery = new JSONObject().put("id", "d").put("runId", 1).put("status", "completed");

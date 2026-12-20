@@ -93,7 +93,8 @@ function fixture(context) {
   const claimed = access.claim(request.id, request.claim);
   const device = structuredClone(access.authenticate(claimed.token));
   const active = { c: conversation, engine: 'codex', facade: { gen: 1 }, goalRunToken: 'token',
-    assistant: [], text: '', permissions: new Map(), events: [], eventSeq: 0, startedAt: Date.now(), cancelled: false };
+    assistant: [], text: '', permissions: new Map(), events: [], eventSeq: 0, startedAt: Date.now(), cancelled: false,
+    finished: false };
   manager.active.set(conversation.id, active);
   context.after(async () => {
     await gateway.stop();
@@ -126,6 +127,9 @@ test('remote projection hides internals and exposes a stable approval card', asy
   assert.equal(snapshot.computerUse.target.url, 'https://example.com/app');
   assert.equal(snapshot.computerUse.preview, undefined);
   assert.equal(typeof snapshot.computerUse.fingerprint, 'string');
+  assert.notEqual(snapshot.computerUse.fingerprint,
+    require('../src/main/remote/computer-use').projectTask({ ...f.computer.view(f.conversation.id),
+      task_id: 'different-task' }, 'control').fingerprint);
   assert.equal(snapshot.live.approvals.length, 0);
   await f.computer.deny(f.conversation.id, snapshot.computerUse.taskId);
   await started;
@@ -207,4 +211,39 @@ test('task revisions mark the conversation stream dirty without changing the rea
   assert.equal(entry.dirty, true);
   f.gateway.streams.clear();
   assert.equal(f.reader.snapshot(f.device, f.conversation.id).computerUse, undefined);
+});
+
+test('a finished turn cannot approve its retained computer-use task', async context => {
+  const f = fixture(context);
+  const started = f.computer.start(f.active, {
+    run_token: 'token', target: { kind: 'web', url: 'https://example.com/app' },
+    title: 'Example', goal: 'Submit',
+  });
+  await waitFor(() => f.computer.view(f.conversation.id)?.status === 'awaiting_approval');
+  const card = f.reader.snapshot(f.device, f.conversation.id).computerUse;
+  assert.equal(card.runId, 1, 'the task must carry the run it belongs to');
+  f.manager.active.delete(f.conversation.id);
+  const rejected = await f.commands.execute(f.device, f.conversation.id, {
+    requestId: '66666666-6666-4666-8666-666666666666', action: 'computer-use', instanceId: f.gateway.instanceId,
+    taskId: card.taskId, fingerprint: card.fingerprint, operation: 'approve', runId: 1,
+  }, f.gateway.instanceId);
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.error || '', /no longer active/);
+  await f.computer.deny(f.conversation.id, card.taskId);
+  await started;
+});
+
+test('an archived snapshot does not advertise a live computer-use decision', async context => {
+  const f = fixture(context);
+  f.computer.start(f.active, {
+    run_token: 'token', target: { kind: 'web', url: 'https://example.com/app' },
+    title: 'Example', goal: 'Submit',
+  });
+  await waitFor(() => f.reader.snapshot(f.device, f.conversation.id).computerUse?.status === 'awaiting_approval');
+  f.manager.workspaces.archiveSession(f.conversation.id, true);
+  const snapshot = f.reader.snapshot(f.device, f.conversation.id);
+  assert.equal(snapshot.permission, 'read');
+  assert.equal(snapshot.archived !== undefined, true);
+  assert.equal(snapshot.computerUse, undefined);
+  await f.computer.deny(f.conversation.id, f.computer.view(f.conversation.id).task_id);
 });

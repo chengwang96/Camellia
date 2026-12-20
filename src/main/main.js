@@ -2754,7 +2754,7 @@ if (!gotSingleInstanceLock) {
           if (!['standard', 'adversarial'].includes(value.mode)) throw new Error('Invalid default review mode');
           next.mode = value.mode;
         }
-        for (const key of ['allowAgentReviews', 'allowSameEngine']) {
+        for (const key of ['allowAgentReviews', 'allowSameEngine', 'includeUntracked']) {
           if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
           if (typeof value[key] !== 'boolean') throw new Error('Invalid review default');
           next[key] = value[key];

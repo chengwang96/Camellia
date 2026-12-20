@@ -29,8 +29,8 @@ async function runReviewJob(type, payload, signal = null) {
 function execute(type, payload) {
   const { captureTarget, createWorkspaceSnapshot, changeSummary } = require('./review-control');
   if (type === 'capture') return captureTarget(payload.cwd, payload.options);
-  if (type === 'snapshot') return createWorkspaceSnapshot(payload.cwd, payload.destination);
-  if (type === 'summary') return changeSummary(payload.cwd);
+  if (type === 'snapshot') return createWorkspaceSnapshot(payload.cwd, payload.destination, payload.options);
+  if (type === 'summary') return changeSummary(payload.cwd, payload.options);
   throw new Error('Unsupported review operation');
 }
 

@@ -961,13 +961,15 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     const statsFor = raw => {
       const stats = composerUsage.normalizeStats(raw);
       if (!stats) return null;
-      const speed = stats.decodeMs > 0
+      const timed = stats.decodeMs > 0 && stats.decodeTokens > 0;
+      const speed = timed
         ? t('{0} tok/s').replace('{0}', formatTokensPerSecond(stats.decodeTokens / (stats.decodeMs / 1000)))
         : '';
-      return { stats, speed };
+      return { stats, speed, timed };
     };
     const activity = statsFor(composerMetrics.sessionStats) || statsFor(composerMetrics.speedStats);
     const activityStats = activity?.stats || null;
+    const activityTimed = activity?.timed === true;
     const speedText = activity?.speed || '';
     const countsText = activityStats && activityStats.steps > 0
       ? t('{0} turns {1} steps').replace('{0}', String(activityStats.turns || 0)).replace('{1}', String(activityStats.steps))
@@ -985,6 +987,11 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       $('composerSpeedText').textContent = activityReading;
       activityButton.setAttribute('aria-label', activityReading);
       const rows = [];
+      if (countsText && speedText) rows.push({ label: t('Turns and steps'), value: countsText });
+      if (activityStats && activityTimed) {
+        rows.push({ label: t('Decode time'), value: fmtStatsDuration(activityStats.decodeMs) });
+        rows.push({ label: t('Output tokens'), value: composerUsage.exactTokens(activityStats.decodeTokens) + ' tok' });
+      }
       if (activityStats && activityStats.llmMs > 0)
         rows.push({ label: t('LLM time'), value: fmtStatsDuration(activityStats.llmMs) });
       if (activityStats && activityStats.toolMs > 0)
@@ -994,7 +1001,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       if (speedText) rows.push({ label: t('Tokens per second (TPS)'), value: speedText });
       activityButton.setAttribute('aria-disabled', String(rows.length === 0));
       window.CamelliaTurnDetails.composerActivity?.(activityButton, rows.length ? {
-        title: t('Session statistics'), titleValue: countsText || speedText, rows,
+        title: t('Session statistics'), titleValue: speedText || countsText, rows,
+        ...(speedText ? { note: t('TPS measures provider output tokens from the first token to each settled message. It excludes input, tool time and subagents.') } : {}),
       } : null);
     } else {
       activityButton.removeAttribute('data-pending');
@@ -4639,9 +4647,13 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         session.hidden = true;
         $('computerUseApprovalKind').textContent = t('File upload');
         $('computerUseApprovalTitle').textContent = t('Allow this file upload?');
-        $('computerUseApprovalTarget').textContent = (confirmation.filePaths || []).join('\n');
+        const destination = confirmation.url || confirmation.origin || '';
+        $('computerUseApprovalTarget').textContent = [
+          destination ? t('Upload to') + ': ' + destination : '',
+          (confirmation.filePaths || []).join('\n'),
+        ].filter(Boolean).join('\n\n');
         $('computerUseApprovalDetail').textContent = t('The website will receive these files. Allow only if you chose them for this task.');
-        $('computerUseApprovalGoal').textContent = confirmation.url ? t('Current site') + ': ' + confirmation.url : '';
+        $('computerUseApprovalGoal').textContent = '';
         $('computerUseApprovalNote').textContent = t('Camellia copies the selected files to a temporary folder for this upload and deletes it afterward.');
       } else {
         session.hidden = false;

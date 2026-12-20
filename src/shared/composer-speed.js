@@ -40,7 +40,7 @@
 
   function composerSpeed(stats) {
     if (!Number.isFinite(stats?.decodeMs) || stats.decodeMs <= 0
-        || !Number.isFinite(stats.decodeTokens) || stats.decodeTokens < 0) return null;
+        || !Number.isFinite(stats.decodeTokens) || stats.decodeTokens <= 0) return null;
     const tokens = stats.decodeTokens;
     return {
       tokens,

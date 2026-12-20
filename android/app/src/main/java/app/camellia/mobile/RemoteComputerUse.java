@@ -33,8 +33,7 @@ final class RemoteComputerUse {
 
     static boolean needsAction(JSONObject task) {
         if (!present(task)) return false;
-        String status = task.optString("status");
-        return status.equals("awaiting_approval") || task.optJSONObject("confirmation") != null;
+        return awaitingApproval(task) || actionable(task) && hasConfirmation(task);
     }
 
     static String title(JSONObject task, boolean zh) {
@@ -69,18 +68,21 @@ final class RemoteComputerUse {
         return value.toString();
     }
 
-    static String confirmationTarget(JSONObject task) {
+    static String confirmationTarget(JSONObject task, boolean zh) {
         if (!present(task)) return "";
         JSONObject confirmation = task.optJSONObject("confirmation");
         if (confirmation == null) return "";
         String url = confirmation.optString("url");
-        if (!url.isEmpty()) return url;
         String origin = confirmation.optString("origin");
-        if (!origin.isEmpty()) return origin;
         JSONArray files = confirmation.optJSONArray("filePaths");
-        if (files == null || files.length() == 0) return "";
+        if (files == null || files.length() == 0) {
+            if (!url.isEmpty()) return url;
+            return origin;
+        }
         StringBuilder value = new StringBuilder();
-        for (int index = 0; index < Math.min(files.length(), 8); index++) {
+        String destination = !url.isEmpty() ? url : origin;
+        if (!destination.isEmpty()) value.append(tr(zh, "上传到", "Upload to") + ": ").append(destination).append("\n\n");
+        for (int index = 0; index < files.length(); index++) {
             if (index > 0) value.append("\n");
             value.append(files.optString(index));
         }
@@ -113,7 +115,8 @@ final class RemoteComputerUse {
 
     static String activity(JSONObject task, boolean zh) {
         String status = task == null ? "" : task.optString("status");
-        if (task != null && (status.equals("awaiting_approval") || task.optJSONObject("confirmation") != null))
+        if (task != null && (status.equals("awaiting_approval")
+                || (status.equals("starting") || status.equals("running")) && task.optJSONObject("confirmation") != null))
             return tr(zh, "等待确认", "Needs approval");
         if (status.equals("running") || status.equals("starting")) return tr(zh, "进行中", "Running");
         if (status.equals("stopping")) return tr(zh, "正在停止", "Stopping");

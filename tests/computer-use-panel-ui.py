@@ -618,14 +618,18 @@ def check(browser, theme, width, height):
     page.evaluate("""task => {
       const next = {...task, task_id:'confirm-fixture', status:'running',
         confirmation:{id:'upload-1', kind:'upload', origin:'https://example.com',
-          url:'https://example.com/form', filePaths:['C:\\\\Users\\\\fixture\\\\resume.pdf']}};
+          url:'https://example.com/form', filePaths:Array.from({length:32},
+            (_, index) => 'C:\\\\Users\\\\fixture\\\\file-' + String(index + 1).padStart(2, '0') + '.pdf')}};
       window.currentComputerTask = next;
       window.deliverComputerUseFor('second-conversation', next, 'confirmation');
     }""", task)
     expect(page.locator('#computerUseApprovalDialog')).to_be_visible()
     expect(page.locator('#computerUseApprovalKind')).to_have_text('File upload')
     expect(page.locator('#computerUseApprovalTitle')).to_have_text('Allow this file upload?')
-    expect(page.locator('#computerUseApprovalTarget')).to_contain_text('resume.pdf')
+    expect(page.locator('#computerUseApprovalTarget')).to_have_text(
+        'Upload to: https://example.com/form\n\n'
+        + '\n'.join('C:\\Users\\fixture\\file-%02d.pdf' % index for index in range(1, 33)))
+    expect(page.locator('#computerUseApprovalGoal')).to_be_hidden()
     expect(page.locator('#computerUseApprovalDetail')).to_contain_text('website will receive these files')
     expect(page.locator('#computerUseApprovalSession')).to_be_hidden()
     page.locator('#computerUseApprovalDeny').focus()

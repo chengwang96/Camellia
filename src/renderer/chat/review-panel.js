@@ -11,6 +11,7 @@ window.createReviewPanel = ({ context, getEngine, setStatus, onOpen }) => {
   const focusInput = document.getElementById('reviewFocus');
   const agentConsent = document.getElementById('reviewAgentConsent');
   const sameEngineToggle = document.getElementById('reviewSameEngine');
+  const includeUntrackedToggle = document.getElementById('reviewIncludeUntracked');
   const defaultEngine = document.getElementById('reviewDefaultEngine');
   const defaultMode = document.getElementById('reviewDefaultMode');
   const defaultAgentConsent = document.getElementById('reviewDefaultAgentConsent');
@@ -21,6 +22,7 @@ window.createReviewPanel = ({ context, getEngine, setStatus, onOpen }) => {
   const closeButton = document.getElementById('reviewClose');
   const main = panel?.closest('.main');
   if (!toggle || !panel || !form || !engineSelect || !modelSelect || !modeSelect || !agentConsent || !sameEngineToggle
+      || !includeUntrackedToggle
       || !defaultEngine || !defaultMode || !defaultAgentConsent
       || !status || !startButton) return null;
   const t = value => window.CamelliaI18n?.t(value) || value;
@@ -73,6 +75,7 @@ window.createReviewPanel = ({ context, getEngine, setStatus, onOpen }) => {
     title.textContent = t('Allow this conversation to start a cross-engine review?');
     const detail = document.createElement('p');
     detail.textContent = [consent.reviewerEngine, t(consent.mode === 'adversarial' ? 'Adversarial review' : 'Standard review'),
+      t(consent.includeUntracked === false ? 'Tracked changes only' : 'Includes untracked files'),
       consent.focus].filter(Boolean).join(' · ');
     const note = document.createElement('p');
     note.className = 'review-consent-note';
@@ -127,6 +130,7 @@ window.createReviewPanel = ({ context, getEngine, setStatus, onOpen }) => {
     focusInput.disabled = busy;
     agentConsent.disabled = busy;
     sameEngineToggle.disabled = busy;
+    includeUntrackedToggle.disabled = busy;
   }
   function modelOptions(preferred = '') {
     const value = engineSelect.value;
@@ -158,6 +162,7 @@ window.createReviewPanel = ({ context, getEngine, setStatus, onOpen }) => {
     modeSelect.value = value.settings?.mode === 'adversarial' ? 'adversarial' : 'standard';
     agentConsent.checked = value.settings?.allowAgentReviews === true;
     sameEngineToggle.checked = value.settings?.allowSameEngine === true;
+    includeUntrackedToggle.checked = value.settings?.includeUntracked !== false;
   }
   async function savePolicy(patch, { quiet = false } = {}) {
     if (!context.sessionId) return false;
@@ -177,6 +182,7 @@ window.createReviewPanel = ({ context, getEngine, setStatus, onOpen }) => {
       if (options?.settings) {
         agentConsent.checked = options.settings.allowAgentReviews === true;
         sameEngineToggle.checked = options.settings.allowSameEngine === true;
+        includeUntrackedToggle.checked = options.settings.includeUntracked !== false;
       }
       return false;
     } finally {
@@ -367,6 +373,7 @@ window.createReviewPanel = ({ context, getEngine, setStatus, onOpen }) => {
           sessionId: context.sessionId, reviewerEngine: engineSelect.value, model: modelSelect.value || undefined,
           mode: modeSelect.value, base: baseInput.value.trim(), focus: focusInput.value,
           allowSameEngine: options?.settings?.allowSameEngine === true,
+          includeUntracked: includeUntrackedToggle.checked,
         },
       });
       if (!result?.ok) throw new Error(result?.error || 'Could not start review');
@@ -417,6 +424,9 @@ window.createReviewPanel = ({ context, getEngine, setStatus, onOpen }) => {
   defaultAgentConsent.onchange = () => void saveDefaults({ allowAgentReviews: defaultAgentConsent.checked });
   sameEngineToggle.onchange = async () => {
     if (await savePolicy({ allowSameEngine: sameEngineToggle.checked })) await loadOptions();
+  };
+  includeUntrackedToggle.onchange = async () => {
+    if (await savePolicy({ includeUntracked: includeUntrackedToggle.checked })) void refreshContext();
   };
   form.onsubmit = start;
   cancelButton.onclick = cancel;

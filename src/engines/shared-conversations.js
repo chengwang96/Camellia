@@ -903,6 +903,7 @@ class SharedConversations {
         mode: args.mode || policy.mode,
         focus: args.focus,
         base: args.base,
+        includeUntracked: policy.includeUntracked,
         requestId: args.request_id,
       });
       return { ok: false, consent_required: true, consent_id: consent.id,
@@ -914,6 +915,7 @@ class SharedConversations {
       mode: args.mode || policy.mode,
       focus: args.focus,
       base: args.base,
+      includeUntracked: policy.includeUntracked,
       requestId: args.request_id,
       wait: args.wait === true,
       viaAgent: true,

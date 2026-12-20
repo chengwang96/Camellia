@@ -13,7 +13,8 @@ const TIMELINE_LIMIT = 12;
 const MAX_TARGETS = 32;
 
 function taskId(task) {
-  return typeof task?.task_id === 'string' ? task.task_id : '';
+  if (typeof task?.task_id === 'string') return task.task_id;
+  return typeof task?.taskId === 'string' ? task.taskId : '';
 }
 
 // Approval and confirmation are task-scoped decisions. The fingerprint binds
@@ -88,6 +89,7 @@ function projectTask(task, permission) {
     goal: cleanText(task.goal, 12000),
     startedAt: Number(task.startedAt) || 0,
     updatedAt: Number(task.updatedAt) || 0,
+    runId: Number(task.runId) || 0,
     steps: Number(task.steps) || 0,
     summary: cleanText(task.summary, 4000),
     error: cleanText(task.error, 4000),
@@ -152,6 +154,9 @@ class RemoteComputerUse {
     if (payload.fingerprint !== task.fingerprint) fail(409, 'The computer-use request changed; refresh before deciding');
     if (!['approve', 'deny', 'confirm', 'stop', 'take-over'].includes(payload.operation)) fail(400, 'Unsupported computer-use operation');
 
+    // Stop and take-over remain available after the reply ends: a background
+    // task is still running and the user must be able to abort it from the
+    // phone. Approval and confirmation belong to the live turn instead.
     if (payload.operation === 'stop' || payload.operation === 'take-over') {
       if (payload.operation === 'take-over' && task.kind !== 'desktop') fail(400, 'Only desktop computer use can be taken over');
       const result = payload.operation === 'stop'
@@ -161,8 +166,11 @@ class RemoteComputerUse {
       return { ...result, state: 'accepted' };
     }
 
-    if (payload.operation !== 'confirm' && (!Number.isSafeInteger(payload.runId) || !active || active.facade.gen !== payload.runId || active.cancelled))
+    if (payload.operation !== 'confirm' && (!Number.isSafeInteger(payload.runId) || !active || active.facade.gen !== payload.runId
+        || active.cancelled || active.finished))
       fail(409, 'This run is no longer active');
+    if (payload.operation !== 'confirm' && task.runId && task.runId !== active?.facade?.gen)
+      fail(409, 'This computer-use task belongs to an earlier turn');
 
     if (payload.operation === 'approve' || payload.operation === 'deny') {
       if (task.status !== 'awaiting_approval') fail(409, 'This computer-use task is not waiting for approval');

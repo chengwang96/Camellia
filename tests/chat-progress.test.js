@@ -268,9 +268,15 @@ test('DSH session stats render counts, timings and speed with DSH dialogs', () =
   assert.equal(state.$('composerSpeedText').textContent, '2 turns 5 steps · 50 tok/s');
   assert.equal(state.$('composerTokensText').textContent, '4.5K tok · Cache hit 71%');
   assert.deepEqual(Array.from(state.activityConfig.rows, row => row.label), [
+    'Turns and steps', 'Decode time', 'Output tokens',
     'LLM time', 'Tool time', 'Avg time to first token (TTFT)', 'Tokens per second (TPS)',
   ]);
-  assert.deepEqual(Array.from(state.activityConfig.rows, row => row.value), ['12.3s', '4.2s', '0.9s', '50 tok/s']);
+  assert.deepEqual(Array.from(state.activityConfig.rows, row => row.value), [
+    '2 turns 5 steps', '4s', '200 tok', '12.3s', '4.2s', '0.9s', '50 tok/s',
+  ]);
+  assert.equal(state.activityConfig.titleValue, '50 tok/s');
+  assert.equal(state.activityConfig.note,
+    'TPS measures provider output tokens from the first token to each settled message. It excludes input, tool time and subagents.');
   assert.equal(state.usageConfig.title, 'Token usage');
   assert.equal(state.usageConfig.titleValue, '4,450 tok');
   assert.deepEqual(Array.from(state.usageConfig.rows, row => row.label), [
@@ -281,11 +287,33 @@ test('DSH session stats render counts, timings and speed with DSH dialogs', () =
   ]);
 });
 
-test('a step-only session shows counts without inventing speed or dialog rows', () => {
+test('a step-only session shows counts without inventing speed', () => {
   const { state } = harness();
   state.setComposerMetrics({ sessionStats: { turns: 1, steps: 1 } });
   assert.equal(state.$('composerSpeed').hidden, false);
   assert.equal(state.$('composerSpeedText').textContent, '1 turns 1 steps');
   assert.equal(state.$('composerSpeed').getAttribute?.('aria-disabled'), 'true');
   assert.equal(state.activityConfig, null);
+});
+
+test('a decode-only session keeps counts out of the dialog and still explains TPS', () => {
+  const { state } = harness();
+  state.setComposerMetrics({ speedStats: { decodeMs: 1000, decodeTokens: 20 } });
+  assert.equal(state.$('composerSpeedText').textContent, '20 tok/s');
+  assert.deepEqual(Array.from(state.activityConfig.rows, row => row.label), [
+    'Decode time', 'Output tokens', 'Tokens per second (TPS)',
+  ]);
+  assert.deepEqual(Array.from(state.activityConfig.rows, row => row.value), [
+    '1s', '20 tok', '20 tok/s',
+  ]);
+});
+
+test('a session with only model timing opens one dialog row', () => {
+  const { state } = harness();
+  state.setComposerMetrics({ sessionStats: { turns: 1, steps: 1, llmMs: 8000 } });
+  assert.equal(state.$('composerSpeedText').textContent, '1 turns 1 steps');
+  assert.equal(state.$('composerSpeed').getAttribute('aria-disabled'), 'false');
+  assert.equal(state.activityConfig.titleValue, '1 turns 1 steps');
+  assert.deepEqual(Array.from(state.activityConfig.rows, row => row.label), ['LLM time']);
+  assert.equal(state.activityConfig.rows[0].value.endsWith('s'), true);
 });

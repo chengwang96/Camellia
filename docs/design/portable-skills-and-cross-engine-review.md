@@ -339,7 +339,8 @@ Capture an immutable review target before starting the reviewer:
 - `git status --porcelain=v1`
 - `git diff --no-ext-diff --find-renames --stat`
 - bounded unified diff
-- untracked-file names and bounded contents
+- untracked-file names and bounded contents; oversized and binary untracked
+  files are skipped from the text packet
 - changed-file hashes
 - base/head identifiers
 - test commands already run and their results
@@ -350,6 +351,11 @@ finishes, the report is marked `stale` and cannot be treated as a pass.
 Large targets use a bounded manifest plus read-only file tools. The reviewer
 requests specific files or chunks; it must not receive the entire repository
 by default.
+
+The isolated snapshot keeps tracked files and review-target untracked files
+required, and treats unrelated untracked files as optional context within
+separate byte and file-count limits. The reviewer is told when optional
+untracked files were omitted.
 
 ### Reviewer execution
 
@@ -501,6 +507,7 @@ Advanced options are collapsed:
 - focus the review on specific concerns
 - allow agent-requested reviews in this conversation
 - allow same-engine review with a warning
+- include or exclude unignored untracked files in the isolated snapshot
 
 Reviews run in the background with read-only permissions, no network or tests,
 and app-managed token and time limits.

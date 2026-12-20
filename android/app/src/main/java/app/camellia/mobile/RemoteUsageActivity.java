@@ -29,6 +29,7 @@ public final class RemoteUsageActivity extends Activity {
     private volatile boolean active;
     private volatile int generation;
     private int polls;
+    private long pollDeadline;
     private String address = "", tab = "quota", range = "7", source = "", accountId = "", model = "", notice = "", noticeTitle = "", detail = "";
     private List<JSONObject> computers = new ArrayList<>();
     private JSONObject computer, data;
@@ -176,7 +177,7 @@ public final class RemoteUsageActivity extends Activity {
         choiceDropdown.onDismiss(() -> choiceDropdown = null);
     }
     private void select(JSONObject selected) {
-        generation++; polls = 0; handler.removeCallbacksAndMessages(null); if (client != null) client.cancel(); loading = false;
+        generation++; polls = 0; pollDeadline = 0; handler.removeCallbacksAndMessages(null); if (client != null) client.cancel(); loading = false;
         boolean changed = selected == null || !selected.optString("address").equals(address);
         computer = selected; address = selected == null ? "" : selected.optString("address"); data = null; cached = true; supported = null;
         notice = ""; noticeTitle = ""; detail = ""; detailsExpanded = false;
@@ -194,7 +195,9 @@ public final class RemoteUsageActivity extends Activity {
     private void fetch(boolean force) {
         if (!active || loading || computer == null) return;
         EmbeddedNetwork.foreground();
-        loading = true; if (force) polls = 0; notice = ""; noticeTitle = ""; detail = ""; detailsExpanded = false; render();
+        loading = true; if (force || pollDeadline == 0) polls = 0;
+        if (pollDeadline == 0) pollDeadline = android.os.SystemClock.uptimeMillis() + 64_000;
+        notice = ""; noticeTitle = ""; detail = ""; detailsExpanded = false; render();
         int ticket = generation; JSONObject target = computer;
         Boolean knownSupport = supported;
         RemoteApi request = clientFactory == null ? new RemoteApi(this, address) : clientFactory.apply(address); client = request;
@@ -224,7 +227,12 @@ public final class RemoteUsageActivity extends Activity {
                 if (error == null) {
                     data = reply; cached = false;
                     notice = storageFailed ? tr("本次数据未缓存，离线时将显示旧记录。", "This result was not cached. Older data will appear offline.") : "";
-                    if (reply.optBoolean("refreshing") && polls++ < 40) handler.postDelayed(() -> fetch(false), 1500);
+                    if (reply.optBoolean("refreshing") && polls++ < 40 && android.os.SystemClock.uptimeMillis() < pollDeadline) {
+                        handler.postDelayed(() -> fetch(false), 1500);
+                    } else if (reply.optBoolean("refreshing")) {
+                        noticeTitle = tr("刷新超时", "Refresh timed out");
+                        notice = tr("额度服务暂未返回，已保留上次成功数据。请稍后点击刷新。", "The quota service did not respond. The last successful reading is retained. Try Refresh again later.");
+                    }
                 } else {
                     cached = true; showFailure(error);
                     if (error instanceof RemoteApi.Failure && (((RemoteApi.Failure) error).status == 401 || ((RemoteApi.Failure) error).status == 403)) data = null;
@@ -239,6 +247,7 @@ public final class RemoteUsageActivity extends Activity {
         else if (data == null && !noticeTitle.isEmpty()) text = tr("暂未同步", "Not synced");
         else if (cached && data != null) text = tr("上次数据 · ", "Cached · ") + date(data.optString("updatedAt"));
         else if (data != null && data.optBoolean("refreshing")) text += tr(" · 刷新中", " · Refreshing");
+        else if (data != null && data.optBoolean("refreshFailed")) text += tr(" · 刷新失败", " · Refresh failed");
         status.setText(text); refresh.setEnabled(computer != null && !loading); refresh.setAlpha(refresh.isEnabled() ? 1f : .5f);
     }
     private void showFailure(Exception error) {

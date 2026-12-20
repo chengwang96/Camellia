@@ -15,6 +15,7 @@ final class RemoteUsageModel: ObservableObject {
     private var poll: DispatchWorkItem?
     private var generation = 0
     private var polls = 0
+    private var pollDeadline = Date.distantPast
     private var store: ComputerStore?
     private var active = false
     var chinese = true
@@ -22,6 +23,7 @@ final class RemoteUsageModel: ObservableObject {
     func select(_ computer: PairedComputer?, store: ComputerStore) {
         stop(); active = true; self.store = store; self.computer = computer
         data = nil; cached = true; notice = ""; noticeTitle = ""; detail = ""; polls = 0; supported = nil
+        pollDeadline = .distantPast
         guard let computer else { return }
         let ticket = generation
         worker.async { [weak self] in
@@ -39,7 +41,8 @@ final class RemoteUsageModel: ObservableObject {
     }
     func fetch(force: Bool = false) {
         guard active, !loading, let computer, let token = computer.token, let store else { return }
-        if force { polls = 0 }
+        if force || pollDeadline == .distantPast { polls = 0 }
+        if pollDeadline == .distantPast { pollDeadline = Date().addingTimeInterval(64) }
         poll?.cancel(); poll = nil; loading = true; notice = ""; noticeTitle = ""; detail = ""
         let ticket = generation
         let knownSupport = supported
@@ -75,11 +78,14 @@ final class RemoteUsageModel: ObservableObject {
                     case .success(let (data, saved)):
                         self.data = data; self.cached = false
                         self.notice = saved ? "" : self.t("本次数据未缓存，离线时将显示旧记录。", "This result was not cached. Older data will appear offline.")
-                        if data.json.bool("refreshing"), self.polls < 40 {
+                        if data.json.bool("refreshing"), self.polls < 40, Date() < self.pollDeadline {
                             self.polls += 1
                             let work = DispatchWorkItem { [weak self] in self?.fetch() }
                             self.poll = work
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+                        } else if data.json.bool("refreshing") {
+                            self.noticeTitle = self.t("刷新超时", "Refresh timed out")
+                            self.notice = self.t("额度服务暂未返回，已保留上次成功数据。请稍后点击刷新。", "The quota service did not respond. The last successful reading is retained. Try Refresh again later.")
                         }
                     case .failure(let error):
                         self.cached = true
@@ -224,7 +230,7 @@ struct RemoteUsageView: View {
         if usage.loading { return t("正在读取…", "Loading…") }
         guard let data = usage.data else { return usage.noticeTitle.isEmpty ? t("等待连接", "Waiting to connect") : t("暂未同步", "Not synced") }
         if usage.cached { return t("上次数据 · ", "Cached · ") + date(data.json.text("updatedAt")) }
-        return t("更新于 ", "Updated ") + date(data.json.text("updatedAt")) + (data.json.bool("refreshing") ? t(" · 刷新中", " · Refreshing") : "")
+        return t("更新于 ", "Updated ") + date(data.json.text("updatedAt")) + (data.json.bool("refreshing") ? t(" · 刷新中", " · Refreshing") : data.json.bool("refreshFailed") ? t(" · 刷新失败", " · Refresh failed") : "")
     }
     private func usageCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         VStack(spacing: 0, content: content)

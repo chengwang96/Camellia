@@ -118,7 +118,9 @@
       const value = raw[key];
       if (count(value) && (!integer || Number.isSafeInteger(value))) stats[key] = value;
     }
-    if (stats.decodeMs === undefined || !(stats.decodeMs > 0) || stats.decodeTokens === undefined) {
+    const timed = stats.decodeMs !== undefined && stats.decodeMs > 0
+      && stats.decodeTokens !== undefined && stats.decodeTokens > 0;
+    if (!timed) {
       delete stats.decodeMs;
       delete stats.decodeTokens;
     }

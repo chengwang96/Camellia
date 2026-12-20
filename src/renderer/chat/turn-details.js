@@ -296,6 +296,7 @@
       const dd = document.createElement('dd'); dd.textContent = row.value;
       state.details.append(dt, dd);
     }
+    if (config.note) state.details.append(text('dt', 'turn-usage-note', config.note, true));
     if (state.panel.matches(':popover-open')) positionPanel(state.panel, trigger);
   }
 

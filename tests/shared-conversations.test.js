@@ -567,6 +567,77 @@ test('review start rejects a clean worktree instead of spending reviewer quota',
   assert.equal(h.sent.length, 0);
 });
 
+test('review start passes includeUntracked through to the isolated snapshot', async t => {
+  const h = fixture(t);
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-review-tracked-only-'));
+  t.after(() => removeTree(workspace));
+  execFileSync('git', ['init'], { cwd: workspace, windowsHide: true });
+  fs.writeFileSync(path.join(workspace, 'tracked.txt'), 'tracked\n');
+  execFileSync('git', ['add', 'tracked.txt'], { cwd: workspace, windowsHide: true });
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-m', 'init'],
+    { cwd: workspace, windowsHide: true });
+  fs.writeFileSync(path.join(workspace, 'tracked.txt'), 'changed\n');
+  fs.writeFileSync(path.join(workspace, 'untracked.txt'), 'not part of the review\n');
+  const parent = h.manager.create('claude', null, 'Tracked review', workspace);
+  const started = await h.manager.reviews.start(parent.id, {
+    reviewerEngine: 'codex', includeUntracked: false, requestId: 'tracked-only',
+  });
+  const snapshotDir = h.manager.reviews.get(started.review.id).snapshotDir;
+  assert.equal(fs.readFileSync(path.join(snapshotDir, 'tracked.txt'), 'utf8'), 'changed\n');
+  assert.equal(fs.existsSync(path.join(snapshotDir, 'untracked.txt')), false);
+  await h.manager.reviews.cancel(started.review.id);
+  assert.equal(fs.existsSync(snapshotDir), false);
+});
+
+test('tracked-only review rejects untracked-only changes and reports no reviewable context', async t => {
+  const h = fixture(t);
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-review-untracked-only-'));
+  t.after(() => removeTree(workspace));
+  execFileSync('git', ['init'], { cwd: workspace, windowsHide: true });
+  fs.writeFileSync(path.join(workspace, 'untracked.txt'), 'only untracked\n');
+  const parent = h.manager.create('claude', null, 'Untracked only', workspace);
+  const saved = await h.manager.command('claude', 'review-save-settings', {
+    sessionId: parent.id, includeUntracked: false,
+  });
+  assert.equal(saved.settings.includeUntracked, false);
+  const context = await h.manager.reviews.context(parent.id);
+  assert.equal(context.reviewable, false);
+  assert.match(context.reason, /no reviewable changes/i);
+  assert.equal(await h.manager.reviews.hasChanges(parent.id), false);
+  await assert.rejects(h.manager.reviews.start(parent.id, {
+    reviewerEngine: 'codex', includeUntracked: false, requestId: 'untracked-only',
+  }), /no reviewable changes/i);
+  assert.equal(h.sent.length, 0);
+});
+
+test('tracked-only review ignores later untracked changes during stale check', async t => {
+  const h = fixture(t);
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-review-tracked-stale-'));
+  t.after(() => removeTree(workspace));
+  execFileSync('git', ['init'], { cwd: workspace, windowsHide: true });
+  fs.writeFileSync(path.join(workspace, 'tracked.txt'), 'base\n');
+  execFileSync('git', ['add', 'tracked.txt'], { cwd: workspace, windowsHide: true });
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-m', 'init'],
+    { cwd: workspace, windowsHide: true });
+  fs.writeFileSync(path.join(workspace, 'tracked.txt'), 'changed\n');
+  fs.writeFileSync(path.join(workspace, 'untracked.txt'), 'before\n');
+  const parent = h.manager.create('claude', null, 'Tracked stale', workspace);
+  const { review } = await h.manager.reviews.start(parent.id, {
+    reviewerEngine: 'codex', includeUntracked: false, requestId: 'tracked-stale',
+  });
+  assert.equal(review.includeUntracked, false);
+  h.manager.reviews.report(review.childConversationId, {
+    review_id: review.id, target_hash: review.target.targetHash, verdict: 'pass', summary: 'Looks fine', findings: [],
+  });
+  fs.writeFileSync(path.join(workspace, 'untracked.txt'), 'after\n');
+  fs.writeFileSync(path.join(workspace, 'another-untracked.txt'), 'new\n');
+  h.finish('codex', 'success', 'Pass', h.sent.at(-1).session);
+  const result = await waitForReviewResult(h, review.id);
+  assert.equal(result.status, 'completed');
+  assert.equal(result.report.verdict, 'pass');
+  await h.flush();
+});
+
 test('agent-requested reviews require explicit consent and replay one request id', async t => {
   const h = fixture(t, {
     portableSkills: true,
@@ -901,7 +972,8 @@ test('legacy turn review settings neither start reviews nor block new messages o
   const manager = h.restart();
   assert.equal(manager.taskWaitReason(parent.id), null);
   const { settings } = manager.reviews.saveSettings(parent.id, { turnGate: true, maxTokens: 1000, mode: 'adversarial' });
-  assert.deepEqual(settings, { allowAgentReviews: false, reviewerEngine: 'codex', model: '', mode: 'adversarial', allowSameEngine: false });
+  assert.deepEqual(settings, { allowAgentReviews: false, reviewerEngine: 'codex', model: '', mode: 'adversarial', allowSameEngine: false,
+    includeUntracked: true });
   const first = await manager.send('claude', { sessionId: parent.id, prompt: 'Change the implementation.' });
   const parentSession = h.sent.find(entry => entry.engine === 'claude').session;
   h.finish('claude', 'success', 'Changed', parentSession);

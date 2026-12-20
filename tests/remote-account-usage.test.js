@@ -64,3 +64,14 @@ test('refresh is nonblocking, coalesced, rate limited and failure retains last g
   failed.refresh(); await new Promise(r => setImmediate(r));
   assert.equal(failed.state().refreshFailed, true); assert.equal(failed.state().accounts[0].balances[0].value, 0);
 });
+test('a stalled refresh times out instead of leaving quota loading indefinitely', async () => {
+  let expire, cleared = false;
+  const service = createAccountUsage({ read: fixture, timeoutMs: 1000, refresh: () => new Promise(() => {}),
+    setTimer: callback => { expire = callback; return 1; }, clearTimer: () => { cleared = true; } });
+  assert.equal(service.refresh().refreshing, true);
+  expire(); await new Promise(r => setImmediate(r));
+  assert.equal(service.state().refreshing, false);
+  assert.equal(service.state().refreshFailed, true);
+  assert.equal(cleared, true);
+  assert.equal(service.state().accounts[0].balances[0].value, 0);
+});

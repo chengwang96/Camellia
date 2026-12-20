@@ -220,7 +220,10 @@ confirmation dialog is waiting for a decision.
 The same dialog handles mid-task confirmations. A **Website access** dialog
 shows the requested URL and warns that it can use logins saved in Camellia's
 web profile; a **File upload** dialog lists the exact source paths and the
-destination page. File upload confirmations are always one-time. Website
+destination page together in its target block. A phone connected with control
+permission shows the same destination first, followed by all projected source
+paths without a line-count cutoff, so the complete bounded list remains
+readable in the work sheet. File upload confirmations are always one-time. Website
 access offers **Always allow this site in this conversation**, which remembers
 that host for the conversation so later tasks do not prompt for the same
 site. A website redirect can request a
@@ -354,6 +357,19 @@ Escape denial, focus restoration, the preview keyboard path, work-panel
 stop/takeover/disclosure controls, visible focus, accessible names, dialog
 roles and the live status region. The actual post-21:30 approval and work
 panel pass is the user checklist in `docs/computer-use-acceptance.md`.
+
+The Android work sheet is verified with the same snapshot projection. A control
+device sees task progress, a preview, start approval, origin and upload
+confirmation, stop and desktop takeover; read-only and archived snapshots do
+not build actionable approval controls. The upload card regression uses the
+protocol maximum of 32 source files and checks the rendered target block for
+the destination plus all 32 paths, with no Android line cap.
+`RemoteComputerUseTest` passes 5/5 on an
+API 35 emulator, and the Android JVM suite passes 373/373. The emulator needed
+`ANDROID_EMULATOR_NETSIM_DISABLED=1` because the host HTTP proxy string crashes
+its bundled `netsimd`; this is a local test-environment workaround, not an app
+setting. A real phone and a real end-to-end computer-use runtime from Android
+remain unverified.
 
 The no-late-input contract is also exercised with a real MCP child process:
 the test starts a deliberately slow click, waits until the click has reached
