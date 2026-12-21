@@ -275,8 +275,7 @@ test('DSH session stats render counts, timings and speed with DSH dialogs', () =
     '2 turns 5 steps', '4s', '200 tok', '12.3s', '4.2s', '0.9s', '50 tok/s',
   ]);
   assert.equal(state.activityConfig.titleValue, '50 tok/s');
-  assert.equal(state.activityConfig.note,
-    'TPS measures provider output tokens from the first token to each settled message. It excludes input, tool time and subagents.');
+  assert.equal('note' in state.activityConfig, false);
   assert.equal(state.usageConfig.title, 'Token usage');
   assert.equal(state.usageConfig.titleValue, '4,450 tok');
   assert.deepEqual(Array.from(state.usageConfig.rows, row => row.label), [
@@ -296,7 +295,7 @@ test('a step-only session shows counts without inventing speed', () => {
   assert.equal(state.activityConfig, null);
 });
 
-test('a decode-only session keeps counts out of the dialog and still explains TPS', () => {
+test('a decode-only session keeps counts out of the dialog', () => {
   const { state } = harness();
   state.setComposerMetrics({ speedStats: { decodeMs: 1000, decodeTokens: 20 } });
   assert.equal(state.$('composerSpeedText').textContent, '20 tok/s');
@@ -306,6 +305,7 @@ test('a decode-only session keeps counts out of the dialog and still explains TP
   assert.deepEqual(Array.from(state.activityConfig.rows, row => row.value), [
     '1s', '20 tok', '20 tok/s',
   ]);
+  assert.equal('note' in state.activityConfig, false);
 });
 
 test('a session with only model timing opens one dialog row', () => {

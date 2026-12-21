@@ -91,6 +91,8 @@ function composerHarness(overrides = {}) {
     renderAttachments() {}, autoResize() {}, saveDraft() {}, maybeScroll() {},
     ...overrides,
   });
+  if (!state.window) state.window = {};
+  state.window.CamelliaI18n = { t: text => text };
   vm.runInContext(source.slice(source.indexOf('  function canQueueComposerMessage()'),
     source.indexOf('  function drainMessageQueue()')), state);
   return state;

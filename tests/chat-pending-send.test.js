@@ -26,7 +26,8 @@ function fixture() {
     attachmentReferences: require('../src/renderer/shared/attachment-references'),
     messageQueue: [], messageQueuePaused: false, conversationQueues: new Map(), drainingQueue: false,
     sendBtn: { classList: { toggle() {} }, dataset: {} }, pendingConversationSends: new Map(), latestConversationSends: new Map(),
-    window: { CamelliaContextOverflow: require('../src/shared/context-overflow') },
+    window: { CamelliaContextOverflow: require('../src/shared/context-overflow'),
+      CamelliaI18n: { t: text => text.replace(/\{0\}/g, '1') } },
     textQuotes: {
       getQuotes: () => [], hasQuotes: () => false, setQuotes() {}, clear() {},
       normalize: () => [], composePrompt: text => text, composeDisplayText: text => text,
@@ -371,7 +372,8 @@ test('busy states block queued sends before reopening another harness', async ()
   ]) {
     const harness = fixture(), { state } = harness;
     state.loadedEngine = 'claude';
-    state.window = { dshDesktop: { conversationSwitch: () => { assert.fail('Busy conversations must not reopen'); } } };
+    state.window = { dshDesktop: { conversationSwitch: () => { assert.fail('Busy conversations must not reopen'); } },
+      CamelliaI18n: { t: text => text.replace(/\{0\}/g, '1') } };
     Object.assign(state, overrides);
     await state.send({ text: 'Queued for A', attachments: [] });
     assert.equal(harness.requests.length, 0);
