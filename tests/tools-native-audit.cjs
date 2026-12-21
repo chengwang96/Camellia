@@ -12,6 +12,7 @@ const http = require('node:http');
 const { once } = require('node:events');
 const { spawn } = require('node:child_process');
 const { createRuntimeManager } = require('../src/main/runtime-manager');
+const { createGoalToolBridge } = require('../src/engines/goal-tool-bridge');
 const { startApiRouter } = require('../src/api/api-router');
 const { normalizeConfig, writeConfig } = require('../src/api/api-router-config');
 const { frame } = require('../src/api/api-protocol');
@@ -26,6 +27,42 @@ const CONTENT = 'ORIGINAL_词🙂\r\nquotes: "double" \'single\' $literal `backt
 const EDITED = CONTENT.replace('ORIGINAL_词🙂', 'EDITED_词🙂');
 const normalize = text => text.replace(/\r\n/g, '\n');
 const quotePs = text => "'" + text.replace(/'/g, "''") + "'";
+
+// These names are asserted on the first request, before the audit's own tool
+// calls can affect the harness. "Any of" groups cover native builds that use
+// either a list or a single-task API while retaining the same capability.
+const NATIVE_TASK_TOOLS = {
+  claude: {},
+  codex: {
+    all: ['goals__create_goal', 'goals__get_goal', 'goals__update_goal'],
+  },
+  dsh: {
+    all: ['todo_write', 'create_goal', 'get_goal', 'update_goal'],
+  },
+  kimi: {
+    all: ['TodoList', 'CreateGoal', 'GetGoal', 'UpdateGoal', 'CronCreate', 'CronDelete', 'CronList'],
+  },
+  antigravity: {
+    all: ['manage_task', 'manage_subagents', 'schedule'],
+  },
+  grok: {
+    all: ['todo_write', 'scheduler_create', 'scheduler_delete', 'scheduler_list'],
+  },
+};
+
+function assertNativeTaskTools(ctx) {
+  const required = NATIVE_TASK_TOOLS[ctx.engine];
+  if (!required) return;
+  const names = new Set(ctx.tools.map(tool => tool.function?.name));
+  for (const name of required.all || []) assert.ok(names.has(name),
+    ctx.id + ': native task tool was removed: ' + name + '; declared=' + [...names].join(','));
+  if (ctx.engine === 'claude') {
+    // Claude keeps task tools in its deferred list; the request carries the
+    // discovery mechanism rather than those schemas.
+    for (const name of ['ToolSearch', 'DeferredToolPlaceholder', 'ScheduleWakeup'])
+      assert.ok(names.has(name), ctx.id + ': native task discovery was removed: ' + name);
+  }
+}
 
 function nativeCall(ctx, operation, options = {}) {
   const engine = ctx.engine, target = options.target || ctx.target;
@@ -98,6 +135,47 @@ function nativeCall(ctx, operation, options = {}) {
   return { id: ctx.id + '_' + ctx.stage + '_' + operation + '_' + (options.suffix || '0'), type: 'function', function: { name: declaration.function.name, arguments: JSON.stringify(args) } };
 }
 
+function namedCall(ctx, name, args) {
+  const declaration = ctx.tools.find(tool => tool.function.name === name)
+    || ctx.tools.find(tool => tool.function.name.toLowerCase() === String(name).toLowerCase());
+  assert.ok(declaration, ctx.id + ': missing declared tool ' + name + '; declared=' + ctx.tools.map(tool => tool.function.name).join(','));
+  const required = declaration.function.parameters?.required || [];
+  for (const key of required) assert.ok(key in args, name + ': missing ' + key);
+  return { id: ctx.id + '_hostgoal_' + name, type: 'function', function: { name: declaration.function.name, arguments: JSON.stringify(args) } };
+}
+
+function goalCall(ctx) {
+  const qualified = 'mcp__camellia_goals__camellia_get_goal';
+  if (ctx.engine === 'claude') {
+    if (!ctx.goalDeferred) throw new Error('claude: expected deferred Goal discovery');
+    return namedCall(ctx, 'ToolSearch', { query: 'select:' + qualified });
+  }
+  if (ctx.engine === 'grok') {
+    return namedCall(ctx, 'search_tool', { query: 'camellia_goals camellia_get_goal', limit: 5 });
+  }
+  if (ctx.engine === 'antigravity') {
+    return namedCall(ctx, 'call_mcp_tool', { ServerName: 'camellia_goals', ToolName: 'camellia_get_goal',
+      Arguments: { run_token: 'audit-run-token' }, toolSummary: 'Goal inspection', toolAction: 'Reading goal' });
+  }
+  return namedCall(ctx, qualified, { run_token: 'audit-run-token' });
+}
+
+function goalToolName(ctx, body, deferred = false) {
+  const names = (body.tools || []).map(tool => tool.function?.name).filter(Boolean);
+  const direct = names.find(name => name === 'mcp__camellia_goals__camellia_get_goal');
+  if (direct) return direct;
+  const fallback = names.find(name => name === 'mcp__camellia_goals__camellia_create_goal')
+    || names.find(name => name === 'mcp__camellia_goals__camellia_update_goal');
+  if (fallback) return fallback.replace(/create_goal|update_goal$/, 'get_goal');
+  const text = JSON.stringify(body.messages || []);
+  const named = text.match(/mcp__camellia_goals__camellia_get_goal/g)?.[0];
+  if (named) return named;
+  if (['claude', 'grok', 'antigravity'].includes(ctx.engine)) return 'mcp__camellia_goals__camellia_get_goal';
+  return null;
+}
+
+function goalDeferred(ctx) { return ctx.engine === 'claude'; }
+
 function nextCalls(ctx, body) {
   const results = body.messages.filter(m => m.role === 'tool');
   const output = id => {
@@ -127,6 +205,7 @@ function nextCalls(ctx, body) {
   switch (ctx.stage) {
     case 0:
       ctx.tools = body.tools;
+      assertNativeTaskTools(ctx);
       if (engineLocked(ctx)) assert.ok(!ctx.tools.some(t => t.function.name === 'EnterPlanMode'), 'Allow all chat must keep the chosen mode');
       calls = [nativeCall(ctx, 'read', { target: ctx.a, suffix: 'a' }), nativeCall(ctx, 'read', { target: ctx.b, suffix: 'b' })];
       if (process.argv.includes('--single-read')) calls.pop();
@@ -157,7 +236,42 @@ function nextCalls(ctx, body) {
     case 7:
       assert.match(output(ctx.lastCalls[0].id), /alpha\.txt/);
       assert.match(output(ctx.lastCalls[1].id), /READ_BETA/);
-      calls = []; break;
+      calls = [];
+      if (ctx.hostGoal) {
+        const goal = goalToolName(ctx, body, ctx.engine === 'claude');
+        assert.ok(goal, ctx.id + ': the mounted Goal bridge was not exposed by the harness');
+        ctx.goalName = goal;
+        ctx.goalDeferred = ctx.engine === 'claude';
+        calls.push(goalCall(ctx));
+      }
+      break;
+    case 8:
+      if (!ctx.hostGoal) throw new Error(ctx.id + ': unexpected host Goal stage');
+      if (ctx.engine === 'grok') {
+        const search = output(ctx.lastCalls[0].id);
+        const discovered = /"tool_name"\s*:\s*"([^"]*camellia_get_goal)"/.exec(search)?.[1];
+        assert.ok(discovered, ctx.id + ': search_tool did not expose camellia_get_goal');
+        ctx.goalName = discovered;
+        calls = [namedCall(ctx, 'use_tool', { tool_name: ctx.goalName,
+          tool_input: { run_token: 'audit-run-token' } })];
+      } else if (ctx.engine === 'antigravity') {
+        assert.match(output(ctx.lastCalls[0].id), /goal|ok/i, ctx.id + ': Antigravity Goal call did not return a result');
+        calls = [];
+      } else if (ctx.goalDeferred) {
+        assert.match(output(ctx.lastCalls[0].id), /camellia_get_goal|ToolSearch|function/i, ctx.id + ': ToolSearch did not load the Goal tool');
+        calls = [{ id: ctx.id + '_hostgoal_loaded', type: 'function', function: {
+          name: ctx.goalName, arguments: JSON.stringify({ run_token: 'audit-run-token' }) } }];
+      } else {
+        assert.match(output(ctx.lastCalls[0].id), /goal|ok/i, ctx.id + ': Goal bridge did not return a result');
+        calls = [];
+      }
+      break;
+    case 9:
+      if (!ctx.goalDeferred && !['grok'].includes(ctx.engine))
+        throw new Error(ctx.id + ': unexpected deferred Goal stage');
+      assert.match(output(ctx.lastCalls[0].id), /goal|ok/i, ctx.id + ': Goal bridge did not return a result after ToolSearch');
+      calls = [];
+      break;
     default: throw new Error(ctx.id + ': unexpected extra model request');
   }
   ctx.stage++; ctx.lastCalls = calls;
@@ -196,7 +310,7 @@ async function respond(res, body, calls) {
 }
 
 async function runChat(options) {
-  const { home, cwd, runtime, route, model, signal, onEvent, prompt, engine, denial, allow } = options;
+  const { home, cwd, runtime, route, model, signal, onEvent, prompt, engine, denial, allow, goalBridge } = options;
   let session;
   const logs = [];
   const deferred = Promise.withResolvers();
@@ -204,11 +318,11 @@ async function runChat(options) {
   signal.addEventListener('abort', abort, { once: true });
   try {
     const permissionMode = denial ? 'default' : 'bypassPermissions';
-    const spec = engine === 'claude' ? claudeSpec({ home, cwd, model, route, env: isolatedEnvironment(home, process.execPath) })
+    const spec = engine === 'claude' ? claudeSpec({ home, cwd, model, route, env: isolatedEnvironment(home, process.execPath), goalBridge })
       : dshAcpSpec({ runtime, home: path.join(home, '.dsh'), model, route, permissionMode, env: isolatedEnvironment(home, process.execPath) });
     if (engine === 'claude') spec.args[spec.args.indexOf('--permission-mode') + 1] = permissionMode;
     const Session = engine === 'claude' ? ClaudeSession : AcpSession;
-    session = new Session({ name: engine + ' chat audit', gen: 1, settings: { cwd, model, permissionMode }, opts: { lockPermissionMode: true },
+    session = new Session({ name: engine + ' chat audit', gen: 1, settings: { cwd, model, permissionMode }, opts: { lockPermissionMode: true, ...(goalBridge ? { goalBridge } : {}) },
       spec, exe: engine === 'claude' ? runtime.file : process.execPath, spawn, history: new ClaudeHistory(path.join(home, 'history')), log: line => logs.push(line),
       onEvent: ev => { if (ev.type === 'gui:permission') session.answerPermission(ev.requestId, !denial || allow, ev.input); onEvent(ev); },
       onSessionId: () => {}, onResult: result => deferred.resolve({ ok: !result.is_error, result }) });
@@ -227,7 +341,20 @@ async function main() {
     if (require('./model-metadata-fixture.cjs')(req, res)) return;
     try {
       const chunks = []; for await (const chunk of req) chunks.push(chunk);
-      const body = JSON.parse(Buffer.concat(chunks).toString());
+      const raw = Buffer.concat(chunks).toString();
+      if (!raw.trim()) {
+        // A native cancellation can close a speculative request before its
+        // body arrives. It carries no audit evidence.
+        diagnostics.push({ auxiliary: true, aborted: true });
+        res.writeHead(499); res.end(); return;
+      }
+      let body;
+      try { body = JSON.parse(raw); } catch {
+        diagnostics.push({ auxiliary: true, malformed: raw.slice(0, 200) });
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Incomplete audit request', type: 'invalid_request_error' } }));
+        return;
+      }
       if (!body.tools?.length || body.tools.every(tool => tool.function.name === 'session_title')) {
         diagnostics.push({ auxiliary: true, body }); await respond(res, body, []); return;
       }
@@ -271,12 +398,23 @@ async function main() {
       const route = router.createScope({ model: 'audit-model', providerId: 'fixture', onToolResult: result => observedTools.push(result), onUsage: record => usage.push(record) });
       const events = [], control = new AbortController(), timer = setTimeout(() => control.abort('Native tool audit timed out'), 90000);
       console.log('Auditing ' + id);
+      const hostCalls = [];
+      const goalBridge = await createGoalToolBridge({ node: process.execPath,
+        call: async (name, args) => {
+          hostCalls.push({ name, args });
+          return name === 'camellia_get_goal' ? { ok: true, goal: null } : { ok: true };
+        } });
+      const hostGoalMount = id !== 'dsh';
+      ctx.hostGoal = hostGoalMount;
       try {
         const result = await (id === 'dsh-chat' || denial || process.argv.includes('--chat') ? runChat : runEngine)({ engine, denial, allow, runtime: runtimes.locate(engine, 'api'), node: process.execPath,
-          cwd, home, route, model: 'audit-model', signal: control.signal, onEvent: event => events.push(event),
+          cwd, home, route, model: 'audit-model', signal: control.signal, goalBridge: hostGoalMount ? goalBridge : undefined, onEvent: event => events.push(event),
           prompt: 'TOOL_AUDIT_' + id + '_END Work only in this isolated test project. Execute the prescribed file reads, edits and failure probes, then finish.' });
         await route.close();
-        diagnostics.push({ engine: id, result, events, returned: ctx.returned, observedTools, usage });
+        if (!hostGoalMount) assert.equal((await goalBridge.call('camellia_get_goal', { run_token: 'audit-direct' })).ok, true,
+          id + ': direct Goal bridge call failed');
+        diagnostics.push({ engine: id, result, events, returned: ctx.returned, observedTools, usage, hostCalls,
+          goalMounted: hostGoalMount, goalDirect: !hostGoalMount });
         if (process.argv.includes('--upstream-error')) {
           const lastAgent = usage.filter(record => record.hasTools).at(-1);
           assert.equal(lastAgent.outcome, 'error'); assert.match(lastAgent.error, /EXPECTED_UPSTREAM_FAILURE/);
@@ -291,9 +429,14 @@ async function main() {
           console.log('PASS ' + id + ': native permission prompt, ' + (allow ? 'approved write executed with exact bytes' : 'denial returned to the model, denied file absent'));
           return;
         }
-        assert.equal(ctx.stage, 8, id + ': native tool loop ended early');
+        const goalStages = hostGoalMount ? (goalDeferred(ctx) || ctx.engine === 'grok' ? 2 : 1) : 0;
+        assert.equal(ctx.stage, 8 + goalStages, id + ': native tool loop ended early');
+        if (hostGoalMount) assert.ok(hostCalls.some(call => call.name === 'camellia_get_goal' && call.args.run_token === 'audit-run-token'),
+          id + ': the mounted Goal bridge never received camellia_get_goal');
         assert.equal(events.filter(event => event.type === 'gui:permission').length, 0, id + ': Allow all must execute ordinary native tools without approval');
-        assert.equal(observedTools.length, process.argv.includes('--single-read') ? 8 : 9, id + ': duplicate or missing tool observations');
+        assert.equal(observedTools.length, (process.argv.includes('--single-read') ? 8 : 9)
+          + (hostGoalMount ? (goalDeferred(ctx) || ctx.engine === 'grok' ? 2 : 1) : 0),
+          id + ': duplicate or missing tool observations');
         const flagged = observedTools.filter(tool => tool.is_error).map(tool => tool.id);
         if (flagged.join() !== [id + '_4_shell_0', id + '_5_edit_0'].join()) {
           const detail = observedTools.filter(tool => [id + '_4_shell_0', id + '_5_edit_0'].includes(tool.id))
@@ -301,7 +444,11 @@ async function main() {
           throw new Error(id + ': tool failures missing from API request diagnostics; flagged=' + JSON.stringify(flagged) + ' declared=' + ctx.tools.map(t => t.function.name).join(',') + ' outputs: ' + detail);
         }
         console.log('PASS ' + id + ': parallel reads/searches, split arguments, native write/edit, shell and edit errors, exact result IDs');
-      } finally { clearTimeout(timer); await route.close(); }
+      } finally {
+        clearTimeout(timer);
+        await goalBridge?.close();
+        await route.close();
+      }
     }));
     for (const result of results) if (result.status === 'rejected') failures.push(result.reason.message);
     assert.deepEqual(failures, []);

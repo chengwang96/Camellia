@@ -9,6 +9,7 @@ function watchConversation(pending = false) {
 function setConversationSessionId(id) {
   if (id !== context.sessionId) context.draftOnly = false;
   context.sessionId = id;
+  document.dispatchEvent(new CustomEvent('camellia:conversation-id', { detail: { id } }));
   watchConversation();
 }
 watchConversation();
@@ -1002,7 +1003,6 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       activityButton.setAttribute('aria-disabled', String(rows.length === 0));
       window.CamelliaTurnDetails.composerActivity?.(activityButton, rows.length ? {
         title: t('Session statistics'), titleValue: speedText || countsText, rows,
-        ...(speedText ? { note: t('TPS measures provider output tokens from the first token to each settled message. It excludes input, tool time and subagents.') } : {}),
       } : null);
     } else {
       activityButton.removeAttribute('data-pending');
@@ -1375,7 +1375,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     }
     if (!sections.some(section => section.options.length)) {
       const empty = document.createElement('div'); empty.className = 'pop-group'; empty.dataset.i18n = '';
-      empty.textContent = 'No visible models'; sub.appendChild(empty);
+      empty.textContent = window.CamelliaI18n.t('No visible models'); sub.appendChild(empty);
     }
     if (manageModels) {
       const button = document.createElement('button'); button.type = 'button'; button.className = 'pop-manage';
@@ -1491,6 +1491,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         : Math.max(gitMode ? 460 : 340, Math.min(window.innerWidth * (gitMode ? .52 : .34), gitMode ? 780 : 560));
     }
     const clamped = Math.round(Math.max(min, Math.min(max, width)));
+    const workspace = fileViewer.closest('.project-browser-panel');
+    workspace?.style.setProperty('--file-viewer-width', clamped + 'px');
     fileViewer.style.setProperty('--file-viewer-width', clamped + 'px');
     fileViewerResize.setAttribute('aria-valuemin', min);
     fileViewerResize.setAttribute('aria-valuemax', max);
@@ -1514,7 +1516,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   fileViewerResize.addEventListener('pointerdown', event => {
     if (event.button !== 0 || !event.isPrimary || previewDrag) return;
     event.preventDefault();
-    previewDrag = { pointerId: event.pointerId, x: event.clientX, width: fileViewer.getBoundingClientRect().width };
+    previewDrag = { pointerId: event.pointerId, x: event.clientX, width: (fileViewer.closest('.project-browser-panel') || fileViewer).getBoundingClientRect().width };
     fileViewerResize.setPointerCapture(event.pointerId);
     fileViewerResize.focus();
     document.body.classList.add('resizing-file-viewer');
@@ -1533,7 +1535,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     const { min, max } = previewWidthBounds();
     const step = event.shiftKey ? 50 : 10;
     const width = event.key === 'Home' ? min : event.key === 'End' ? max
-      : fileViewer.getBoundingClientRect().width + (event.key === 'ArrowLeft' ? step : -step);
+      : (fileViewer.closest('.project-browser-panel') || fileViewer).getBoundingClientRect().width + (event.key === 'ArrowLeft' ? step : -step);
     const resized = updatePreviewWidth(width);
     if (fileViewer.dataset.mode === 'git') preferredGitWidth = resized; else preferredPreviewWidth = resized;
     savePreviewWidth();
@@ -1636,8 +1638,15 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     }
   }).catch(() => {});
   let gitUI = null;
-  const { openFilePreview, closeFilePreview, openPreviewExternally, revealFile, revealLabel, formatFileSize, attachmentDragType } = window.CamelliaFilePreview.create({ fileViewer, inputCard, mdRender, setStatus, finishPreviewResize,
+  const { openFilePreview: openFilePreviewInPanel, closeFilePreview: closeFilePreviewInPanel, cancelPreview, openPreviewExternally, revealFile, revealLabel, formatFileSize, attachmentDragType } = window.CamelliaFilePreview.create({ fileViewer, inputCard, mdRender, setStatus, finishPreviewResize,
+    onCloseRequest: (...args) => projectBrowser.closeActiveFile(...args),
     beforeOpen: () => { gitUI?.markClosed(); fileViewer.dataset.mode = 'preview'; updatePreviewWidth(); }, onClose: () => gitUI?.markClosed() });
+  function openFilePreview(filePath, location = {}) {
+    return projectBrowser.openFile(filePath, location);
+  }
+  function closeFilePreview(...args) {
+    return projectBrowser.closeActiveFile(...args);
+  }
 
   let pendingImagePastes = [];
   const removedHandoffs = new Set();
@@ -2138,7 +2147,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
           maybeScroll(true);
           const waiting = messageQueue.length
             + (typeof remoteMessageQueue !== 'undefined' && Array.isArray(remoteMessageQueue) ? remoteMessageQueue.length : 0);
-          setStatus('Message queued · ' + waiting + ' waiting');
+          setStatus(window.CamelliaI18n.t('Message queued · {0} waiting').replace('{0}', String(waiting)));
           return true;
         }
         if (!result?.ok) throw new Error(result?.error || 'Could not queue the message');
@@ -2146,7 +2155,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         applyRemoteQueue(result);
         followRunOutput = true;
         maybeScroll(true);
-        setStatus('Message queued · ' + (result.queue?.length || remoteMessageQueue.length) + ' waiting');
+        setStatus(window.CamelliaI18n.t('Message queued · {0} waiting')
+          .replace('{0}', String(result.queue?.length || remoteMessageQueue.length)));
         return true;
       } catch (error) {
         const visible = context.sessionId === sessionId && sessionOpenSeq === openSeq;
@@ -2180,7 +2190,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     maybeScroll(true);
     const waiting = messageQueue.length
       + (typeof remoteMessageQueue !== 'undefined' && Array.isArray(remoteMessageQueue) ? remoteMessageQueue.length : 0);
-    setStatus('Message queued · ' + waiting + ' waiting');
+    setStatus(window.CamelliaI18n.t('Message queued · {0} waiting').replace('{0}', String(waiting)));
     return true;
   }
 
@@ -3591,7 +3601,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     const el = document.createElement('div');
     el.className = 'think' + (open ? ' open' : '') + (live ? ' live' : '');
     el.innerHTML =
-      "<div class=\"think-head\"><span class=\"arrow\">▶</span><span>💭 Reasoning</span><span class=\"think-status\" data-i18n></span></div>" +
+      "<div class=\"think-head\"><span class=\"arrow\">▶</span><span>💭 <span data-i18n>Reasoning</span></span><span class=\"think-status\" data-i18n></span></div>" +
       '<div class="think-body"></div>';
     el.querySelector('.think-status').textContent = statusText;
     el.querySelector('.think-head').addEventListener('click', () => el.classList.toggle('open'));
@@ -6383,6 +6393,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     } });
   gitUI = window.CamelliaGitPanel.create({
     context,
+    openPreview: () => projectBrowser.openGitPreview(),
     getCwd: () => sidebar.sessions.find(session => session.id === context.sessionId)?.cwd
       || sidebar.workspaces.find(workspace => workspace.id === context.workspaceId)?.path || '',
     setStatus, fileViewer, closeFilePreview, openPreviewExternally, revealFile, updatePreviewWidth, openActionMenu,
@@ -6390,7 +6401,21 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   });
   const workPanel = window.createWorkPanel({ context, setStatus, openFilePreview,
     shouldFollow: () => followRunOutput && !userScrollActive, gitPanel: gitUI,
-    onComputerUseSync: task => syncComputerUseApprovalDialog(task) });
+    onComputerUseSync: task => syncComputerUseApprovalDialog(task),
+    onProjectPreview: () => projectBrowser.open() });
+  $('projectBrowserStage').appendChild(fileViewer);
+  const projectBrowser = window.createProjectBrowser?.({
+    context, setStatus,
+    openFilePreview: openFilePreviewInPanel, closeFilePreview: closeFilePreviewInPanel, cancelPreview,
+    closeOtherPanels: () => { workPanel.setOpen(false); contextPanel?.setOpen(false); reviewPanel?.setOpen(false); },
+    closeGitViewer: () => gitUI?.markClosed(),
+    onAnnotations: ({ prompt, attachments: paths }) => {
+      composerEditor.insert(prompt, composerEditor.selection(), false);
+      addAttachments(paths);
+      renderAttachments({ preserve: true });
+      composerEditor.focus();
+    },
+  }) || { open() {} };
   contextPanel = window.createContextPanel({
     context,
     getEngine: () => loadedEngine || harnessId,

@@ -80,7 +80,7 @@ async function createGoalToolBridge({ node, call, webTools = false, portableWebT
     CAMELLIA_WEB_TOOLS: portableWebTools ? 'deepseek' : '', CAMELLIA_BASE_TOOLS: baseTools ? '1' : '0',
     CAMELLIA_EXTRA_TOOLS: JSON.stringify(extraTools),
     CAMELLIA_EXTRA_INSTRUCTIONS: extraInstructions } };
-  return { config, tools: [...(baseTools ? tools : []), ...extraTools,
+  return { config, call, tools: [...(baseTools ? tools : []), ...extraTools,
     ...(portableWebTools ? require('./web-tools').tools : [])],
     instructions: [baseTools ? instructions : '', extraInstructions,
       portableWebTools ? require('./web-tools').instructions : ''].filter(Boolean).join('\n'),

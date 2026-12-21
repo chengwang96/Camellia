@@ -15,11 +15,14 @@ const { SessionPool } = require('../src/engines/session-pool');
 const { createCodex } = require('../src/engines/codex');
 const { callConversationTool } = require('../src/engines/conversation-control');
 const { windowsExecutionInstructions } = require('../src/engines/windows-execution');
+const { instructions: goalToolInstructions } = require('../src/engines/goal-tools');
 const { RECOVERY_ADVICE } = require('../src/shared/context-overflow');
 
 // These small-window fixtures reserve the same summary headroom on each host.
 // Windows adds process-launch guidance to every tool-enabled user turn.
 const windowsInstructionAllowance = Math.ceil([...windowsExecutionInstructions()]
+  .reduce((tokens, char) => tokens + (char.charCodeAt(0) > 127 ? 1 : 1 / 3), 0) / 0.65);
+const goalInstructionAllowance = Math.ceil([...goalToolInstructions]
   .reduce((tokens, char) => tokens + (char.charCodeAt(0) > 127 ? 1 : 1 / 3), 0) / 0.65);
 
 function fixture(t, overrides = {}) {
@@ -5065,7 +5068,7 @@ test('child sends survive pre-compaction and overflow recovery without duplicate
   const call = (operation, args = {}) => manager.callGoalTool(parent.sessionId, 'camellia_conversation_' + operation, { run_token: token, ...args });
   const child = manager.get(call('fork', { request_id: 'child', title: 'Worker' }).conversation.id);
   // Overflow recovery halves this window; preserve host headroom there too.
-  manager.modelContextWindow = () => 8000 + 2 * windowsInstructionAllowance;
+  manager.modelContextWindow = () => 8000 + 2 * windowsInstructionAllowance + 2 * goalInstructionAllowance;
   manager.append(child, { role: 'assistant', text: 'Prior work ' + 'x'.repeat(30000) });
   manager.save(child);
   assert.equal(call('send', { conversation_id: child.id, request_id: 'work', prompt: 'Finish the work' }).ok, true);
@@ -10763,6 +10766,14 @@ test('a target harness budgets its extra goal instructions before switching from
   assert.doesNotMatch(harness.sent.at(-1).prompt, /OLD_OUTPUT_/);
   assert.ok(harness.sent.at(-1).prompt.length < shortCap * 3 * 0.85);
   harness.finish('kimi'); await run.done;
+});
+
+test('shared tool instructions require native discovery instead of silent substitution', context => {
+  const harness = fixture(context);
+  const instructions = harness.manager.toolInstructions();
+  assert.match(instructions, /If a required Camellia tool is not directly exposed/);
+  assert.match(instructions, /native tool mechanism/);
+  assert.match(instructions, /never substitute a native goal, todo list or schedule/);
 });
 
 test('image input is reserved on a short harness and an oversized new message does not trigger futile compaction', async context => {

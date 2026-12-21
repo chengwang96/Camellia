@@ -49,19 +49,20 @@ function dshSpec({ runtime, home, cwd, model, route, env }) {
   } });
   return { args, cwd, env: { ...env, DSH_HOME: dshHome, DSH_API_ROUTER_KEY: 'proxy-managed' } };
 }
-function claudeSpec({ home, cwd, model, route, env }) {
+function claudeSpec({ home, cwd, model, route, env, goalBridge }) {
   const config = path.join(home, '.claude'); fs.mkdirSync(config, { recursive: true });
   const modelEnv = Object.fromEntries(['ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL',
     'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_SMALL_FAST_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL'].map(key => [key, model]));
   Object.assign(modelEnv, { ANTHROPIC_BASE_URL: route.baseUrl, ANTHROPIC_AUTH_TOKEN: 'proxy-managed', ANTHROPIC_API_KEY: '',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CONFIG_DIR: config });
   const settings = path.join(home, 'claude-settings.json'); fs.writeFileSync(settings, JSON.stringify({ env: modelEnv }));
-  const mcp = path.join(home, 'mcp.json'); fs.writeFileSync(mcp, '{"mcpServers":{}}');
+  const mcp = path.join(home, 'mcp.json');
+  fs.writeFileSync(mcp, JSON.stringify({ mcpServers: goalBridge ? { camellia_goals: goalBridge.config } : {} }));
   return { cwd, env: { ...env, ...modelEnv }, args: ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
     '--include-partial-messages', '--model', model, '--permission-mode', 'bypassPermissions', '--settings', settings,
     '--setting-sources', '', '--strict-mcp-config', '--mcp-config', mcp] };
 }
-async function runEngine({ engine, runtime, node, cwd, home, model, route, prompt, signal, onEvent = () => {} }) {
+async function runEngine({ engine, runtime, node, cwd, home, model, route, prompt, signal, goalBridge, onEvent = () => {} }) {
   if (!ENGINES.includes(engine)) throw new Error('Unknown engine');
   const env = isolatedEnvironment(home, node);
   let session, proc, abort, log = '', headlessText = '', settled = false;
@@ -96,17 +97,21 @@ async function runEngine({ engine, runtime, node, cwd, home, model, route, promp
               error: code === 0 ? null : diagnostic || `DSH exited (${code ?? signal}) before completing the task. Inspect the request diagnostics and engine log.` });
           });
         } else {
-          const opts = { workspaceId: null };
+          const opts = { workspaceId: null, ...(goalBridge ? { goalBridge } : {}) };
           const settings = { cwd, model, connection: 'api', permissionMode: engine === 'kimi' ? 'yolo' : engine === 'grok' ? 'full' : 'bypassPermissions' };
           let spec, exe;
-          if (engine === 'claude') { spec = claudeSpec({ home, cwd, model, route, env }); exe = runtime.file; }
+          if (engine === 'claude') { spec = claudeSpec({ home, cwd, model, route, env, goalBridge }); exe = runtime.file; }
           else if (engine === 'codex') { spec = codexSpawnSpec({ runtime, home: path.join(home, '.codex'), cwd, connection: 'api', model, route, env }); exe = runtime.file; }
-          else if (engine === 'kimi') { spec = kimiSpawnSpec({ home: path.join(home, '.kimi'), runtime: runtime.file, model, route, env }); exe = node; }
+          else if (engine === 'kimi') { spec = kimiSpawnSpec({ home: path.join(home, '.kimi'), runtime: runtime.file, model, route, env,
+            mcp: goalBridge ? JSON.stringify({ mcpServers: { camellia_goals: goalBridge.config } }) : '' }); exe = node; }
           else if (engine === 'grok') {
             spec = grokSpawnSpec({ runtime: runtime.file, home: path.join(home, '.grok'), model, connection: 'api', route, env });
             exe = runtime.file;
           }
-          else { spec = antigravitySpawnSpec({ runtime, home: path.join(home, '.antigravity'), route, config: {}, env }); exe = runtime.file; }
+          else {
+            spec = antigravitySpawnSpec({ runtime, home: path.join(home, '.antigravity'), route, config: {}, env });
+            exe = runtime.file;
+          }
           const Session = engine === 'grok' ? GrokSession : engine === 'claude' ? ClaudeSession : engine === 'codex' ? CodexSession : AcpSession;
           session = new Session({ name: NAMES[engine], gen: 1, settings, opts, exe, spec, spawn: trackedSpawn, log: append,
             history: new ClaudeHistory(path.join(home, 'history')), onEvent: event, onSessionId: () => {}, onResult: result });

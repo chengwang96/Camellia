@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { patchKimiSteer, prepareKimiRuntime } = require('../src/engines/kimi-steer');
+const { patchKimiSteer, patchKimiRuntime, prepareKimiRuntime } = require('../src/engines/kimi-steer');
+const { patchKimiToolsInline } = require('../src/engines/kimi-tools-inline');
 const { patchKimiHistory, prepareKimiHistory, kimiAcpFingerprint, kimiAcpVerificationFile } = require('../src/engines/kimi-native-history');
 const { KimiSession } = require('../src/engines/kimi-session');
 const { removeTree } = require('./test-fs.cjs');
@@ -163,11 +164,61 @@ test('unknown Kimi native layouts do not receive a steer bridge', t => {
   fs.mkdirSync(path.join(root, 'dist'));
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: '@moonshot-ai/kimi-code', version: '2.5.0' }));
   const runtime = path.join(root, 'dist', 'main.mjs'); fs.writeFileSync(runtime, source);
-  assert.deepEqual(prepareKimiRuntime(runtime), { file: runtime, nativeHistory: false, nativeSteer: false });
+  assert.deepEqual(prepareKimiRuntime(runtime), { file: runtime, nativeHistory: false, nativeSteer: false, nativeToolsInline: false });
 });
 
 const pinnedRuntime = path.resolve(process.env.CAMELLIA_TEST_KIMI_RUNTIME
   || path.join(__dirname, '../runtimes/kimi/node_modules/@moonshot-ai/kimi-code/dist/main.mjs'));
+
+test('Kimi caller MCP config keeps only camellia_goals inline', () => {
+  const source = `function acpMcpServersToConfigRecord(servers) {
+\tif (servers === void 0 || servers.length === 0) return void 0;
+\tconst out = {};
+\tfor (const server of servers) {
+\t\tif (!("type" in server)) {
+\t\t\tout[server.name] = {
+\t\t\t\ttransport: "stdio",
+\t\t\t\tcommand: server.command,
+\t\t\t\targs: server.args,
+\t\t\t\tenv: namedPairsToRecord(server.env),
+\t\t\t\tenvironment_id: "local"
+\t\t\t};
+\t\t\tcontinue;
+\t\t}`;
+  const patched = patchKimiToolsInline(source);
+  assert.ok(patched);
+  assert.match(patched, /server\.name === "camellia_goals" \? \{ deferred: false \}/);
+  assert.equal(patchKimiToolsInline(patched), patched);
+  assert.equal(patchKimiToolsInline(source.replace('\t\t\t\tenvironment_id: "local"', '\t\t\t\tenvironment_id: "remote"')), null);
+});
+
+test('inline discovery is independent of the steer adapter contract', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kimi-inline-only-'));
+  t.after(() => removeTree(root));
+  fs.mkdirSync(path.join(root, 'dist'));
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: '@moonshot-ai/kimi-code', version: '2.10.1' }));
+  const native = fs.readFileSync(pinnedRuntime, 'utf8');
+  const runtime = path.join(root, 'dist', 'main.mjs');
+  fs.writeFileSync(runtime, native.replace('activeTurnId: loop?.state.turn?.id ?? active?.id', 'activeTurnId: changedTurn?.id'));
+  const prepared = prepareKimiRuntime(runtime);
+  assert.equal(prepared.nativeSteer, false);
+  assert.equal(prepared.nativeToolsInline, true);
+  assert.match(fs.readFileSync(prepared.file, 'utf8'), /server\.name === "camellia_goals" \? \{ deferred: false \}/);
+});
+
+test('a Kimi runtime that cannot inline the Goal server fails instead of silently deferring it', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kimi-inline-missing-'));
+  t.after(() => removeTree(root));
+  fs.mkdirSync(path.join(root, 'dist'));
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: '@moonshot-ai/kimi-code', version: '2.10.1' }));
+  const native = fs.readFileSync(pinnedRuntime, 'utf8');
+  const runtime = path.join(root, 'dist', 'main.mjs');
+  fs.writeFileSync(runtime, native.replace('function acpMcpServersToConfigRecord(servers) {',
+    'function changedAcpMcpServersToConfigRecord(servers) {'));
+  assert.deepEqual(patchKimiRuntime(fs.readFileSync(runtime, 'utf8')).nativeToolsInline, false);
+  assert.throws(() => prepareKimiRuntime(runtime), /cannot inline the Camellia Goal server/);
+});
+
 test('the selected Kimi runtime supports independent and composed steer bridges', { skip: !fs.existsSync(pinnedRuntime) }, () => {
   const native = fs.readFileSync(pinnedRuntime, 'utf8');
   assert.ok(patchKimiSteer(native));
@@ -183,6 +234,25 @@ test('the selected Kimi runtime supports independent and composed steer bridges'
   const combined = patchKimiSteer(history);
   assert.ok(combined.includes('session/camellia_steer'));
   assert.ok(combined.includes('session/camellia_fork_undo'));
+});
+
+test('the patched Kimi runtime keeps camellia_goals inline and other caller MCP deferred', { skip: !fs.existsSync(pinnedRuntime) }, async () => {
+  const native = fs.readFileSync(pinnedRuntime, 'utf8');
+  const patched = patchKimiToolsInline(native);
+  assert.ok(patched);
+  const start = patched.indexOf('function acpMcpServersToConfigRecord(servers) {');
+  const end = patched.indexOf('function namedPairsToRecord', start);
+  assert.ok(start >= 0 && end > start);
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const convert = await new AsyncFunction('log', 'namedPairsToRecord', patched.slice(start, end)
+    + '\nreturn acpMcpServersToConfigRecord;')({ warn() {} }, env => Object.fromEntries(env.map(entry => [entry.name, entry.value])));
+  const result = convert([
+    { name: 'camellia_goals', command: 'node', args: ['bridge.js'], env: [{ name: 'TOKEN', value: 'current' }] },
+    { name: 'user_server', command: 'node', args: ['user.js'], env: [] },
+  ]);
+  assert.deepEqual(result.camellia_goals, { transport: 'stdio', command: 'node', args: ['bridge.js'],
+    env: { TOKEN: 'current' }, environment_id: 'local', deferred: false });
+  assert.equal('deferred' in result.user_server, false);
 });
 
 test('verified Kimi upgrades load queue, error, history and steer adapters through runtime preparation', { skip: !fs.existsSync(pinnedRuntime) }, t => {

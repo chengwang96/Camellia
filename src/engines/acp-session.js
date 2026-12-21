@@ -342,6 +342,7 @@ class AcpSession extends StreamingSession {
 
   update(update) {
     const kind = update.sessionUpdate;
+    if (kind === 'plan') this.nativePlanActive = true;
     if (kind === 'camellia_background_turn') {
       if (this.dead || this.compaction) return;
       if (update.state === 'started' && !this.cancelled) {
@@ -487,7 +488,7 @@ class AcpSession extends StreamingSession {
       if (!this.spec.nativeSubagentEvents) this.subagents.observe(tool, update);
       this.emit({ ...tool });
     } else if (kind === 'config_option_update') this.emit({ type: 'gui:config', options: update.configOptions });
-    else if (kind === 'plan') this.emit({ type: 'gui:plan', entries: update.entries });
+    else if (kind === 'plan') this.emit({ type: 'gui:plan', source: 'acp', entries: update.entries });
   }
 
   async readBackgroundTasks(ids, signal) {

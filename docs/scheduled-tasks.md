@@ -20,6 +20,8 @@ The **×** beside **Tasks** cancels all unfinished scheduled tasks in the curren
 
 A model can create a task from a natural-language request such as `The training run has started; could you check its logs every ten minutes?` No command prefix, fixed wording or first-line placement is required. The model interprets intent and asks a natural-language clarification if needed. Creating a task does not itself launch or detach an experiment.
 
+Ordinary periodic or scheduled-check requests default to Camellia scheduled tasks on every supported engine. A harness's native scheduling tools remain available when you explicitly ask for that implementation, but the agent should not create both for the same request. If Camellia scheduling cannot be created, it must say so instead of substituting a native schedule or a model-driven poll loop.
+
 Goal requests likewise accept natural language, for example `Set a goal to finish and verify this task` or a goal request later in a multiline message. The harness/model decides whether the user is actually requesting automation rather than discussing, quoting or negating it. The backend checks that `user_request` comes from the current user message; this is a provenance check, not a semantic authorization classifier. Current-turn tokens, automatic-turn restrictions, scheduling bounds, recovery authorization and independent Goal completion verification still apply.
 
 ## Behavior

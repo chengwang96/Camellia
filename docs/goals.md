@@ -2,6 +2,8 @@
 
 Goal mode keeps working toward one objective until completion is independently verified or repeated failures block progress. Start it from the composer or ask naturally, such as `Set a goal to finish and verify this task`. The model uses `camellia_create_goal`, `camellia_get_goal` and `camellia_update_goal` on connections that support Camellia tools.
 
+For an ordinary request to set, continue, pause, revise or remove a goal, Camellia Goal is the default on every engine. A harness's native goal tools remain available when you explicitly ask for that implementation; they stay outside Camellia's goal panel, automatic continuation and independent verification. If Camellia Goal cannot be created, the agent must say so instead of presenting a native goal or todo list as a successful substitute. If a required Camellia tool is not directly exposed, the engine should use its native tool discovery or loading mechanism rather than assuming the capability is unavailable.
+
 ## Controlling a goal in conversation
 
 Ask naturally to control the current goal. The agent reads it with `camellia_get_goal`, then calls `camellia_update_goal` with `action`, `reason`, `user_request` quoting the current instruction, and the current `run_token`. No fixed wording or command format is required.

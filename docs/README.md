@@ -13,6 +13,7 @@ Start with the [English README](../README.md) or [Simplified Chinese README](../
 | [Conversation control](conversation-tools.md) | Child conversations and device-wide read-only history tools. |
 | [Conversation work panel](conversation-work-panel.md) | Desktop subtasks/artifacts, mobile child pages, active forks, and engine limits. |
 | [Background computer use](computer-use.md) | Opt-in web/native task control, isolated web runtime, background-only delivery, stop and takeover. |
+| [Project preview browser](design/project-browser.md) | Shared localhost preview, same-tab Agent actions, page annotations and verification results. |
 | [Goals](goals.md) | Natural-language goals, revisions, continuation and independent completion checks. |
 | [Scheduled checks](scheduled-tasks.md) | Natural-language scheduling, recovery, and task scope. |
 | [File finding](file-find.md) | `/find`, recent files, name/content search, and phone downloads. |
@@ -32,13 +33,14 @@ These explain current structures and past decisions. Check the guide and current
 | --- | --- |
 | Shared chat and context | [Shared conversations](design/shared-conversations.md), [native model bindings](design/model-switch-segments.md), [native editing and forks](design/native-conversation-history.md), [context capacity](design/context-capacity.md), [context management roadmap](design/context-management-roadmap.md). |
 | Official web surfaces | [DeepSeek/Kimi embedding, isolated sign-in, independent history and layout repair](design/web-surface.md). |
+| Project preview | [Shared localhost tabs and page annotations](design/project-browser.md). |
 | Discussion groups | [Coordinator design](design/group-chat-discussion.md), [implementation and acceptance](design/group-chat-implementation-plan.md), [rich interaction](design/group-chat-rich-interaction-plan.md), [capability and isolation audit](design/group-chat-capabilities.md). |
 | Engines and settings | [Unified settings](design/unified-settings.md), [harness integration](design/harness-integration.md), [provider balances](design/provider-balances.md). |
 | External chat channels | [Feishu channel plan](design/feishu-channel.md): bot binding, long-connection lifecycle, conversation mapping, rich messages, approvals, security and staged acceptance. |
 
 ## Dated investigations
 
-- [Native harness tool calls](harness-tools-audit-2026-09-16.md) and the [WBL API connectivity record](wbl-api.md).
+- [Native harness tool calls](harness-tools-audit-2026-09-16.md), [Phase 0 task-tool evidence](harness-task-tools-phase0-2026-12-21.md), and the [WBL API connectivity record](wbl-api.md).
 - [v1.0.1 release note](releases/v1.0.1.md) and [v0.1.0 release note](releases/v0.1.0.md).
 
 `images/` contains current README screenshots captured from the renderer with local demonstration data. Run `python scripts/capture-readme-screenshots.py` from the repository root with Playwright and Chromium installed to regenerate them. Ignored `images/local/` reference captures are not part of the public documentation.

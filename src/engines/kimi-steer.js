@@ -5,6 +5,7 @@ const { nativeHistoryModule } = require('./native-history-module');
 const { patchKimiHistory, supportsKimiAcp } = require('./kimi-native-history');
 const { patchKimiBackground } = require('./kimi-background');
 const { patchKimiAcpTurns } = require('./kimi-acp-turns');
+const { patchKimiToolsInline } = require('./kimi-tools-inline');
 
 const handlers = `
 function camelliaSteerParams(params) {
@@ -94,12 +95,18 @@ function patchKimiSteer(source) {
 }
 
 const cache = new Map();
+const unsupported = { nativeHistory: false, nativeSteer: false, nativeToolsInline: false };
 function patchKimiRuntime(source) {
   const history = patchKimiHistory(source);
+  // A runtime that misses the history contract may still support steering;
+  // distinguish "not attempted" from a rejected steer patch.
   const steered = patchKimiSteer(history || source);
+  if (!history && steered === null) return { patched: null, ...unsupported };
   const background = history && patchKimiBackground(steered || history);
-  return { patched: background || steered || history, nativeHistory: Boolean(history), nativeSteer: Boolean(steered),
+  const inline = patchKimiToolsInline(background || steered || history || source);
+  return { patched: inline || background || steered || history, nativeHistory: Boolean(history), nativeSteer: Boolean(steered),
     ...(background ? { nativeBackgroundTasks: true } : {}),
+    nativeToolsInline: Boolean(inline),
     ...(history?.includes('session/camellia_stats') ? { nativeComposerStats: true } : {}) };
 }
 function prepareKimiRuntime(runtime) {
@@ -108,14 +115,16 @@ function prepareKimiRuntime(runtime) {
     const stat = fs.statSync(runtime), key = runtime + ':' + metadata.version + ':' + stat.size + ':' + stat.mtimeMs;
     if (cache.has(key) && fs.existsSync(cache.get(key).file)) return cache.get(key);
     const source = fs.readFileSync(runtime, 'utf8');
-    if (!supportsKimiAcp(metadata, runtime, source)) return { file: runtime, nativeHistory: false, nativeSteer: false };
+    if (!supportsKimiAcp(metadata, runtime, source)) return { file: runtime, ...unsupported };
     const { patched, ...capabilities } = patchKimiRuntime(source);
+    if (!capabilities.nativeToolsInline)
+      throw new Error('Kimi cannot inline the Camellia Goal server. The Goal, scheduled-task and native task tools could not be exposed without changing native behavior. Update the runtime or report that Camellia tools are unavailable.');
     const result = { file: patched ? nativeHistoryModule(runtime, patched) : runtime, ...capabilities };
     cache.set(key, result);
     return result;
   } catch (error) {
     if (['ENOENT', 'EACCES', 'EPERM', 'EROFS'].includes(error.code) || error instanceof SyntaxError)
-      return { file: runtime, nativeHistory: false, nativeSteer: false };
+      return { file: runtime, ...unsupported };
     throw error;
   }
 }

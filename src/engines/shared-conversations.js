@@ -647,7 +647,10 @@ class SharedConversations {
   }
 
   toolInstructions(c = null) {
-    return presentationInstructions + windowsExecutionInstructions() + goalToolInstructions + this.dynamicGoalInstructions(c)
+    return presentationInstructions + windowsExecutionInstructions()
+      + 'If a required Camellia tool is not directly exposed, load or discover it through this engine\'s native tool mechanism.'
+      + ' Do not assume it is unavailable, and never substitute a native goal, todo list or schedule for a failed Camellia operation.\n'
+      + goalToolInstructions + this.dynamicGoalInstructions(c)
       + (this.webTools?.enabled() ? '\n' + require('./web-tools').instructions : '');
   }
 
@@ -2971,6 +2974,18 @@ class SharedConversations {
   captureRun(a, engine, event) {
     if (event.type !== 'gui:api-route') a.firstEventMs ??= Date.now() - a.startedAt;
     event = retainEvent(event, path.join(this.dir, 'tool-output', a.c.id));
+    if (!a.internal && a.c.controlReviewId && event.type === 'gui:tool' && event.name) {
+      const label = String(event.name).replace(/^mcp__[^_]+__/, '');
+      try {
+        this.recordContextEvent(a.c, {
+          kind: 'review-progress', engine, source: 'review', reviewId: a.c.controlReviewId,
+          reviewProgress: true, label,
+          detail: String(event.input?.command || event.input?.path || event.input?.file_path
+            || event.input?.pattern || event.input?.query || '').split('\n')[0].slice(0, 240),
+        });
+        this.saveSoon(a.c);
+      } catch (error) { this.log('Review progress event failed: ' + error.message); }
+    }
     event = this.normalizeNativeResultUsage(a, engine, event);
     if (event.type === 'result' && engine === 'antigravity' && composerUsage.normalize(event.usage)) a.nativeTurnUsage = true;
     if (['gui:tool', 'gui:permission', 'gui:plan'].includes(event.type)

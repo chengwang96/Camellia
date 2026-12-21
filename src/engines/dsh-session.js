@@ -17,8 +17,41 @@ const { copyDshFork } = require('./native-fork');
 const { harnessThinkingRoute } = require('../api/harness-thinking');
 const { withSessionAffinity } = require('../api/session-affinity');
 const { normalizeStats } = require('../shared/composer-usage');
+const { failedToolResult } = require('../api/tool-results');
+
+function toolOutput(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) return content.map(part => part?.content?.text || part?.text || '').join('\n');
+  return content == null ? '' : JSON.stringify(content);
+}
 
 class DshSession extends AcpSession {
+  sendUserMessage(prompt, attachments = [], nativeHistoryCheckpoint) {
+    this.nativePlanActive = false;
+    this.lastDshPlan = undefined;
+    return super.sendUserMessage(prompt, attachments, nativeHistoryCheckpoint);
+  }
+
+  update(update) {
+    if (update.sessionUpdate === 'tool_call_update') {
+      const tool = this.tools.get(update.toolCallId);
+      const input = update.rawInput ?? tool?.input;
+      const failed = update.status === 'failed'
+        || Boolean(update.content && failedToolResult('todo_write', toolOutput(update.content)));
+      const nativeInput = update.rawInput && typeof update.rawInput === 'object' ? update.rawInput
+        : typeof input === 'string' ? (() => { try { return JSON.parse(input); } catch { return null; } })() : input;
+      if (!this.nativePlanActive && tool?.name === 'todo_write' && update.status === 'completed' && !failed && Array.isArray(nativeInput?.todos)) {
+        const signature = JSON.stringify(nativeInput.todos);
+        if (this.lastDshPlan === signature) return super.update(update);
+        this.lastDshPlan = signature;
+        this.emit({ type: 'gui:plan', source: 'todo_write', entries: nativeInput.todos.map(todo => ({
+          content: String(todo.content || '').slice(0, 2000), status: todo.status,
+        })) });
+      }
+    }
+    return super.update(update);
+  }
+
   async editBoundary(prompt) {
     if (!this.spec.nativeHistory) return null;
     await (this.ready ||= this.open());

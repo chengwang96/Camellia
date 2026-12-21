@@ -17,8 +17,9 @@ async function verifyKimiRuntime({ node, runtime, version }) {
     throw new Error('The downloaded package identity or version does not match.');
   const source = fs.readFileSync(runtime, 'utf8');
   const { patched, ...capabilities } = patchKimiRuntime(source);
-  if (!capabilities.nativeHistory || !capabilities.nativeSteer || !capabilities.nativeBackgroundTasks)
-    throw new Error('The Kimi ACP adapter could not be applied.');
+  if (!capabilities.nativeHistory || !capabilities.nativeSteer || !capabilities.nativeBackgroundTasks
+      || !capabilities.nativeToolsInline)
+    throw new Error('The Kimi ACP or inline tools adapter could not be applied.');
   const file = nativeHistoryModule(runtime, patched);
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-kimi-check-'));
   const answer = 'Camellia Kimi background check passed.';
