@@ -1,6 +1,6 @@
 # Camellia for Android
 
-The current Android client uses the fixed version name `1.2.0`, build 246. The Android version code advances independently for installability.
+The current Android client uses the fixed version name `1.3.0`, build 247. The Android version code advances independently for installability.
 
 Build 245 packages the quota-loading timeout: the desktop ends a stalled account-usage refresh after 60 seconds and retains the last successful reading; Android and iOS stop polling after about 64 seconds and show "Refresh timed out" instead of remaining on "Refreshing". The signed ARM64 package is `dist/android-1.2.0-build245-quota-timeout-20261220/Camellia-Android-1.2.0-arm64-v8a.apk` (23,142,366 bytes, SHA-256 `3d826afb771a6062340b09d64a10240ded21bd4be2b9190c87c39be39d2ac0ef`). All 373 Android unit tests passed; release compilation, signing, ARM64-only, 16 KiB alignment and ZIP payload checks passed. No Android device was connected, so in-place installation and instrumentation were not run.
 

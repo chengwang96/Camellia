@@ -13,6 +13,8 @@ const { setImmediate: nextEventLoopTurn } = require('node:timers/promises');
 const { pathToFileURL } = require('node:url');
 const { liveWebContents } = require('./live-web-contents');
 const { createWebSurfaceManager } = require('./web-surface');
+const { createProjectBrowser } = require('./project-browser');
+const { extractLocalUrls } = require('./project-discovery');
 const { createComputerUse, installCuaRuntime } = require('../engines/computer-use');
 const conversationEventFilter = new (require('./conversation-event-filter').ConversationEventFilter)();
 const { startApiRouter } = require('../api/api-router.js');
@@ -56,7 +58,7 @@ const { createSettingsWindowSizeCache, settingsWindowBounds } = require('./setti
 const settingsWindowSizes = createSettingsWindowSizeCache({
   screen, onError: error => log(`Settings window size: ${error.message}`),
 });
-const { saveClipboardImage, savePastedText } = require('./clipboard-attachments');
+const { saveClipboardImage, saveClipboardFile, savePastedText } = require('./clipboard-attachments');
 const { StorageCleanup } = require('./storage-cleanup');
 const { createDataPackage, importDataPackage, inspectDataPackage, recoverDataImports, resolveKinds: normalizeMigrationScope } = require('./data-migration');
 const { configureDataDirectory, migrationStatus: dataDirectoryStatus, hasPendingDirectoryMigration, requestDirectoryMigration, cancelDirectoryMigration, readDirectoryMigrationResult } = require('./data-directory');
@@ -84,6 +86,7 @@ const { isLegacyPresentation, readPptPreview } = require('./ppt-preview');
 const { SCHEME: HTML_PREVIEW_SCHEME, createHtmlPreviewScopes, documentRoot, privilegedSchemes: htmlPreviewSchemes, registerHtmlPreviewProtocol } = require('./html-preview-protocol');
 const { createConversationTitles, createTitleRequester, titleCandidates } = require('./conversation-title.js');
 let sharedConversations = null;
+let projectBrowser = null;
 let computerUse = null;
 let lastComputerUseNotice = '';
 let discussionBoundary = null;
@@ -1482,7 +1485,26 @@ discussionBoundary = require('../engines/discussions/native-boundary').createDis
     codex, antigravity, dsh: dshChat, grok: grokChat,
   },
 });
+projectBrowser = createProjectBrowser({
+  app, WebContentsView, session, shell, ipcMain,
+  getWindow: () => mainWindow,
+  dataDir: app.getPath('userData'), log,
+  offscreen: process.env.CAMELLIA_PROJECT_BROWSER_OFFSCREEN === '1',
+  conversationContext: async sessionId => {
+    const conversation = sharedConversations.get(sessionId);
+    const meta = sharedConversations.workspaces.sessionMeta();
+    const workspace = meta.workspaces.find(item => item.id === conversation.workspaceId);
+    let urls = [];
+    try {
+      const { messages } = await sharedConversations.history.transcript(sessionId);
+      const text = messages.slice(-80).map(row => String(row.text || row.displayText || '')).join('\n').slice(-300000);
+      urls = extractLocalUrls(text);
+    } catch {}
+    return { cwd: conversation.cwd, workspacePath: workspace?.path || conversation.cwd, urls, platform: process.platform };
+  },
+});
 computerUse = createComputerUse({ app, loadConfig, log, verboseLog: log.verbose, dataDir: app.getPath('userData'),
+  projectBrowser,
   installCua: options => installCuaRuntime({ dataDir: app.getPath('userData'), log, verboseLog: log.verbose, ...options }),
   node: () => detectNode(),
   onEvent: event => {
@@ -3184,11 +3206,11 @@ if (!gotSingleInstanceLock) {
       if (!result?.ok) throw new Error(result?.error || 'Could not export the selected messages');
       const title = String(result.title || 'Camellia conversation')
         .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 80)
-        || 'Camellia conversation';
+        || uiText('Camellia conversation');
       const options = {
-        title: 'Export selected messages',
-        defaultPath: path.join(app.getPath('downloads'), title + ' - selected messages.md'),
-        filters: [{ name: 'Markdown document', extensions: ['md'] }],
+        title: uiText('Export selected messages'),
+        defaultPath: path.join(app.getPath('downloads'), title + ' - ' + uiText('selected messages') + '.md'),
+        filters: [{ name: uiText('Markdown document'), extensions: ['md'] }],
       };
       const resultDialog = mainWindow
         ? await dialog.showSaveDialog(mainWindow, options)
@@ -3256,9 +3278,9 @@ if (!gotSingleInstanceLock) {
         || 'Camellia card';
       const suffix = String(payload?.cardId || '').replace(/[^a-z0-9-]/gi, '').slice(0, 8);
       const options = {
-        title: 'Export visualization',
+        title: uiText('Export visualization'),
         defaultPath: path.join(app.getPath('downloads'), title + (suffix ? '-' + suffix : '') + '.html'),
-        filters: [{ name: 'HTML document', extensions: ['html'] }],
+        filters: [{ name: uiText('HTML document'), extensions: ['html'] }],
       };
       const result = mainWindow
         ? await dialog.showSaveDialog(mainWindow, options)
@@ -3519,7 +3541,7 @@ if (!gotSingleInstanceLock) {
       if (!scope) return { ok: false, error: uiText('Choose at least one category to export') };
       assertDataTransferIdle(scope);
       const result = await dialog.showSaveDialog(settingsWindow || mainWindow, { title: uiText('Export Camellia data'),
-        defaultPath: `camellia-data-${new Date().toISOString().slice(0, 10)}.zip`, filters: [{ name: 'Camellia data package', extensions: ['zip'] }] });
+        defaultPath: `camellia-data-${new Date().toISOString().slice(0, 10)}.zip`, filters: [{ name: uiText('Camellia data package'), extensions: ['zip'] }] });
       if (result.canceled || !result.filePath) return { ok: true, canceled: true };
       migrationBlocksEngines = scope.includes('conversations');
       assertDataTransferIdle(scope);
@@ -3547,7 +3569,7 @@ if (!gotSingleInstanceLock) {
       let file = payload?.file;
       if (!file) {
         const result = await dialog.showOpenDialog(settingsWindow || mainWindow, { title: uiText('Import Camellia data'),
-          filters: [{ name: 'Camellia data package', extensions: ['zip'] }], properties: ['openFile'] });
+          filters: [{ name: uiText('Camellia data package'), extensions: ['zip'] }], properties: ['openFile'] });
         if (result.canceled || !result.filePaths.length) return { ok: true, canceled: true };
         file = result.filePaths[0];
       }
@@ -3606,6 +3628,46 @@ if (!gotSingleInstanceLock) {
       const bindings = { ...loadConfig()[key] };
       delete bindings[id];
       saveConfig({ [key]: bindings });
+    }
+  }
+  // Batch deletion has the same per-conversation guards as the single delete,
+  // but each source commits its display metadata only once. This avoids
+  // rewriting a large settings file for every archived transcript.
+  async function removeEngineSessions(source, ids, onProgress) {
+    const unique = [...new Set(ids)];
+    const goal = { claude: goalDriver, kimi: kimiGoalDriver, codex: codex.goal, antigravity: antigravity.goal, shared: null }[source];
+    for (const id of unique) {
+      if (goal?.goal?.sessionId === id) {
+        if (goal.armed) throw new Error('Pause the goal before deleting its conversation');
+        goal.clear({ interrupt: true });
+      }
+      if (source === 'shared' && sharedConversations.busy(id)) throw new Error('Stop this conversation before deleting it');
+    }
+    const removed = new Set();
+    const deleted = new Set();
+    const progress = update => {
+      if (update.removed) removed.add(update.id);
+      if (update.deleted) deleted.add(update.id);
+      onProgress?.(update);
+    };
+    try {
+      const result = source === 'shared'
+        ? await sharedConversations.deleteConversations(unique, progress)
+        : await archivedSources()[source].removeSessions(unique, progress);
+      for (const id of result.deleted || []) deleted.add(id);
+      return { ...result, deleted };
+    } finally {
+      const bindingKeys = [
+        { kimi: 'kimiSessionConnections', codex: 'codexSessionConnections' }[source],
+        { kimi: 'kimiSessionAccounts', codex: 'codexSessionAccounts' }[source],
+      ].filter(Boolean);
+      for (const key of bindingKeys) {
+        const config = loadConfig(), bindings = config[key];
+        if (!bindings || ![...removed].some(id => bindings[id])) continue;
+        const next = { ...bindings };
+        for (const id of removed) delete next[id];
+        saveConfig({ [key]: next });
+      }
     }
   }
   ipcMain.handle('dsh:calendar-command', (_event, action, payload) => {
@@ -3702,14 +3764,27 @@ if (!gotSingleInstanceLock) {
           // Each removal can synchronously update configuration and files. A
           // real event-loop turn between removals keeps Electron responsive.
           await nextEventLoopTurn();
+          const bySource = new Map();
           for (const target of targets) {
-            if (sources[target.source].sessionMeta().archived[target.id]) {
-              await removeArchived(target.source, target.id);
+            if (!bySource.has(target.source)) bySource.set(target.source, []);
+            bySource.get(target.source).push(target.id);
+          }
+          for (const [source, ids] of bySource) {
+            const archived = sources[source].sessionMeta().archived;
+            const pending = ids.filter(id => archived[id]);
+            processed += ids.length - pending.length;
+            if (!pending.length) { report(); continue; }
+            const startedAt = Date.now();
+            const result = await removeEngineSessions(source, pending, ({ removed, elapsedMs }) => {
+              processed++;
+              log(`Archived delete: source=${source} elapsed=${elapsedMs ?? 0}ms`);
+              report();
+            });
+            log(`Archived delete: source=${source} batch=${pending.length} elapsed=${Date.now() - startedAt}ms`);
+            for (const id of result.deleted || []) {
               deleted++;
-              deletedIds.push(target.id);
+              deletedIds.push(id);
             }
-            processed++;
-            report();
             await nextEventLoopTurn();
           }
           return { ok: true, deleted, skipped: targets.length - deleted };
@@ -4101,6 +4176,11 @@ if (!gotSingleInstanceLock) {
     catch (error) { return { ok: false, error: error?.message || String(error) }; }
   });
 
+  ipcMain.handle('dsh:save-clipboard-file', (_event, payload) => {
+    try { return { ok: true, attachment: saveClipboardFile(app.getPath('userData'), payload) }; }
+    catch (error) { return { ok: false, error: error?.message || String(error) }; }
+  });
+
   ipcMain.handle('dsh:save-pasted-text', (_event, payload) => {
     try { return { ok: true, attachment: savePastedText(app.getPath('userData'), payload) }; }
     catch (error) { return { ok: false, error: error?.message || String(error) }; }
@@ -4236,9 +4316,9 @@ if (!gotSingleInstanceLock) {
     if (loadConfig().preloadWebProviders === true) void webSurface?.preload();
     setupTray();
     if (sharedConversations.recoveryWarnings.length) {
-      void dialog.showMessageBox(mainWindow, { type: 'warning', title: 'Saved data recovery',
-        message: 'Some saved records could not be loaded. Other conversations remain available.',
-        detail: sharedConversations.recoveryWarnings.map(warning => warning.error).join('\n\n'), buttons: ['OK'] })
+      void dialog.showMessageBox(mainWindow, { type: 'warning', title: uiText('Saved data recovery'),
+        message: uiText('Some saved records could not be loaded. Other conversations remain available.'),
+        detail: sharedConversations.recoveryWarnings.map(warning => warning.error).join('\n\n'), buttons: [uiText('OK')] })
         .catch(error => log('Could not show data recovery warning:', error.message));
     }
     idleSessionReaper.start();
@@ -4369,6 +4449,8 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('will-quit', () => {
+    void projectBrowser?.dispose();
+    projectBrowser = null;
     webSurface?.dispose();
     webSurface = null;
     clearConvertedDocuments();
@@ -4562,7 +4644,11 @@ if (!gotSingleInstanceLock) {
       {
         label: process.platform === 'darwin' ? APP_NAME : 'Application',
         submenu: [
-          { label: "About", click: () => dialog.showMessageBox({ type: 'info', title: `About ${APP_NAME}`, message: APP_NAME, detail: `Version ${app.getVersion()}\nEngine: ${engineStatusText()}` }) },
+          { label: "About", click: () => dialog.showMessageBox({
+            type: 'info', title: uiText('About {0}').replace('{0}', APP_NAME), message: APP_NAME,
+            detail: uiText('Version {0}').replace('{0}', app.getVersion()) + '\n'
+              + uiText('Engine: {0}').replace('{0}', () => engineStatusText()),
+          }) },
           { label: "Check for updates", click: () => { void checkForUpdatesFromMenu(); } },
           { type: 'separator' },
           accelerated('settings', { label: "Settings…", click: () => openSettingsWindow() }),

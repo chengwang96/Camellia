@@ -31,6 +31,9 @@ function createMarkdownRenderer({ fork }) {
       child.postMessage({ source, options: payload.options || {} });
       await done;
       return { ok: true };
+    } catch (error) {
+      if (error?.name === 'AbortError') return { ok: false, cancelled: true };
+      throw error;
     } finally {
       pending.delete(requestId);
       child.kill();

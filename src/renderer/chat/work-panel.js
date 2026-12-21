@@ -1,5 +1,5 @@
 'use strict';
-window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, gitPanel, getEngine, onComputerUseSync }) => {
+window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, gitPanel, getEngine, onComputerUseSync, onProjectPreview }) => {
   const panel = document.getElementById('workPanel'), body = document.getElementById('workPanelBody');
   const footer = document.getElementById('workPanelFooter'), count = document.getElementById('workPanelCount');
   const toggle = document.getElementById('workPanelToggle'), badge = document.getElementById('workPanelBadge');
@@ -19,7 +19,7 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
   let renderedView = null, renderedKey = null, footerKey = null;
   const header = toggle.closest('.main-header');
   if (header) {
-    const place = () => panel.style.setProperty('--work-panel-top', header.offsetHeight + 8 + 'px');
+    const place = () => main?.style.setProperty('--work-panel-top', header.offsetHeight + 8 + 'px');
     new ResizeObserver(place).observe(header); place();
   }
   const taskKey = task => task.engine + ':' + task.id;
@@ -131,35 +131,18 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
     busyTickets.delete(ticket);
     if (!busyTickets.size) setBusy(false);
   }
-  const panelIsOpen = () => window.CamelliaPanelMotion?.isOpen(panel)
-    ?? (!panel.hidden && !panel.classList.contains('is-closing'));
-  function setOpen(open) {
-    if (open) {
-      main?.classList.add('has-work-panel');
-      if (window.CamelliaPanelMotion) window.CamelliaPanelMotion.open(panel); else panel.hidden = false;
-      window.dispatchEvent(new CustomEvent('camellia:panel-open', { detail: { name: 'work' } }));
+  const panelControls = window.CamelliaPanelMotion.create({
+    name: 'work', panel, toggle, closeButton: document.getElementById('workPanelClose'),
+    onOpen() {
       void gitPanel?.refresh();
       void loadReviews();
       void refreshComputerUseProfile();
-    } else {
-      main?.classList.remove('has-work-panel');
-      if (window.CamelliaPanelMotion) window.CamelliaPanelMotion.close(panel); else panel.hidden = true;
-    }
-    toggle.setAttribute('aria-expanded', String(open));
-    panel.setAttribute('aria-hidden', String(!open));
-    panel.inert = !open;
-    if (open) {
       flushUpdate();
       render();
       void syncComputerUseState(context.sessionId);
-    }
-  }
-  window.addEventListener('camellia:panel-open', event => {
-    if (event.detail?.name !== 'work' && panelIsOpen()) setOpen(false);
+    },
   });
-  toggle.onclick = () => setOpen(!panelIsOpen());
-  document.getElementById('workPanelClose').onclick = () => { setOpen(false); toggle.focus(); };
-  panel.onkeydown = event => { if (event.key === 'Escape') { setOpen(false); toggle.focus(); } };
+  const panelIsOpen = panelControls.isOpen, setOpen = panelControls.setOpen;
   body.addEventListener('focusout', event => { if (['INPUT', 'TEXTAREA'].includes(event.target.tagName)) requestAnimationFrame(render); });
   function section(label, value) {
     if (!value) return;
@@ -195,6 +178,11 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
                   : review.status === 'interrupted' ? 'Review was interrupted'
                     : review.status === 'failed' ? 'Failed' : review.status || '')));
       row.append(head, el('span', 'work-review-meta', review.reviewerEngine || ''));
+      if (['running', 'queued'].includes(review.status)) {
+        const progress = el('p', 'work-review-progress',
+          review.progressText || t(review.stage === 'reviewing' ? 'Reviewer is inspecting the change' : 'Preparing the reviewer…'));
+        row.append(progress);
+      }
       if (review.report?.summary) row.append(el('p', 'work-review-summary', review.report.summary));
       if (review.error) row.append(el('p', 'work-review-error', review.error));
       for (const finding of (review.report?.findings || []).slice(0, 6)) {
@@ -371,6 +359,11 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
       open.dataset.computerUseLogin = 'true';
       return open;
     };
+    if (computerUse.surface === 'project') {
+      const open = commandButton(t('Open project preview'), () => onProjectPreview?.(), 'work-action');
+      open.dataset.projectPreviewOpen = 'true';
+      actions.append(open);
+    }
     // A failed task may still own an upstream after an unsuccessful close.
     // Keep the controls available so the user can retry termination.
     if (computerUse.status === 'awaiting_approval') {
@@ -379,7 +372,7 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
       const stop = commandButton('Stop', () => void computerCommand('stop'), 'work-action work-stop');
       setCommandDisabled(stop, computerUse.status === 'stopping');
       stop.dataset.computerUseCommand = 'stop';
-      if (computerUse.kind === 'desktop') {
+      if (computerUse.kind === 'desktop' || computerUse.surface === 'project') {
         const takeover = commandButton('Take over', () => void computerCommand('take-over'), 'work-action work-primary');
         setCommandDisabled(takeover, computerUse.status === 'stopping');
         takeover.dataset.computerUseCommand = 'take-over';

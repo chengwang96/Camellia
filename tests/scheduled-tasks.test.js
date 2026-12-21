@@ -99,6 +99,8 @@ test('task schema enforces finite bounds and accepts natural-language request pr
   assert.equal(matchesUserRequest('检查日志', '每小时检查日志'), false);
   assert.match(instructions, /Discussion, negation, hypothetical requests/);
   assert.match(instructions, /rather than requiring a command template/);
+  assert.match(instructions, /Native scheduling tools remain available/);
+  assert.match(instructions, /do not create a duplicate Camellia task for the same request/);
 });
 
 test('scheduler waits without model calls, skips busy conversations and never overlaps checks', async context => {

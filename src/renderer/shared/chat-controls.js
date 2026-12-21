@@ -56,7 +56,8 @@
     const button = document.createElement('button');
     button.type = 'button';
     button.className = className;
-    button.title = window.CamelliaI18n.t('Play video');
+    button.dataset.i18nAttrs = 'title aria-label';
+    button.title = 'Play video';
     button.setAttribute('aria-label', button.title + ' · ' + attachmentName(file));
     button.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="m8 5 11 7-11 7z"/></svg>';
     button.onclick = event => {

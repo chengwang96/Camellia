@@ -12,15 +12,18 @@ final class ErrorDetails {
 
     private ErrorDetails() {}
 
-    static String describe(Throwable error) {
+    static String describe(Throwable error) { return describe(error, false); }
+
+    static String describe(Throwable error, boolean chinese) {
         if (error == null) return "";
         StringBuilder detail = new StringBuilder();
         Throwable current = error;
         for (int depth = 0; current != null && depth < 6; depth++) {
-            String message = current.getMessage();
+            String message = LocalizedFailure.message(current, chinese);
             boolean empty = message == null || message.trim().isEmpty();
             String value = empty
                 ? current.getClass().getSimpleName()
+                : current instanceof LocalizedFailure ? message.trim()
                 : current.getClass().getSimpleName() + ": " + message.trim();
             if (detail.indexOf(value) < 0) {
                 if (detail.length() > 0) detail.append('\n');
@@ -32,8 +35,8 @@ final class ErrorDetails {
         return limit(detail.toString());
     }
 
-    static String withSummary(String summary, Throwable error) {
-        String detail = describe(error);
+    static String withSummary(boolean chinese, String summary, Throwable error) {
+        String detail = describe(error, chinese);
         if (detail.isEmpty()) return summary;
         if (detail.contains(summary)) return detail;
         return summary + "\n" + detail;

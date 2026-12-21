@@ -21,6 +21,19 @@ window.queueCommands = [];
 window.savedQueueEdit = null;
 window.dshDesktop.onConversationEvent = fn => { window.deliverQueueEvent=fn; };
 window.dshDesktop.pickAttachments = async () => ({canceled:false,paths:['D:/Fixture/queued-added.txt']});
+window.dshDesktop.saveClipboardImage = async ({type,bytes}) => {
+  window.savedClipboardImage={type,bytes:[...bytes]};
+  return {ok:true,attachment:{path:'D:/Fixture/queued-pasted.png',name:'queued-pasted.png',isImage:true}};
+};
+window.dshDesktop.saveClipboardFile = async ({name,type,bytes}) => {
+  window.savedClipboardFile={name,type,bytes:[...bytes]};
+  return {ok:true,attachment:{path:'D:/Fixture/'+name,name,isImage:type.startsWith('image/'),
+    isVideo:type.startsWith('video/'),isText:type.startsWith('text/')}};
+};
+window.dshDesktop.savePastedText = async ({text}) => {
+  window.savedQueuePasteText=text;
+  return {ok:true,attachment:{path:'D:/Fixture/queued-pasted.txt',name:'queued-pasted.txt',isText:true}};
+};
 const originalCommand = window.dshDesktop.conversationCommand;
 window.dshDesktop.conversationCommand = async request => {
   const {action,payload} = request;
@@ -110,6 +123,25 @@ with sync_playwright() as p:
             page.locator('[data-sid="shared-fixture"]').click()
             queue = page.locator('#messageQueue')
             expect(queue.locator('.queue-item')).to_have_count(3)
+            expect(queue.locator('#messageQueueSummary')).to_have_text('3 queued tasks')
+            toggle = queue.locator('#messageQueueToggle')
+            expect(toggle).to_have_attribute('aria-label', 'Collapse queue')
+            expect(toggle).to_have_attribute('title', 'Collapse queue')
+            expect(toggle).to_have_attribute('aria-expanded', 'true')
+            assert page.evaluate("document.querySelector('#messageQueue').parentElement===document.querySelector('#inputCard').parentElement && !document.querySelector('#inputCard').contains(document.querySelector('#messageQueue'))")
+            composer = page.locator('#inputCard')
+            composer_height = composer.bounding_box()['height']
+            toggle.click()
+            expect(queue.locator('#messageQueueList')).to_be_hidden()
+            expect(queue.locator('#messageQueueSummary')).to_have_text('3 queued tasks')
+            expect(toggle).to_have_attribute('aria-label', 'Expand queue')
+            expect(toggle).to_have_attribute('aria-expanded', 'false')
+            assert composer.bounding_box()['height'] == composer_height
+            queue.screenshot(path=str(repo / 'artifacts' / f'remote-queue-collapsed-{theme}.png'), animations='disabled')
+            toggle.click()
+            expect(queue.locator('#messageQueueList')).to_be_visible()
+            expect(toggle).to_have_attribute('aria-expanded', 'true')
+            assert composer.bounding_box()['height'] == composer_height
             expect(queue).to_contain_text('Mobile queued')
             expect(queue.locator('.queue-text')).to_have_text([
               'Computer queued first',
@@ -125,6 +157,12 @@ with sync_playwright() as p:
             expect(queue.locator('.queue-item').nth(1).locator('.queue-steer')).to_have_count(1)
             assert queue.locator('img').count() == 0
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            page.set_viewport_size({'width': 640, 'height': 820})
+            expect(queue).to_be_visible()
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            assert queue.evaluate('(element) => element.scrollWidth <= element.clientWidth')
+            page.locator('.input-zone').screenshot(path=str(repo / 'artifacts' / f'remote-queue-narrow-{theme}.png'), animations='disabled')
+            page.set_viewport_size({'width': 1100, 'height': 820})
 
             # Editing either source must preserve the composer draft and leave
             # the original entry in place even when the editor is cancelled.
@@ -165,6 +203,67 @@ with sync_playwright() as p:
             assert page.evaluate("savedQueueEdit.prompt.endsWith('[Attachment #2]')")
             assert page.evaluate("savedQueueEdit.preparedPrompt.includes('queued-added.txt')")
             assert page.evaluate("savedQueueEdit.preparedPrompt.includes('/Fixture/notes.txt')") is False
+
+            # The editor's own paste path adds files at its caret and keeps
+            # attachment rows compact, without a duplicate remove.
+            page.evaluate("queueState.queue[1].state='queued'")
+            queue.locator('.queue-edit').nth(1).click()
+            page.evaluate('''() => {
+              const area=document.querySelector('.queue-editor .attachment-editor');
+              area.focus();
+              const selection=getSelection();
+              selection.selectAllChildren(area); selection.collapseToEnd();
+              const data=new DataTransfer();
+              data.items.add(new File([new Uint8Array([137,80,78,71])],'screenshot.png',{type:'image/png'}));
+              area.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));
+            }''')
+            page.wait_for_function("document.querySelector('.queue-editor .attachment-editor').textContent.includes('queued-pasted.png')")
+            expect(editor.locator('.attachment-ref-chip').last).to_contain_text('queued-pasted.png')
+            expect(editor.locator('.attachment-ref-remove')).to_have_count(0)
+            expect(editor.locator('.attachment-ref-name').filter(has_text='queued-pasted.png')).to_be_visible()
+            editor.screenshot(path=str(repo / 'artifacts' / f'queue-editor-paste-{theme}.png'), animations='disabled')
+            editor.get_by_role('button', name='Save', exact=True).click()
+            expect(editor).to_have_count(0)
+            assert page.evaluate("savedQueueEdit.attachments.at(-1).name") == 'queued-pasted.png'
+            assert page.evaluate("savedQueueEdit.prompt.includes('[Attachment #3]')")
+            assert page.evaluate("savedClipboardImage.type") == 'image/png'
+
+            page.evaluate("queueState.queue[1].state='queued'")
+            queue.locator('.queue-edit').nth(1).click()
+            page.evaluate('''() => {
+              const area=document.querySelector('.queue-editor .attachment-editor');
+              area.focus();
+              const selection=getSelection();
+              selection.selectAllChildren(area); selection.collapseToEnd();
+              const data=new DataTransfer();
+              data.setData('text/plain','长文'.repeat(2600));
+              area.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));
+            }''')
+            page.wait_for_function("document.querySelector('.queue-editor .attachment-editor').textContent.includes('queued-pasted.txt')")
+            assert page.evaluate("savedQueuePasteText === '长文'.repeat(2600)")
+            expect(editor.locator('.queue-editor-status')).to_contain_text('5200')
+            editor.get_by_role('button', name='Cancel', exact=True).click()
+
+            # Arbitrary clipboard files use the same path as the native picker.
+            for name, mime in [('brief.pdf','application/pdf'), ('report.docx',
+                'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+                ('clip.mp4','video/mp4'), ('main.py','text/x-python')]:
+                page.evaluate("queueState.queue[1].state='queued'")
+                queue.locator('.queue-edit').nth(1).click()
+                page.evaluate('''([name,type]) => {
+                  const area=document.querySelector('.queue-editor .attachment-editor');
+                  area.focus();
+                  const selection=getSelection();
+                  selection.selectAllChildren(area); selection.collapseToEnd();
+                  const data=new DataTransfer();
+                  data.items.add(new File([new Uint8Array([1,2,3])],name,{type}));
+                  area.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));
+                }''', [name, mime])
+                page.wait_for_function("name => document.querySelector('.queue-editor .attachment-editor').textContent.includes(name)", arg=name)
+                assert page.evaluate("savedClipboardFile.name") == name
+                assert page.evaluate("savedClipboardFile.type") == mime
+                expect(editor.locator('.attachment-editor .attachment-ref-name').filter(has_text=name)).to_be_visible()
+                editor.get_by_role('button', name='Cancel', exact=True).click()
 
             # A newer edit arriving from the phone wins over the open editor.
             queue.locator('.queue-edit').nth(1).click()
@@ -224,4 +323,4 @@ with sync_playwright() as p:
         assert not errors, errors
     finally:
         browser.close()
-print('PASS: mixed-queue source labels, in-place cross-device editing, stale edit conflicts, insert, draft preservation, starting guards, isolation, and both themes')
+print('PASS: separate collapsible queue, stable composer height, narrow layout, mixed-queue source labels, in-place cross-device editing, stale edit conflicts, insert, draft preservation, starting guards, isolation, and both themes')

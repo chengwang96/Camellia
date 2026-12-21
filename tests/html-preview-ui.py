@@ -57,7 +57,7 @@ with sync_playwright() as playwright:
         assert not requests, requests
         assert not popups, popups
         assert page.evaluate('document.body.dataset.compromised') is None
-        page.get_by_role('button', name='Reload', exact=True).click()
+        page.locator('#fileViewer').get_by_role('button', name='Reload', exact=True).click()
         expect(frame.locator('#count')).to_have_text('0')
         select = page.locator('.html-preview-toolbar select')
         select.select_option('static')

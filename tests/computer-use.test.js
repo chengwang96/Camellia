@@ -692,7 +692,7 @@ test('approval events expose the real web or desktop target', async t => {
   const webStart = computer.start(active, startArgs());
   await waitForStatus(computer, 'approval-fixture', 'awaiting_approval');
   const webApproval = events.find(event => event.type === 'conversation:computer-use' && event.status === 'approval');
-  assert.deepEqual(webApproval.task.target, { kind: 'web', url: 'https://example.com/app' });
+  assert.deepEqual(webApproval.task.target, { kind: 'web', url: 'https://example.com/app', surface: 'background' });
   assert.equal(webApproval.task.title, 'Fixture task');
   await computer.deny('approval-fixture', webApproval.task.task_id);
   await webStart;

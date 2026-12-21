@@ -8,14 +8,18 @@ public enum LocalChatStoreError: Error, Equatable, CustomStringConvertible {
     case workspaceNotFound
 
     public var description: String {
+        message(chinese: AppLanguage.current.usesChinese)
+    }
+
+    public func message(chinese: Bool) -> String {
         switch self {
         case .storageFull:
-            return "本机聊天存储已满，请删除旧会话 / Local storage limit reached; delete old conversations"
+            return chinese ? "本机聊天存储已满，请删除旧会话" : "Local storage limit reached; delete old conversations"
         case .storageUnavailable:
-            return "本机聊天存储不可用 / Local chat storage unavailable"
+            return chinese ? "本机聊天存储不可用" : "Local chat storage unavailable"
         case .corruptState:
-            return "本机聊天存储已损坏 / Local chat storage is damaged"
-        case .conversationNotFound: return "会话不存在 / Conversation not found"
+            return chinese ? "本机聊天存储已损坏" : "Local chat storage is damaged"
+        case .conversationNotFound: return chinese ? "会话不存在" : "Conversation not found"
         case .workspaceNotFound: return "Workspace not found"
         }
     }

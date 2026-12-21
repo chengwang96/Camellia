@@ -134,7 +134,8 @@ function renderDiscussionMetrics() {
     const pct = Math.min(100, Math.round(used / latest.usage.context_window * 100));
     $('discussionCtxLabel').textContent = pct + '%';
     $('discussionCtxFill').style.strokeDasharray = (97.39 * pct / 100) + ' 97.39';
-    ring.dataset.tip = `Context used: ${compactTokens(used)} / ${compactTokens(latest.usage.context_window)} tokens (${pct}%)`;
+    ring.dataset.tip = t('Context used: {0} / {1} tokens ({2}%)')
+      .replace('{0}', compactTokens(used)).replace('{1}', compactTokens(latest.usage.context_window)).replace('{2}', String(pct));
     ring.setAttribute('aria-label', `Context usage: ${pct}%`);
   }
 }

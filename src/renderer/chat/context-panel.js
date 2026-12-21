@@ -5,7 +5,6 @@ window.createContextPanel = ({ context, getEngine, onOpen, setStatus, openConver
   const body = document.getElementById('contextPanelBody');
   const toggle = document.getElementById('contextToggle');
   const close = document.getElementById('contextPanelClose');
-  const main = panel?.closest('.main');
   if (!panel || !body || !toggle || !close) return null;
 
   const t = value => window.CamelliaI18n?.t(value) || value;
@@ -77,23 +76,11 @@ window.createContextPanel = ({ context, getEngine, onOpen, setStatus, openConver
   let rewriteBlockId = null;
   let lastSessionId = null;
 
-  const panelIsOpen = () => window.CamelliaPanelMotion?.isOpen(panel)
-    ?? (!panel.hidden && !panel.classList.contains('is-closing'));
-  function setOpen(open) {
-    if (open) {
-      main?.classList.add('has-context-panel');
-      if (window.CamelliaPanelMotion) window.CamelliaPanelMotion.open(panel); else panel.hidden = false;
-      onOpen?.();
-      window.dispatchEvent(new CustomEvent('camellia:panel-open', { detail: { name: 'context' } }));
-      void load();
-    } else {
-      main?.classList.remove('has-context-panel');
-      if (window.CamelliaPanelMotion) window.CamelliaPanelMotion.close(panel); else panel.hidden = true;
-    }
-    toggle.setAttribute('aria-expanded', String(open));
-    panel.setAttribute('aria-hidden', String(!open));
-    panel.inert = !open;
-  }
+  const panelControls = window.CamelliaPanelMotion.create({
+    name: 'context', panel, toggle, closeButton: close,
+    onOpen() { onOpen?.(); void load(); },
+  });
+  const panelIsOpen = panelControls.isOpen, setOpen = panelControls.setOpen;
 
   function reset() {
     clearTimeout(refreshTimer);
@@ -698,18 +685,6 @@ window.createContextPanel = ({ context, getEngine, onOpen, setStatus, openConver
     return (number > 0 ? '+' : '') + tokenLabel(number);
   }
 
-  toggle.onclick = () => setOpen(!panelIsOpen());
-  close.onclick = () => { setOpen(false); toggle.focus(); };
-  panel.onkeydown = event => {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      setOpen(false);
-      toggle.focus();
-    }
-  };
-  window.addEventListener('camellia:panel-open', event => {
-    if (event.detail?.name !== 'context' && panelIsOpen()) setOpen(false);
-  });
   window.addEventListener('camellia:language', render);
   render();
 

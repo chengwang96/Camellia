@@ -97,7 +97,7 @@ with tempfile.TemporaryDirectory(prefix='camellia-office-electron-', ignore_clea
                 page.goto((repo_root / 'src/renderer/chat/workbench.html').as_uri() + '?harness=codex', wait_until='networkidle')
                 page.wait_for_function('uiReady')
                 page.evaluate('path => openFilePreview(path)', str(document))
-                preview = page.locator('body > .app > #fileViewer')
+                preview = page.locator('body > .app > #projectBrowserPanel #fileViewer')
                 frame = preview.locator('iframe.file-preview-office-document')
                 expect(frame).to_be_visible(timeout=30000)
                 pdf_src = frame.get_attribute('src')

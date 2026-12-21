@@ -23,6 +23,7 @@ const REVIEW_TIMEOUT_MS = 10 * 60 * 1000;
 const MIN_REVIEW_TIMEOUT_MS = 30 * 1000;
 const MAX_REVIEW_TIMEOUT_MS = 60 * 60 * 1000;
 const REVIEW_MAX_TOKENS = 50000;
+const REVIEW_PROGRESS_EVENTS = 8;
 const ACTIVE_STATUSES = new Set(['queued', 'running']);
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled', 'stale', 'invalid', 'interrupted']);
 
@@ -631,6 +632,31 @@ class ReviewController {
     } catch (error) { this.log('Review context event failed: ' + error.message); }
   }
 
+  pushProgress(review, label, detail = '', at = Date.now()) {
+    if (!review || !ACTIVE_STATUSES.has(review.status) || !label) return;
+    const progress = Array.isArray(review.progress) ? review.progress.slice(-(REVIEW_PROGRESS_EVENTS - 1)) : [];
+    const previous = progress.at(-1);
+    const entry = { at, label: clip(label, 80), detail: clip(detail, 240) };
+    if (!previous || previous.label !== entry.label || previous.detail !== entry.detail) progress.push(entry);
+    review.progress = progress.slice(-REVIEW_PROGRESS_EVENTS);
+    review.stage = 'reviewing';
+    review.progressText = entry.label + (entry.detail ? ': ' + entry.detail : '');
+    review.progressAt = at;
+    review.updatedAt = at;
+  }
+
+  recordProgress(reviewId, label, detail = '') {
+    const review = this.items.get(reviewId);
+    if (!review || !ACTIVE_STATUSES.has(review.status) || !label) return;
+    const progress = Array.isArray(review.progress) ? review.progress : [];
+    const previous = progress.at(-1);
+    if (previous?.label === label && (!detail || previous.detail === detail)) return;
+    this.pushProgress(review, label, detail);
+    this.persist(review);
+    this.manager.onEvent({ type: 'conversation:review', session_id: review.parentConversationId,
+      review: this.publicReview(review) });
+  }
+
   wait(reviewId) {
     const job = this.jobs.get(reviewId);
     if (job) return job;
@@ -721,7 +747,8 @@ class ReviewController {
     const review = {
       version: 1, id, parentConversationId: parent.id, parentSeq: parent.seq,
       authorEngine: parent.currentEngine, reviewerEngine, mode, skill: skill.name,
-      target, focus, status: 'running', timeoutMs: this.timeoutMs(payload.timeoutMs),
+      target, focus, status: 'running', stage: 'starting', progressText: 'Preparing the reviewer…',
+      timeoutMs: this.timeoutMs(payload.timeoutMs),
       maxTokens: REVIEW_MAX_TOKENS,
       includeUntracked,
       snapshotDir: snapshot.directory, snapshotFiles: snapshot.files,
@@ -729,7 +756,8 @@ class ReviewController {
       snapshotSkippedFileCount: snapshot.skippedFileCount || 0,
       snapshotSkippedFiles: snapshot.skippedFiles || [],
       ...(requestId ? { requestId, requestFingerprint: this.reviewFingerprint(request) } : {}),
-      createdAt: Date.now(), updatedAt: Date.now(), childConversationId: child.id,
+      createdAt: Date.now(), updatedAt: Date.now(), startedAt: Date.now(), childConversationId: child.id,
+      progress: [],
     };
     try { this.persist(review); }
     catch (error) { removeSnapshot(snapshot.directory); throw error; }
@@ -742,7 +770,9 @@ class ReviewController {
       });
       if (!run.ok || !run.done) throw new Error(run.error || 'The reviewer did not start');
       review.runId = run.runId;
+      this.pushProgress(review, 'Reading', 'Reviewer is inspecting the isolated change');
       this.persist(review);
+      this.manager.onEvent({ type: 'conversation:review', session_id: parent.id, review: this.publicReview(review) });
       const completion = Promise.resolve(run.done)
         .then(result => this.finish(review.id, child.id, result))
         .catch(error => this.fail(review.id, error))
@@ -779,7 +809,9 @@ class ReviewController {
 
   publicReview(review) {
     return { ...review, snapshotDir: undefined, target: { ...review.target, diff: undefined, untracked: undefined },
-      report: review.report || null };
+      report: review.report || null,
+      elapsedMs: ACTIVE_STATUSES.has(review.status) && Number.isFinite(review.startedAt)
+        ? Math.max(0, Date.now() - review.startedAt) : undefined };
   }
 
   async finish(id, childId, result) {

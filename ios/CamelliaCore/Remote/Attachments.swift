@@ -45,31 +45,35 @@ public enum AttachmentError: Error, Equatable, LocalizedError {
     case imageTooLargeAfterCompression
 
     public var errorDescription: String? {
+        message(chinese: AppLanguage.current.usesChinese)
+    }
+
+    public func message(chinese: Bool) -> String {
         switch self {
         case .tooMany(let count):
-            return "每条消息最多 \(count) 个附件 / Up to \(count) attachments per message"
+            return chinese ? "每条消息最多 \(count) 个附件" : "Up to \(count) attachments per message"
         case .imageTooBig:
-            return "图片压缩后不能超过 4 MiB / Compressed image exceeds 4 MiB"
+            return chinese ? "图片压缩后不能超过 4 MiB" : "Compressed image exceeds 4 MiB"
         case .documentTooBig:
-            return "单个文档不能超过 10 MiB / Document exceeds 10 MiB"
+            return chinese ? "单个文档不能超过 10 MiB" : "Document exceeds 10 MiB"
         case .remoteTotalTooBig:
-            return "远程附件合计不能超过 32 MiB / Remote attachments exceed 32 MiB total"
+            return chinese ? "远程附件合计不能超过 32 MiB" : "Remote attachments exceed 32 MiB total"
         case .remoteTooMany(let count):
-            return "当前电脑最多 \(count) 个附件，更新电脑端可提高限额 / This desktop supports \(count) attachments; update it for higher limits"
+            return chinese ? "当前电脑最多 \(count) 个附件，更新电脑端可提高限额" : "This desktop supports \(count) attachments; update it for higher limits"
         case .remoteLegacyTotalTooBig:
-            return "当前电脑附件合计最多 8 MiB，更新电脑端可提高至 32 MiB / This desktop supports 8 MiB total; update it for 32 MiB"
+            return chinese ? "当前电脑附件合计最多 8 MiB，更新电脑端可提高至 32 MiB" : "This desktop supports 8 MiB total; update it for 32 MiB"
         case .documentsUnsupported:
-            return "发送文档需要更新并重启电脑端 / Update and restart the desktop to send documents"
+            return chinese ? "发送文档需要更新并重启电脑端" : "Update and restart the desktop to send documents"
         case .legacyImageTooBig:
-            return "当前电脑每张图片最多 1 MiB，更新电脑端可提高限额 / This desktop supports 1 MiB per image; update it for higher limits"
+            return chinese ? "当前电脑每张图片最多 1 MiB，更新电脑端可提高限额" : "This desktop supports 1 MiB per image; update it for higher limits"
         case .missing:
-            return "附件已丢失，请重新添加 / Attachment is missing; select it again"
+            return chinese ? "附件已丢失，请重新添加" : "Attachment is missing; select it again"
         case .storageUnavailable:
-            return "附件不可用，请重新添加 / Attachment unavailable; select it again"
+            return chinese ? "附件不可用，请重新添加" : "Attachment unavailable; select it again"
         case .unreadableImage:
-            return "Unreadable image"
+            return chinese ? "无法读取图片" : "Unreadable image"
         case .imageTooLargeAfterCompression:
-            return "Image too large"
+            return chinese ? "图片过大" : "Image too large"
         }
     }
 }

@@ -648,7 +648,7 @@ final class LocalChatModel: ObservableObject {
         guard count > 0, !running, !busy, let id = openId else { return }
         let room = AttachmentLimits.maxCount - images.count - documents.count
         guard room > 0, count <= room else {
-            notice = Notice(text: "最多 \(AttachmentLimits.maxCount) 个附件。", serious: false)
+            notice = Notice(text: AttachmentError.tooMany(count: AttachmentLimits.maxCount).localizedDescription, serious: false)
             return
         }
         busy = true
@@ -701,7 +701,7 @@ final class LocalChatModel: ObservableObject {
         guard !picked.isEmpty, !running, !busy, let id = openId else { return }
         let room = AttachmentLimits.maxCount - images.count - documents.count
         guard room > 0, picked.count <= room else {
-            notice = Notice(text: "最多 \(AttachmentLimits.maxCount) 个附件。", serious: false)
+            notice = Notice(text: AttachmentError.tooMany(count: AttachmentLimits.maxCount).localizedDescription, serious: false)
             return
         }
         busy = true
@@ -767,7 +767,7 @@ final class LocalChatModel: ObservableObject {
             return
         }
         guard images.count + documents.count < AttachmentLimits.maxCount else {
-            notice = Notice(text: "最多 \(AttachmentLimits.maxCount) 个附件。", serious: false)
+            notice = Notice(text: AttachmentError.tooMany(count: AttachmentLimits.maxCount).localizedDescription, serious: false)
             return
         }
         busy = true
@@ -813,7 +813,9 @@ final class LocalChatModel: ObservableObject {
                     }
                     return
                 }
-                self.notice = Notice(text: "粘贴的文本已转为 .txt 附件 · \(text.utf16.count) 个字符", serious: false)
+                self.notice = Notice(text: AppLanguage.current.usesChinese
+                        ? "粘贴的文本已转为 .txt 附件 · \(text.utf16.count) 个字符"
+                        : "Pasted text attached as a .txt file · \(text.utf16.count) characters", serious: false)
                 self.commitAttachments(id: id, images: [], documents: added, previews: [:])
             }
         }
@@ -1669,7 +1671,7 @@ final class LocalChatModel: ObservableObject {
                 try store.importConfig(config)
             }
             try reloadRoutes()
-            notice = Notice(text: "已导入 \(routes.count) 个可用模型。", serious: false)
+            notice = Notice(text: AppLanguage.current.usesChinese ? "已导入 \(routes.count) 个可用模型。" : "Available models imported: \(routes.count).", serious: false)
             return nil
         } catch {
             return Self.describe(error)
@@ -1692,7 +1694,7 @@ final class LocalChatModel: ObservableObject {
                     try store.importConfig(config)
                 }
                 try reloadRoutes()
-                notice = Notice(text: "已从电脑导入 \(routes.count) 个可用模型。", serious: false)
+                notice = Notice(text: AppLanguage.current.usesChinese ? "已从电脑导入 \(routes.count) 个可用模型。" : "Available models imported from the computer: \(routes.count).", serious: false)
             } catch {
                 notice = Notice(text: Self.describe(error), serious: true)
             }
@@ -1743,14 +1745,7 @@ final class LocalChatModel: ObservableObject {
 
     nonisolated static func describe(_ error: Error) -> String {
         if let chat = error as? LocalChatError { return chat.description }
-        if let transport = error as? LocalChatTransportError {
-            // The core error is bilingual for host-side checks. A notice in a
-            // SwiftUI screen is localized by its key, like other app copy.
-            switch transport {
-            case .notHTTP: return "服务商返回了非 HTTP 响应"
-            case .unavailable: return "无法连接到服务商"
-            }
-        }
+        if let transport = error as? LocalChatTransportError { return transport.description }
         if let tool = error as? LocalToolError { return tool.description }
         if let http = error as? LocalChatHTTPError { return http.description }
         if let web = error as? LocalWebError { return web.description }

@@ -19,28 +19,32 @@ public enum LocalToolError: Error, Equatable, CustomStringConvertible {
     case providerUnavailable
 
     public var description: String {
+        message(chinese: AppLanguage.current.usesChinese)
+    }
+
+    public func message(chinese: Bool) -> String {
         switch self {
-        case .notAllowed: return "Tool not allowed"
-        case .invalidArguments: return "Invalid tool arguments"
-        case .argumentsTooLarge: return "Tool arguments too large"
-        case .invalidToolName: return "Invalid tool name"
-        case .invalidCallID: return "Invalid or repeated tool call ID"
-        case .unsupportedToolType: return "Unsupported tool type"
-        case .invalidResponse: return "Invalid API response"
+        case .notAllowed: return chinese ? "不允许使用此工具" : "Tool not allowed"
+        case .invalidArguments: return chinese ? "工具参数无效" : "Invalid tool arguments"
+        case .argumentsTooLarge: return chinese ? "工具参数过大" : "Tool arguments too large"
+        case .invalidToolName: return chinese ? "工具名称无效" : "Invalid tool name"
+        case .invalidCallID: return chinese ? "工具调用 ID 无效或重复" : "Invalid or repeated tool call ID"
+        case .unsupportedToolType: return chinese ? "不支持此工具类型" : "Unsupported tool type"
+        case .invalidResponse: return chinese ? "API 响应无效" : "Invalid API response"
         case .incompleteToolResponse:
-            return "工具参数未完整生成，不执行 / Incomplete tool response; nothing executed"
+            return chinese ? "工具参数未完整生成，不执行" : "Incomplete tool response; nothing executed"
         case .callLimitReached:
-            return "已达到工具次数上限（16次）/ Tool call limit reached (16)"
-        case .resultTooLarge: return "Tool result too large"
+            return chinese ? "已达到工具次数上限（16次）" : "Tool call limit reached (16)"
+        case .resultTooLarge: return chinese ? "工具结果过大" : "Tool result too large"
         case .contextTooLong:
-            return "工具上下文过长 / Tool context limit reached"
+            return chinese ? "工具上下文过长" : "Tool context limit reached"
         case .timedOut:
-            return "工具运行超时 / Tool run timed out"
+            return chinese ? "工具运行超时" : "Tool run timed out"
         case .requiresJSON:
-            return "工具模式需要完整 JSON 回复，供应商忽略了 stream=false / Tool mode requires JSON; provider ignored stream=false"
+            return chinese ? "工具模式需要完整 JSON 回复，供应商忽略了 stream=false" : "Tool mode requires JSON; provider ignored stream=false"
         case .ignoredStopRequest:
-            return "供应商忽略了停止工具调用的要求 / Provider requested tools after tools were disabled"
-        case .noFinalAnswer: return "API returned no final answer"
+            return chinese ? "供应商忽略了停止工具调用的要求" : "Provider requested tools after tools were disabled"
+        case .noFinalAnswer: return chinese ? "API 未返回最终答复" : "API returned no final answer"
         case .providerUnavailable:
             return "Search providers are temporarily unavailable. Do not repeat the same search in this turn; explain the limitation or use web_fetch only if a known URL is available."
         }

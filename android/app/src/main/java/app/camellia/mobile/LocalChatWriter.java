@@ -84,7 +84,7 @@ final class LocalChatWriter implements AutoCloseable {
     void retryFailed() throws Exception {
         drainPending(true);
         synchronized (pending) {
-            if (!failed.isEmpty()) throw new java.io.IOException("部分聊天数据尚未保存，请重试 / Some chat data is not saved; retry", failed.values().iterator().next().error);
+            if (!failed.isEmpty()) throw new LocalizedFailure.IO("部分聊天数据尚未保存，请重试", "Some chat data is not saved; retry", failed.values().iterator().next().error);
         }
     }
 

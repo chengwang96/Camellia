@@ -45,7 +45,11 @@ with sync_playwright() as playwright:
         expect(page.locator('.katex')).to_have_count(2)
         expect(page.locator('.katex-display')).to_be_visible()
         expect(page.locator('.hljs-keyword')).to_have_text('const')
-        expect(page.locator('.md-code code')).to_have_text('const answer = 42;')
+        code = page.locator('pre > code').filter(has=page.locator('.hljs-keyword'))
+        expect(code).to_have_text('const answer = 42;')
+        for language in ('zh-CN', 'en'):
+            page.evaluate('lang => CamelliaI18n.setLanguage(lang)', language)
+            expect(code).to_have_text('const answer = 42;')
         page.locator('.footnote-ref a').click()
         expect(page.locator('.footnote-item')).to_contain_text('Footnote body')
         page.locator('.footnote-backref').click()

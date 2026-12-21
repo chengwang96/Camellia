@@ -209,7 +209,7 @@ public class LocalChatStorageTest extends InstrumentationTestCase {
                 public void failed(Exception error) { failure.complete(error); }
             }); } catch (Exception error) { throw new AssertionError(error); }
         });
-        assertTrue(failure.get(20, TimeUnit.SECONDS).getMessage().contains("存储已满"));
+        assertTrue(LocalizedFailure.message(failure.get(20, TimeUnit.SECONDS), true).contains("存储已满"));
         assertEquals("", writer.call(database -> database.get("draft", id, 0).getString("draft")).get());
         getInstrumentation().runOnMainSync(() -> {
             try { store.saveDraft(id, new JSONObject().put("draft", "small latest draft"), true, IGNORE); }

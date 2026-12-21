@@ -5,6 +5,7 @@
 function createClaudeGoalUI({ $, context, setSessionId, watchConversation, canChangeContext, openHistorySession, acceptEvents, setStatus, onChange, openActionMenu, closePops }) {
   let goalState = null, draft = false, criterion = '', pending = false, ticker = null, savedPlaceholder = null;
   const input = $('input');
+  const t = value => window.CamelliaI18n.t(value);
   const shortcutBindings = window.CamelliaShortcuts?.watchBindings(window.dshDesktop);
   const active = () => Boolean(goalState?.phase === 'active' && goalState.armed);
 
@@ -32,21 +33,99 @@ function createClaudeGoalUI({ $, context, setSessionId, watchConversation, canCh
 
   function phaseOf() { return goalState?.phase === 'active' && !goalState.armed ? 'paused' : goalState?.phase; }
 
-  function blockedSummary(reason) {
-    const lines = String(reason || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-    const detail = lines.find(line => /^(?:[-*]|\d+[.)])\s+/.test(line)) || lines[0] || '';
-    const text = detail.replace(/^(?:[-*]|\d+[.)])\s+/, '');
-    return text.length > 120 ? text.slice(0, 117).trimEnd() + '…' : text;
+  const BLOCKED_LABELS = {
+    'repeated-errors': 'The engine failed three consecutive times.',
+    'model-reported': 'The engine reported a blocker three consecutive times.',
+    'verification-failed': 'The completion claim failed verification three consecutive times.',
+    'storage-error': 'Camellia could not save the goal state.',
+    'workspace-unavailable': 'The workspace is unavailable.',
+    'session-unavailable': 'The engine session is unavailable.',
+  };
+
+  function blockedReasonCode(state = goalState) {
+    return String(state?.blockedReason?.code || '').trim();
+  }
+
+  function blockedReasonText(state = goalState) {
+    return String(state?.blockedReason?.message || state?.storageError || '').trim();
+  }
+
+  function blockedReasonLabel(state = goalState) {
+    const code = blockedReasonCode(state);
+    return code ? t(BLOCKED_LABELS[code] || 'The goal stopped because the engine reported a blocker.') : '';
+  }
+
+  function blockedDetail() {
+    const code = blockedReasonCode();
+    const reason = blockedReasonText();
+    const label = blockedReasonLabel();
+    if (!code && !reason && !label) return null;
+    const section = document.createElement('section');
+    section.className = 'goal-blocked-detail';
+    section.setAttribute('role', 'alert');
+    const head = document.createElement('div');
+    head.className = 'goal-blocked-detail-head';
+    const title = document.createElement('strong');
+    title.textContent = t('Why blocked');
+    head.append(title);
+    if (code) {
+      const badge = document.createElement('code');
+      badge.className = 'goal-blocked-code';
+      badge.textContent = code;
+      head.append(badge);
+    }
+    section.append(head);
+    const actions = document.createElement('div');
+    actions.className = 'goal-blocked-actions';
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'goal-blocked-copy';
+    copy.textContent = t('Copy blocked details');
+    copy.onclick = event => {
+      event.stopPropagation();
+      void copyBlockedDiagnostic();
+    };
+    actions.append(copy);
+    if (label || reason || code) section.append(actions);
+    if (label && label !== reason) {
+      const summary = document.createElement('p');
+      summary.className = 'goal-blocked-label';
+      summary.textContent = label;
+      section.append(summary);
+    }
+    if (reason) {
+      const detail = document.createElement('p');
+      detail.className = 'goal-blocked-reason';
+      detail.textContent = reason;
+      section.append(detail);
+    }
+    return section;
+  }
+
+  function blockedDiagnostic() {
+    const code = blockedReasonCode();
+    const label = blockedReasonLabel();
+    const reason = blockedReasonText();
+    return [label && label !== reason ? label : '', reason, code ? 'Error code: ' + code : '']
+      .filter(Boolean).join('\n');
+  }
+
+  async function copyBlockedDiagnostic() {
+    const text = blockedDiagnostic();
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus(t('Copied blocked details'));
+    } catch {
+      setStatus(t('Could not copy the blocked details'));
+    }
   }
 
   function statusText() {
     const phase = phaseOf();
-    const blocker = phase === 'blocked'
-      ? blockedSummary(String(goalState.blockedReason?.message || goalState.blockedReason?.code || '').trim())
-      : '';
     return goalState.verifying && phase === 'active' ? 'Verifying…'
       : goalState.waiting && phase === 'active' ? 'Goal waiting · ' + elapsed()
-      : { active: 'Goal · ' + elapsed(), paused: 'Goal paused', blocked: 'Goal blocked' + (blocker ? ' · ' + blocker : ''), complete: goalState.verified ? 'Goal verified' : 'Goal completed' }[phase] || 'Goal';
+      : { active: 'Goal · ' + elapsed(), paused: 'Goal paused', blocked: 'Goal blocked', complete: goalState.verified ? 'Goal verified' : 'Goal completed' }[phase] || 'Goal';
   }
 
   function refreshGoalChip() {
@@ -67,9 +146,16 @@ function createClaudeGoalUI({ $, context, setSessionId, watchConversation, canCh
     toggle.setAttribute('aria-pressed', String(draft || Boolean(goalState)));
     if (goalState) {
       const phase = phaseOf();
-      const blockerDetail = phase === 'blocked' ? String(goalState.blockedReason?.message || goalState.blockedReason?.code || '').trim() : '';
-      const title = [goalState.objective, blockerDetail].filter(Boolean).join('\n\n');
+      const blockerDetail = phase === 'blocked' ? blockedReasonText() : '';
+      const title = [goalState.objective,
+        phase === 'blocked' && (blockedReasonLabel() || blockerDetail)
+          ? t('Why blocked') + ': ' + [blockedReasonLabel(), blockerDetail].filter(Boolean).join('\n')
+          : '',
+        phase === 'blocked' && blockedReasonCode() ? t('Error code: {0}').replace('{0}', blockedReasonCode()) : ''
+      ].filter(Boolean).join('\n\n');
       row.appendChild(chip(statusText(), { className: phase, title, onClick: (e) => openGoalMenu(e.currentTarget) }));
+      const detail = phase === 'blocked' ? blockedDetail() : null;
+      if (detail) row.appendChild(detail);
       row.hidden = false;
       if (active()) ticker = setInterval(refreshGoalChip, 1000);
     } else if (draft) {
@@ -134,7 +220,20 @@ function createClaudeGoalUI({ $, context, setSessionId, watchConversation, canCh
       items.push({ label: window.CamelliaI18n.t('Next check') + ': ' + new Date(goalState.waiting.until).toLocaleString(window.CamelliaI18n.locale), localize: false, disabled: true });
     }
     if (goalState.lastVerify && phase === 'active') items.push({ label: 'Verifier: ' + goalState.lastVerify, localize: false, disabled: true });
-    if (phase === 'blocked' && goalState.blockedReason) items.push({ label: goalState.blockedReason.message || goalState.blockedReason.code || '', localize: false, disabled: true });
+    if (phase === 'blocked') {
+      const code = blockedReasonCode();
+      const label = blockedReasonLabel();
+      const reason = blockedReasonText();
+      items.push({ label: t('Why blocked'), localize: false, disabled: true, heading: true,
+        dataset: { goalBlocked: 'heading' } });
+      if (label || reason || code) items.push({ label: t('Copy blocked details'), localize: false, run: copyBlockedDiagnostic });
+      if (label) items.push({ label, localize: false, disabled: true, multiline: true,
+        dataset: { goalBlocked: 'label' } });
+      if (reason && reason !== label) items.push({ label: reason, localize: false, disabled: true,
+        multiline: true, dataset: { goalBlocked: 'reason' }, title: reason });
+      if (code) items.push({ label: t('Error code: {0}').replace('{0}', code), localize: false, disabled: true,
+        dataset: { goalBlocked: 'code' } });
+    }
     if (goalState.verified) items.push({ label: 'Verified: ' + goalState.verified.evidence, localize: false, disabled: true });
     if (active()) items.push({ label: 'Pause goal', run: () => updateGoal(() => chatApi.goalPause({ sessionId: context.sessionId }), 'Goal paused. Stopping the current response…') });
     if (['paused', 'blocked'].includes(phase)) items.push({ label: 'Resume goal', run: resumeGoal });

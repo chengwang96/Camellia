@@ -34,10 +34,10 @@ final class OfficeDocument {
 
     static String read(File file, String extension) throws Exception {
         checkInterrupted();
-        if (file.length() == 0 || file.length() > MAX_FILE) throw new IOException("Office 文件为空或超过 10 MiB / Office file is empty or exceeds 10 MiB");
+        if (file.length() == 0 || file.length() > MAX_FILE) throw new LocalizedFailure.IO("Office 文件为空或超过 10 MiB", "Office file is empty or exceeds 10 MiB");
         if (!extension.equals("docx") && !extension.equals("xlsx") && !extension.equals("pptx")) throw invalid();
         try (ZipFile zip = new ZipFile(file)) {
-            if (zip.size() > MAX_ENTRIES) throw new IOException("Office 文件过于复杂 / Office document has too many entries");
+            if (zip.size() > MAX_ENTRIES) throw new LocalizedFailure.IO("Office 文件过于复杂", "Office document has too many entries");
             ZipEntry document = null, shared = null;
             List<Part> parts = new ArrayList<>(); Set<String> selected = new HashSet<>();
             long declared = 0;
@@ -74,7 +74,7 @@ final class OfficeDocument {
                     parse(zip, part.entry, budget, extension.equals("xlsx") ? new Sheet(output, strings) : new Paragraphs(output));
                 }
             }
-            if (!output.readable) throw new IOException("Office 文档无可读取的文字 / No readable Office document text");
+            if (!output.readable) throw new LocalizedFailure.IO("Office 文档无可读取的文字", "No readable Office document text");
             return output.value.toString();
         }
     }
@@ -91,7 +91,7 @@ final class OfficeDocument {
             try { reader.parse(new InputSource(checked)); }
             catch (SAXException error) {
                 if (error.getException() instanceof IOException) throw (IOException) error.getException();
-                throw new IOException("Office XML 无效 / Invalid Office XML", error);
+                throw new LocalizedFailure.IO("Office XML 无效", "Invalid Office XML", error);
             }
             // SAX implementations may close their input. EntryInput leaves ownership here.
             // Reading through EOF validates the selected entry's size and CRC as well.
@@ -102,9 +102,9 @@ final class OfficeDocument {
     static void checkInterrupted() throws InterruptedIOException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Office import cancelled");
     }
-    private static IOException invalid() { return new IOException("Office 文件无效 / Invalid Office document"); }
-    private static IOException expanded() { return new IOException("Office 展开内容超过 32 MiB / Office expanded content exceeds 32 MiB"); }
-    private static IOException tooMuchText() { return new IOException("文档文字过多，请拆分 / Too much document text; split the file"); }
+    private static IOException invalid() { return new LocalizedFailure.IO("Office 文件无效", "Invalid Office document"); }
+    private static IOException expanded() { return new LocalizedFailure.IO("Office 展开内容超过 32 MiB", "Office expanded content exceeds 32 MiB"); }
+    private static IOException tooMuchText() { return new LocalizedFailure.IO("文档文字过多，请拆分", "Too much document text; split the file"); }
     private static SAXException xmlError(IOException error) { return new SAXException(error); }
 
     private static final class Part {
@@ -187,13 +187,13 @@ final class OfficeDocument {
             if (text) throw xmlError(invalid());
             if (name.equals("si")) {
                 if (current != null) throw xmlError(invalid());
-                if (strings.size() >= MAX_SHARED_STRINGS) throw xmlError(new IOException("共享字符串条目过多，请拆分 / Too many spreadsheet shared strings; split the file"));
+                if (strings.size() >= MAX_SHARED_STRINGS) throw xmlError(new LocalizedFailure.IO("共享字符串条目过多，请拆分", "Too many spreadsheet shared strings; split the file"));
                 current = new StringBuilder();
             } else if (name.equals("t") && current != null) text = true;
         }
         @Override public void characters(char[] value, int offset, int count) throws SAXException {
             if (!text) return;
-            if (count > MAX_TEXT - characters) throw xmlError(new IOException("共享字符串文字过多，请拆分 / Too much spreadsheet shared-string text; split the file"));
+            if (count > MAX_TEXT - characters) throw xmlError(new LocalizedFailure.IO("共享字符串文字过多，请拆分", "Too much spreadsheet shared-string text; split the file"));
             characters += count; current.append(value, offset, count);
         }
         @Override public void endElement(String uri, String name, String qualified) throws SAXException {

@@ -71,7 +71,7 @@ final class LocalToolLoop {
                 body.remove("tools");
                 messages.put(new JSONObject().put("role", "user").put("content", FINALIZE));
             }
-            if (body.toString().length() > 2 * 1024 * 1024) throw new IOException("工具上下文过长 / Tool context limit reached");
+            if (body.toString().length() > 2 * 1024 * 1024) throw new LocalizedFailure.IO("工具上下文过长", "Tool context limit reached");
             final JSONObject[] response = {null};
             String answer = client.chat(route, body, new LocalChatClient.Listener() {
                 public void onText(String text) { listener.onText(text); }
@@ -80,7 +80,7 @@ final class LocalToolLoop {
                 public void onResponse(JSONObject value) { response[0] = value; }
             });
             check(client, deadline);
-            if (response[0] == null) throw new IOException("工具模式需要完整 JSON 回复，供应商返回了流式数据 / Tool mode requires a JSON response; provider ignored stream=false");
+            if (response[0] == null) throw new LocalizedFailure.IO("工具模式需要完整 JSON 回复，供应商返回了流式数据", "Tool mode requires a JSON response; provider ignored stream=false");
             if (!hasCalls(response[0], route.protocol)) {
                 if (answer.isEmpty()) throw new IOException("API returned no final answer");
                 if (sources.length() > 0) {
@@ -94,12 +94,12 @@ final class LocalToolLoop {
                 }
                 listener.onText(answer); return answer;
             }
-            if (round == MAX_ROUNDS) throw new IOException("供应商忽略了停止工具调用的要求 / Provider requested tools after tools were disabled");
+            if (round == MAX_ROUNDS) throw new LocalizedFailure.IO("供应商忽略了停止工具调用的要求", "Provider requested tools after tools were disabled");
             boolean anthropic = route.protocol.equals("anthropic");
             JSONObject assistant = anthropic ? new JSONObject().put("role", "assistant").put("content", response[0].getJSONArray("content"))
                 : response[0].getJSONArray("choices").getJSONObject(0).getJSONObject("message");
             String reason = anthropic ? response[0].optString("stop_reason") : response[0].getJSONArray("choices").getJSONObject(0).optString("finish_reason");
-            if (!(anthropic ? reason.equals("tool_use") : reason.equals("tool_calls"))) throw new IOException("工具参数未完整生成，不执行 / Incomplete tool response; nothing executed");
+            if (!(anthropic ? reason.equals("tool_use") : reason.equals("tool_calls"))) throw new LocalizedFailure.IO("工具参数未完整生成，不执行", "Incomplete tool response; nothing executed");
             JSONArray wireCalls = assistant.getJSONArray(anthropic ? "content" : "tool_calls"), calls = new JSONArray();
             for (int index = 0; index < wireCalls.length(); index++) {
                 JSONObject call = wireCalls.getJSONObject(index);
@@ -109,7 +109,7 @@ final class LocalToolLoop {
                 if (id.isEmpty() || id.length() > 200 || !identifiers.add(id)) throw new IOException("Invalid or repeated tool call ID");
                 calls.put(call);
             }
-            if (executed + calls.length() > MAX_CALLS) throw new IOException("已达到工具次数上限（16次）/ Tool call limit reached (16)");
+            if (executed + calls.length() > MAX_CALLS) throw new LocalizedFailure.IO("已达到工具次数上限（16次）", "Tool call limit reached (16)");
             messages.put(assistant);
             JSONArray results = new JSONArray();
             for (int index = 0; index < calls.length(); index++) {
@@ -168,6 +168,6 @@ final class LocalToolLoop {
 
     private static void check(LocalChatClient client, long deadline) throws IOException {
         if (client.isCancelled()) throw new IOException("Cancelled");
-        if (android.os.SystemClock.elapsedRealtime() > deadline) throw new IOException("工具运行超时 / Tool run timed out");
+        if (android.os.SystemClock.elapsedRealtime() > deadline) throw new LocalizedFailure.IO("工具运行超时", "Tool run timed out");
     }
 }

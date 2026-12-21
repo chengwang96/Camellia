@@ -39,7 +39,8 @@ public struct LocalChatHTTPError: Error, Equatable, CustomStringConvertible {
     ///   - attempt: 1-based index of the key just used.
     ///   - total: how many keys the provider has.
     public static func from(status: Int, source: String, keys: [String],
-                            host: String, attempt: Int, total: Int) -> LocalChatHTTPError {
+                            host: String, attempt: Int, total: Int,
+                            chinese: Bool = AppLanguage.current.usesChinese) -> LocalChatHTTPError {
         var detail = ""
         var type = ""
         if let raw = try? JSONSerialization.jsonObject(with: Data(source.utf8)),
@@ -69,28 +70,34 @@ public struct LocalChatHTTPError: Error, Equatable, CustomStringConvertible {
 
         let reason: String
         if status == 401 || status == 403 && authentication {
-            reason = "密钥认证被拒绝，请检查 API 密钥 / API key authentication rejected"
+            reason = chinese ? "密钥认证被拒绝，请检查 API 密钥" : "API key authentication rejected"
         } else if status == 402 || status == 403 && quota || quotaRejection {
-            reason = "额度或套餐权限不足，请检查供应商账户 / Check provider quota or subscription"
+            reason = chinese ? "额度或套餐权限不足，请检查供应商账户" : "Check provider quota or subscription"
         } else if status == 429 {
-            reason = "达到额度或速率限制 / Quota or rate limit reached"
+            reason = chinese ? "达到额度或速率限制" : "Quota or rate limit reached"
         } else if status == 403 {
-            reason = html
-                ? "服务商或网络网关拒绝访问；可能是 IP、地区或防护规则，并不能据此判断密钥错误 / Provider or gateway denied access; check network or region"
-                : "服务商拒绝访问；可能涉及模型权限、账户或网络限制 / Access denied; check model access, account or network restrictions"
+            if html {
+                reason = chinese ? "服务商或网络网关拒绝访问，请检查 IP、地区和网络防护规则"
+                    : "Provider or gateway denied access. Check IP address, region and network restrictions"
+            } else {
+                reason = chinese ? "服务商拒绝访问；可能涉及模型权限、账户或网络限制"
+                    : "Access denied; check model access, account or network restrictions"
+            }
         } else if status >= 300 && status < 400 {
-            reason = "API 地址发生重定向，为保护密钥未跟随 / API redirect blocked to protect credentials"
+            reason = chinese ? "API 地址发生重定向，为保护密钥未跟随" : "API redirect blocked to protect credentials"
         } else if status >= 500 {
-            reason = "上游服务暂时异常，未自动重发 / Upstream error; not automatically resent"
+            reason = chinese ? "上游服务暂时异常，未自动重发" : "Upstream error; not automatically resent"
         } else {
-            reason = "请检查 API 地址、模型及请求参数 / Check API URL, model and request parameters"
+            reason = chinese ? "请检查 API 地址、模型及请求参数" : "Check API URL, model and request parameters"
         }
 
         let safe = html ? "" : redact((type.trimmingCharacters(in: .whitespacesAndNewlines) + " " + detail)
             .trimmingCharacters(in: .whitespacesAndNewlines), keys: keys)
-        let location = host + (total > 1 ? " · 密钥尝试 / Key attempt \(attempt)/\(total)" : "")
+        let keyLabel = chinese ? "尝试密钥" : "Key attempt"
+        let location = host + (total > 1 ? " · \(keyLabel) \(attempt)/\(total)" : "")
+        let prefix = chinese ? "服务商信息：" : "Provider: "
         let message = "API HTTP \(status) · \(location)\n\(reason)"
-            + (safe.isEmpty ? "" : "\n服务商信息 / Provider: \(safe)")
+            + (safe.isEmpty ? "" : "\n\(prefix)\(safe)")
         let retry = !html && !networkRestriction
             && (status == 401 || status == 402 || status == 429
                 || status == 403 && (quota || authentication) || quotaRejection)

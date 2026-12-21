@@ -231,7 +231,7 @@ with sync_playwright() as p:
         activity_values = activity.locator('dd').all_inner_texts()
         assert activity_values[1:] == ['160 tok', '80 tok/s'], activity_values
         assert activity_values[0].replace(' ', '') in ('2s', '2秒'), activity_values[0]
-        assert activity.locator('.turn-usage-note').count() == 1
+        assert activity.locator('.turn-usage-note').count() == 0
         box = activity.bounding_box()
         assert box['x'] >= 11 and box['x'] + box['width'] <= width - 11, box
         assert box['y'] >= 11 and box['y'] + box['height'] <= 939, box

@@ -7,7 +7,7 @@ window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, o
   let engine = 'claude', documentId = 'settings', nativePending = false, activePage = false, nativeStarted = false, nativeNeedsRuntime = false;
   let nativeReady = false, nativeReadyTimer;
   const current = () => drafts.get(engine);
-  function changed() { current().dirty = true; $('saveEngine').disabled = false; $('reloadEngine').textContent = "Discard and reload"; $('engineSaveHint').textContent = "You have unsaved changes"; if (['codex', 'kimi', 'antigravity', 'grok'].includes(engine)) renderConnection(); }
+  function changed() { current().dirty = true; $('saveEngine').disabled = false; $('reloadEngine').textContent = t('Discard and reload'); $('engineSaveHint').textContent = t('You have unsaved changes'); if (['codex', 'kimi', 'antigravity', 'grok'].includes(engine)) renderConnection(); }
   let googleAccount = null, accountBusy = false;
   let googleSigningOut = false, googleActionVersion = 0;
   let codexAccount = null, codexBusy = false;
@@ -469,6 +469,16 @@ window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, o
     googleAccount = result; renderConnection();
   }
   window.addEventListener('camellia:language', renderConnection);
+  window.addEventListener('camellia:language', () => {
+    const content = $('engineContent'), state = current();
+    // A draft without loaded files/fields is still loading or holds an error;
+    // rebuilding it here would replace that localized state with a render error.
+    if (!state || !Array.isArray(state.files) || !Array.isArray(state.fields) || !state.desktop) return;
+    // Rebuild only while no field is focused. Re-rendering during typing would
+    // discard the value and caret position the user is editing.
+    if (!content.contains(document.activeElement)) render();
+    else renderConnection();
+  });
   function renderDocument() {
     const file = current().files.find(file => file.id === documentId) || current().files[0];
     documentId = file.id; $('engineDocument').value = file.id;
@@ -481,20 +491,21 @@ window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, o
     $('dshNative').hidden = engine !== 'dsh';
     const appScope = state.scope === 'app';
     renderConnection();
-    $('engineScopeTitle').textContent = appScope ? ({ codex: 'Codex in Camellia', antigravity: 'Antigravity in Camellia', grok: 'Grok Build in Camellia' })[engine] : 'These settings also apply to the CLI';
+    $('engineScopeTitle').textContent = appScope ? t(({ codex: 'Codex in Camellia', antigravity: 'Antigravity in Camellia', grok: 'Grok Build in Camellia' })[engine]) : t('These settings also apply to the CLI');
     $('engineScopeDescription').textContent = engine === 'grok'
-      ? 'Settings and instructions are saved in Camellia.' : appScope
-      ? (engine === 'codex' ? 'Saved in Camellia; your personal ~/.codex directory is unchanged.' : 'Saved in Camellia. Choose models in the conversation and manage keys in API access.')
-      : "Saving overwrites the CLI's global settings and affects other CLI sessions.";
+      ? t('Settings and instructions are saved in Camellia.') : appScope
+      ? (engine === 'codex' ? t('Saved in Camellia; your personal ~/.codex directory is unchanged.') : t('Saved in Camellia. Choose models in the conversation and manage keys in API access.'))
+      : t("Saving overwrites the CLI's global settings and affects other CLI sessions.");
     $('engineBackupHint').hidden = appScope;
-    $('engineRouteHint').textContent = engine === 'grok' ? 'Choose a Grok subscription or shared API model in the conversation.' : engine === 'antigravity'
-      ? appScope ? 'API mode uses the shared key pool; choose a Google account model in the composer to use your Google plan.'
-        : 'Subscription mode uses the official Google account provider. Review tool approvals in the conversation; configure permission rules here. AI credits are used only if you enable them.'
-      : "CLI sessions using Camellia's API router need the app running. Project settings follow each engine's precedence rules.";
-    $('engineAdvancedHint').textContent = engine === 'grok' ? 'Edit Grok TOML, MCP servers, plugins and permission rules. Global instructions apply to every session.' : engine === 'codex' ? 'Edit native TOML, including [mcp_servers] and skills. Connection settings and credentials are managed by Camellia.' : appScope
-      ? 'Add MCP servers under mcpServers and local skill directories under skillsPaths. Common options above are applied when you save.'
-      : 'Edit tools, hooks, plugins and permission rules. Options above are applied on save.';
-    $('nativeDocuments').querySelector('summary').textContent = engine === 'grok' ? 'Advanced configuration · MCP · Global instructions' : engine === 'dsh' ? "Advanced configuration · Full YAML" : "Advanced configuration · MCP · " + (engine === 'kimi' ? "Terminal" : engine === 'antigravity' ? "Skills" : "Global instructions");
+    $('engineRouteHint').textContent = engine === 'grok' ? t('Choose a Grok subscription or shared API model in the conversation.') : engine === 'antigravity'
+      ? appScope ? t('API mode uses the shared key pool; choose a Google account model in the composer to use your Google plan.')
+        : t('Subscription mode uses the official Google account provider. Review tool approvals in the conversation; configure permission rules here. AI credits are used only if you enable them.')
+      : t("CLI sessions using Camellia's API router need the app running. Project settings follow each engine's precedence rules.");
+    $('engineAdvancedHint').textContent = engine === 'grok' ? t('Edit Grok TOML, MCP servers, plugins and permission rules. Global instructions apply to every session.') : engine === 'codex' ? t('Edit native TOML, including [mcp_servers] and skills. Connection settings and credentials are managed by Camellia.') : appScope
+      ? t('Add MCP servers under mcpServers and local skill directories under skillsPaths. Common options above are applied when you save.')
+      : t('Edit tools, hooks, plugins and permission rules. Options above are applied on save.');
+    $('nativeDocuments').querySelector('summary').textContent = t(engine === 'grok' ? 'Advanced configuration · MCP · Global instructions' : engine === 'dsh' ? 'Advanced configuration · Full YAML'
+      : 'Advanced configuration · MCP · ' + (engine === 'kimi' ? 'Terminal' : engine === 'antigravity' ? 'Skills' : 'Global instructions'));
     $('engineCommon').innerHTML = state.fields.map((field, i) => {
       const value = field.key in state.common ? state.common[field.key] : field.value;
       const id = 'nativeField' + i;
@@ -506,13 +517,13 @@ window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, o
       + (engine === 'kimi' ? `<div class="engine-field"><label for="engineContext" data-i18n>API model context window (tokens)<small class="hint" id="engineContextHint" data-i18n>Subscription models use the context limit reported by the provider.</small></label><input id="engineContext" data-desktop="contextWindow" aria-describedby="engineContextHint" type="number" min="4096" max="2000000" value="${state.desktop.contextWindow || 131072}"></div>` : '');
     $('engineDocument').innerHTML = state.files.map(file => `<option data-i18n value="${file.id}">${esc(file.label)}</option>`).join('');
     renderDocument(); $('saveEngine').disabled = !state.dirty;
-    $('reloadEngine').textContent = state.dirty ? "Discard and reload" : "Reload";
-    $('engineSaveHint').textContent = state.dirty ? "You have unsaved changes" : engine === 'grok' ? 'Defaults apply to new conversations; instructions apply to the next message.' : "Applies to the next message";
+    $('reloadEngine').textContent = t(state.dirty ? 'Discard and reload' : 'Reload');
+    $('engineSaveHint').textContent = t(state.dirty ? 'You have unsaved changes' : engine === 'grok' ? 'Defaults apply to new conversations; instructions apply to the next message.' : 'Applies to the next message');
   }
   async function nativePanel(force = false) {
-    if (api.nativeSettingsView !== true) { $('nativeLoading').textContent = "The native panel is available in the desktop application."; return; }
+    if (api.nativeSettingsView !== true) { $('nativeLoading').textContent = t('The native panel is available in the desktop application.'); return; }
     if (nativePending) return;
-    nativePending = true; $('retryNative').hidden = true; $('nativeLoading').textContent = "Preparing DSH settings…";
+    nativePending = true; $('retryNative').hidden = true; $('nativeLoading').textContent = t('Preparing DSH settings…');
     if (force) nativeReady = false;
     clearTimeout(nativeReadyTimer);
     $('dshNative').classList.remove('runtime-unavailable');
@@ -553,7 +564,7 @@ window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, o
     void placeNative();
     document.querySelectorAll('.engine-tabs [data-engine]').forEach(button => button.setAttribute('aria-selected', String(button.dataset.engine === engine)));
     requestAnimationFrame(syncEngineTabOverflow);
-    $('engineContent').hidden = true; $('engineLoading').hidden = false; $('engineLoading').textContent = "Loading settings…";
+    $('engineContent').hidden = true; $('engineLoading').hidden = false; $('engineLoading').textContent = t('Loading settings…');
     try {
       // A saved draft is re-read so the page reflects a connection the composer
       // changed; unsaved edits are kept.
@@ -645,7 +656,7 @@ window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, o
     if (failure && row.status === 'ready') {
       const attempted = failure.attempted && failure.attempted !== row.version ? esc(failure.attempted) : '';
       const kept = failure.from ? esc(failure.from) : '';
-      return `<div class="runtime-failure" ${marker} role="alert"><p class="hint runtime-update"><span class="badge bad" data-i18n>Update failed</span>${attempted ? `<span data-i18n>to v{0}</span>`.replace('{0}', () => `<strong>${attempted}</strong>`) : ''}${kept ? `<span data-i18n>Kept v{0}.</span>`.replace('{0}', () => `<strong>${kept}</strong>`) : ''}</p>`
+      return `<div class="runtime-failure" ${marker} role="alert"><p class="hint runtime-update"><span class="badge bad" data-i18n>Update failed</span>${attempted ? `<span data-i18n>to v{0}</span>`.replace('{0}', () => attempted) : ''}${kept ? `<span data-i18n>Kept v{0}.</span>`.replace('{0}', () => kept) : ''}</p>`
         + `<p class="hint runtime-failure-error">${esc(failure.error)}</p>`
         + (failure.kind === 'incompatible' ? `<p class="hint" data-i18n>This version is not compatible with Camellia. Your current version still works; wait for a compatible Camellia update.</p>` : '')
         + `<div class="runtime-failure-actions">`

@@ -22,7 +22,7 @@ struct JumpToLatestButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(ComposerPressStyle())
-        .accessibilityLabel(Text("回到底部"))
+        .accessibilityLabel(Text(LocalizedStringKey("回到底部")))
     }
 }
 

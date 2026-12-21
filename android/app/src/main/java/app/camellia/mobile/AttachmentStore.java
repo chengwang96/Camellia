@@ -26,7 +26,7 @@ final class AttachmentStore {
     static boolean isReference(String value) { return value != null && value.matches("camellia-(blob|text):[a-f0-9-]{36}"); }
 
     private static File file(Context context, String reference) throws IOException {
-        if (context == null || !isReference(reference)) throw new IOException("附件不可用，请重新添加 / Attachment unavailable; select it again");
+        if (context == null || !isReference(reference)) throw new LocalizedFailure.IO("附件不可用，请重新添加", "Attachment unavailable; select it again");
         return new File(new File(context.getNoBackupFilesDir(), "chat-attachments"), reference.substring(reference.indexOf(':') + 1));
     }
 
@@ -132,7 +132,7 @@ final class AttachmentStore {
     static long size(Context context, String value) throws IOException {
         if (!isReference(value)) return (long) value.length() / 4 * 3 - (value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0);
         File target = file(context, value);
-        if (!target.isFile() || target.length() < 28) throw new IOException("附件已丢失，请重新添加 / Attachment is missing; select it again");
+        if (!target.isFile() || target.length() < 28) throw new LocalizedFailure.IO("附件已丢失，请重新添加", "Attachment is missing; select it again");
         return target.length() - 28;
     }
 

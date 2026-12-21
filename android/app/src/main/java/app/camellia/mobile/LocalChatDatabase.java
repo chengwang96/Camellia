@@ -80,7 +80,7 @@ final class LocalChatDatabase implements AutoCloseable {
         T result;
         try {
             result = work.run();
-            if (flag("units") > LIMIT) throw new IOException("本机聊天存储已满，请删除旧会话 / Local storage limit reached; delete old conversations");
+            if (flag("units") > LIMIT) throw new LocalizedFailure.IO("本机聊天存储已满，请删除旧会话", "Local storage limit reached; delete old conversations");
             db.setTransactionSuccessful();
         } finally { db.endTransaction(); }
         maintain(false);
@@ -211,7 +211,7 @@ final class LocalChatDatabase implements AutoCloseable {
     JSONObject patch(String id, JSONObject changes) throws Exception {
         return transaction(() -> {
             JSONObject result = get("conversation", id, 0);
-            if (result == null) throw new IOException("会话不存在 / Conversation not found");
+            if (result == null) throw new LocalizedFailure.IO("会话不存在", "Conversation not found");
             var keys = changes.keys(); while (keys.hasNext()) { String key = keys.next(); result.put(key, changes.get(key)); }
             put("conversation", id, 0, result, "", 0); return result;
         });
@@ -220,7 +220,7 @@ final class LocalChatDatabase implements AutoCloseable {
     JSONObject tools(String id, boolean enabled) throws Exception {
         return transaction(() -> {
             JSONObject result = get("conversation", id, 0);
-            if (result == null) throw new IOException("会话不存在 / Conversation not found");
+            if (result == null) throw new LocalizedFailure.IO("会话不存在", "Conversation not found");
             result.put("webTools", enabled); put("conversation", id, 0, result, "", 0);
             JSONObject extra = get("extra", "main", 0);
             if (extra != null && extra.has("webSearchKey")) {

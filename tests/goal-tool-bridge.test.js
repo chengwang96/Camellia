@@ -85,6 +85,8 @@ test('request provenance accepts natural language anywhere in the current messag
   assert.equal(matchesUserRequest('讨论如何设定目标', '设定目标'), true);
   assert.match(instructions, /Discussion, negation and hypothetical requests are not authorization/);
   assert.match(instructions, /never require a special phrase, prefix or punctuation/);
+  assert.match(instructions, /Native goal tools remain available/);
+  assert.match(instructions, /say that it was not created instead of substituting a native goal or todo list/);
   assert.throws(() => validateTool('camellia_get_goal', { run_token: 'current', sessionId: 'other' }), /Unexpected argument/);
   assert.throws(() => validateTool('camellia_create_goal', { run_token: 'current', objective: 'x' }), /Missing argument/);
 });

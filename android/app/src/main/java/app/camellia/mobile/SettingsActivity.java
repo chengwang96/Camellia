@@ -178,7 +178,7 @@ public final class SettingsActivity extends Activity {
         };
     }
     private void storageFailure(Exception error) {
-        storageError = ErrorDetails.withSummary(tr("设置尚未保存，请重试。", "Settings have not been saved. Retry."), error);
+        storageError = ErrorDetails.withSummary(chinese, tr("设置尚未保存，请重试。", "Settings have not been saved. Retry."), error);
         clearStatus();
         if (storageStatus != null) { storageStatus.setText(storageError); storageStatus.setVisibility(View.VISIBLE); }
         if (storageRetry != null) storageRetry.setVisibility(View.VISIBLE);
@@ -307,7 +307,7 @@ public final class SettingsActivity extends Activity {
         }
         dismissStatus = this::clearStatus; status.postDelayed(dismissStatus, duration);
     }
-    private void failure(Exception error) { showStatus(error.getMessage() == null ? tr("无法保存，请重试。", "Could not save. Try again.") : error.getMessage(), false); }
+    private void failure(Exception error) { showStatus(error.getMessage() == null ? tr("无法保存，请重试。", "Could not save. Try again.") : LocalizedFailure.message(error, chinese), false); }
     private void render() throws Exception {
         if (section.equals("deviceName")) {
             shell(tr("本机名称", "Device name"));
@@ -878,7 +878,7 @@ public final class SettingsActivity extends Activity {
 
     private String providerProtocolLabel(String protocol) {
         if ("anthropic".equals(protocol)) return "Anthropic";
-        if ("dual".equals(protocol)) return "Dual";
+        if ("dual".equals(protocol)) return tr("双协议", "Dual");
         return "OpenAI";
     }
 
@@ -1051,9 +1051,9 @@ public final class SettingsActivity extends Activity {
             JSONObject original = index < 0 ? new JSONObject() : copyConfig().getJSONArray("providers").getJSONObject(index);
             LinearLayout form = column(); form.setPadding(0, 0, 0, dp(8));
             EditText name = field(form, tr("供应商名称", "Provider name"), "providerName", original.optString("name"), false, false);
-            EditText endpoint = field(form, "Endpoint", "providerEndpoint", original.optString("baseUrl", "https://"), false, false);
+            EditText endpoint = field(form, tr("API 地址", "Endpoint"), "providerEndpoint", original.optString("baseUrl", "https://"), false, false);
             form.addView(text(tr("API 协议", "API protocol"), Palette.TEXT_NOTE, style.muted));
-            String[] protocols = {"openai", "anthropic", "dual"}, protocolLabels = {"OpenAI", "Anthropic", "Dual"};
+            String[] protocols = {"openai", "anthropic", "dual"}, protocolLabels = {"OpenAI", "Anthropic", providerProtocolLabel("dual")};
             int[] selectedProtocol = {Math.max(0, java.util.Arrays.asList(protocols).indexOf(original.optString("protocol", "openai")))};
             TextView protocol = text(protocolLabels[selectedProtocol[0]], Palette.TEXT_ROW, style.ink); protocol.setTag("providerProtocol");
             protocol.setPadding(dp(16), dp(14), dp(16), dp(14)); protocol.setMinHeight(dp(52));
@@ -1068,7 +1068,7 @@ public final class SettingsActivity extends Activity {
                 });
                 choiceDropdown.onDismiss(() -> choiceDropdown = null);
             }); form.addView(protocol);
-            EditText alternate = field(form, tr("Anthropic Endpoint（可选）", "Anthropic endpoint (optional)"), "providerAlternate", original.optString("anthropicBaseUrl"), false, false);
+            EditText alternate = field(form, tr("Anthropic 地址（可选）", "Anthropic endpoint (optional)"), "providerAlternate", original.optString("anthropicBaseUrl"), false, false);
             JSONArray existingKeys = original.optJSONArray("keys");
             if (existingKeys != null && existingKeys.length() > 0) {
                 LinearLayout keyGroup = settingsStyle.group(form, tr("已有密钥", "Existing keys"));
@@ -1144,10 +1144,10 @@ public final class SettingsActivity extends Activity {
                         }
                         public void failed(Exception error) {
                             if (isDestroyed()) return;
-                            errorLabel.setText(ErrorDetails.describe(error)); savingDialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true); storageFailure(error);
+                            errorLabel.setText(ErrorDetails.describe(error, chinese)); savingDialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true); storageFailure(error);
                         }
                     });
-                } catch (Exception error) { errorLabel.setText(error.getMessage()); }
+                } catch (Exception error) { errorLabel.setText(LocalizedFailure.message(error, chinese)); }
             }));
             dialog.setOnDismissListener(closed -> keys.setText(""));
             dialog.show();
@@ -1209,11 +1209,11 @@ public final class SettingsActivity extends Activity {
                     }
                     public void failed(Exception error) {
                         if (isDestroyed()) return;
-                        errorLabel.setText(ErrorDetails.describe(error)); savingDialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true); storageFailure(error);
+                        errorLabel.setText(ErrorDetails.describe(error, chinese)); savingDialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true); storageFailure(error);
                     }
                 });
             }
-            catch (Exception error) { errorLabel.setText(error.getMessage()); }
+            catch (Exception error) { errorLabel.setText(LocalizedFailure.message(error, chinese)); }
         })); dialog.setOnDismissListener(closed -> source.setText(""));
         dialog.show(); dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
     }

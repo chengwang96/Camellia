@@ -69,20 +69,24 @@ public enum LocalChatConfigError: Error, Equatable, CustomStringConvertible {
     case noKeys
 
     public var description: String {
+        message(chinese: AppLanguage.current.usesChinese)
+    }
+
+    public func message(chinese: Bool) -> String {
         switch self {
-        case .tooLarge: return "配置超过 2 MiB / Configuration exceeds 2 MiB"
-        case .malformedJSON: return "请粘贴完整 JSON 配置 / Paste the complete JSON configuration"
-        case .wrongFormat: return "需要电脑导出的 Camellia API 配置（版本 2）/ Expected a Camellia API routes v2 export"
-        case .missingProviders: return "配置缺少 providers / Missing providers"
-        case .invalidStructure: return "供应商、模型或密钥格式不正确 / Invalid provider, model or key structure"
-        case .duplicateProvider: return "供应商 ID 重复或为空 / Duplicate or empty provider ID"
-        case .unsupportedProtocol: return "不支持此 API 协议 / Unsupported API protocol"
-        case .invalidKey: return "密钥为空或含非法字符 / Empty or invalid API key"
-        case .invalidModel: return "模型 ID 无效或重复 / Invalid or duplicate model ID"
-        case .unsupportedModelProtocol: return "不支持此模型协议 / Unsupported model protocol"
-        case .invalidURL: return "API 地址无效 / Invalid API URL"
-        case .insecureURL: return "远程 API 必须使用 HTTPS，地址不能含凭据或查询参数 / Remote APIs require HTTPS without credentials or query parameters"
-        case .noKeys: return "没有启用的 API 密钥 / No enabled API keys"
+        case .tooLarge: return chinese ? "配置超过 2 MiB" : "Configuration exceeds 2 MiB"
+        case .malformedJSON: return chinese ? "请粘贴完整 JSON 配置" : "Paste the complete JSON configuration"
+        case .wrongFormat: return chinese ? "需要电脑导出的 Camellia API 配置（版本 2）" : "Expected a Camellia API routes v2 export"
+        case .missingProviders: return chinese ? "配置缺少 providers" : "Missing providers"
+        case .invalidStructure: return chinese ? "供应商、模型或密钥格式不正确" : "Invalid provider, model or key structure"
+        case .duplicateProvider: return chinese ? "供应商 ID 重复或为空" : "Duplicate or empty provider ID"
+        case .unsupportedProtocol: return chinese ? "不支持此 API 协议" : "Unsupported API protocol"
+        case .invalidKey: return chinese ? "密钥为空或含非法字符" : "Empty or invalid API key"
+        case .invalidModel: return chinese ? "模型 ID 无效或重复" : "Invalid or duplicate model ID"
+        case .unsupportedModelProtocol: return chinese ? "不支持此模型协议" : "Unsupported model protocol"
+        case .invalidURL: return chinese ? "API 地址无效" : "Invalid API URL"
+        case .insecureURL: return chinese ? "远程 API 必须使用 HTTPS，地址不能含凭据或查询参数" : "Remote APIs require HTTPS without credentials or query parameters"
+        case .noKeys: return chinese ? "没有启用的 API 密钥" : "No enabled API keys"
         }
     }
 

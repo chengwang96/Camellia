@@ -92,7 +92,8 @@
   // Keep the original textarea as the form/draft value and the default editing
   // surface. Only drafts with references need a rich editing surface. Selection
   // offsets use the serialized text on both sides of that transition.
-  function create(input, { files, select, restoreFiles, removalUndo, preview, remove, removeComposerAttachments, onChange } = {}) {
+  function create(input, { files, select, restoreFiles, removalUndo, preview, remove, removeComposerAttachments,
+    showRemove = true, onChange } = {}) {
     const removeMany = removeComposerAttachments || ((numbers, removeText = false) => {
       for (const number of numbers) remove?.(number, removeText);
     });
@@ -192,7 +193,8 @@
         : { start: input.selectionStart, end: input.selectionEnd };
       rendered = input.value;
       if (inline || !surface.hidden) {
-        surface.replaceChildren(...(inline ? parts.map(part => part.file ? referenceChip(part, true, preview, removeMany) : part.text) : []));
+        surface.replaceChildren(...(inline ? parts.map(part => part.file
+          ? referenceChip(part, true, preview, showRemove ? removeMany : null) : part.text) : []));
         // Chromium otherwise places the caret before a terminal line break.
         if (inline && rendered.endsWith('\n')) surface.append(document.createElement('br'));
         input.hidden = inline; surface.hidden = !inline;
@@ -205,7 +207,7 @@
       if (nextKey !== detachedKey) {
         detachedKey = nextKey;
         detached.hidden = !detachedItems.length;
-        detached.replaceChildren(...detachedItems.map(item => referenceChip(item, true, preview, removeMany, true)));
+        detached.replaceChildren(...detachedItems.map(item => referenceChip(item, true, preview, showRemove ? removeMany : null, true)));
       }
     }
 
@@ -286,8 +288,10 @@
     surface.addEventListener('drop', event => event.preventDefault());
     surface.addEventListener('paste', event => {
       if (event.defaultPrevented) return;
+      const data = event.clipboardData, items = Array.from(data?.items || []);
+      if (items.some(item => item.kind === 'file')) return;
       event.preventDefault();
-      const text = event.clipboardData?.getData('text/plain');
+      const text = data?.getData('text/plain');
       if (text) insert(text.replace(/\r\n?/g, '\n'));
     });
     for (const eventName of ['copy', 'cut']) surface.addEventListener(eventName, event => {

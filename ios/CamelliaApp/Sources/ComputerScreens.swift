@@ -354,7 +354,7 @@ private struct ComputerManagePanel: View {
                            ? "取一个容易辨认的备注，仅在这台平板上显示，不会改变电脑自己的名称。"
                            : "取一个容易辨认的备注，仅在这台手机上显示，不会改变电脑自己的名称。"),
                        localized: true)
-                Text("电脑名称：" + computer.computerName)
+                Text("电脑名称：\(computer.computerName)")
                     .font(.system(size: Palette.textSmall))
                     .foregroundColor(Palette.secondary)
                     .padding(.bottom, 4)
@@ -584,11 +584,11 @@ struct PairingView: View {
                                     .font(.system(size: Palette.textDialog))
                                     .foregroundColor(Palette.accent)
                                     .frame(width: 26, height: 26)
-                                Text("扫描电脑二维码")
+                                Text(LocalizedStringKey("扫描电脑二维码"))
                                     .font(.system(size: Palette.textRowStrong, weight: .medium))
                                     .foregroundColor(Palette.ink)
                             }
-                            Text("打开电脑「手机访问」生成二维码。\n扫描后自动发起配对。")
+                            Text(LocalizedStringKey("打开电脑「手机访问」生成二维码。\n扫描后自动发起配对。"))
                                 .font(.system(size: Palette.textBody))
                                 .foregroundColor(Palette.secondary)
                                 .lineSpacing(3)
@@ -1122,7 +1122,7 @@ struct SettingsView: View {
                         Text("跟随本机名称")
                             .font(.system(size: Palette.textBody))
                             .foregroundColor(Palette.ink)
-                        Text("关闭后保留内置 Tailscale 当前网络名，Camellia 名称仍会更新。")
+                        Text(LocalizedStringKey("关闭后保留内置 Tailscale 当前网络名，Camellia 名称仍会更新。"))
                             .font(.system(size: Palette.textSmall))
                             .foregroundColor(Palette.secondary)
                     }

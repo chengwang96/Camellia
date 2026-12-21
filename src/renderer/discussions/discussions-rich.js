@@ -44,10 +44,14 @@ window.CamelliaDiscussionRich = { create({ getGroup, call, mutate, getAttachment
     try {
       const paths = [];
       for (const file of files) {
-        let path; try { path = desktop.attachmentPath(file); } catch { /* pasted bitmap */ }
-        if (!path && file.type.startsWith('image/')) {
-          const result = await desktop.saveClipboardImage({ type: file.type, bytes: new Uint8Array(await file.arrayBuffer()) });
-          if (!result.ok) throw new Error(result.error); path = result.attachment.path;
+        let path; try { path = desktop.attachmentPath(file); } catch { /* pasted bytes */ }
+        if (!path) {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          let result;
+          if (file.type.startsWith('image/')) result = await desktop.saveClipboardImage({ type: file.type, bytes });
+          if (!result?.ok) result = await desktop.saveClipboardFile({ name: file.name, type: file.type, bytes });
+          if (!result.ok) throw new Error(result.error);
+          path = result.attachment.path;
         }
         if (!path) throw new Error(t('Could not attach the pasted file.')); paths.push(path);
       }

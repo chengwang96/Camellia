@@ -24,19 +24,19 @@ final class ChatAttachments {
     }
 
     static void validate(Context context, List<String> images, List<JSONObject> documents, boolean remote) throws IOException {
-        if (images.size() + documents.size() > MAX_COUNT) throw new IOException("每条消息最多 20 个附件 / Up to 20 attachments per message");
+        if (images.size() + documents.size() > MAX_COUNT) throw new LocalizedFailure.IO("每条消息最多 20 个附件", "Up to 20 attachments per message");
         long total = 0;
         for (String image : images) {
             long size = AttachmentStore.size(context, image);
-            if (size > IMAGE_MAX_BYTES) throw new IOException("图片压缩后不能超过 4 MiB / Compressed image exceeds 4 MiB");
+            if (size > IMAGE_MAX_BYTES) throw new LocalizedFailure.IO("图片压缩后不能超过 4 MiB", "Compressed image exceeds 4 MiB");
             total += size;
         }
         for (JSONObject document : documents) {
             long size = AttachmentStore.size(context, document.optString("data"));
-            if (size > DOCUMENT_MAX_BYTES) throw new IOException("单个文档不能超过 10 MiB / Document exceeds 10 MiB");
+            if (size > DOCUMENT_MAX_BYTES) throw new LocalizedFailure.IO("单个文档不能超过 10 MiB", "Document exceeds 10 MiB");
             total += size;
         }
-        if (remote && total > REMOTE_MAX_BYTES) throw new IOException("远程附件合计不能超过 32 MiB / Remote attachments exceed 32 MiB total");
+        if (remote && total > REMOTE_MAX_BYTES) throw new LocalizedFailure.IO("远程附件合计不能超过 32 MiB", "Remote attachments exceed 32 MiB total");
     }
 
     static int remoteCount(boolean expanded, boolean files, boolean multiImage) {
@@ -49,17 +49,17 @@ final class ChatAttachments {
         if (expanded) return;
         int count = remoteCount(false, files, multiImage);
         if (images.size() + documents.size() > count)
-            throw new IOException("当前电脑最多 " + count + " 个附件，更新电脑端可提高限额 / This desktop supports " + count + " attachments; update it for higher limits");
+            throw new LocalizedFailure.IO("当前电脑最多 " + count + " 个附件，更新电脑端可提高限额", "This desktop supports " + count + " attachments; update it for higher limits");
         if (files) {
             long total = 0;
             for (String image : images) total += AttachmentStore.size(context, image);
             for (JSONObject document : documents) total += AttachmentStore.size(context, document.optString("data"));
             if (total > LEGACY_REMOTE_BYTES)
-                throw new IOException("当前电脑附件合计最多 8 MiB，更新电脑端可提高至 32 MiB / This desktop supports 8 MiB total; update it for 32 MiB");
+                throw new LocalizedFailure.IO("当前电脑附件合计最多 8 MiB，更新电脑端可提高至 32 MiB", "This desktop supports 8 MiB total; update it for 32 MiB");
         } else {
-            if (!documents.isEmpty()) throw new IOException("发送文档需要更新并重启电脑端 / Update and restart the desktop to send documents");
+            if (!documents.isEmpty()) throw new LocalizedFailure.IO("发送文档需要更新并重启电脑端", "Update and restart the desktop to send documents");
             for (String image : images) if (AttachmentStore.size(context, image) > 1024 * 1024)
-                throw new IOException("当前电脑每张图片最多 1 MiB，更新电脑端可提高限额 / This desktop supports 1 MiB per image; update it for higher limits");
+                throw new LocalizedFailure.IO("当前电脑每张图片最多 1 MiB，更新电脑端可提高限额", "This desktop supports 1 MiB per image; update it for higher limits");
         }
     }
 

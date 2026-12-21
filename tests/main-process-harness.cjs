@@ -38,7 +38,7 @@ function createHarness(existingRoot, { respondToInterrupts = false, clearGoogleC
     nativeTheme: { themeSource: 'system' },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     Menu: { buildFromTemplate: template => template, setApplicationMenu(menu) { this.current = menu; } },
-    ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
+    ipcMain: { handle: (channel, handler) => handlers.set(channel, handler), on() {} },
     dialog: { showOpenDialog: async (...args) => dialogBehavior.open(...args), showSaveDialog: async (...args) => dialogBehavior.save(...args),
       showMessageBox: async (...args) => dialogBehavior.message(...args) },
   };

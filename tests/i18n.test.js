@@ -42,6 +42,24 @@ test('UI translations preserve values and fall back to English for unknown copy'
   assert.equal(translate('未收录的中文', 'en'), '未收录的中文');
 });
 
+test('dynamic labels round-trip without changing names, numbers, or diagnostics', () => {
+  const cases = [
+    ['sk-…0000 · Leave blank to keep', 'sk-…0000 · 留空保留'],
+    ['Enable key 3', '启用第 3 个密钥'],
+    ['Context window 2', '第 2 个模型的上下文窗口'],
+    ['Claude Code reasoning level', 'Claude Code 推理等级'],
+    ['Router port 8788 failed to start (EADDRINUSE)', '路由服务无法在端口 8788 上启动（EADDRINUSE）'],
+    ['Paragraph 42, read-only', '第 42 段，只读'],
+    ['Selected 1 message', '已选 1 条消息'],
+    ['Selected 12 messages', '已选 12 条消息'],
+    ['Play video · sample.mp4', '播放视频 · sample.mp4'],
+  ];
+  for (const [en, zh] of cases) {
+    assert.equal(translate(en, 'zh-CN'), zh);
+    assert.equal(translate(zh, 'en'), en);
+  }
+});
+
 test('command, navigation and preview copy is localized in both languages', () => {
   const copy = {
     'Find files on this computer and download them': '查找此电脑上的文件并下载',
@@ -57,6 +75,11 @@ test('command, navigation and preview copy is localized in both languages', () =
     'Copy snapshot': '复制快照',
     'Export HTML': '导出 HTML',
     'Reset state': '重置状态',
+    'Queued tasks': '队列任务',
+    '{0} queued task': '{0} 个队列任务',
+    '{0} queued tasks': '{0} 个队列任务',
+    'Collapse queue': '收起队列',
+    'Expand queue': '展开队列',
   };
   for (const [source, translated] of Object.entries(copy)) {
     assert.equal(translate(source, 'zh-CN'), translated);

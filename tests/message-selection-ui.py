@@ -185,6 +185,18 @@ with sync_playwright() as p:
     expect(page.locator('#chat')).to_have_class(re.compile('message-selection-mode'))
     expect(page.locator('.message-select-check[aria-pressed="true"]')).to_have_count(3)
 
+    # Switching language must keep both the selection and its accessible labels.
+    for language, count_text, cancel, copy, export, delete, leave in [
+        ('zh-CN', '已选 3 条消息', '取消', '复制', '导出', '删除', '退出多选'),
+        ('en', 'Selected 3 messages', 'Cancel', 'Copy', 'Export', 'Delete', 'Exit selection')
+    ]:
+        page.evaluate('lang => CamelliaI18n.setLanguage(lang)', language)
+        expect(page.locator('.message-selection-count')).to_have_text(count_text)
+        expect(page.locator('.message-selection-cancel')).to_have_text(cancel)
+        for action, title in [('copy', copy), ('export', export), ('delete', delete), ('exit', leave)]:
+            expect(page.locator(f'[data-ms-action="{action}"]')).to_have_attribute('title', title)
+        expect(page.locator('.message-select-check[aria-pressed="true"]')).to_have_count(3)
+
     # Exit, then drag from a clean state over every row. Height is the hit
     # test, so the pointer can stay far left of the bubbles.
     page.keyboard.press('Escape')

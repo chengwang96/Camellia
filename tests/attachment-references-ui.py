@@ -24,6 +24,10 @@ bridge += r"""(() => {
     return {ok:true, file:{name:path.split('/').pop(), path, kind:'image', url:IMAGE_URL, size:100}};
   };
   window.dshDesktop.saveClipboardImage = () => new Promise(resolve => { window.saveImage = resolve; });
+  window.dshDesktop.saveClipboardFile = async ({name,type}) => {
+    window.pastedFile = {name,type};
+    return {ok:true,attachment:{path:'D:/Fixture/'+name,name}};
+  };
   const command = window.dshDesktop.conversationCommand;
   window.dshDesktop.conversationCommand = async request => {
     if (request.action === 'send') {
@@ -53,6 +57,53 @@ def assert_aligned(chip):
       return a.y + a.height / 2 - b.y - b.height / 2;
     }""")
     assert abs(delta) < 1.6, delta
+
+
+def assert_chip_flush(bubble):
+    # A chip beside text must not reserve extra inline space after the final
+    # glyph. This happened when its percentage max-width was resolved against
+    # the shrink-to-fit bubble in Chromium.
+    metrics = bubble.evaluate("""bubble => {
+      const block = bubble.querySelector('.md-paragraph');
+      const range = document.createRange();
+      range.selectNodeContents(block);
+      const lines = [...range.getClientRects()].filter(rect => rect.width);
+      const text = lines[lines.length - 1];
+      if (!text) return null;
+      const bubbleRight = bubble.getBoundingClientRect().right;
+      return {
+        content: bubbleRight - parseFloat(getComputedStyle(bubble).paddingRight),
+        block: block.getBoundingClientRect().right,
+        text: text.right,
+      };
+    }""")
+    assert metrics, metrics
+    assert abs(metrics['content'] - metrics['block']) < 1.5, metrics
+    assert abs(metrics['content'] - metrics['text']) < 1.5, metrics
+
+
+def assert_attachment_layout(row):
+    # The message, composer, editor and queue use the same attachment chip.
+    # A chip must stay on one line, inside its container, and must not leave a
+    # tail after the last visible text.
+    layout = row.evaluate("""row => {
+      const bubbles = [...row.querySelectorAll('.bubble')];
+      const editor = row.querySelector('.attachment-editor');
+      const host = bubbles.length ? bubbles : [editor, row].filter(Boolean);
+      const chips = [...row.querySelectorAll('.attachment-ref-chip')];
+      const docOverflow = document.documentElement.scrollWidth > innerWidth;
+      const chipOverflow = chips.some(chip => chip.scrollWidth > chip.clientWidth + 1);
+      const multiline = chips.some(chip => chip.getBoundingClientRect().height > 32);
+      const outside = chips.some(chip => {
+        const rect = chip.getBoundingClientRect();
+        return host.some(node => {
+          const bounds = node.getBoundingClientRect();
+          return rect.left < bounds.left - 1 || rect.right > bounds.right + 1;
+        });
+      });
+      return { docOverflow, chipOverflow, multiline, outside };
+    }""")
+    assert not any(layout.values()), layout
 
 
 with sync_playwright() as playwright:
@@ -192,6 +243,19 @@ with sync_playwright() as playwright:
         page.locator('#fileViewerClose').click()
         assert page.evaluate('opened') == [files[2], files[0], 'D:/Fixture/package.7z']
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        if width >= 960:
+            page.evaluate("""([path, name]) => addUser(
+              '[Attachment #1] 我想和你讨论一下这个问题和方案',
+              [{attachmentNumber:1, name, path, kind:'image'}], {seq:6})""",
+                          [files[2], files[2].split('/')[-1]])
+            row = page.locator('#chat .msg-user').last
+            page.wait_for_timeout(50)
+            assert_chip_flush(row.locator('.bubble'))
+        page.evaluate("""() => {
+          const long = 'pasted-image-1797430231383-78b1b0b4-6254-49e0-9e65-be804b145246.png';
+          addUser('[Attachment #1] 好', [{attachmentNumber:1, name:long, path:'D:/Fixture/' + long, kind:'image'}]);
+        }""")
+        assert_attachment_layout(page.locator('#chat .msg-user').last)
         page.close()
 
     # A restored message may predate continuous numbering. Exercise adjacent,
@@ -293,6 +357,18 @@ with sync_playwright() as playwright:
     file_chip.hover()
     expect(tooltip).to_have_text('D:/Fixture/notes.txt')
     file_chip.evaluate('el => el.remove()')
+    # A non-image clipboard file is persisted and inserted through the same
+    # attachment path as the native picker.
+    page.evaluate("""() => {
+      const data=new DataTransfer();
+      data.items.add(new File([new Uint8Array([37,80,68,70])],'brief.pdf',{type:'application/pdf'}));
+      composerEditor.active().dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));
+    }""")
+    page.wait_for_function("attachments.some(file => file.name === 'brief.pdf')")
+    assert page.evaluate('pastedFile.name') == 'brief.pdf'
+    assert page.evaluate('pastedFile.type') == 'application/pdf'
+    assert page.evaluate("input.value.includes('[Attachment #3]')")
+    expect(rich.locator('.attachment-ref-name').filter(has_text='brief.pdf')).to_be_visible()
     # Any format, including a video, is inserted at the caret even when its
     # bytes cannot be previewed in the composer.
     page.evaluate("input.setSelectionRange(input.value.length, input.value.length)")

@@ -503,7 +503,7 @@ public final class MainActivity extends Activity {
             if (credentials.has("address")) new Endpoint(credentials.getString("address"));
         } catch (Exception error) {
             credentials = new JSONObject();
-            recovery = ErrorDetails.withSummary(tr("无法解密设备凭据，请重新配对。", "Device credentials could not be decrypted. Pair again."), error);
+            recovery = ErrorDetails.withSummary(chinese, tr("无法解密设备凭据，请重新配对。", "Device credentials could not be decrypted. Pair again."), error);
         }
         if (saved != null && credentials.has("token")) {
             conversationId = saved.getString("conversationId");
@@ -2140,7 +2140,7 @@ public final class MainActivity extends Activity {
 
     private void homeConversationMenuFailure(Exception error) {
         new CamelliaDialog.Builder(this).setTitle(tr("无法打开会话操作", "Conversation actions unavailable"))
-            .setMessage(ErrorDetails.withSummary(tr("请检查对应电脑的连接及控制权限。", "Check this computer's connection and control permission."), error))
+            .setMessage(ErrorDetails.withSummary(chinese, tr("请检查对应电脑的连接及控制权限。", "Check this computer's connection and control permission."), error))
             .setPositiveButton(tr("知道了", "OK"), null).show();
     }
 
@@ -2870,7 +2870,7 @@ public final class MainActivity extends Activity {
                         : error instanceof IllegalStateException ? error.getMessage() : RemoteApi.failureMessage(error, chinese);
                     runOnUiThread(() -> {
                         if (isFinishing() || isDestroyed()) return;
-                        feedback.setText(ErrorDetails.withSummary(message, error)); feedback.setTextColor(Palette.of(this).error);
+                        feedback.setText(ErrorDetails.withSummary(chinese, message, error)); feedback.setTextColor(Palette.of(this).error);
                         cancel.setEnabled(true); cancel.setText(tr("关闭", "Close")); dialog.setCancelable(true);
                     });
                 } finally { statusClients.remove(client); client.cancel(); }
@@ -3025,7 +3025,7 @@ public final class MainActivity extends Activity {
                 else store.rename(computer.getString("address"), value);
                 credentials = store.load();
                 dialog.dismiss(); computersScreen(); refreshComputers();
-            } catch (Exception error) { feedback.setText(ErrorDetails.withSummary(tr("保存失败，请重试", "Could not save. Try again"), error)); }
+            } catch (Exception error) { feedback.setText(ErrorDetails.withSummary(chinese, tr("保存失败，请重试", "Could not save. Try again"), error)); }
         });
         name.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         name.setOnEditorActionListener((view, action, event) -> {
@@ -4158,7 +4158,7 @@ public final class MainActivity extends Activity {
     private void showLanVerificationFailure(LanDiscovery.Service service, Exception error, boolean canRepair) {
         setPairingBusy(false);
         String detail = error instanceof RemoteApi.Failure ? RemoteApi.failureMessage(error, chinese)
-            : ErrorDetails.withSummary(RemoteApi.failureMessage(error, chinese), error);
+            : ErrorDetails.withSummary(chinese, RemoteApi.failureMessage(error, chinese), error);
         setStatusNotice(detail);
         CamelliaDialog.Builder dialog = new CamelliaDialog.Builder(this)
             .setTitle(tr("无法通过现有配对直连", "Could not connect with this pairing"));
@@ -5813,7 +5813,7 @@ public final class MainActivity extends Activity {
                     try { mergeEncodedAttachments(encodedImages, documents); }
                     finally { imported.close(); }
                 });
-            } catch (Exception error) { ChatAttachments.discard(this, encodedImages, documents); imported.close(); problem = ErrorDetails.withSummary(tr("无法添加附件。", "Cannot add attachment."), error); }
+            } catch (Exception error) { ChatAttachments.discard(this, encodedImages, documents); imported.close(); problem = ErrorDetails.withSummary(chinese, tr("无法添加附件。", "Cannot add attachment."), error); }
             finally { String failure = problem; runOnUiThread(() -> {
                 if (failure != null) attachmentReads.fail(key);
                 else if (!backgroundSave[0]) attachmentReads.finish(key);
@@ -6007,7 +6007,7 @@ public final class MainActivity extends Activity {
                 });
             } catch (Exception error) {
                 imported.close();
-                runOnUiThread(() -> setStatusError(ErrorDetails.withSummary(
+                runOnUiThread(() -> setStatusError(ErrorDetails.withSummary(chinese,
                     tr("无法保存粘贴的文本。", "Could not save the pasted text."), error)));
             }
         }, "camellia-paste-text").start();
@@ -6773,7 +6773,7 @@ public final class MainActivity extends Activity {
             } catch (Exception error) {
                 deliver(ticket, () -> {
                     if (api != client || !target.equals(conversationId) || !request.scope.equals(replyReadScope(target)) || !replyReadSync.failed(request)) return;
-                    replyReadError = ErrorDetails.withSummary(tr("已读状态未同步，刷新或重新连接后会重试。", "Read status was not synced. Refresh or reconnect to retry.") + " " + RemoteApi.failureMessage(error, chinese), error);
+                    replyReadError = ErrorDetails.withSummary(chinese, tr("已读状态未同步，刷新或重新连接后会重试。", "Read status was not synced. Refresh or reconnect to retry.") + " " + RemoteApi.failureMessage(error, chinese), error);
                     setStatusNotice(replyReadError);
                 });
             }
@@ -7791,7 +7791,7 @@ public final class MainActivity extends Activity {
     }
 
     private void reportError(String zh, String en, Exception error) {
-        setStatusError(ErrorDetails.withSummary(tr(zh, en), error));
+        setStatusError(ErrorDetails.withSummary(chinese, tr(zh, en), error));
     }
 
     private void updateControls() {
@@ -10557,7 +10557,7 @@ public final class MainActivity extends Activity {
                         if (!urgent) commandBusy = false;
                         if ("approve".equals(payload.optString("action"))) finishWorkQuestionSubmission(payload, false);
                         if (payload.optString("action").equals("send") || payload.optString("action").equals("resend")) outgoingState("unconfirmed");
-                        setStatusError(ErrorDetails.withSummary(tr("发送未确认：连接失败或超时。请重试同一请求，避免重复发送。", "Send unconfirmed: connection failed or timed out. Retry the same request to avoid duplicates."), error));
+                        setStatusError(ErrorDetails.withSummary(chinese, tr("发送未确认：连接失败或超时。请重试同一请求，避免重复发送。", "Send unconfirmed: connection failed or timed out. Retry the same request to avoid duplicates."), error));
                         updateControls();
                     }
                     int status = error instanceof RemoteApi.Failure ? ((RemoteApi.Failure) error).status : 0;
@@ -10662,7 +10662,7 @@ public final class MainActivity extends Activity {
                         commandBusy = false;
                         if (payload.optString("action").equals("send") || payload.optString("action").equals("resend"))
                             outgoingState("unconfirmed");
-                        setStatusError(ErrorDetails.withSummary(tr("发送未确认：连接失败或超时。请重试同一请求，避免重复发送。", "Send unconfirmed: connection failed or timed out. Retry the same request to avoid duplicates."), error));
+                        setStatusError(ErrorDetails.withSummary(chinese, tr("发送未确认：连接失败或超时。请重试同一请求，避免重复发送。", "Send unconfirmed: connection failed or timed out. Retry the same request to avoid duplicates."), error));
                         updateControls();
                     }
                     int status = error instanceof RemoteApi.Failure ? ((RemoteApi.Failure) error).status : 0;
@@ -10989,7 +10989,7 @@ public final class MainActivity extends Activity {
                 if (error == null) refreshNetwork(false);
                 else {
                     button.setChecked(EmbeddedNetwork.enabled());
-                    setStatusNotice(ErrorDetails.withSummary(tr("无法更新网络模式，请重试。", "Could not update network mode. Retry."), error));
+                    setStatusNotice(ErrorDetails.withSummary(chinese, tr("无法更新网络模式，请重试。", "Could not update network mode. Retry."), error));
                 }
             }));
         });
@@ -11005,7 +11005,7 @@ public final class MainActivity extends Activity {
                 stopNetwork(); int ticket = generation;
                 EmbeddedNetwork.forget().whenComplete((ignored, error) -> deliver(ticket, () -> {
                     if (error == null) reportNetwork(tr("已清除，请重新登录。", "Identity removed. Sign in again."));
-                    else reportNetwork(ErrorDetails.withSummary(tr("清除失败，请重试。", "Could not clear identity. Retry."), error));
+                    else reportNetwork(ErrorDetails.withSummary(chinese, tr("清除失败，请重试。", "Could not clear identity. Retry."), error));
                 }));
             }).show());
         LinearLayout about = settingsStyle.group(content, tr("关于", "About"));
@@ -11087,7 +11087,7 @@ public final class MainActivity extends Activity {
                     } else if (!state.optString("state").equals("Running")) handler.postDelayed(() -> refreshLoginStatus(ticket), 2000);
                     else reportNetwork(tr("已连接，可以返回配对。", "Connected. Return to pairing."));
                 });
-            } catch (Exception error) { deliver(ticket, () -> reportNetwork(ErrorDetails.withSummary(tr("登录连接中断，请重试。", "Login connection interrupted. Retry."), error))); }
+            } catch (Exception error) { deliver(ticket, () -> reportNetwork(ErrorDetails.withSummary(chinese, tr("登录连接中断，请重试。", "Login connection interrupted. Retry."), error))); }
         });
     }
 }

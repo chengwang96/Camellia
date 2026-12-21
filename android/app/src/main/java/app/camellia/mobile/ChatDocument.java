@@ -31,21 +31,22 @@ final class ChatDocument {
         String extension = extension(name);
         if (!TEXT.contains(extension) && !Arrays.asList("pdf", "docx", "xlsx", "pptx").contains(extension)
             && (local || !REMOTE_DOCUMENTS.contains(extension)))
-            throw new IOException(local ? "本机支持 PDF、DOCX、XLSX、PPTX 和文本；其他办公文档请先转换 / Local chat supports PDF, DOCX, XLSX, PPTX and text; convert other office documents first"
-                : "支持 PDF、Word、Excel、PPT、RTF、OpenDocument 和文本文件 / Choose a PDF, Word, Excel, PowerPoint, RTF, OpenDocument or text file");
-        if (declared > ChatAttachments.DOCUMENT_MAX_BYTES) throw new IOException("单个文档不能超过 10 MiB / Document exceeds 10 MiB");
+            throw local
+                ? new LocalizedFailure.IO("本机支持 PDF、DOCX、XLSX、PPTX 和文本；其他办公文档请先转换", "Local chat supports PDF, DOCX, XLSX, PPTX and text; convert other office documents first")
+                : new LocalizedFailure.IO("支持 PDF、Word、Excel、PPT、RTF、OpenDocument 和文本文件", "Choose a PDF, Word, Excel, PowerPoint, RTF, OpenDocument or text file");
+        if (declared > ChatAttachments.DOCUMENT_MAX_BYTES) throw new LocalizedFailure.IO("单个文档不能超过 10 MiB", "Document exceeds 10 MiB");
         byte[] bytes;
         try (InputStream input = context.getContentResolver().openInputStream(uri)) {
-            if (input == null) throw new IOException("Cannot open document");
+            if (input == null) throw new LocalizedFailure.IO("无法打开文档", "Cannot open document");
             bytes = bounded(input, ChatAttachments.DOCUMENT_MAX_BYTES);
         }
-        if (bytes.length == 0) throw new IOException("文档为空 / Document is empty");
+        if (bytes.length == 0) throw new LocalizedFailure.IO("文档为空", "Document is empty");
         String text = null;
         if (extension.equals("pdf")) {
-            if (bytes.length < 5 || !new String(bytes, 0, 5, StandardCharsets.US_ASCII).equals("%PDF-")) throw new IOException("PDF 文件无效 / Invalid PDF");
+            if (bytes.length < 5 || !new String(bytes, 0, 5, StandardCharsets.US_ASCII).equals("%PDF-")) throw new LocalizedFailure.IO("PDF 文件无效", "Invalid PDF");
         } else if (local) text = TEXT.contains(extension) ? decodeText(bytes) : officeText(context, extension, bytes);
-        if (text != null && blankText(text)) throw new IOException("未读到文档文字，请转换为 PDF / No document text found; convert it to PDF");
-        if (text != null && text.length() > MAX_TEXT) throw new IOException("文档文字过多，请拆分文件 / Too much document text; split the file");
+        if (text != null && blankText(text)) throw new LocalizedFailure.IO("未读到文档文字，请转换为 PDF", "No document text found; convert it to PDF");
+        if (text != null && text.length() > MAX_TEXT) throw new LocalizedFailure.IO("文档文字过多，请拆分文件", "Too much document text; split the file");
         String reference = AttachmentStore.save(context, bytes), textReference = null;
         try {
             JSONObject document = new JSONObject().put("name", name).put("data", reference).put("size", bytes.length)
@@ -73,7 +74,7 @@ final class ChatDocument {
     static byte[] bounded(InputStream input, int limit) throws IOException {
         ByteArrayOutputStream output = new ByteArrayOutputStream(); byte[] buffer = new byte[32768]; int count;
         while ((count = input.read(buffer)) != -1) {
-            if (output.size() + count > limit) throw new IOException("文件超过大小限制 / File exceeds size limit");
+            if (output.size() + count > limit) throw new LocalizedFailure.IO("文件超过大小限制", "File exceeds size limit");
             output.write(buffer, 0, count);
         }
         return output.toByteArray();
@@ -87,7 +88,7 @@ final class ChatDocument {
     }
 
     private static String checkedText(String text) throws IOException {
-        if (text.indexOf('\0') >= 0 || text.length() > MAX_TEXT) throw new IOException("文档不是文本或文字过多 / Document is not text or contains too much text");
+        if (text.indexOf('\0') >= 0 || text.length() > MAX_TEXT) throw new LocalizedFailure.IO("文档不是文本或文字过多", "Document is not text or contains too much text");
         return text;
     }
 

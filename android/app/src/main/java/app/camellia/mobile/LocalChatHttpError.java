@@ -1,15 +1,15 @@
 package app.camellia.mobile;
 
 import org.json.JSONObject;
-import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
 
-final class LocalChatHttpError extends IOException {
+final class LocalChatHttpError extends LocalizedFailure.IO {
     final boolean tryNextKey;
 
-    private LocalChatHttpError(String message, boolean tryNextKey) {
-        super(message); this.tryNextKey = tryNextKey;
+    private LocalChatHttpError(String zh, String en, boolean tryNextKey) {
+        super(zh, en);
+        this.tryNextKey = tryNextKey;
     }
 
     static LocalChatHttpError from(int status, String source, List<String> keys, String host, int attempt, int total) {
@@ -33,20 +33,40 @@ final class LocalChatHttpError extends IOException {
         boolean networkRestriction = evidence.matches("(?s).*(region|country|ip address|firewall|cloudflare|waf|地区|地域|防火墙).*");
         if (networkRestriction || html) { quota = false; authentication = false; }
         boolean quotaRejection = !html && !networkRestriction && explicitQuota && status >= 400 && status < 500;
-        String reason;
-        if (status == 401 || status == 403 && authentication) reason = "密钥认证被拒绝，请检查 API 密钥 / API key authentication rejected";
-        else if (status == 402 || status == 403 && quota || quotaRejection) reason = "额度或套餐权限不足，请检查供应商账户 / Check provider quota or subscription";
-        else if (status == 429) reason = "达到额度或速率限制 / Quota or rate limit reached";
-        else if (status == 403) reason = html
-            ? "服务商或网络网关拒绝访问；可能是 IP、地区或防护规则，并不能据此判断密钥错误 / Provider or gateway denied access; check network or region"
-            : "服务商拒绝访问；可能涉及模型权限、账户或网络限制 / Access denied; check model access, account or network restrictions";
-        else if (status >= 300 && status < 400) reason = "API 地址发生重定向，为保护密钥未跟随 / API redirect blocked to protect credentials";
-        else if (status >= 500) reason = "上游服务暂时异常，未自动重发 / Upstream error; not automatically resent";
-        else reason = "请检查 API 地址、模型及请求参数 / Check API URL, model and request parameters";
+        String zh, en;
+        if (status == 401 || status == 403 && authentication) {
+            zh = "密钥认证被拒绝，请检查 API 密钥";
+            en = "API key authentication rejected";
+        } else if (status == 402 || status == 403 && quota || quotaRejection) {
+            zh = "额度或套餐权限不足，请检查供应商账户";
+            en = "Check provider quota or subscription";
+        } else if (status == 429) {
+            zh = "达到额度或速率限制";
+            en = "Quota or rate limit reached";
+        } else if (status == 403) {
+            if (html) {
+                zh = "服务商或网络网关拒绝访问，请检查 IP、地区和网络防护规则";
+                en = "Provider or gateway denied access. Check IP address, region and network restrictions";
+            } else {
+                zh = "服务商拒绝访问；可能涉及模型权限、账户或网络限制";
+                en = "Access denied; check model access, account or network restrictions";
+            }
+        } else if (status >= 300 && status < 400) {
+            zh = "API 地址发生重定向，为保护密钥未跟随";
+            en = "API redirect blocked to protect credentials";
+        } else if (status >= 500) {
+            zh = "上游服务暂时异常，未自动重发";
+            en = "Upstream error; not automatically resent";
+        } else {
+            zh = "请检查 API 地址、模型及请求参数";
+            en = "Check API URL, model and request parameters";
+        }
         String safe = html ? "" : redact((type.trim() + " " + detail).trim(), keys);
-        String location = host + (total > 1 ? " · 密钥尝试 / Key attempt " + attempt + "/" + total : "");
-        return new LocalChatHttpError("API HTTP " + status + " · " + location + "\n" + reason
-            + (safe.isEmpty() ? "" : "\n服务商信息 / Provider: " + safe),
+        String prefix = "API HTTP " + status + " · " + host;
+        String progress = attempt + "/" + total;
+        return new LocalChatHttpError(
+            prefix + (total > 1 ? " · 尝试密钥 " + progress : "") + "\n" + zh + (safe.isEmpty() ? "" : "\n服务商信息：" + safe),
+            prefix + (total > 1 ? " · Key attempt " + progress : "") + "\n" + en + (safe.isEmpty() ? "" : "\nProvider: " + safe),
             !html && !networkRestriction && (status == 401 || status == 402 || status == 429 || status == 403 && (quota || authentication) || quotaRejection));
     }
 

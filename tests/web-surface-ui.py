@@ -408,6 +408,11 @@ with sync_playwright() as p:
         == page.evaluate("document.querySelector('[data-surface-option=web]').clientHeight")
     assert page.evaluate("[...document.querySelectorAll('#engineSwitch option')].map(option => option.textContent)") \
         == ['DeepSeek Web', 'Kimi Web', '豆包 Web']
+    expect(page.locator('#webSessionList')).to_have_attribute('aria-label', '网页会话')
+    expect(page.locator('#webSessionList span', has_text='网页会话')).to_have_count(1)
+    page.evaluate("window.CamelliaI18n.setLanguage('en')")
+    expect(page.locator('#webSessionList')).to_have_attribute('aria-label', 'Web conversations')
+    page.evaluate("window.CamelliaI18n.setLanguage('zh-CN')")
     page.locator('#webProviderButton').click()
     page.locator('.web-provider-menu-option', has_text='豆包 Web').click()
     page.wait_for_function("window.webCalls.some(call => call.action === 'provider' && call.payload.provider === 'doubao')")

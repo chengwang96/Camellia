@@ -7,9 +7,13 @@ public enum DownloadDirectory {
         case invalidFolder, expiredAccess
 
         public var description: String {
+            message(chinese: AppLanguage.current.usesChinese)
+        }
+
+        public func message(chinese: Bool) -> String {
             switch self {
-            case .invalidFolder: return "请选择可写入的文件夹 / Select a writable folder"
-            case .expiredAccess: return "下载目录访问已失效，请重新选择文件夹 / Folder access has expired; select the folder again"
+            case .invalidFolder: return chinese ? "请选择可写入的文件夹" : "Select a writable folder"
+            case .expiredAccess: return chinese ? "下载目录访问已失效，请重新选择文件夹" : "Folder access has expired; select the folder again"
             }
         }
     }

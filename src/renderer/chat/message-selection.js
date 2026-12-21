@@ -37,15 +37,15 @@ window.CamelliaMessageSelection = (() => {
     dock.hidden = true;
     dock.innerHTML = [
       '<div class="ms-actions">',
-      '<button type="button" data-ms-action="copy" title="' + t('Copy') + '">' +
+      '<button type="button" data-ms-action="copy" title="Copy" data-i18n-attrs="title">' +
         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>' +
-        '<span>' + t('Copy') + '</span></button>',
-      '<button type="button" data-ms-action="export" title="' + t('Export') + '">' +
+        '<span data-i18n>Copy</span></button>',
+      '<button type="button" data-ms-action="export" title="Export" data-i18n-attrs="title">' +
         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v11"/><path d="m8 10 4 4 4-4"/><path d="M5 19h14"/></svg>' +
-        '<span>' + t('Export') + '</span></button>',
-      '<button type="button" data-ms-action="delete" class="danger" title="' + t('Delete') + '">' +
+        '<span data-i18n>Export</span></button>',
+      '<button type="button" data-ms-action="delete" class="danger" title="Delete" data-i18n-attrs="title">' +
         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V5h6v2"/><path d="m7 7 1 13h8l1-13"/><path d="M10 11v5M14 11v5"/></svg>' +
-        '<span>' + t('Delete') + '</span></button>',
+        '<span data-i18n>Delete</span></button>',
       '<button type="button" data-ms-action="exit" title="Exit selection" data-i18n-attrs="title">' +
         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>' +
         '<span data-i18n>Exit</span></button>',
@@ -67,7 +67,8 @@ window.CamelliaMessageSelection = (() => {
     const cancelButton = document.createElement('button');
     cancelButton.type = 'button';
     cancelButton.className = 'message-selection-cancel';
-    cancelButton.textContent = t('Cancel');
+    cancelButton.dataset.i18n = '';
+    cancelButton.textContent = 'Cancel';
     const countLabel = document.createElement('span');
     countLabel.className = 'message-selection-count';
     header?.append(cancelButton, countLabel);
@@ -126,7 +127,7 @@ window.CamelliaMessageSelection = (() => {
         }
         cancelButton.hidden = !selecting;
         countLabel.hidden = !selecting;
-        countLabel.textContent = t('Selected {0} messages', selected.size);
+        countLabel.textContent = t(selected.size === 1 ? 'Selected 1 message' : 'Selected {0} messages', selected.size);
       }
       for (const row of currentRows) {
         if (selecting) ensureCheck(row);

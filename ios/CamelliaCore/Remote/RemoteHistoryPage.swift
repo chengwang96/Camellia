@@ -11,8 +11,8 @@ public struct RemoteHistoryPage: Sendable {
         case invalidPage, oversizedRecord
         public var errorDescription: String? {
             switch self {
-            case .invalidPage: return "电脑返回了无法继续的消息分页。"
-            case .oversizedRecord: return "更早消息中的单条记录超过显示上限。"
+            case .invalidPage: return AppLanguage.current.usesChinese ? "电脑返回了无法继续的消息分页。" : "Could not load the next page of messages from the computer."
+            case .oversizedRecord: return AppLanguage.current.usesChinese ? "更早消息中的单条记录超过显示上限。" : "An earlier message exceeds the display limit."
             }
         }
     }

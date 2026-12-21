@@ -284,6 +284,49 @@ test('delete-all keeps the event loop responsive and sends one sidebar refresh',
   assert.deepEqual(new Set(changes[0].data.ids), new Set(ids));
 });
 
+test('delete-all commits display metadata once for a large archived batch', async (t) => {
+  const h = setup(t);
+  const ids = Array.from({ length: 60 }, (_, index) => `coalesced-${index}`);
+  for (const id of ids) {
+    h.seedSession(id, h.folder('proj'), id);
+    h.call('claude-archive-session', { id });
+  }
+  const configFile = path.join(h.userData, 'desktop-config.json');
+  const original = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === configFile) reads++;
+    return original(file, ...args);
+  });
+  const res = await h.call('archived-session-action', { action: 'delete-all' });
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.deleted, ids.length);
+  assert.ok(reads < ids.length / 2, `expected coalesced config reads, saw ${reads}`);
+  assert.equal((await archivedList(h)).length, 0);
+});
+
+test('delete-all removes a large archived shared batch', async (t) => {
+  const h = setup(t);
+  const shared = h.api.sharedConversations;
+  const ids = [];
+  for (let index = 0; index < 30; index++) {
+    const c = shared.create('codex', null, `Shared ${index}`);
+    shared.append(c, { role: 'user', engine: 'codex', text: 'shared' });
+    shared.save(c);
+    shared.workspaces.archiveSession(c.id, true);
+    ids.push(c.id);
+  }
+  const res = await h.call('archived-session-action', { action: 'delete-all' });
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.deleted, ids.length);
+  for (const id of ids) {
+    assert.equal(shared.items.has(id), false);
+    assert.equal(fs.existsSync(path.join(shared.dir, id + '.json')), false);
+    assert.equal(fs.existsSync(path.join(shared.dir, id + '.jsonl')), false);
+  }
+  assert.equal((await archivedList(h)).length, 0);
+});
+
 test('delete-all stops at a busy conversation and reports the error', async (t) => {
   const h = setup(t);
   const file = h.seedSession('busy-peer', h.folder('proj'), 'Deletable');

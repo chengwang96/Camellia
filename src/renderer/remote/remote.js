@@ -938,6 +938,7 @@ function render() {
   if (!embedded) {
     document.documentElement.lang = language === 'en' ? 'en' : 'zh-CN';
     document.documentElement.dataset.theme = state.theme;
+    document.title = translate('title') + ' — Camellia';
   }
   renderCopy();
   renderOverview();

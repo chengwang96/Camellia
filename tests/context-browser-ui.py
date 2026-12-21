@@ -216,6 +216,8 @@ bridge = r"""(() => {
         allowSameEngine:false,reviewerEngine:'claude',model:'',mode:'standard',...payload}};
       if (action === 'review-start') return {ok:true,review:{id:'review-1',status:'running',
         reviewerEngine:'claude',mode:payload?.mode || 'standard',childConversationId:'review-child',
+        stage:'reviewing',progressText:'Reviewer is inspecting the change',startedAt:Date.now(),
+        progress:[{at:Date.now(),label:'Reading',detail:'src/app.js'}],
         target:{files:[{path:'src/app.js',status:' M'}]}}};
       if (action === 'review-status') return {ok:true,review:{id:'review-1',status:'completed',
         reviewerEngine:'claude',mode:'standard',report:{verdict:'changes_requested',summary:'A retry can duplicate work.',
@@ -386,7 +388,8 @@ with sync_playwright() as p:
     assert close_state == {'hidden': False, 'closing': True, 'open': False}, close_state
     expect(page.locator('#contextPanel')).to_be_hidden()
     assert page.locator('#reviewChip').count() == 0
-    page.locator('#reviewToggle').click()
+    expect(page.locator('#reviewToggle')).to_be_hidden()
+    page.locator('#reviewToggle').evaluate('node => node.click()')
     expect(page.locator('#reviewPanel')).to_be_visible()
     expect(page.locator('.review-consent-card')).to_be_visible()
     expect(page.locator('.review-consent-card')).to_contain_text('cross-engine review')
@@ -395,7 +398,8 @@ with sync_playwright() as p:
     page.locator('#reviewClose').click()
     page.locator('#workPanelToggle').click()
     expect(page.locator('#workPanel')).to_be_visible()
-    page.locator('#reviewToggle').click()
+    expect(page.locator('#reviewToggle')).to_be_hidden()
+    page.locator('#reviewToggle').evaluate('node => node.click()')
     expect(page.locator('#reviewPanel')).to_be_visible()
     expect(page.locator('#workPanel')).to_be_hidden()
     page.wait_for_timeout(300)
@@ -429,6 +433,10 @@ with sync_playwright() as p:
     expect(page.locator('#reviewMaxTokens, #reviewGate, #reviewTurnGate, #reviewOverrideGate')).to_have_count(0)
     page.locator('#reviewAdvanced').evaluate("node => { node.open = false; }")
     page.locator('#reviewStart').click()
+    expect(page.locator('.review-progress')).to_be_visible()
+    expect(page.locator('.review-progress-head strong')).to_have_text('Reviewer is inspecting the change')
+    expect(page.locator('.review-progress-latest')).to_contain_text('Reviewer is inspecting the change')
+    page.wait_for_function("document.querySelector('.review-elapsed')?.textContent !== 'Elapsed 0s'")
     expect(page.locator('#reviewStatus')).to_contain_text('Review completed')
     expect(page.locator('.review-report')).to_contain_text('A retry can duplicate work.')
     expect(page.locator('.review-finding')).to_contain_text('src/app.js:12')

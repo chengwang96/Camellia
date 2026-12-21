@@ -45,6 +45,7 @@ window.updateMigrationProgress = state => {
   const t = state.kind === 'plugins' ? { ...base, ...(pluginLabels[state.language] || pluginLabels.en) } : base;
   const complete = ['done', 'error', 'warning'].includes(state.stage);
   document.documentElement.lang = state.language === 'zh-CN' ? 'zh-CN' : 'en';
+  el('progress').setAttribute('aria-label', state.language === 'zh-CN' ? '迁移进度' : 'Migration progress');
   el('title').textContent = complete ? t[state.stage] : t.title;
   el('detail').textContent = (state.error || (state.stage === 'done' ? t.doneDetail : t.detail))
     + (state.rollbackError ? '\n' + state.rollbackError : '');

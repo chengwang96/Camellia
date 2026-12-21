@@ -243,7 +243,9 @@ token scoped to the opened page's folder and its subfolders; an existing page
 from inheriting Chromium's file-URL cross-origin restrictions. Pages needing a
 development server, CDN scripts, authentication or backend APIs are not
 equivalent to a full browser. Switching to static/source or closing the preview
-discards the current iframe. Static mode disables scripts.
+discards the current iframe. Static mode disables scripts. For a navigable
+localhost development server and page annotations, use the separate
+[project preview browser](design/project-browser.md).
 
 This aligns interactive HTML and source switching with the official file-preview
 description at https://developers.openai.com/codex/artifacts-viewer; the public

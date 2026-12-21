@@ -60,10 +60,12 @@ function closeTextPreviewEditors() {
 }
 
 window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create({
-  fileViewer, inputCard, mdRender, setStatus, finishPreviewResize = () => {}, beforeOpen = () => {}, onClose = () => {}, root = document
+  fileViewer, inputCard, mdRender, setStatus, finishPreviewResize = () => {}, beforeOpen = () => {}, onClose = () => {}, onCloseRequest = null, root = document
 }) {
   const $ = id => root.getElementById(id);
   const t = text => window.CamelliaI18n.t(text);
+  const paragraphLabel = block => t(block.locked ? 'Paragraph {0}, read-only' : 'Paragraph {0}')
+    .replace('{0}', String(block.index + 1));
   const body = $('fileViewerBody');
   const editButton = document.createElement('button');
   editButton.type = 'button'; editButton.id = 'fileViewerEdit'; editButton.className = 'file-preview-edit-button';
@@ -77,6 +79,12 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
     const id = pendingPreviewId;
     pendingPreviewId = null;
     if (id) void Promise.resolve(window.dshDesktop.previewFileCancel?.(id)).catch(() => {});
+  }
+  function cancelPreview() {
+    previewRequest++;
+    cancelPendingPreview();
+    markdownRender?.controller?.abort();
+    markdownRender = null;
   }
   let textEditor = null;
   let wordEditor = null;
@@ -671,7 +679,7 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
       block.number.textContent = String(cell.index + 1);
       block.original = result.paragraphs[cell.index] || '';
       block.input.value = block.original;
-      block.input.setAttribute('aria-label', t('Paragraph ') + (block.index + 1) + (block.locked ? ', ' + t('read-only') : ''));
+      block.input.setAttribute('aria-label', paragraphLabel(block));
     });
     updatePreviewMeta(previewedFile);
     editor.fitAll();
@@ -771,7 +779,7 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
         // WYSIWYG editor.
         row.title = t('Text only. Pictures and page breaks are shown in Preview and are not edited here.');
       }
-      input.setAttribute('aria-label', t('Paragraph ') + (data.index + 1) + (data.locked ? ', ' + t('read-only') : ''));
+      input.setAttribute('aria-label', paragraphLabel(data));
       input.addEventListener('input', () => {
         fitInput(input);
         editor.error = '';
@@ -1130,7 +1138,11 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
     }
     void startTextEdit();
   };
-  $('fileViewerClose').onclick = () => void closeFilePreview();
+  async function requestClosePreview() {
+    return onCloseRequest ? onCloseRequest() : closeFilePreview();
+  }
+
+  $('fileViewerClose').onclick = () => void requestClosePreview();
   $('fileViewerExternal').onclick = () => void openPreviewExternally();
   $('fileViewerReveal').title = revealLabel();
   $('fileViewerReveal').setAttribute('aria-label', revealLabel());
@@ -1142,7 +1154,7 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
       updateEditor(textEditor);
     }
     if (wordEditor) {
-      for (const block of wordEditor.blocks) block.input.setAttribute('aria-label', t('Paragraph ') + (block.index + 1));
+      for (const block of wordEditor.blocks) block.input.setAttribute('aria-label', paragraphLabel(block));
       updateWordEditor(wordEditor);
     }
   });
@@ -1156,8 +1168,8 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
   root.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || fileViewer.hidden || root.querySelector('dialog[open]')) return;
     if (textEditor || wordEditor) { event.preventDefault(); void showRenderedPreview(); }
-    else void closeFilePreview();
+    else void requestClosePreview();
   });
 
-  return { openFilePreview, closeFilePreview, openPreviewExternally, revealFile, revealLabel, formatFileSize, attachmentDragType };
+  return { openFilePreview, closeFilePreview, cancelPreview, openPreviewExternally, revealFile, revealLabel, formatFileSize, attachmentDragType };
 } };

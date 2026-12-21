@@ -213,7 +213,7 @@ public final class RemoteDiscussionsActivity extends Activity {
         root = column(); root.setTag("discussionStateLoadError"); root.setBackground(style.pageBackground());
         root.setGravity(Gravity.CENTER_VERTICAL); root.setPadding(dp(24), dp(24), dp(24), dp(24));
         root.addView(text(tr("群聊数据无法读取", "Discussion data unavailable"), 20, style.ink));
-        TextView details = text(ErrorDetails.withSummary(tr("无法读取或解密本地群聊数据，原数据已保留。", "Could not read or decrypt local discussion data. Stored data has been preserved."), error), 14, style.muted);
+        TextView details = text(ErrorDetails.withSummary(chinese, tr("无法读取或解密本地群聊数据，原数据已保留。", "Could not read or decrypt local discussion data. Stored data has been preserved."), error), 14, style.muted);
         details.setPadding(0, dp(16), 0, dp(20)); root.addView(details);
         root.addView(button(tr("重新读取", "Read again"), "discussionStateRetry", this::recreate));
         root.addView(button(tr("返回", "Back"), "discussionStateBack", this::finish));
@@ -227,19 +227,19 @@ public final class RemoteDiscussionsActivity extends Activity {
             JSONObject latest = stateStore.load(); latest.put(profileKey, profile);
             stateStore.save(latest); state = latest; return true;
         }
-        catch (Exception error) { showError(error.getMessage()); return false; }
+        catch (Exception error) { showError(LocalizedFailure.message(error, chinese)); return false; }
     }
     private void saveDraft() {
         if (!stateReady || groupId == null || composer == null) return;
         try { drafts.put(groupId, object("text", composer.input.getText().toString(), "selected", new JSONArray(selected), "mode", mode, "attachments", ChatAttachments.remote(images, documents))); persist(); }
-        catch (Exception error) { showError(error.getMessage()); }
+        catch (Exception error) { showError(LocalizedFailure.message(error, chinese)); }
     }
     private void restoreDraft() {
         selected.clear(); images.clear(); documents.clear(); mode = "parallel";
         composerAttachments.replace();
         JSONObject draft = groupId == null ? null : drafts.optJSONObject(groupId);
         if (draft == null) return;
-        try { ChatAttachments.restore(draft, images, documents); } catch (Exception error) { showError(error.getMessage()); }
+        try { ChatAttachments.restore(draft, images, documents); } catch (Exception error) { showError(LocalizedFailure.message(error, chinese)); }
         composerAttachments.replace(images, documents);
         mode = draft.optString("mode", "parallel");
         JSONArray ids = draft.optJSONArray("selected"); if (ids != null) for (int i = 0; i < ids.length(); i++) selected.add(ids.optString(i));
@@ -822,7 +822,7 @@ public final class RemoteDiscussionsActivity extends Activity {
                 parameters.put("attachments", ChatAttachments.remote(images, documents));
             }
             saveDraft(); submit("send", groupId, parameters);
-        } catch (Exception error) { showError(error.getMessage()); }
+        } catch (Exception error) { showError(LocalizedFailure.message(error, chinese)); }
     }
     private void renderTools(LinearLayout block, JSONObject delivery) {
         for (JSONObject tool : rows(delivery.optJSONArray("tools"))) {
@@ -892,7 +892,7 @@ public final class RemoteDiscussionsActivity extends Activity {
             persist();
         } catch (Exception error) {
             ChatAttachments.discard(this, nextImages, nextDocuments);
-            handler.post(() -> { if (foreground && !isDestroyed()) showError(error.getMessage()); });
+            handler.post(() -> { if (foreground && !isDestroyed()) showError(LocalizedFailure.message(error, chinese)); });
             imported.close();
             return;
         }
@@ -944,7 +944,7 @@ public final class RemoteDiscussionsActivity extends Activity {
                 });
             } catch (Exception error) {
                 imported.close();
-                runOnUiThread(() -> showError(ErrorDetails.withSummary(
+                runOnUiThread(() -> showError(ErrorDetails.withSummary(chinese,
                     tr("无法保存粘贴的文本。", "Could not save the pasted text."), error)));
             }
         }, "camellia-paste-text").start();
@@ -990,7 +990,7 @@ public final class RemoteDiscussionsActivity extends Activity {
             } else intent = new android.content.Intent(android.content.Intent.ACTION_GET_CONTENT).setType("*/*")
                 .addCategory(android.content.Intent.CATEGORY_OPENABLE).putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE, true);
             startActivityForResult(intent, 810 + kind);
-        } catch (Exception error) { showError(error.getMessage()); }
+        } catch (Exception error) { showError(LocalizedFailure.message(error, chinese)); }
     }
     @Override protected void onActivityResult(int request, int result, android.content.Intent data) {
         super.onActivityResult(request, result, data);
@@ -1041,12 +1041,12 @@ public final class RemoteDiscussionsActivity extends Activity {
                         if (!persist()) throw new java.io.IOException("Could not save the attachment draft");
                         saved = true;
                         renderAttachments();
-                    } catch (Exception error) { attachmentReads.fail(target); ChatAttachments.discard(this, nextImages, nextDocuments); showError(error.getMessage()); imported.close(); }
+                    } catch (Exception error) { attachmentReads.fail(target); ChatAttachments.discard(this, nextImages, nextDocuments); showError(LocalizedFailure.message(error, chinese)); imported.close(); }
                     finally { if (saved) attachmentReads.finish(target); controls(); }
                 });
             } catch (Exception error) {
                 ChatAttachments.discard(this, nextImages, nextDocuments); imported.close();
-                String message = error.getMessage();
+                String message = LocalizedFailure.message(error, chinese);
                 runOnUiThread(() -> { attachmentReads.fail(target);
                     if (!isDestroyed()) { showError(message); controls(); } });
             }
@@ -1273,7 +1273,7 @@ public final class RemoteDiscussionsActivity extends Activity {
             if (id != null) command.put("id", id); pending.put(requestId, command);
             if (!persist()) { pending.remove(requestId); controls(); return; }
         }
-        catch (Exception error) { showError(error.getMessage()); return; }
+        catch (Exception error) { showError(LocalizedFailure.message(error, chinese)); return; }
         sendCommand(requestId);
     }
     private void sendCommand(String requestId) {
@@ -1373,7 +1373,7 @@ public final class RemoteDiscussionsActivity extends Activity {
             nextProfile.put("pending", nextPending).put("drafts", nextDrafts); nextState.put(profileKey, nextProfile);
             stateStore.save(nextState);
             state = nextState; profile = nextProfile; pending = nextPending; drafts = nextDrafts; stateAttachments.replace(profile);
-        } catch (Exception error) { uncertain.add(requestId); showError(error.getMessage()); controls(); return; }
+        } catch (Exception error) { uncertain.add(requestId); showError(LocalizedFailure.message(error, chinese)); controls(); return; }
         if (completed) {
             lastError = ""; workStatus.clear();
             if (action.equals("send") && target.equals(groupId)) {
