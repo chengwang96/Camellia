@@ -29,10 +29,10 @@ final class OfficeImports {
                 byte[] buffer = new byte[32768]; int total = 0, count;
                 while (true) {
                     OfficeDocument.checkInterrupted(); count = input.read(buffer); OfficeDocument.checkInterrupted(); if (count == -1) break;
-                    if (count > OfficeDocument.MAX_FILE - total) throw new IOException("单个文档不能超过 10 MiB / Document exceeds 10 MiB");
+                    if (count > OfficeDocument.MAX_FILE - total) throw new LocalizedFailure.IO("单个文档不能超过 10 MiB", "Document exceeds 10 MiB");
                     output.write(buffer, 0, count); total += count;
                 }
-                if (total == 0) throw new IOException("文档为空 / Document is empty");
+                if (total == 0) throw new LocalizedFailure.IO("文档为空", "Document is empty");
             }
             complete = true; return staged;
         } finally { if (!complete) staged.close(); }

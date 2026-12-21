@@ -216,18 +216,54 @@ async function listArchived() {
   return sessions.sort((a, b) => b.archivedAt - a.archivedAt || a.id.localeCompare(b.id));
 }
 
-// Permanent delete: transcript file plus every display-metadata entry.
-async function removeSession(id) {
+function forgetSessionMeta(meta, ids) {
+  for (const id of ids) {
+    for (const key of ['titles', 'archived', 'pinned', 'sessionWorkspace', 'sessionCwd']) delete meta[key][id];
+    for (const group of Object.keys(meta.sessionOrder)) meta.sessionOrder[group] = meta.sessionOrder[group].filter(entry => entry !== id);
+  }
+}
+
+function assertDeletable(id) {
   if (!validSessionId(id)) throw new Error("Invalid session");
   const session = getSession();
   const liveId = session && (session.sessionId || session.opts?.sessionId);
   if (session && session.running && liveId === id) throw new Error("Wait for the response to finish or stop it before deleting this conversation");
+}
+
+// Permanent delete: transcript file plus every display-metadata entry.
+async function removeSession(id) {
+  assertDeletable(id);
   const removed = history.remove ? await history.remove(id) : false;
   saveSessionMeta((m) => {
-    for (const key of ['titles', 'archived', 'pinned', 'sessionWorkspace', 'sessionCwd']) delete m[key][id];
-    for (const group of Object.keys(m.sessionOrder)) m.sessionOrder[group] = m.sessionOrder[group].filter(entry => entry !== id);
+    forgetSessionMeta(m, [id]);
   });
   return { ok: true, removed: Boolean(removed) };
+}
+
+// Batch removal keeps the per-file safety check, but commits the display
+// metadata once. A large archived queue otherwise rewrites the full settings
+// file for every transcript and can block the main process.
+async function removeSessions(ids, onProgress = () => {}) {
+  const unique = [...new Set(ids)];
+  for (const id of unique) assertDeletable(id);
+  const removed = new Map();
+  const deleted = new Set();
+  const completed = [];
+  try {
+    for (const id of unique) {
+      const startedAt = Date.now();
+      const value = history.remove ? Boolean(await history.remove(id)) : false;
+      removed.set(id, value);
+      if (value) deleted.add(id);
+      completed.push(id);
+      onProgress({ id, removed: value, elapsedMs: Date.now() - startedAt });
+    }
+  } finally {
+    if (completed.length) saveSessionMeta((m) => {
+      forgetSessionMeta(m, completed);
+    });
+  }
+  return { ok: true, removed, deleted };
 }
 
 function archiveSession(id, archived) {
@@ -404,7 +440,7 @@ async function transcript(id) {
 }
 
 
-return { listSessions, listArchived, removeSession, sessionMeta, resolveContext, recordContext, renameSession, archiveSession, metaOp, promoteSession, transcript };
+return { listSessions, listArchived, removeSession, removeSessions, sessionMeta, resolveContext, recordContext, renameSession, archiveSession, metaOp, promoteSession, transcript };
 }
 
 module.exports = { createSessionWorkspaces, directoryExists, relocatedWorkspaceCwd };

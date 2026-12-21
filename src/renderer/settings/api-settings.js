@@ -193,7 +193,11 @@ function syncMaskedKeys(snapshot) {
       if (!k.key) continue;
       k.key = '';
       const input = document.querySelector(`[data-key-card="${k.id}"] [data-field=key]`);
-      if (input) { input.value = ''; input.placeholder = saved.maskedKey + ' · ' + window.CamelliaI18n.t('Leave blank to keep'); }
+      if (input) {
+        input.value = '';
+        input.placeholder = saved.maskedKey + ' · Leave blank to keep';
+        input.closest('.key-row').querySelector('.key-summary small').textContent = saved.maskedKey;
+      }
     }
   }
   return changed;
@@ -433,7 +437,7 @@ function showLive() {
       ? t('All {0} keys available').replace('{0}', fmt(keys.length))
       : t('{0} of {1} keys available').replace('{0}', fmt(available)).replace('{1}', fmt(keys.length));
 
-  $('live').textContent = live.running ? address : live.error || t("The router starts after you add models and keys.");
+  $('live').textContent = live.running ? address : t(live.error || 'The router starts after you add models and keys.');
 }
 function keyBadge(k) {
   const t = window.CamelliaI18n.t;
@@ -580,11 +584,11 @@ function renderRouteSummary() {
     primary ? `<span class="route-arrow" aria-hidden="true">→</span><span class="route-chip"><span class="route-dot" aria-hidden="true"></span>${esc(keyName(primary))}<small>Key 01</small></span>` : '',
     models[0] ? `<span class="route-arrow" aria-hidden="true">→</span><span class="route-chip route-model">${esc(models[0])}</span>` : '',
   ].join('');
-  const priority = (p.priority ?? 0) === 1 ? t('High') : (p.priority ?? 0) === -1 ? t('Low') : t('Default');
+  const priority = (p.priority ?? 0) === 1 ? 'High priority' : (p.priority ?? 0) === -1 ? 'Low priority' : 'Default priority';
   const fallback = activeKeys.length > 1
     ? t('Falls back through the {0} remaining keys in order.').replace('{0}', String(activeKeys.length - 1))
     : t('Add another key to enable fallback.');
-  $('routeSummaryCopy').textContent = `${t(priority)} ${t('priority')}. ${fallback}`;
+  $('routeSummaryCopy').textContent = t(priority) + (window.CamelliaI18n.language === 'zh-CN' ? '。' : '. ') + fallback;
   const state = $('routeSummaryState');
   state.className = `route-summary-state ${status.cls}`;
   state.textContent = status.text;
@@ -601,7 +605,7 @@ function renderKeys() {
     const open = expandedKeys.has(k.id) || !k.maskedKey;
     if (open) expandedKeys.add(k.id); else expandedKeys.delete(k.id);
     const detailsId = `key-details-${k.id}`;
-    return `<article class="key-card${open ? ' expanded' : ''}" data-key-card="${k.id}"><div class="key-row"><input type="checkbox" data-key="${i}" data-field="enabled" ${k.enabled ? 'checked' : ''} aria-label="Enable key ${i+1}" data-i18n-attrs="aria-label"><span class="key-order" aria-hidden="true">${String(i + 1).padStart(2, '0')}</span><span class="key-summary"><strong>${esc(k.name || window.CamelliaI18n.t('Key {0}').replace('{0}', String(i + 1)))}</strong><small>${esc(k.maskedKey || window.CamelliaI18n.t('Not saved yet'))}</small></span><input class="key-name" data-key="${i}" data-field="name" value="${esc(k.name)}" placeholder="Key ${i+1}" aria-label="Key label ${i+1}" data-i18n-attrs="aria-label placeholder"><input type="password" data-key="${i}" data-field="key" value="${esc(k.key || '')}" placeholder="${esc(k.maskedKey ? k.maskedKey + " · " + window.CamelliaI18n.t("Leave blank to keep") : "Paste API key")}" aria-label="API Key ${i+1}" autocomplete="new-password" spellcheck="false" data-i18n-attrs="aria-label placeholder"><span data-i18n data-badge="${k.id}"></span><button type="button" class="key-disclosure" data-toggle-key="${k.id}" aria-expanded="${open}" aria-controls="${detailsId}" aria-label="Key details" title="Usage and actions" data-i18n-attrs="aria-label title"><span data-i18n>Details</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button></div><div class="key-details" id="${detailsId}" ${open ? '' : 'hidden'}><div class="key-actions"><div class="key-action-group"><button data-verify="${k.id}" data-i18n>Validate</button><button data-key-usage="${k.id}" data-i18n>Usage</button><button data-key-balance="${k.id}" data-i18n>Balance</button></div><div class="key-action-group key-action-secondary"><button data-up-key="${i}" aria-label="Move key up ${i+1}" ${i ? '' : 'disabled'} data-i18n-attrs="aria-label">↑</button><button data-down-key="${i}" aria-label="Move key down ${i+1}" ${i === p.keys.length-1 ? 'disabled' : ''} data-i18n-attrs="aria-label">↓</button><button data-reset-key="${k.id}" data-i18n>Reset</button><button data-remove-key="${i}" aria-label="Remove key ${i+1}" data-i18n-attrs="aria-label">×</button></div></div><div class="key-note" data-note="${k.id}"></div></div></article>`;
+    return `<article class="key-card${open ? ' expanded' : ''}" data-key-card="${k.id}"><div class="key-row"><input type="checkbox" data-key="${i}" data-field="enabled" ${k.enabled ? 'checked' : ''} aria-label="Enable key ${i+1}" data-i18n-attrs="aria-label"><span class="key-order" aria-hidden="true">${String(i + 1).padStart(2, '0')}</span><span class="key-summary"><strong>${esc(k.name || window.CamelliaI18n.t('Key {0}').replace('{0}', String(i + 1)))}</strong><small data-i18n>${esc(k.maskedKey || 'Not saved yet')}</small></span><input class="key-name" data-key="${i}" data-field="name" value="${esc(k.name)}" placeholder="Key ${i+1}" aria-label="Key label ${i+1}" data-i18n-attrs="aria-label placeholder"><input type="password" data-key="${i}" data-field="key" value="${esc(k.key || '')}" placeholder="${esc(k.maskedKey ? k.maskedKey + " · Leave blank to keep" : "Paste API key")}" aria-label="API Key ${i+1}" autocomplete="new-password" spellcheck="false" data-i18n-attrs="aria-label placeholder"><span data-i18n data-badge="${k.id}"></span><button type="button" class="key-disclosure" data-toggle-key="${k.id}" aria-expanded="${open}" aria-controls="${detailsId}" aria-label="Key details" title="Usage and actions" data-i18n-attrs="aria-label title"><span data-i18n>Details</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button></div><div class="key-details" id="${detailsId}" ${open ? '' : 'hidden'}><div class="key-actions"><div class="key-action-group"><button data-verify="${k.id}" data-i18n>Validate</button><button data-key-usage="${k.id}" data-i18n>Usage</button><button data-key-balance="${k.id}" data-i18n>Balance</button></div><div class="key-action-group key-action-secondary"><button data-up-key="${i}" aria-label="Move key up ${i+1}" ${i ? '' : 'disabled'} data-i18n-attrs="aria-label">↑</button><button data-down-key="${i}" aria-label="Move key down ${i+1}" ${i === p.keys.length-1 ? 'disabled' : ''} data-i18n-attrs="aria-label">↓</button><button data-reset-key="${k.id}" data-i18n>Reset</button><button data-remove-key="${i}" aria-label="Remove key ${i+1}" data-i18n-attrs="aria-label">×</button></div></div><div class="key-note" data-note="${k.id}"></div></div></article>`;
   }).join('') || "<p class=\"hint key-list-empty\" data-i18n>Add a key to connect this provider.</p>";
   updateKeyStats();
 }
@@ -653,7 +657,7 @@ function renderModelChips() {
 function renderModels() {
   const p = current(); if (!p) return;
   renderModelChips();
-  $('modelRows').innerHTML = p.models.map((m,i) => `<tr><td><input data-model="${i}" data-field="id" value="${esc(m.id)}" aria-label="Canonical model ID ${i+1}" spellcheck="false" data-i18n-attrs="aria-label"></td><td><input data-model="${i}" data-field="upstream" value="${esc(m.upstream)}" aria-label="Upstream model ID ${i+1}" spellcheck="false" data-i18n-attrs="aria-label"></td><td><select data-model="${i}" data-field="protocol" aria-label="Model protocol ${i+1}" data-i18n-attrs="aria-label"><option value="auto" data-i18n>Default</option><option value="openai" data-i18n>OpenAI</option><option value="anthropic" data-i18n>Anthropic</option></select></td><td><input type="number" min="4096" max="${m.maxContext || 2000000}" step="1024" data-model="${i}" data-field="contextWindow" value="${m.contextWindow || ''}" placeholder="${m.maxContext ? '\u2264 ' + m.maxContext : 'Auto'}" aria-label="Context window ${i+1}" data-i18n-attrs="aria-label" style="width:96px"></td><td><button data-remove-model="${i}" aria-label="Remove model ${i+1}" data-i18n-attrs="aria-label">×</button></td></tr>`).join('');
+  $('modelRows').innerHTML = p.models.map((m,i) => `<tr><td><input data-model="${i}" data-field="id" value="${esc(m.id)}" aria-label="Canonical model ID ${i+1}" spellcheck="false" data-i18n-attrs="aria-label"></td><td><input data-model="${i}" data-field="upstream" value="${esc(m.upstream)}" aria-label="Upstream model ID ${i+1}" spellcheck="false" data-i18n-attrs="aria-label"></td><td><select data-model="${i}" data-field="protocol" aria-label="Model protocol ${i+1}" data-i18n-attrs="aria-label"><option value="auto" data-i18n>Default</option><option value="openai" data-i18n>OpenAI</option><option value="anthropic" data-i18n>Anthropic</option></select></td><td><input type="number" min="4096" max="${m.maxContext || 2000000}" step="1024" data-model="${i}" data-field="contextWindow" value="${m.contextWindow || ''}" placeholder="${m.maxContext ? '\u2264 ' + m.maxContext : 'Auto'}" aria-label="Context window ${i+1}" data-i18n-attrs="aria-label placeholder" style="width:96px"></td><td><button data-remove-model="${i}" aria-label="Remove model ${i+1}" data-i18n-attrs="aria-label">×</button></td></tr>`).join('');
   document.querySelectorAll('[data-model][data-field=protocol]').forEach(el => { el.value = p.models[Number(el.dataset.model)].protocol || 'auto'; });
   const ids = [...new Set(config.providers.flatMap(provider => provider.models.map(model => routingId(model.id))).filter(Boolean))];
   $('routingModelIds').innerHTML = ids.map(id => `<option value="${esc(id)}"></option>`).join('');
@@ -1360,10 +1364,11 @@ function renderPresetAccount() {
   $('presetAccount').hidden = !engine;
   $('openPresetAccount').dataset.accountEngine = engine;
   $('openPresetAccount').dataset.i18n = '';
-  $('openPresetAccount').textContent = engine === 'kimi' ? 'Open Kimi sign-in settings' : 'Open Google sign-in settings';
-  $('presetAccountHint').textContent = engine === 'kimi'
+  const t = window.CamelliaI18n.t;
+  $('openPresetAccount').textContent = t(engine === 'kimi' ? 'Open Kimi sign-in settings' : 'Open Google sign-in settings');
+  $('presetAccountHint').textContent = t(engine === 'kimi'
     ? 'Have a Kimi subscription? Use browser sign-in in Kimi Code. This API provider requires a key.'
-    : 'Google account sign-in is available in Antigravity. Choose it to see your eligible account models; this Gemini API connection requires an API key.';
+    : 'Google account sign-in is available in Antigravity. Choose it to see your eligible account models; this Gemini API connection requires an API key.');
 }
 $('openPresetAccount').onclick = () => openAccountSettings($('openPresetAccount').dataset.accountEngine);
 $('preset').onchange = renderPresetAccount;
@@ -1997,7 +2002,7 @@ async function renderQuickSwitchModels(preferences, accountStates = {}) {
     const modelSelect = document.createElement('select'); modelSelect.id = name.htmlFor; modelSelect.className = 'quick-switch-model'; modelSelect.disabled = true;
     const levelSelect = document.createElement('select'); levelSelect.id = 'quickSwitchLevel-' + engine;
     levelSelect.className = 'quick-switch-level'; levelSelect.disabled = true;
-    levelSelect.setAttribute('aria-label', label + ' reasoning level');
+    levelSelect.setAttribute('aria-label', window.CamelliaI18n.t('{0} reasoning level').replace('{0}', label));
     row.append(name, modelSelect, levelSelect); table.append(row);
     const account = accountStates[engine]?.active || null;
     const models = new Map((router.enabled ? router.models || [] : []).map(id => [id, id]));
@@ -2753,7 +2758,7 @@ async function refresh(initial = false) {
       renderWebToolsSettings();
       rememberSavedModels();
       const selectedPreset = $('preset').value;
-      $('preset').innerHTML = presets.map(p => `<option value="${p.type}">${esc(p.name)}</option>`).join('');
+      $('preset').innerHTML = presets.map(p => `<option value="${p.type}" data-i18n>${esc(p.name)}</option>`).join('');
       if (presets.some(p => p.type === selectedPreset)) $('preset').value = selectedPreset;
       renderPresetAccount();
       renderEditor();
@@ -3186,6 +3191,11 @@ window.addEventListener('camellia:language', () => {
   renderPageHeader();
   renderShortcuts();
   renderNetworkSettings();
+  if ($('preset').options.length) renderPresetAccount();
+  if (modelPreferences && view === 'models') {
+    renderSubscriptionModels();
+    void renderQuickSwitchModels(modelPreferences, subscriptionModelAccounts);
+  }
   if (currentPreferences) renderVerboseLogging(currentPreferences.verboseLogging === true,
     $('verboseLoggingStatus').classList.contains('error'));
   if (networkTesting || lastConnectivityResult) renderConnectivity();
@@ -3193,9 +3203,15 @@ window.addEventListener('camellia:language', () => {
   if (!dataMigrationBusy) renderPluginCacheMaintenance(pluginCacheState);
   if (!live) return;
   showLive();
-  updateKeyStats();
-  if (!current()) renderProviders();
+  // The editor stays mounted while General changes language. Refresh only
+  // derived labels so unsaved inputs, selection and disclosures survive.
+  if (current() && $('providerRouteSummary')) {
+    renderRouteSummary();
+    updateKeyStats();
+    renderModelChips();
+    renderRoutes();
+  } else renderProviders();
   if (view === 'usage') { fillUsageFilters(); renderUsage(); }
-  if (view === 'providers') { renderBalances(); if (current()) renderKeys(); }
+  if (view === 'providers') renderBalances();
   if (view === 'archived') void renderArchived();
 });

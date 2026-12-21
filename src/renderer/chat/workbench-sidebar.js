@@ -417,7 +417,10 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     window.CamelliaTooltip?.bind?.(item, () => sessionHint(s));
     item.innerHTML = sidebarIcon('chat') + '<span class="session-item-text"><span></span></span><span class="session-unread" title="Unread agent reply" aria-label="Unread agent reply" data-i18n-attrs="title aria-label"></span><span class="session-item-time" data-i18n></span>';
     item.classList.toggle('unread', Boolean(s?.unread));
-    item.querySelector('.session-item-text > span').textContent = title || "(Empty session)";
+    const titleLabel = item.querySelector('.session-item-text > span');
+    // Never translate a saved session name, even if it matches a UI label.
+    if (!s || !title) titleLabel.dataset.i18n = '';
+    titleLabel.textContent = s ? title || '(Empty session)' : 'New session';
     if (s?.showOrigin && s.origin) {
       const badge = document.createElement('span'); badge.className = 'session-origin'; badge.dataset.i18n = '';
       badge.textContent = s.origin === harnessId ? 'Created here' : 'Created in ' + s.origin;
@@ -970,7 +973,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     if (!canChangeContext()) return;
     deleteTarget = s;
     deleteReturnFocus = document.activeElement;
-    $('deleteTitle').textContent = s.title || '(Empty session)';
+    $('deleteTitle').textContent = s.title || window.CamelliaI18n.t('(Empty session)');
     $('deleteError').textContent = ''; $('deleteError').hidden = true;
     $('deleteConfirm').disabled = false;
     $('deleteMask').classList.add('visible');

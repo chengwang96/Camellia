@@ -87,7 +87,14 @@ function createRuntimeManager({ root, installRoot, node, npm, onChange = () => {
       return path.join(dir, 'node_modules', '@openai', `codex-${platform}-${arch}`, 'vendor', `${cpu}-${suffix}`, 'bin', platform === 'win32' ? 'codex.exe' : 'codex');
     }
     const relative = ENGINES[engine].entry;
-    if (engine === 'grok') return path.join(dir, platform === 'win32' ? relative + '.exe' : relative);
+    if (engine === 'grok') {
+      // Grok 1.0.116+ extracts the native executable beside the npm package
+      // for a local install; older releases wrote it under the isolated GROK_HOME.
+      const suffix = platform === 'win32' ? '.exe' : '';
+      const local = path.join(dir, 'node_modules', ENGINES[engine].package, 'bin', 'grok-native' + suffix);
+      const legacy = path.join(dir, relative + suffix);
+      return fs.existsSync(local) || !fs.existsSync(legacy) ? local : legacy;
+    }
     return path.join(dir, 'node_modules', ENGINES[engine].package, relative);
   };
   // Antigravity consumes a runtime only in Google subscription mode; API mode

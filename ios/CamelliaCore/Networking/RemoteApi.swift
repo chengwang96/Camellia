@@ -551,13 +551,13 @@ public enum RemoteApiError: Error, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .invalidCredential: return "设备令牌无效，请重新配对。"
-        case .unsupportedProtocol: return "电脑端协议版本不受支持，请更新电脑端。 [UNSUPPORTED_PROTOCOL]"
-        case .invalidJSON: return "Invalid JSON"
-        case .invalidPayload: return "请求无法编码。"
-        case .tooLarge: return "响应过大。"
-        case .sizeChanged: return "文件大小已变化，未保存。 [SIZE_CHANGED]"
-        case .unexpectedContentType: return "电脑返回了意外的内容类型。"
+        case .invalidCredential: return AppLanguage.current.usesChinese ? "设备令牌无效，请重新配对。" : "Invalid device token. Pair the device again."
+        case .unsupportedProtocol: return AppLanguage.current.usesChinese ? "电脑端协议版本不受支持，请更新电脑端。 [UNSUPPORTED_PROTOCOL]" : "Unsupported protocol. Update the desktop app. [UNSUPPORTED_PROTOCOL]"
+        case .invalidJSON: return AppLanguage.current.usesChinese ? "JSON 无效" : "Invalid JSON"
+        case .invalidPayload: return AppLanguage.current.usesChinese ? "请求无法编码。" : "Could not encode the request."
+        case .tooLarge: return AppLanguage.current.usesChinese ? "响应过大。" : "The response is too large."
+        case .sizeChanged: return AppLanguage.current.usesChinese ? "文件大小已变化，未保存。 [SIZE_CHANGED]" : "The file size changed. The file was not saved. [SIZE_CHANGED]"
+        case .unexpectedContentType: return AppLanguage.current.usesChinese ? "电脑返回了意外的内容类型。" : "The computer returned an unexpected content type."
         }
     }
 }

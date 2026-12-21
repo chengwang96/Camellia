@@ -7,13 +7,16 @@ window.CamelliaActionMenu = (() => {
 
   function open(anchor, actions, position, { finish, topLayer = false }) {
     const menu = document.createElement('div');
-    menu.className = 'dsh-pop action-menu';
+    const detailed = actions.some(action => action.multiline);
+    menu.className = 'dsh-pop action-menu' + (detailed ? ' has-wide-rows' : '');
     menu.setAttribute('role', 'menu');
     menu.tabIndex = -1;
     for (const action of actions) {
       const row = document.createElement('button');
       row.type = 'button';
-      row.className = 'pop-row' + (action.current ? ' current' : '') + (action.danger ? ' danger' : '');
+      row.className = 'pop-row' + (action.current ? ' current' : '')
+        + (action.danger ? ' danger' : '') + (action.multiline ? ' multiline' : '')
+        + (action.heading ? ' heading' : '');
       row.setAttribute('role', 'menuitem');
       row.disabled = Boolean(action.disabled);
       const label = document.createElement('span');

@@ -132,7 +132,9 @@ function desktopTreeText(result) {
 }
 
 function taskTargetView(task) {
-  if (task.kind === 'web') return { kind: 'web', url: cleanText(task.target?.url, 2048) };
+  if (task.kind === 'web') return { kind: 'web', url: cleanText(task.target?.url, 2048),
+    surface: task.surface === 'project' ? 'project' : 'background',
+    ...(task.surface === 'project' && Number.isInteger(task.pageId) ? { pageId: task.pageId } : {}) };
   const target = { kind: 'desktop' };
   if (task.target?.app) target.app = cleanText(task.target.app, 512);
   if (Number.isInteger(task.target?.pid)) target.pid = task.target.pid;
@@ -155,6 +157,7 @@ function taskView(task, { includePreview = false } = {}) {
     ok: true,
     task_id: task.id,
     kind: task.kind,
+    surface: task.surface === 'project' ? 'project' : task.kind === 'web' ? 'background' : 'desktop',
     target: taskTargetView(task),
     confirmation: taskConfirmationView(task),
     title: task.title,
@@ -834,6 +837,7 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
   createWebBrowser = options => launchChromeWebBrowser(options),
   connectDevTools = connectChromeDevTools,
   findChrome = findChromeExecutable,
+  projectBrowser = null,
   spawnProcess = spawn } = {}) {
   const tasks = new Map();
   const bySession = new Map();
@@ -853,7 +857,7 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
     if (!task) throw new Error('Unknown computer-use task');
     if (task.owner !== active?.facade?.gen || task.sessionId !== active?.c?.id)
       throw new Error('This computer-use task does not belong to the current turn');
-    if (!['starting', 'running'].includes(task.status) && (task.client || task.webBrowser))
+    if (!['starting', 'running'].includes(task.status) && (task.client || task.webBrowser || task.projectSession))
       throw new Error('This computer-use task has already finished');
     return task;
   }
@@ -965,6 +969,14 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
 
   async function closeTaskResources(task, { force = false } = {}) {
     let error = null;
+    if (task.projectSession) {
+      try {
+        await task.projectSession.close({ force });
+        task.projectSession = null;
+      } catch (failure) {
+        error = error || failure;
+      }
+    }
     if (task.client) {
       try {
         await task.client.close({ force });
@@ -1233,6 +1245,10 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
   }
 
   async function webPageUrl(task, pageId = task.pageId) {
+    if (task.surface === 'project') {
+      if (!task.projectSession) return task.lastObservation?.url || '';
+      return task.projectSession.currentUrl();
+    }
     try {
       const pages = await call(task.client, 'list_pages', {});
       return webPageList(pages).find(page => page.pageId === pageId)?.url || '';
@@ -1372,6 +1388,7 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
   }
 
   async function observeWeb(task, args = {}, guard = false) {
+    if (task.surface === 'project') return observeProjectWeb(task, args);
     const callGuard = guard ? task : null;
     const pages = await call(task.client, 'list_pages', {}, WEB_ACTION_TIMEOUT_MS, callGuard);
     const listed = pages.structured?.pages || [];
@@ -1477,7 +1494,49 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
     return { ...taskView(task), observation };
   }
 
+  async function observeProjectWeb(task, args = {}) {
+    if (!task.projectSession) throw new Error('Project-preview control is not attached');
+    const observation = await task.projectSession.observe({
+      query: args.query || '', maxElements: args.max_elements || 500,
+    });
+    if (observation.url) await ensureOriginAllowed(task, observation.url);
+    let screenshot = null;
+    if (args.screenshot !== false) screenshot = await task.projectSession.act('screenshot', {});
+    task.preview = previewFrom(screenshot);
+    task.lastObservation = {
+      kind: 'web', surface: 'project', pageId: task.pageId,
+      url: cleanText(observation.url, 8192), title: cleanText(observation.title, 500),
+      snapshot: cleanText(observation.snapshot, 24000),
+      screenshot: Boolean(task.preview), pages: observation.pages || [],
+      elements: observation.elements || [], viewport: observation.viewport || null,
+    };
+    return { ...taskView(task), observation: task.lastObservation };
+  }
+
+  async function startProjectWeb(task, target) {
+    if (!projectBrowser) throw new Error('Project previews are not available in this build');
+    const session = await projectBrowser.startAgent({
+      sessionId: task.sessionId, workspaceId: task.workspaceId,
+      url: target.url || '', pageId: target.page_id, runId: task.owner,
+    });
+    if (task.cancelRequested || task.startupStopped) {
+      await session.close();
+      throw new Error('Computer use was stopped during project-preview startup');
+    }
+    task.projectSession = session;
+    assertStarting(task);
+    task.pageId = task.projectSession.pageId;
+    const currentUrl = await task.projectSession.currentUrl();
+    if (currentUrl) {
+      task.target.url = currentUrl;
+      task.allowedOrigins.add(siteKey(currentUrl));
+    }
+    record(task, { action: 'start', result: 'opened' });
+    return { ok: true, text: 'Opened the shared project preview' };
+  }
+
   async function startWeb(task, target) {
+    if (task.surface === 'project') return startProjectWeb(task, target);
     if (!isUrl(target.url)) throw new Error('A web computer-use task needs an http(s) URL');
     assertWebProfileAvailable(task);
     const browser = await createWebBrowser({ profileDir: webProfileDir, findChrome, spawnProcess, connectDevTools, log });
@@ -1559,7 +1618,7 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
     const existing = bySession.get(sessionId);
     // A failed task can still own a live upstream after an unsuccessful stop.
     // Do not let a new task hide it while that process may still act.
-    if (existing && (existing.client || existing.webBrowser
+    if (existing && (existing.client || existing.webBrowser || existing.projectSession
       || !['completed', 'failed', 'cancelled', 'needs_login'].includes(existing.status))) {
       throw new Error('This turn already has an active computer-use task: ' + existing.id);
     }
@@ -1570,11 +1629,15 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
     }
     const kind = args.target.kind;
     if (!['web', 'desktop'].includes(kind)) throw new Error('Choose web or desktop computer use');
-    if (kind === 'web') assertWebProfileAvailable();
+    const surface = kind === 'web' && args.target.surface === 'project' ? 'project' : 'background';
+    if (kind === 'web' && args.target.surface !== undefined && !['background', 'project'].includes(args.target.surface))
+      throw new Error('Choose a background or project web surface');
+    if (kind === 'web' && surface === 'background') assertWebProfileAvailable();
     const requiresApproval = config.computerUse?.requireApproval === true && !sessionApprovals.has(sessionId);
     const initialOrigin = kind === 'web' ? siteKey(args.target.url) : '';
     const task = {
-      id: randomUUID(), owner: active.facade.gen, sessionId, engine: active.engine, kind, dataDir,
+      id: randomUUID(), owner: active.facade.gen, sessionId, engine: active.engine, kind, surface, dataDir,
+      workspaceId: active.c.workspaceId || null,
       title: cleanText(args.title || (kind === 'web' ? 'Web task' : 'Desktop task'), 180),
       goal: cleanText(args.goal, 12000), status: requiresApproval ? 'awaiting_approval' : 'starting',
       startedAt: Date.now(), updatedAt: Date.now(),
@@ -1696,6 +1759,7 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
   }
 
   function actionArgs(task, args) {
+    if (task.surface === 'project') return ['project_action', args];
     if (task.kind === 'web') {
       const pageId = ensureWebPage(task);
       switch (args.action) {
@@ -1778,11 +1842,13 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
         const freshUrl = await webPageUrl(task, requestedPage);
         const currentUrl = freshUrl || task.lastObservation?.url || '';
         if (currentUrl) await ensureOriginAllowed(task, currentUrl);
-        if (requestedPage !== task.pageId) {
+        if (task.surface === 'project' && requestedPage !== task.pageId)
+          throw new Error('The project task is bound to a different preview tab');
+        if (task.surface !== 'project' && requestedPage !== task.pageId) {
           await selectWebPage(task, DESKTOP_ACTION_TIMEOUT_MS, null, requestedPage);
         }
         task.pageId = requestedPage;
-        await muteWebPage(task.client, requestedPage);
+        if (task.surface !== 'project') await muteWebPage(task.client, requestedPage);
         if (args.action === 'navigate') {
           if (!isUrl(args.url)) throw new Error('navigate requires an http(s) URL');
           await ensureOriginAllowed(task, args.url);
@@ -1811,7 +1877,13 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
       try {
         if (task.cancelRequested || task.status !== 'running')
           throw new Error('Computer-use task was stopped during the action');
-        if (task.kind === 'web' && name === 'take_screenshot') {
+        if (task.surface === 'project') {
+          result = await task.projectSession.act(args.action, {
+            ...toolArgs,
+            filePaths: toolArgs.file_paths,
+            annotationId: toolArgs.annotation_id,
+          });
+        } else if (task.kind === 'web' && name === 'take_screenshot') {
           await selectWebPage(task, DESKTOP_ACTION_TIMEOUT_MS);
           result = await takeWebScreenshot(task, task.pageId);
         } else {
@@ -1857,6 +1929,8 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
       await Promise.allSettled([...task.inFlight]);
     if (task.cancelRequested || task.status === 'stopping')
       throw new Error('This computer-use task is stopping');
+    if (task.surface !== 'project' && args.annotation_results !== undefined)
+      throw new Error('Annotation results are available only for project-preview tasks');
     if (task.confirmation) cancelPendingConfirmation(task, 'Computer use finished before the action was confirmed');
     // Release the upstream before committing a terminal view. If close fails,
     // keep the task addressable so a later Stop or Take over can retry instead
@@ -1877,6 +1951,17 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
     if (task.cancelRequested || task.status !== 'running') {
       return { ok: false, status: task.status, error: 'This computer-use task was stopped before it finished',
         task: taskView(task) };
+    }
+    if (task.surface === 'project' && args.annotation_results !== undefined) {
+      try {
+        projectBrowser.resolveAnnotations(task.sessionId, args.annotation_results);
+      } catch (error) {
+        task.status = 'failed';
+        task.error = error.message;
+        record(task, { action: 'finish', result: 'failed', error: task.error });
+        publish(task, 'failed');
+        return { ok: false, status: 'failed', error: task.error, task: taskView(task) };
+      }
     }
     task.status = args.outcome;
     task.summary = cleanText(args.summary, 12000);

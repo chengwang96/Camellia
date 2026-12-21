@@ -2686,23 +2686,27 @@ do {
 
 do {
     let oversizedImage = RemoteAttachment(name: "a.jpg", data: "blob-a", isImage: true)
-    let apkErrors: [(AttachmentError, String)] = [
-        (.tooMany(count: 20), "每条消息最多 20 个附件 / Up to 20 attachments per message"),
-        (.imageTooBig, "图片压缩后不能超过 4 MiB / Compressed image exceeds 4 MiB"),
-        (.documentTooBig, "单个文档不能超过 10 MiB / Document exceeds 10 MiB"),
-        (.remoteTotalTooBig, "远程附件合计不能超过 32 MiB / Remote attachments exceed 32 MiB total"),
-        (.remoteTooMany(count: 9), "当前电脑最多 9 个附件，更新电脑端可提高限额 / This desktop supports 9 attachments; update it for higher limits"),
-        (.remoteLegacyTotalTooBig, "当前电脑附件合计最多 8 MiB，更新电脑端可提高至 32 MiB / This desktop supports 8 MiB total; update it for 32 MiB"),
-        (.documentsUnsupported, "发送文档需要更新并重启电脑端 / Update and restart the desktop to send documents"),
-        (.legacyImageTooBig, "当前电脑每张图片最多 1 MiB，更新电脑端可提高限额 / This desktop supports 1 MiB per image; update it for higher limits"),
-        (.missing, "附件已丢失，请重新添加 / Attachment is missing; select it again"),
-        (.storageUnavailable, "附件不可用，请重新添加 / Attachment unavailable; select it again"),
-        (.unreadableImage, "Unreadable image"),
-        (.imageTooLargeAfterCompression, "Image too large"),
+    let attachmentErrors: [(AttachmentError, String, String)] = [
+        (.tooMany(count: 20), "每条消息最多 20 个附件", "Up to 20 attachments per message"),
+        (.imageTooBig, "图片压缩后不能超过 4 MiB", "Compressed image exceeds 4 MiB"),
+        (.documentTooBig, "单个文档不能超过 10 MiB", "Document exceeds 10 MiB"),
+        (.remoteTotalTooBig, "远程附件合计不能超过 32 MiB", "Remote attachments exceed 32 MiB total"),
+        (.remoteTooMany(count: 9), "当前电脑最多 9 个附件，更新电脑端可提高限额", "This desktop supports 9 attachments; update it for higher limits"),
+        (.remoteLegacyTotalTooBig, "当前电脑附件合计最多 8 MiB，更新电脑端可提高至 32 MiB", "This desktop supports 8 MiB total; update it for 32 MiB"),
+        (.documentsUnsupported, "发送文档需要更新并重启电脑端", "Update and restart the desktop to send documents"),
+        (.legacyImageTooBig, "当前电脑每张图片最多 1 MiB，更新电脑端可提高限额", "This desktop supports 1 MiB per image; update it for higher limits"),
+        (.missing, "附件已丢失，请重新添加", "Attachment is missing; select it again"),
+        (.storageUnavailable, "附件不可用，请重新添加", "Attachment unavailable; select it again"),
+        (.unreadableImage, "无法读取图片", "Unreadable image"),
+        (.imageTooLargeAfterCompression, "图片过大", "Image too large"),
     ]
-    for (error, message) in apkErrors {
-        checkEqual(error.localizedDescription, message, "APK attachment feedback for \(error)")
+    for (error, zh, en) in attachmentErrors {
+        checkEqual(error.message(chinese: true), zh, "Chinese attachment feedback for \(error)")
+        checkEqual(error.message(chinese: false), en, "English attachment feedback for \(error)")
+        checkEqual(error.localizedDescription, AppLanguage.current.usesChinese ? zh : en, "App language for \(error)")
     }
+    checkEqual(LocalChatConfigError.malformedJSON.message(chinese: true), "请粘贴完整 JSON 配置", "Chinese configuration feedback")
+    checkEqual(LocalChatConfigError.malformedJSON.message(chinese: false), "Paste the complete JSON configuration", "English configuration feedback")
     checkThrows(AttachmentError.missing, "an attachment without a readable size is refused") {
         try AttachmentRules.validate([oversizedImage], sizes: [:])
     }
@@ -3593,52 +3597,52 @@ do {
 do {
     let unauthorized = LocalChatHTTPError.from(
         status: 401, source: #"{"error":{"message":"Invalid API key sk-secret"}}"#,
-        keys: ["sk-secret"], host: "api.example.com", attempt: 1, total: 1)
+        keys: ["sk-secret"], host: "api.example.com", attempt: 1, total: 1, chinese: true)
     check(unauthorized.tryNextKey, "a rejected key is worth rotating")
     check(unauthorized.message.contains("密钥认证被拒绝"), "and reads as an authentication failure")
     check(unauthorized.message.contains("api.example.com"), "the host is named so two providers can be told apart")
     check(!unauthorized.message.contains("sk-secret"), "and the key never reaches the message")
     check(unauthorized.message.contains("[redacted]"), "it is replaced instead")
 
-    let limited = LocalChatHTTPError.from(status: 429, source: "", keys: [], host: "h", attempt: 1, total: 1)
+    let limited = LocalChatHTTPError.from(status: 429, source: "", keys: [], host: "h", attempt: 1, total: 1, chinese: true)
     check(limited.tryNextKey, "a rate limit is worth rotating")
     check(limited.message.contains("达到额度或速率限制"), "and reads as a limit")
 
-    let upstream = LocalChatHTTPError.from(status: 500, source: "", keys: [], host: "h", attempt: 1, total: 1)
+    let upstream = LocalChatHTTPError.from(status: 500, source: "", keys: [], host: "h", attempt: 1, total: 1, chinese: true)
     check(!upstream.tryNextKey, "an upstream fault is not — a different key would hit the same wall")
     check(upstream.message.contains("上游服务暂时异常"), "and says so")
 
     let gateway = LocalChatHTTPError.from(status: 403, source: "<html><body>Blocked</body></html>",
-                                          keys: ["sk-a"], host: "h", attempt: 1, total: 1)
+                                          keys: ["sk-a"], host: "h", attempt: 1, total: 1, chinese: true)
     check(!gateway.tryNextKey, "an HTML body means a gateway answered, not the provider")
     check(gateway.message.contains("网络网关拒绝访问"), "and the wording says a key is not the problem")
     check(!gateway.message.contains("服务商信息"), "an HTML body is not echoed back at all")
 
     let quota = LocalChatHTTPError.from(status: 403, source: #"{"error":{"message":"quota exceeded"}}"#,
-                                        keys: [], host: "h", attempt: 1, total: 1)
+                                        keys: [], host: "h", attempt: 1, total: 1, chinese: true)
     check(quota.tryNextKey, "a quota refusal on 403 is worth rotating")
     check(quota.message.contains("额度或套餐权限不足"), "and reads as a quota problem")
 
     let region = LocalChatHTTPError.from(status: 403, source: #"{"error":{"message":"not available in your region"}}"#,
-                                         keys: [], host: "h", attempt: 1, total: 1)
+                                         keys: [], host: "h", attempt: 1, total: 1, chinese: true)
     check(!region.tryNextKey, "a region block is not — every key is blocked in the same country")
     check(region.message.contains("服务商拒绝访问"), "and the wording is the plain access-denied one")
 
-    let payment = LocalChatHTTPError.from(status: 402, source: "", keys: [], host: "h", attempt: 1, total: 1)
+    let payment = LocalChatHTTPError.from(status: 402, source: "", keys: [], host: "h", attempt: 1, total: 1, chinese: true)
     check(payment.tryNextKey, "a payment-required status is worth rotating")
     check(payment.message.contains("额度或套餐权限不足"), "and reads as a quota problem")
 
     let explicit = LocalChatHTTPError.from(status: 400, source: #"{"error":{"code":"insufficient_quota"}}"#,
-                                           keys: [], host: "h", attempt: 1, total: 1)
+                                           keys: [], host: "h", attempt: 1, total: 1, chinese: true)
     check(explicit.tryNextKey, "an explicit quota code on a 400 is worth rotating")
     check(explicit.message.contains("额度或套餐权限不足"), "even though 400 usually means a bad request")
 
-    let redirect = LocalChatHTTPError.from(status: 302, source: "", keys: [], host: "h", attempt: 1, total: 1)
+    let redirect = LocalChatHTTPError.from(status: 302, source: "", keys: [], host: "h", attempt: 1, total: 1, chinese: true)
     check(redirect.message.contains("重定向"), "a redirect is explained rather than followed")
 
-    let rotated = LocalChatHTTPError.from(status: 401, source: "", keys: [], host: "api.example.com", attempt: 2, total: 3)
+    let rotated = LocalChatHTTPError.from(status: 401, source: "", keys: [], host: "api.example.com", attempt: 2, total: 3, chinese: false)
     check(rotated.message.contains("Key attempt 2/3"), "the rotation position is shown when there is more than one key")
-    check(LocalChatHTTPError.from(status: 401, source: "", keys: [], host: "h", attempt: 1, total: 1)
+    check(LocalChatHTTPError.from(status: 401, source: "", keys: [], host: "h", attempt: 1, total: 1, chinese: false)
         .message.contains("Key attempt") == false, "and hidden when there is only one")
 
     checkEqual(LocalChatHTTPError.redact("sent sk-secret and Bearer abc123",
@@ -4726,7 +4730,7 @@ do {
             route: localRoute(keys: ["k"]),
             body: ["model": "m", "messages": [], "stream": true], listener: Capture().listener)
     } catch let error as LocalChatHTTPError { providerError = error }
-    check(providerError?.message.contains("服务商信息 / Provider:") == true,
+    check(providerError?.message.contains(AppLanguage.current.usesChinese ? "服务商信息：" : "Provider:") == true,
           "a multi-byte provider error below Android's character cap preserves the detail")
 
     let idleError = HeldStreamTransport(status: 500)

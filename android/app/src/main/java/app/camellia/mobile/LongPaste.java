@@ -25,7 +25,7 @@ final class LongPaste {
         String text = value.toString();
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         if (bytes.length > ChatAttachments.DOCUMENT_MAX_BYTES)
-            throw new java.io.IOException("粘贴的文本超过 10 MiB / Pasted text exceeds 10 MiB");
+            throw new LocalizedFailure.IO("粘贴的文本超过 10 MiB", "Pasted text exceeds 10 MiB");
         String reference = AttachmentStore.save(context, bytes);
         String textReference = null;
         try {

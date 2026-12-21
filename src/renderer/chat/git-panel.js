@@ -1,7 +1,7 @@
 'use strict';
 
 window.CamelliaGitPanel = { create({ context, getCwd, setStatus, fileViewer, closeFilePreview, openPreviewExternally, revealFile,
-  updatePreviewWidth, openActionMenu, closeWorkPanel, onUpdate }) {
+  updatePreviewWidth, openActionMenu, closeWorkPanel, onUpdate, openPreview = () => {} }) {
   const $ = id => document.getElementById(id);
   const t = value => window.CamelliaI18n.t(value);
   const el = (tag, className = '', text) => { const node = document.createElement(tag); node.className = className; if (text != null) node.textContent = text; return node; };
@@ -434,7 +434,7 @@ window.CamelliaGitPanel = { create({ context, getCwd, setStatus, fileViewer, clo
     if (!cwd) { setStatus(t('No workspace folder is associated with this conversation.')); return; }
     if (!await closeFilePreview() || getCwd() !== cwd) return;
     commitFocusPending = focusCommit;
-    open = true; fileViewer.dataset.mode = 'git'; updatePreviewWidth(); closeWorkPanel(); void refresh();
+    open = true; fileViewer.dataset.mode = 'git'; updatePreviewWidth(); openPreview(); closeWorkPanel(); void refresh();
   }
   function openCommit() { return openChanges(true); }
   function markClosed() { open = false; diffTicket++; diffLoading = false; }

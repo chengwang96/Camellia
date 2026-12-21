@@ -376,10 +376,24 @@ public class LocalChatTest extends InstrumentationTestCase {
         }
     }
 
+    public void testConfigurationErrorFollowsAppLanguage() throws Exception {
+        try {
+            LocalChatConfig.parse("{");
+            fail("Expected invalid JSON");
+        } catch (IllegalArgumentException error) {
+            assertEquals("请粘贴完整 JSON 配置", LocalizedFailure.message(error, true));
+            assertEquals("Paste the complete JSON configuration", LocalizedFailure.message(error, false));
+        }
+    }
+
     public void testHttpDiagnosticsRedactSecretsAndClassify403() throws Exception {
         java.util.List<String> keys = java.util.Arrays.asList("test-secret", "second-secret");
         String source = "{\"error\":{\"message\":\"subscription limit for test-secret and second-secret Authorization: Bearer hidden-token\",\"code\":\"quota_exceeded\"}}";
         LocalChatHttpError quota = LocalChatHttpError.from(403, source, keys, "ollama.com", 2, 2);
+        assertTrue(quota.message(true).contains("额度或套餐权限不足"));
+        assertFalse(quota.message(true).contains("Check provider quota"));
+        assertFalse(quota.message(true).contains("secret"));
+        assertFalse(quota.message(false).contains("密钥"));
         assertTrue(quota.tryNextKey); assertTrue(quota.getMessage().contains("quota_exceeded")); assertTrue(quota.getMessage().contains("2/2"));
         assertFalse(quota.getMessage().contains("test-secret")); assertFalse(quota.getMessage().contains("second-secret")); assertFalse(quota.getMessage().contains("hidden-token"));
         LocalChatHttpError firewall = LocalChatHttpError.from(403, "<!doctype html><html>Access denied quota test-secret</html>", keys, "ollama.com", 1, 2);

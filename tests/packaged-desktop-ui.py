@@ -448,9 +448,10 @@ def run_scenario(playwright, executable, resources, output, scenario, shortcut, 
             assert any(request["hasPrompt"] and request["model"] == MODEL for request in fixture.requests), fixture.requests
             application.screenshot(chat, "chat")
             chat.locator("body > .app > .main #chat a[data-chat-file]").filter(has_text="Open acceptance file").click()
-            expect(chat.locator("body > .app > #fileViewer #fileViewerTitle")).to_have_text(artifact.name)
-            expect(chat.locator("body > .app > #fileViewer #fileViewerBody")).to_contain_text("Packaged file preview")
-            expect(chat.locator("body > .app > #fileViewer #fileViewerBody .katex")).to_have_count(1)
+            preview = "body > .app > #projectBrowserPanel #fileViewer"
+            expect(chat.locator(f"{preview} #fileViewerTitle")).to_have_text(artifact.name)
+            expect(chat.locator(f"{preview} #fileViewerBody")).to_contain_text("Packaged file preview")
+            expect(chat.locator(f"{preview} #fileViewerBody .katex")).to_have_count(1)
             chat.evaluate("document.fonts.ready")
             assert chat.evaluate("Array.from(document.fonts).some(f => f.family.startsWith('KaTeX') && f.status === 'loaded')")
             application.screenshot(chat, "preview")

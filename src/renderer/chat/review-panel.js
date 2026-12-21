@@ -27,6 +27,12 @@ window.createReviewPanel = ({ context, getEngine, setStatus, onOpen }) => {
       || !status || !startButton) return null;
   const t = value => window.CamelliaI18n?.t(value) || value;
   const shortcutBindings = window.CamelliaShortcuts?.watchBindings(window.dshDesktop);
+  const element = (tag, className, text) => {
+    const node = document.createElement(tag);
+    node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  };
   let options = null;
   let review = null;
   let pollTimer = null;
@@ -54,6 +60,66 @@ window.createReviewPanel = ({ context, getEngine, setStatus, onOpen }) => {
 
   function stopPolling() { clearInterval(pollTimer); pollTimer = null; }
   function setStatusText(value) { status.textContent = value ? t(value) : ''; }
+  let clockTimer = null;
+  function stopClock() { clearInterval(clockTimer); clockTimer = null; }
+  function duration(ms) {
+    const seconds = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+    return seconds < 60 ? seconds + 's' : Math.floor(seconds / 60) + 'm' + (seconds % 60) + 's';
+  }
+  function activeReview() { return review && ['running', 'queued'].includes(review.status); }
+  function reviewPhase() {
+    if (!review) return '';
+    return t(review.status === 'queued' ? 'Waiting for the previous review to finish'
+      : review.stage === 'reviewing' ? 'Reviewer is inspecting the change' : 'Preparing the reviewer…');
+  }
+  function progressList() {
+    if (!activeReview() || !review.startedAt) return;
+    let list = status.parentElement.querySelector('.review-progress');
+    if (!list) {
+      list = document.createElement('div');
+      list.className = 'review-progress';
+      const head = document.createElement('div');
+      head.className = 'review-progress-head';
+      const spinner = document.createElement('span');
+      spinner.className = 'review-spinner';
+      spinner.setAttribute('aria-hidden', 'true');
+      head.append(spinner, element('strong', 'review-phase'), element('span', 'review-elapsed'));
+      list.append(head, element('p', 'review-progress-latest'), element('ol', 'review-progress-steps'));
+      // The phase uses a polite status role; the clock is aria-hidden so the
+      // once-per-second update does not repeat the sentence to screen readers.
+      const elapsed = head.querySelector('.review-elapsed');
+      elapsed.setAttribute('aria-hidden', 'true');
+      head.querySelector('.review-phase').setAttribute('role', 'status');
+      status.after(list);
+    }
+    list.querySelector('.review-phase').textContent = reviewPhase();
+    list.querySelector('.review-elapsed').textContent = t('Elapsed {0}').replace('{0}',
+      duration(review.elapsedMs ?? (review.startedAt ? Date.now() - review.startedAt : 0)));
+    const latest = list.querySelector('.review-progress-latest');
+    latest.textContent = review.progressText || '';
+    latest.hidden = !review.progressText;
+    const trail = list.querySelector('.review-progress-steps');
+    const steps = (review.progress || []).slice(-4);
+    trail.hidden = !steps.length;
+    trail.replaceChildren(...steps.map((step, index) => {
+      const row = element('li', (step.label || '') + (step.detail ? ' · ' + step.detail : ''));
+      row.dataset.latest = String(index === steps.length - 1);
+      return row;
+    }));
+    startClock();
+  }
+  function removeProgress() {
+    for (const node of status.parentElement.querySelectorAll('.review-progress')) node.remove();
+  }
+  function startClock() {
+    if (clockTimer || !activeReview()) return;
+    clockTimer = setInterval(() => {
+      const elapsed = status.parentElement.querySelector('.review-elapsed');
+      if (!elapsed || !activeReview()) { stopClock(); return; }
+      const ms = review.elapsedMs ?? (review.startedAt ? Date.now() - review.startedAt : 0);
+      elapsed.textContent = t('Elapsed {0}').replace('{0}', duration(ms));
+    }, 1000);
+  }
   function clearReport() {
     for (const node of status.parentElement.querySelectorAll('.review-report')) node.remove();
   }
@@ -285,6 +351,8 @@ window.createReviewPanel = ({ context, getEngine, setStatus, onOpen }) => {
     if (review.error) setStatusText((labels[review.status] || '') + '\n' + review.error);
     renderReport(review.report);
     const active = ['running', 'queued'].includes(review.status);
+    progressList();
+    if (!active) { stopClock(); removeProgress(); }
     cancelButton.hidden = !active;
     startButton.textContent = t(active ? 'Review running…' : 'Start review');
     startButton.disabled = active;
@@ -399,10 +467,12 @@ window.createReviewPanel = ({ context, getEngine, setStatus, onOpen }) => {
   }
   function reset() {
     stopPolling();
+    stopClock();
     review = null;
     removeConsent();
     setOpen(false);
     clearReport();
+    removeProgress();
     setStatusText('');
     setBusy(false);
     void refreshContext();

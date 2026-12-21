@@ -18,23 +18,27 @@ public enum LocalChatDocumentError: Error, Equatable, CustomStringConvertible, L
     case fileTooLarge
 
     public var description: String {
+        message(chinese: AppLanguage.current.usesChinese)
+    }
+
+    public func message(chinese: Bool) -> String {
         switch self {
         case .unsupportedLocal:
-            return "本机支持 PDF、DOCX、XLSX、PPTX 和文本；其他办公文档请先转换 / Local chat supports PDF, DOCX, XLSX, PPTX and text; convert other office documents first"
+            return chinese ? "本机支持 PDF、DOCX、XLSX、PPTX 和文本；其他办公文档请先转换" : "Local chat supports PDF, DOCX, XLSX, PPTX and text; convert other office documents first"
         case .unsupportedRemote:
-            return "支持 PDF、Word、Excel、PPT、RTF、OpenDocument 和文本文件 / Choose a PDF, Word, Excel, PowerPoint, RTF, OpenDocument or text file"
-        case .tooLarge: return "单个文档不能超过 10 MiB / Document exceeds 10 MiB"
-        case .empty: return "文档为空 / Document is empty"
-        case .invalidPDF: return "PDF 文件无效 / Invalid PDF"
-        case .noText: return "未读到文档文字，请转换为 PDF / No document text found; convert it to PDF"
-        case .tooMuchText: return "文档文字过多，请拆分文件 / Too much document text; split the file"
-        case .notText: return "文档不是文本或文字过多 / Document is not text or contains too much text"
-        case .invalidOffice: return "Office 文件无效 / Invalid Office document"
-        case .officeTooComplex: return "Office 文件过于复杂 / Office document has too many entries"
-        case .noOfficeText: return "Office 文档无可读取的文字 / No readable Office document text"
-        case .invalidSharedString: return "Invalid spreadsheet shared string"
-        case .dtd: return "Document DTD is not supported"
-        case .fileTooLarge: return "文件超过大小限制 / File exceeds size limit"
+            return chinese ? "支持 PDF、Word、Excel、PPT、RTF、OpenDocument 和文本文件" : "Choose a PDF, Word, Excel, PowerPoint, RTF, OpenDocument or text file"
+        case .tooLarge: return chinese ? "单个文档不能超过 10 MiB" : "Document exceeds 10 MiB"
+        case .empty: return chinese ? "文档为空" : "Document is empty"
+        case .invalidPDF: return chinese ? "PDF 文件无效" : "Invalid PDF"
+        case .noText: return chinese ? "未读到文档文字，请转换为 PDF" : "No document text found; convert it to PDF"
+        case .tooMuchText: return chinese ? "文档文字过多，请拆分文件" : "Too much document text; split the file"
+        case .notText: return chinese ? "文档不是文本或文字过多" : "Document is not text or contains too much text"
+        case .invalidOffice: return chinese ? "Office 文件无效" : "Invalid Office document"
+        case .officeTooComplex: return chinese ? "Office 文件过于复杂" : "Office document has too many entries"
+        case .noOfficeText: return chinese ? "Office 文档无可读取的文字" : "No readable Office document text"
+        case .invalidSharedString: return chinese ? "电子表格共享字符串无效" : "Invalid spreadsheet shared string"
+        case .dtd: return chinese ? "不支持文档中的 DTD" : "Document DTD is not supported"
+        case .fileTooLarge: return chinese ? "文件超过大小限制" : "File exceeds size limit"
         }
     }
 

@@ -64,9 +64,9 @@ public enum PairingFlowError: Error, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .unusableCredentials:
-            return "电脑返回的凭据无法通过校验，请重新配对。"
+            return AppLanguage.current.usesChinese ? "电脑返回的凭据无法通过校验，请重新配对。" : "Could not verify the computer credentials. Pair the device again."
         case .nothingToResume:
-            return "没有等待确认的配对请求。"
+            return AppLanguage.current.usesChinese ? "没有等待确认的配对请求。" : "No pairing request is awaiting confirmation."
         }
     }
 }

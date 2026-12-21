@@ -1,4 +1,5 @@
 'use strict';
+const { translate } = require('../../shared/i18n');
 
 const path = require('node:path');
 const { EmbeddedNetwork, bundleDirectory } = require('./embedded-network');
@@ -32,7 +33,7 @@ function createRemoteDesktop({ app, BrowserWindow, ipcMain, nativeTheme, windowC
         if (window && !window.isDestroyed()) window.webContents.send('dsh:feishu-state', view);
       }
     },
-    preferences: () => ({ closeToTray: loadConfig().closeToTray === true, theme: loadConfig().theme || 'system', language: loadConfig().language || 'zh-CN',
+    preferences: () => ({ closeToTray: loadConfig().closeToTray === true, theme: loadConfig().theme || 'system', language: loadConfig().language || 'en',
       computerName: computerName(), tailscaleFollow: tailscaleFollow() }),
     saveTailscaleFollow,
     networkFactory: ({ onFailure, ...rest }) => {
@@ -97,7 +98,7 @@ function createRemoteDesktop({ app, BrowserWindow, ipcMain, nativeTheme, windowC
         // Hidden until the first paint, otherwise the window briefly appears at
         // the OS default position before moving to its final place.
         show: false, center: true,
-        title: 'Mobile access — Camellia', autoHideMenuBar: true,
+        title: translate('Mobile access — Camellia', loadConfig().language), autoHideMenuBar: true,
         ...windowChrome?.options(),
         backgroundColor: nativeTheme.shouldUseDarkColors ? '#151517' : '#ffffff',
         webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true } });

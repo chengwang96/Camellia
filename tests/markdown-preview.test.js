@@ -193,7 +193,7 @@ test('offloaded Markdown rendering forwards chunks and terminates its child', as
   assert.equal(child.killed, true);
 });
 
-test('cancelling offloaded Markdown rendering rejects and terminates the matching child', async () => {
+test('cancelling offloaded Markdown rendering resolves cancellation and terminates the matching child', async () => {
   const { createMarkdownRenderer } = require('../src/main/markdown-render');
   let child;
   const sender = { isDestroyed: () => false, send() {} };
@@ -205,6 +205,6 @@ test('cancelling offloaded Markdown rendering rejects and terminates the matchin
   } });
   const pending = renderer.render(sender, { source: 'body', requestId: 'render-cancel' });
   assert.deepEqual(renderer.cancel(sender, 'render-cancel'), { ok: true });
-  await assert.rejects(pending, error => error.name === 'AbortError');
+  assert.deepEqual(await pending, { ok: false, cancelled: true });
   assert.equal(child.killed, true);
 });

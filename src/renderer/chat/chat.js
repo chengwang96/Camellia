@@ -1682,6 +1682,31 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   // Every attachment a user adds should also become an editable label at the
   // caret. Keeping it only in the collapsed list made drag/drop and the file
   // picker behave differently from a pasted image.
+  function clipboardFilePaths(files) {
+    return Promise.all(files.map(async file => {
+      let filePath = file.path || '';
+      try { filePath = window.dshDesktop.attachmentPath(file) || filePath; }
+      catch (_error) { /* clipboard files may not have a filesystem path */ }
+      if (filePath) return filePath;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let result;
+      if (file.type.startsWith('image/')) result = await window.dshDesktop.saveClipboardImage({ type: file.type, bytes });
+      if (!result?.ok) result = await window.dshDesktop.saveClipboardFile({ name: file.name, type: file.type, bytes });
+      if (!result.ok) throw new Error(result.error);
+      return result.attachment.path;
+    }));
+  }
+
+  function clipboardFiles(event) {
+    const data = event.clipboardData;
+    if (!data) return [];
+    const items = Array.from(data.items || [])
+      .filter(item => item.kind === 'file')
+      .map(item => item.getAsFile())
+      .filter(Boolean);
+    return [...new Set(items.length ? items : Array.from(data.files || []))];
+  }
+
   function addAttachments(paths, { inline = true, slot } = {}) {
     if (!Array.isArray(paths)) paths = paths ? [paths] : [];
     // The picker opens above a textarea that loses focus. Capture the user's
@@ -1752,18 +1777,30 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       first.order - second.order || first.at - second.at || first.index - second.index);
   }
 
-  let renderedQueueKey = '';
+  let renderedQueueKey = '', messageQueueCollapsed = false;
   function renderMessageQueue() {
-    const list = $('messageQueue');
+    const container = $('messageQueue');
+    const list = $('messageQueueList');
+    const toggle = $('messageQueueToggle');
     const t = window.CamelliaI18n.t;
     const rows = queuedRows();
-    const key = JSON.stringify([messageQueue, remoteMessageQueue, messageQueuePaused,
+    const key = JSON.stringify([messageQueue, remoteMessageQueue, messageQueuePaused, messageQueueCollapsed,
       sending, drainingQueue, loadingSession, switchingEngine, Boolean(editingMessage),
       Boolean(pendingConversationSend()), goalUI.isDraft(), handoffSessions.has(context.sessionId),
       running, currentRunId, goalUI.waitingId?.(), window.CamelliaI18n.language]);
     if (key === renderedQueueKey) return;
     renderedQueueKey = key;
-    list.hidden = rows.length === 0;
+    container.hidden = rows.length === 0;
+    list.hidden = messageQueueCollapsed;
+    $('messageQueueSummary').textContent = t(rows.length === 1 ? '{0} queued task' : '{0} queued tasks')
+      .replace('{0}', String(rows.length));
+    toggle.title = t(messageQueueCollapsed ? 'Expand queue' : 'Collapse queue');
+    toggle.setAttribute('aria-label', toggle.title);
+    toggle.setAttribute('aria-expanded', String(!messageQueueCollapsed));
+    toggle.onclick = () => {
+      messageQueueCollapsed = !messageQueueCollapsed;
+      renderMessageQueue();
+    };
     list.replaceChildren(...rows.map(({ message, local, source }, index) => {
       const row = document.createElement('div');
       row.className = 'queue-item';
@@ -1927,6 +1964,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (queuedItems.some(({ number }, index) => number !== index + 1)) {
       const compact = rawQueuedAttachments.map((file, index) => ({ ...file, attachmentNumber: index + 1 }));
       editor.value = attachmentReferences.rebase(editor.value, rawQueuedAttachments, compact);
+      rawQueuedAttachments.splice(0, rawQueuedAttachments.length, ...compact);
     }
     let queuedAttachments = rawQueuedAttachments.map((file, index) => ({ ...file, attachmentNumber: index + 1 }));
     const addFiles = document.createElement('button');
@@ -2004,38 +2042,82 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         queueEditor.sync(true);
         validate();
       },
+      showRemove: false,
     });
+    const insertQueuedAttachments = (paths, { inline = true, slot } = {}) => {
+      if (!Array.isArray(paths)) paths = paths ? [paths] : [];
+      const at = slot || queueEditor.selection();
+      const next = queuedAttachments.slice();
+      const added = [];
+      for (const path of paths) {
+        if (!path) continue;
+        let file = next.find(item => item.path === path);
+        if (!file) {
+          file = { path, name: String(path).split(/[\\/]/).pop(), isImage: isImagePath(path), isVideo: isVideoPath(path),
+            attachmentNumber: next.length + 1, attachmentId: crypto.randomUUID() };
+          next.push(file);
+        }
+        if (!added.includes(file)) added.push(file);
+      }
+      if (!added.length) return;
+      queueEditor.remember();
+      const files = next.map((file, index) => ({ ...file, attachmentNumber: index + 1 }));
+      queuedAttachments = files;
+      if (inline) {
+        const references = added.map(file => attachmentReferences.promptReference(
+          files.find(item => item.path === file.path).attachmentNumber)).join('');
+        editor.value = editor.value.slice(0, at.start) + references + editor.value.slice(at.end);
+        const caret = at.start + references.length;
+        editor.setSelectionRange(caret, caret);
+      }
+      queueEditor.sync(true);
+      validate();
+      queueEditor.focus(editor.selectionStart, editor.selectionEnd);
+    };
+    // The rich editor inserts plain text itself. File and attachment handling
+    // runs before it so its generic paste listener sees an already-handled
+    // event and leaves the reference label in place.
+    for (const field of [editor, queueEditor.surface]) field.addEventListener('paste', async event => {
+      if (event.defaultPrevented || event.target !== field) return;
+      const files = clipboardFiles(event);
+      if (files.length) {
+        event.preventDefault();
+        if (chatProfile.supportsImages === false && files.every(file => file.type.startsWith('image/'))) {
+          status.textContent = 'Antigravity currently supports text and code attachments. Use Claude or Kimi for images.';
+          return;
+        }
+        // Reading clipboard bytes can outlast the selection. Capture the caret
+        // now and insert all files at exactly that place.
+        const slot = queueEditor.selection();
+        let paths = [];
+        try { paths = await clipboardFilePaths(files); }
+        catch (error) { status.textContent = error?.message || t('Could not attach the pasted file.'); }
+        if (paths.length) insertQueuedAttachments(paths, { slot });
+        return;
+      }
+      if (event.target !== queueEditor.surface || Array.from(event.clipboardData?.types || []).includes('Files')) return;
+      const text = event.clipboardData?.getData('text/plain');
+      if (!window.CamelliaLongPaste.shouldAttach(text)) return;
+      event.preventDefault();
+      let result;
+      try { result = await window.dshDesktop.savePastedText({ text }); }
+      catch (error) { result = { ok: false, error: error?.message }; }
+      if (!dialog.open) return;
+      if (!result?.ok) {
+        status.textContent = result?.error || t('Could not save the pasted text.');
+        return;
+      }
+      insertQueuedAttachments([result.attachment.path]);
+      status.textContent = t('Pasted text is now a .txt attachment · ' + text.length + ' characters');
+    }, true);
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+    }, { once: true });
     addFiles.onclick = async () => {
       try {
         const result = await window.dshDesktop.pickAttachments();
         if (result.canceled) return;
-        const next = queuedAttachments.slice();
-        const added = [];
-        let caret = queueEditor.selection().end;
-        for (const path of result.paths || []) {
-          if (!path) continue;
-          let file = next.find(item => item.path === path);
-          if (!file) {
-            file = { path, name: String(path).split(/[\\/]/).pop(), isImage: isImagePath(path), isVideo: isVideoPath(path),
-              attachmentNumber: next.length + 1, attachmentId: crypto.randomUUID() };
-            next.push(file);
-          }
-          added.push(file);
-        }
-        if (!added.length) return;
-        // Renumber only after every file is in the list so a repeated path
-        // reuses its chip instead of shifting the numbers of later files.
-        const nextFiles = next.map((file, index) => ({ ...file, attachmentNumber: index + 1 }));
-        const references = added.map(file => attachmentReferences.promptReference(
-          nextFiles.find(item => item.path === file.path).attachmentNumber)).join('');
-        queueEditor.remember();
-        queuedAttachments = nextFiles;
-        editor.value = editor.value.slice(0, caret) + references + editor.value.slice(caret);
-        caret += references.length;
-        editor.setSelectionRange(caret, caret);
-        queueEditor.sync(true);
-        validate();
-        queueEditor.focus(caret, caret);
+        insertQueuedAttachments(result.paths || []);
       } catch (error) {
         status.textContent = error.message || t('Could not add attachments');
       }
@@ -2574,37 +2656,25 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     addAttachments(paths);
   });
 
-  // Paste path-backed files directly; persist in-memory screenshots first.
+  // Paste path-backed files and in-memory clipboard files through one path.
   // Very long pasted text becomes a .txt attachment instead of a huge prompt.
   for (const field of [input, composerEditor.surface]) field.addEventListener('paste', async (e) => {
-    const files = Array.from(e.clipboardData?.files || []).filter(file => file.type.startsWith('image/'));
+    const files = clipboardFiles(e);
     if (!files.length) {
       await attachLongPastedText(e);
       return;
     }
     e.preventDefault();
-    if (chatProfile.supportsImages === false) {
+    if (chatProfile.supportsImages === false && files.every(file => file.type.startsWith('image/'))) {
       setStatus('Antigravity currently supports text and code attachments. Use Claude or Kimi for images.');
       return;
     }
     const pending = { ...composerEditor.selection(), original: input.value };
     const queue = pendingImagePastes;
     queue.push(pending);
-    const paths = [];
-    for (const f of files) {
-      try {
-        let p = f.path || '';
-        try { p = window.dshDesktop.attachmentPath(f) || p; }
-        catch (_error) { /* in-memory clipboard images do not have filesystem paths */ }
-        if (p) { paths.push(p); continue; }
-        const bytes = new Uint8Array(await f.arrayBuffer());
-        const result = await window.dshDesktop.saveClipboardImage({ type: f.type, bytes });
-        if (!result.ok) throw new Error(result.error);
-        paths.push(result.attachment.path);
-      } catch (error) {
-        setStatus(error?.message || 'Could not attach the pasted image.');
-      }
-    }
+    let paths = [];
+    try { paths = await clipboardFilePaths(files); }
+    catch (error) { setStatus(error?.message || 'Could not attach the pasted file.'); }
     // Finish in paste order even if the second screenshot was saved first.
     // A navigation or send discards the entire old draft's pending queue.
     pending.paths = paths;
@@ -3448,7 +3518,10 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#adb2b8" stroke-width="2" stroke-dasharray="3 3"><circle cx="12" cy="12" r="9"/></svg>';
   }
   function ensureTodoPanel() {
-    if (todoPanelEl && todoPanelEl.isConnected) return todoPanelEl;
+    if (todoPanelEl && todoPanelEl.isConnected) {
+      chat.appendChild(todoPanelEl);
+      return todoPanelEl;
+    }
     clearEmpty();
     const el = document.createElement('div');
     el.className = 'todo-panel';
@@ -6502,16 +6575,15 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   const SIDE_PANEL_RESERVE = 472; // Keep in sync with --side-panel-width + 16px
   let sidePanelFitKind = null, sidePanelFits = false;
   function updatePanelReservation() {
-    const open = mainElement.classList.contains('has-context-panel') ? 'context'
-      : mainElement.classList.contains('has-work-panel') ? 'work'
-        : mainElement.classList.contains('has-review-panel') ? 'review'
-          : mainElement.classList.contains('has-card-finder') ? 'cards' : null;
+    const open = ['context', 'work', 'project', 'review'].find(kind => mainElement.classList.contains('has-' + kind + '-panel'))
+      || (mainElement.classList.contains('has-card-finder') ? 'cards' : null);
+    const panels = { context: contextPanel, work: workPanel, project: projectBrowser.launcher, review: reviewPanel };
     const fits = Boolean(open)
       && mainElement.clientWidth - SIDE_PANEL_RESERVE - CHAT_GUTTER >= INLINE_MEDIA_WIDTH;
     mainElement.classList.toggle('panel-fits', fits);
     if (open && open === sidePanelFitKind && sidePanelFits && !fits) {
       if (open === 'cards') cardFinder?.close();
-      else (open === 'context' ? contextPanel : open === 'review' ? reviewPanel : workPanel).setOpen(false);
+      else panels[open]?.setOpen(false);
     }
     sidePanelFitKind = open;
     sidePanelFits = fits;

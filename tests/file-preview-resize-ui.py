@@ -43,21 +43,20 @@ with sync_playwright() as playwright:
 
     def open_preview(kind):
         page.evaluate('(kind) => window.previewKind = kind', kind)
-        if page.locator('.attchip-name').count() == 0:
-            page.locator('#attachBtn').click()
-        page.locator('.attchip-name').click()
+        page.evaluate("window.CamelliaProjectPreview.openFile('C:/fixture/preview.txt')")
         expect(viewer).to_be_visible()
         page.wait_for_function("document.getElementById('fileViewer').getAnimations().every(animation => animation.playState === 'finished')")
 
     def width():
-        return viewer.bounding_box()['width']
+        return page.locator('#projectBrowserPanel').bounding_box()['width']
 
     def drag(delta):
         bounds = handle.bounding_box()
         start = bounds['x'] + bounds['width'] / 2
-        page.mouse.move(start, 250)
+        y = bounds['y'] + bounds['height'] / 2
+        page.mouse.move(start, y)
         page.mouse.down()
-        page.mouse.move(start + delta, 250, steps=10)
+        page.mouse.move(start + delta, y, steps=10)
         page.mouse.up()
         assert not page.evaluate("document.body.classList.contains('resizing-file-viewer')")
 
@@ -98,9 +97,9 @@ with sync_playwright() as playwright:
     assert width() == 520
     expect(viewer.locator('iframe')).to_be_visible()
     bounds = handle.bounding_box()
-    page.mouse.move(bounds['x'] + 3, 250)
+    page.mouse.move(bounds['x'] + 3, bounds['y'] + bounds['height'] / 2)
     page.mouse.down()
-    page.mouse.move(bounds['x'] - 30, 250)
+    page.mouse.move(bounds['x'] - 30, bounds['y'] + bounds['height'] / 2)
     page.keyboard.press('Escape')
     expect(viewer).to_be_hidden()
     assert not page.evaluate("document.body.classList.contains('resizing-file-viewer')")
@@ -108,9 +107,9 @@ with sync_playwright() as playwright:
     open_preview('image')
     for event in ['pointercancel', 'lostpointercapture', 'blur']:
         bounds = handle.bounding_box()
-        page.mouse.move(bounds['x'] + 3, 250)
+        page.mouse.move(bounds['x'] + 3, bounds['y'] + bounds['height'] / 2)
         page.mouse.down()
-        page.mouse.move(bounds['x'] - 20, 250)
+        page.mouse.move(bounds['x'] - 20, bounds['y'] + bounds['height'] / 2)
         page.evaluate("event => (event === 'blur' ? window : document.getElementById('fileViewerResize')).dispatchEvent(new Event(event))", event)
         assert not page.evaluate("document.body.classList.contains('resizing-file-viewer')")
         page.mouse.up()
@@ -187,8 +186,7 @@ with sync_playwright() as playwright:
     for viewport_width in [960, 801, 760, 360]:
         page.set_viewport_size({'width': viewport_width, 'height': 820})
         page.wait_for_function("Number(document.getElementById('sidebarResize').getAttribute('aria-valuenow')) === Math.max(210, Math.min(520, innerWidth - (innerWidth > 800 ? 540 : 320)))")
-        if viewport_width <= 680:
-            expect(sidebar).not_to_be_visible()
+        if not sidebar.is_visible():
             page.locator('.workbench-sidebar-toggle').first.click()
             expect(sidebar).to_be_visible()
         assert sidebar_width() >= 210

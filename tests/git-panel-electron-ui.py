@@ -114,7 +114,7 @@ with tempfile.TemporaryDirectory(prefix='camellia-git-electron-', ignore_cleanup
                 page.locator('#workPanelToggle').click()
                 summary = page.locator('#workPanel [data-work-disclosure="git"]')
                 expect(summary.locator('.git-change-label')).to_have_text('3 changed item(s)', timeout=30000)
-                preview = page.locator('body > .app > #fileViewer')
+                preview = page.locator('body > .app > #projectBrowserPanel #fileViewer')
                 page.evaluate('path => openFilePreview(path)', str(picture))
                 expect(preview.locator('.file-preview-image')).to_be_visible()
                 expect(preview.locator('#fileViewerEdit')).to_be_hidden()

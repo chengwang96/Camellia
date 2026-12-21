@@ -17,6 +17,17 @@ test('active conversations queue by default and retain an explicit queue shortcu
   assert.match(source, /async function queueComposerMessage\(\) \{[\s\S]*?followRunOutput = true;\s*maybeScroll\(true\);/);
 });
 
+test('queue uses a separate collapsible card outside the composer', () => {
+  const inputCard = markup.slice(markup.indexOf('<div class="input-card agent-composer"'),
+    markup.indexOf('<footer class="composer-metrics"'));
+  assert.doesNotMatch(inputCard, /id="messageQueue"/);
+  assert.match(markup, /<section class="message-queue" id="messageQueue"[\s\S]*?id="messageQueueSummary"[\s\S]*?id="messageQueueToggle"[\s\S]*?aria-controls="messageQueueList"[\s\S]*?id="messageQueueList"[\s\S]*?<\/section>\s*<div class="input-card agent-composer"/);
+  const render = source.slice(source.indexOf('  function renderMessageQueue()'), source.indexOf('  function applyRemoteQueue('));
+  assert.match(render, /list\.hidden = messageQueueCollapsed/);
+  assert.match(render, /toggle\.setAttribute\('aria-expanded', String\(!messageQueueCollapsed\)\)/);
+  assert.match(render, /messageQueueCollapsed = !messageQueueCollapsed/);
+});
+
 test('queued messages drain after result and shared activity completion', () => {
   assert.match(source, /setRunning\(false\);[\s\S]*currentRunId = null;[\s\S]*drainMessageQueue\(\)/);
   assert.match(source, /if \(!conversationActivity\) drainMessageQueue\(\)/);
@@ -215,10 +226,12 @@ test('queue editor saves the rebuilt prompt with the current attachment list', (
   assert.match(edit, /queueEditor\.remember\(true\)/);
   assert.match(edit, /attachmentReferences\.rebase\(before, queuedAttachments, next\)/);
   assert.match(edit, /queuedAttachments = next\.map\(\(file, index\) => \(\{ \.\.\.file, attachmentNumber: index \+ 1 \}\)\)/);
-  assert.match(edit, /const nextFiles = next\.map\(\(file, index\) => \(\{ \.\.\.file, attachmentNumber: index \+ 1 \}\)\);/);
-  assert.match(edit, /queueEditor\.remember\(\);\s*queuedAttachments = nextFiles;/);
+  assert.match(edit, /const files = next\.map\(\(file, index\) => \(\{ \.\.\.file, attachmentNumber: index \+ 1 \}\)\);/);
+  assert.match(edit, /queueEditor\.remember\(\);\s*const files = next\.map[\s\S]*?queuedAttachments = files;/);
   assert.match(edit, /prompt, preparedPrompt: buildPrompt\(prompt, queuedAttachments\), editToken, attachments: queuedAttachments/);
   assert.match(edit, /pickAttachments\(\)/);
+  assert.match(edit, /clipboardFilePaths/);
+  assert.match(edit, /savePastedText/);
 });
 
 test('queue remains intact until a send is accepted, and drains in order once', async () => {

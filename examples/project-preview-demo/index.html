@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#4254d7">
+  <title>界面校准台 · Camellia Preview Lab</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="masthead">
+    <a class="brand" href="/" aria-label="界面校准台首页">
+      <span class="brand-mark" aria-hidden="true">⌖</span>
+      <span>界面校准台</span>
+    </a>
+    <span class="environment"><span class="status-dot"></span> LOCAL · 127.0.0.1</span>
+  </header>
+
+  <main class="workspace">
+    <section class="intro" aria-labelledby="pageTitle">
+      <p class="eyebrow">CAMELLIA PREVIEW LAB</p>
+      <h1 id="pageTitle">指出问题，<br>然后亲眼看见修复。</h1>
+      <p class="intro-copy">这是一块可以故意弄乱的界面试验田。修改状态、标注元素，再让 Agent 在同一个页面里验证结果。</p>
+    </section>
+
+    <section class="bench-grid" aria-label="交互测试区">
+      <article class="panel counter-panel">
+        <div class="panel-heading">
+          <div>
+            <p class="section-label">SHARED STATE</p>
+            <h2>共享状态实验</h2>
+          </div>
+          <button id="resetButton" class="icon-button" type="button" title="重置工作区" aria-label="重置工作区">↺</button>
+        </div>
+        <div class="counter-stage">
+          <span class="counter-caption">当前计数</span>
+          <output id="countValue" class="counter-value" aria-live="polite">0</output>
+          <span class="counter-orbit" aria-hidden="true"></span>
+        </div>
+        <button id="incrementButton" class="primary-action" type="button" data-testid="increment">
+          <span>增加一次</span><span aria-hidden="true">＋</span>
+        </button>
+        <p class="microcopy">点击会同时更新页面和本地服务状态，适合验证 Agent 是否操作同一页面。</p>
+      </article>
+
+      <article class="panel note-panel">
+        <div class="panel-heading">
+          <div>
+            <p class="section-label">FORM & PRIVACY</p>
+            <h2>表单与隐私</h2>
+          </div>
+          <span class="panel-index">A</span>
+        </div>
+        <form id="noteForm" class="stacked-form">
+          <label for="noteInput">共享备注</label>
+          <div class="input-with-action">
+            <input id="noteInput" name="note" maxlength="500" autocomplete="off" placeholder="输入 shared-state-test">
+            <button id="saveNoteButton" type="submit">保存备注</button>
+          </div>
+          <p class="field-result">已保存：<strong id="noteValue">（空）</strong></p>
+          <label for="passwordInput">演示密码字段</label>
+          <input id="passwordInput" name="password" type="password" autocomplete="off" placeholder="仅测试脱敏，勿输入真实密码">
+          <p class="microcopy">这个字段只用于确认 Agent 观察页面时不会读出密码值。</p>
+        </form>
+      </article>
+
+      <article class="panel specimen-panel">
+        <div class="panel-heading">
+          <div>
+            <p class="section-label">MOBILE SPECIMEN</p>
+            <h2>移动端批注样本</h2>
+          </div>
+          <span class="panel-index">390</span>
+        </div>
+        <div class="ticket">
+          <div class="ticket-top">
+            <span class="ticket-label">TEAM WORKSPACE</span>
+            <span class="ticket-status">待校准</span>
+          </div>
+          <h3>远山设计小组</h3>
+          <p>把视口切换到 390 × 844，下面的操作按钮会超出卡片，正好用来创建一条修复批注。</p>
+          <div class="ticket-meta"><span>8 位成员</span><span>12 个进行中的项目</span></div>
+          <button id="overflowButton" class="specimen-action" type="button">升级团队工作区并保留当前项目</button>
+        </div>
+      </article>
+
+      <article class="panel upload-panel">
+        <div class="panel-heading">
+          <div>
+            <p class="section-label">UPLOAD</p>
+            <h2>文件上传</h2>
+          </div>
+          <span class="panel-index">B</span>
+        </div>
+        <form id="uploadForm" class="stacked-form">
+          <label for="uploadInput" class="upload-drop">
+            <span class="upload-icon" aria-hidden="true">⇧</span>
+            <span><strong>选择一个文本文件</strong><small id="uploadName">验证审批、路径与上传结果</small></span>
+            <input id="uploadInput" type="file" accept=".txt,.md,.json,.csv">
+          </label>
+          <button id="uploadButton" class="secondary-action" type="submit">上传到本地服务</button>
+        </form>
+        <div id="uploadResult" class="upload-result" hidden>
+          <span class="status-dot"></span><span id="uploadSummary"></span>
+          <pre id="uploadPreview"></pre>
+        </div>
+      </article>
+
+      <article class="panel chart-panel">
+        <div class="panel-heading">
+          <div>
+            <p class="section-label">REGION ANNOTATION</p>
+            <h2>区域批注画布</h2>
+          </div>
+          <button id="contrastButton" class="text-button" type="button">切换配色</button>
+        </div>
+        <canvas id="chartCanvas" role="img" aria-label="一周界面问题数量柱状图"></canvas>
+        <div class="chart-legend"><span><i class="legend-fixed"></i>已解决</span><span><i class="legend-open"></i>待验证</span></div>
+      </article>
+
+      <aside class="panel state-panel" aria-labelledby="stateTitle">
+        <div class="panel-heading">
+          <div>
+            <p class="section-label">LIVE LEDGER</p>
+            <h2 id="stateTitle">状态记录</h2>
+          </div>
+          <span class="live-badge">LIVE</span>
+        </div>
+        <ol id="stateLog" class="state-log" aria-live="polite"></ol>
+        <p id="emptyLog" class="empty-log">完成一次点击、保存或上传后，记录会出现在这里。</p>
+      </aside>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>为项目预览、元素批注、区域批注和共享状态验证而设计。</span>
+    <span>无外部请求 · 无真实凭据</span>
+  </footer>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -28,6 +28,11 @@
     return;
   }
 
+  function syncWebListLabel() {
+    const label = t('Web conversations', 'Web conversations');
+    webList.setAttribute('aria-label', label);
+  }
+
   const agent = {
     options: [...engineSwitch.options].map(option => ({ value: option.value, text: option.textContent })),
     value: engineSwitch.value,
@@ -38,8 +43,6 @@
       badge: logoBadge?.textContent || 'HARNESS',
       engine: logoMark?.dataset.engine || '',
     },
-    newSessionLabel: newSessionLabel?.textContent || 'New session',
-    newSessionTitle: newSessionBtn.title,
     scrollTop: sessionList.scrollTop,
     headerActionsHidden: agentHeaderActions?.hidden === true,
   };
@@ -101,8 +104,8 @@
     if (logoText) logoText.textContent = agent.logo.text;
     if (logoBadge) logoBadge.textContent = agent.logo.badge;
     headerTitle.textContent = agent.title;
-    if (newSessionLabel) newSessionLabel.textContent = agent.newSessionLabel;
-    newSessionBtn.title = agent.newSessionTitle;
+    if (newSessionLabel) newSessionLabel.textContent = t('New session', 'New session');
+    newSessionBtn.title = t('New standalone session without a workspace', 'New standalone session without a workspace');
     engineSwitch.replaceChildren(...agent.options.map(option => {
       const element = document.createElement('option');
       element.value = option.value;
@@ -166,6 +169,7 @@
   }
 
   function renderWebSessions() {
+    syncWebListLabel();
     if (renamingWebSessionId) return;
     if (!webState) {
       webList.replaceChildren();
@@ -570,8 +574,6 @@
       badge: logoBadge?.textContent || agent.logo.badge,
       engine: logoMark?.dataset.engine || agent.logo.engine,
     };
-    agent.newSessionLabel = newSessionLabel?.textContent || agent.newSessionLabel;
-    agent.newSessionTitle = newSessionBtn.title;
     agent.scrollTop = sessionList.scrollTop;
     agent.headerActionsHidden = agentHeaderActions.hidden;
     switchEl.dataset.surface = 'web';
@@ -581,6 +583,7 @@
     populateWebProviders();
     updateWebChrome();
     renderWebSessions();
+    syncWebListLabel();
     const initial = await api.webSurfaceState().catch(() => null);
     if (initial?.ok) {
       webState = initial;
@@ -1139,6 +1142,7 @@
     if (surface !== 'web') return;
     populateWebProviders();
     updateWebChrome();
+    renderWebSessions();
   });
   api.onWebSurfaceState?.(handleState);
   api.onChatContentWidthChanged?.(() => {

@@ -200,7 +200,7 @@ final class LocalChatStore {
         write(database -> {
             writer.retryFailed();
             if (from < 0 || from > expectedCount || database.messageCount(id) != expectedCount)
-                throw new java.io.IOException("会话历史已变化，请重新打开会话 / Chat history changed; reopen the conversation");
+                throw new LocalizedFailure.IO("会话历史已变化，请重新打开会话", "Chat history changed; reopen the conversation");
             JSONArray context = database.messages(id, from);
             JSONObject sent = LocalChatRecord.object(userSnapshot);
             if (!location.isEmpty()) sent.put("content", sent.optString("content") + location);

@@ -17,7 +17,7 @@ function element() {
     dataset: {}, children: [], listeners: {},
     classList: { toggle() {}, add() {}, remove() {} },
     setAttribute() {},
-    querySelector() { return { textContent: '', classList: { toggle() {} } }; },
+    querySelector() { return { textContent: '', dataset: {}, classList: { toggle() {} } }; },
     appendChild(child) { this.children.push(child); },
     addEventListener(type, callback) { this.listeners[type] = callback; },
     closest() { return null; },
@@ -28,7 +28,7 @@ function fixture(session) {
   const menus = [], opened = [];
   const context = {
     document: { createElement: element },
-    window: {},
+    window: { CamelliaI18n: { t: text => text } },
     workspaces: [],
     context: { sessionId: 'active' },
     discussionOpening: () => false,

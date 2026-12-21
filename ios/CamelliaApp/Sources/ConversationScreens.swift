@@ -1854,7 +1854,7 @@ private struct RemoteMessageFooter: View {
                         .frame(width: 48, height: 48)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("从这条回复分叉")
+                .accessibilityLabel(Text(LocalizedStringKey("从这条回复分叉")))
             }
             if !user, let details, details.hasUsage { TurnUsageButton(details: details) }
             if at > 0 {
@@ -2401,7 +2401,7 @@ private struct ApprovalCard: View {
                 }
                 .disabled(!model.canDrive || model.commandBusy || model.hasPendingDetailOperation)
             } else {
-                Text("此请求需要电脑处理（问答或内容过长）。")
+                Text(LocalizedStringKey("此请求需要电脑处理（问答或内容过长）。"))
                     .font(.system(size: Palette.textNote))
                     .foregroundColor(Palette.muted)
             }

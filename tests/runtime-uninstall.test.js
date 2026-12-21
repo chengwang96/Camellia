@@ -77,6 +77,21 @@ test('Grok discovers and removes the isolated GROK_HOME binary with its npm pack
   assert.equal(fs.existsSync(manifest), true);
 });
 
+test('Grok 1.0.116+ installs are located beside the npm package and removed with it', async t => {
+  const f = fixture(t), dir = path.join(f.installed, 'runtimes/grok');
+  const pkg = path.join(dir, 'node_modules', ENGINES.grok.package);
+  put(path.join(pkg, 'package.json'), { name: ENGINES.grok.package, version: '1.0.116' });
+  const entry = put(path.join(pkg, 'bin', 'grok-native' + (process.platform === 'win32' ? '.exe' : '')), 'fixture');
+  const legacy = put(path.join(dir, ENGINES.grok.entry + (process.platform === 'win32' ? '.exe' : '')), 'older release');
+  assert.equal(f.manager.locate('grok').file, entry);
+  assert.equal(f.manager.locate('grok').version, '1.0.116');
+  await f.manager.uninstall('grok', f.manager.uninstallPlan('grok'));
+  assert.equal(f.manager.locate('grok'), null);
+  assert.equal(fs.existsSync(entry), false);
+  assert.equal(fs.existsSync(legacy), false);
+  assert.equal(fs.existsSync(path.join(dir, 'node_modules')), false);
+});
+
 test('a second Grok copy stays inactive across restarts until an explicit download succeeds', async t => {
   const f = fixture(t), dir = path.join(f.installed, 'runtimes/grok'), bundled = path.join(f.distribution, 'runtimes/grok');
   const primary = grok(dir), secondary = grok(bundled);

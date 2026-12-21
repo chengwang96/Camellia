@@ -394,6 +394,7 @@ class SharedConversations {
       remove: id => this.purge(id),
       transcript: async id => ({ messages: this.messages(this.get(id)), cwd: this.get(id).cwd, truncated: false }),
     };
+    this.directoryListings = new Map();
     this.workspaces = createSessionWorkspaces({ history: this.history, loadConfig, saveConfig, metaKey: 'sharedMeta', settingsKey: 'sharedChat',
       standaloneCwd: () => path.join(dir, 'workspace'), fixedCwd: true,
       getSession: () => null, onDetach: id => {
@@ -1253,8 +1254,8 @@ class SharedConversations {
     const rm = async file => { try { await fs.promises.unlink(file); } catch (error) { if (error.code !== 'ENOENT') throw error; } };
     await rm(this.file(id));
     await rm(path.join(this.dir, id + '.jsonl'));
-    await this.historyStore.removeAsync(id);
-    for (const name of await fs.promises.readdir(this.dir)) if (name.startsWith(id + '.jsonl.torn-')) await rm(path.join(this.dir, name));
+    await this.historyStore.removeAsync(id, await this.directoryListing(this.historyStore.indexDir));
+    for (const name of (await this.directoryListing()).filter(name => name.startsWith(id + '.jsonl.torn-'))) await rm(path.join(this.dir, name));
     await rm(path.join(this.dir, 'goals', id + '.json'));
     await this.visualize.remove(id);
     // Check sharing after the asynchronous cleanup. No yield between this
@@ -1268,6 +1269,30 @@ class SharedConversations {
     }
     if (c) this.onEvent({ type: 'conversation:deleted', session_id: id, engine: c.currentEngine });
     return Boolean(c);
+  }
+  // A batch can contain thousands of transcript files. Read each directory
+  // once per run instead of once per deleted conversation. Transcripts and
+  // torn backups live in the shared directory; tool projection indexes live
+  // in the history store's own index directory.
+  directoryListing(directory = this.dir) {
+    let version;
+    try { version = fs.statSync(directory).mtimeMs; }
+    catch (error) { if (error.code !== 'ENOENT') throw error; version = 0; }
+    const cached = this.directoryListings.get(directory);
+    if (cached && cached.version === version && cached.names) return Promise.resolve(cached.names);
+    if (cached?.pending) return cached.pending;
+    const entry = { version, names: null, pending: null };
+    entry.pending = fs.promises.readdir(directory).then(names => {
+      entry.names = names;
+      entry.pending = null;
+      return names;
+    }, error => {
+      this.directoryListings.delete(directory);
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    this.directoryListings.set(directory, entry);
+    return entry.pending;
   }
   handoffFiles(c) {
     const directory = path.resolve(this.dir, 'handoffs');
@@ -2974,16 +2999,13 @@ class SharedConversations {
   captureRun(a, engine, event) {
     if (event.type !== 'gui:api-route') a.firstEventMs ??= Date.now() - a.startedAt;
     event = retainEvent(event, path.join(this.dir, 'tool-output', a.c.id));
-    if (!a.internal && a.c.controlReviewId && event.type === 'gui:tool' && event.name) {
+    if (!a.internal && a.c.controlReviewId && event.type === 'gui:tool' && event.name
+        && !['completed', 'failed', 'cancelled'].includes(event.status)) {
       const label = String(event.name).replace(/^mcp__[^_]+__/, '');
       try {
-        this.recordContextEvent(a.c, {
-          kind: 'review-progress', engine, source: 'review', reviewId: a.c.controlReviewId,
-          reviewProgress: true, label,
-          detail: String(event.input?.command || event.input?.path || event.input?.file_path
-            || event.input?.pattern || event.input?.query || '').split('\n')[0].slice(0, 240),
-        });
-        this.saveSoon(a.c);
+        this.reviews.recordProgress(a.c.controlReviewId, label,
+          String(event.input?.command || event.input?.path || event.input?.file_path
+            || event.input?.pattern || event.input?.query || '').split('\n')[0].slice(0, 240));
       } catch (error) { this.log('Review progress event failed: ' + error.message); }
     }
     event = this.normalizeNativeResultUsage(a, engine, event);
@@ -3670,6 +3692,45 @@ class SharedConversations {
       fs.rmSync(this.forkSnapshotFile({ id }), { force: true });
       return result;
     } finally { this.deleting.delete(id); }
+  }
+  async deleteConversations(ids, onProgress) {
+    const unique = [...new Set(ids)];
+    for (const id of unique) {
+      this.get(id);
+      if (this.deleting.has(id)) throw new Error('This conversation is already being deleted');
+    }
+    for (const id of unique) this.deleting.add(id);
+    try {
+      for (const id of unique) {
+        if (this.workInProgress(id) || this.stopping.has(id)) {
+          const stopped = await this.cancel({ sessionId: id });
+          if (!stopped.ok) throw new Error(stopped.error);
+        }
+        if (this.workInProgress(id) || this.stopping.has(id)) throw new Error('Stop this conversation before deleting it');
+        for (const driver of Object.values(this.drivers)) {
+          const pool = driver.sessions;
+          const session = pool?.get?.({ conversationId: id });
+          if (!session) continue;
+          if (session.opts?.discussionLaunch) throw new Error('Stop the discussion using this conversation before deleting it');
+          if (session.running) {
+            session.interrupt?.();
+            const deadline = Date.now() + this.stopTimeoutMs;
+            while (session.running && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
+            if (session.running) {
+              if (session.shutdown) await session.shutdown();
+              else if (session.kill) await session.kill();
+            }
+            if (session.running) throw new Error('Could not confirm that this conversation\'s engine process stopped');
+          }
+          await pool.release({ conversationId: id });
+        }
+      }
+      const result = await this.workspaces.removeSessions(unique, onProgress);
+      for (const id of unique) fs.rmSync(this.forkSnapshotFile({ id }), { force: true });
+      return result;
+    } finally {
+      for (const id of unique) this.deleting.delete(id);
+    }
   }
   async switchEngine(id, target, mode = preferences(this.loadConfig()).mode) {
     this.validateEngine(target);

@@ -24,6 +24,13 @@ if 'onConversationEvent:()=>{}' in bridge:
     bridge = bridge.replace('onConversationEvent:()=>{},onConversationGoal:',
         'onConversationEvent:fn=>{window.deliverEvent=fn;window.deliverChild=tasks=>fn({type:"gui:subagent",session_id:"shared-fixture",tasks});},onConversationGoal:')
 bridge = bridge.replace("if(action==='goal-get')", "if(action==='task-list') return {ok:true,tasks:[]}; if(action==='goal-get')")
+bridge = bridge.replace("workbenchSettings:async()=>", """projectBrowserCommand:async action=>{
+    if(action==='state') return {ok:true,state:{ok:true,visible:false,sessionId:'shared-fixture',activePageId:null,tabs:[],annotations:[],discovery:{candidates:[],scanning:false,error:''}}};
+    if(action==='bounds') return {ok:true};
+    return {ok:true};
+  },
+  onProjectBrowserState:()=>{},onProjectBrowserSelection:()=>{},
+  workbenchSettings:async()=>""")
 bridge += """(() => {
   const command = window.dshDesktop.conversationCommand;
   window.childCommands=[];
@@ -67,7 +74,8 @@ def exercise_design(browser, theme, language, width, height):
     children = [finished, child, waiting]
     page.evaluate('tasks => deliverChild(tasks)', children)
     expect(page.locator('#workPanel')).to_be_hidden()
-    for selector in ('#reviewToggle', '#contextToggle', '#workPanelToggle'):
+    expect(page.locator('#reviewToggle')).to_be_hidden()
+    for selector in ('#contextToggle', '#workPanelToggle'):
         metrics = page.locator(selector).evaluate('''node => {
           const button = getComputedStyle(node), icon = getComputedStyle(node.querySelector('svg'));
           return {width:button.width, height:button.height, radius:button.borderRadius,
@@ -372,9 +380,9 @@ with sync_playwright() as p:
         page.locator('#fileViewerClose').click()
         page.evaluate('tasks => deliverChild(tasks)', alias_tasks)
         expect(page.locator('.work-artifact')).to_have_count(3)
-        if not page.locator('#workPanel').is_visible():
+        if page.locator('#workPanel').get_attribute('aria-hidden') == 'true':
             page.locator('#workPanelToggle').click()
-        expect(page.locator('#workPanel')).to_be_visible()
+        expect(page.locator('#workPanel')).to_have_attribute('aria-hidden', 'false')
         assert page.locator('#workPanel').evaluate('(node)=>getComputedStyle(node).width') == '456px'
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         output = repo / 'dist/ui-preview'

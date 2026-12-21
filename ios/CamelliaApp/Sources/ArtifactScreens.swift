@@ -169,7 +169,7 @@ struct ArtifactSheetView: View {
             }
             .padding(.top, 4)
             .padding(.bottom, 16)
-            Text("电脑上的成果，随身带走。")
+            Text(LocalizedStringKey("电脑上的成果，随身带走。"))
                 .font(.system(size: Palette.textNote))
                 .foregroundColor(Palette.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)

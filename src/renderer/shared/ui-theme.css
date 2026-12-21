@@ -103,6 +103,20 @@ button.pop-row { border: 0; background: transparent; width: 100%; text-align: le
   margin-inline-start: auto; flex: none; white-space: nowrap;
   font: var(--f-xxs-12); color: var(--dsw-alias-label-secondary);
 }
+.action-menu.has-wide-rows { max-width: min(380px, calc(100vw - 24px)); }
+.action-menu.has-wide-rows { max-height: min(420px, calc(100vh - 24px)); }
+.action-menu .pop-row.multiline {
+  white-space: normal; overflow-wrap: anywhere; user-select: text;
+  align-items: flex-start; line-height: 1.45;
+}
+.action-menu .pop-row.multiline span {
+  overflow: visible; text-overflow: clip; white-space: pre-wrap;
+}
+.action-menu .pop-row.heading {
+  min-height: 0; padding: 5px 12px 2px; cursor: default;
+  color: var(--dsw-alias-label-secondary); font: var(--f-xxxs-11);
+  text-transform: uppercase; letter-spacing: .06em;
+}
 :is(:root:not([data-advanced-animations="off"]), :host-context(:root:not([data-advanced-animations="off"]))) .dsh-pop {
   transform-origin: top left;
   animation: menuGlassIn .19s cubic-bezier(.18, .84, .3, 1);

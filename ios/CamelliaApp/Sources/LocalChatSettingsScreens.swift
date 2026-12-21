@@ -534,7 +534,7 @@ private struct ProviderRow: View {
     private var protocolLabel: String {
         switch provider.protocolName {
         case "anthropic": return "Anthropic"
-        case "dual": return "Dual"
+        case "dual": return isChinese ? "双协议" : "Dual"
         default: return "OpenAI"
         }
     }
@@ -612,6 +612,9 @@ private enum ProviderEditorTarget: Identifiable {
 }
 
 private struct ProviderEditorView: View {
+    @Environment(\.locale) private var locale
+    private var isChinese: Bool { locale.identifier.lowercased().hasPrefix("zh") }
+
     @EnvironmentObject private var local: LocalChatModel
     @Environment(\.presentationMode) private var presentation
 
@@ -664,7 +667,7 @@ private struct ProviderEditorView: View {
                             .padding(.bottom, 6)
                         fieldLabel("供应商名称")
                         textField("名称", text: $name)
-                        fieldLabel("Endpoint")
+                        fieldLabel("API 地址")
                         textField("https://", text: $baseURL)
 
                         fieldLabel("API 协议")
@@ -684,7 +687,7 @@ private struct ProviderEditorView: View {
                         }
                         .buttonStyle(.plain).choiceDropdownAnchor("providerProtocol")
 
-                        fieldLabel("Anthropic Endpoint（可选）")
+                        fieldLabel("Anthropic 地址（可选）")
                         textField("https://", text: $anthropicBaseURL)
 
                         if !existingKeys.isEmpty {
@@ -783,21 +786,21 @@ private struct ProviderEditorView: View {
         .padding(.bottom, 18)
         .background(Palette.grouped.ignoresSafeArea())
         .choiceDropdownHost($protocolDropdown)
-        .alert("移除供应商？", isPresented: $confirmingRemoval) {
+        .alert(LocalizedStringKey("移除供应商？"), isPresented: $confirmingRemoval) {
             Button("取消", role: .cancel) {}
             Button("移除", role: .destructive) {
                 local.removeProvider(originalID)
                 presentation.wrappedValue.dismiss()
             }
         } message: {
-            Text("仅删除 API 配置，保留聊天记录。")
+            Text(LocalizedStringKey("仅删除 API 配置，保留聊天记录。"))
         }
         .onDisappear { replacementKeys = [] }
     }
 
     private func openProtocolChoice() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        protocolDropdown = ChoiceDropdownRequest(anchor: "providerProtocol", title: "API 协议", labels: ["OpenAI", "Anthropic", "Dual"],
+        protocolDropdown = ChoiceDropdownRequest(anchor: "providerProtocol", title: "API 协议", labels: ["OpenAI", "Anthropic", isChinese ? "双协议" : "Dual"],
             selected: ["openai", "anthropic", "dual"].firstIndex(of: protocolName) ?? 0,
             choose: { protocolName = ["openai", "anthropic", "dual"][$0] })
     }
@@ -805,7 +808,7 @@ private struct ProviderEditorView: View {
     private var protocolDisplay: String {
         switch protocolName {
         case "anthropic": return "Anthropic"
-        case "dual": return "Dual"
+        case "dual": return isChinese ? "双协议" : "Dual"
         default: return "OpenAI"
         }
     }

@@ -95,9 +95,9 @@ try:
             expect(page.locator('#pageTitle')).to_be_visible()
             expect(page.locator('[data-view=models]')).to_have_text('模型设置' if other_language == 'zh-CN' else 'Model Settings')
             page.locator('[data-view=models]').click()
-            expect(page.locator('#computerUseTitle')).to_have_text('后台 computer use' if other_language == 'zh-CN' else 'Background computer use')
+            expect(page.locator('#computerUseTitle')).to_have_text('后台电脑操作' if other_language == 'zh-CN' else 'Background computer use')
             expect(page.locator('#computerUseNoConfirmation')).to_have_attribute('aria-label',
-                '后台 computer use 无需确认' if other_language == 'zh-CN' else 'Background computer use requires no confirmation')
+                '后台电脑操作无需确认' if other_language == 'zh-CN' else 'Background computer use requires no confirmation')
             expect(page.locator('#computerUseDesktopStatus')).not_to_contain_text('not installed' if other_language == 'zh-CN' else '未找到')
             page.locator('[data-view=general]').click()
             assert rpc('workbenchSettings')['result']['language'] == other_language

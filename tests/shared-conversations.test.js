@@ -495,6 +495,17 @@ test('cross-engine review target, report, stale guard and lifecycle stay bounded
   assert.equal(started.review.target.files.some(file => file.path === 'app.js'), true);
   assert.equal(h.manager.reviews.get(started.review.id).target.untracked.some(file => file.path === 'app.js'), true);
   const childId = started.review.childConversationId;
+  assert.equal(started.review.stage, 'reviewing');
+  assert.match(started.review.progressText, /inspecting the isolated change/);
+  assert.ok(Number.isFinite(started.review.elapsedMs));
+  h.manager.capture('codex', { type: 'gui:tool', conversationId: childId, id: 'read-1', name: 'Read',
+    input: { path: 'app.js' }, status: 'in_progress', runId: h.manager.active.get(childId).session.gen });
+  const running = h.manager.reviews.status(started.review.id).review;
+  assert.equal(running.progress.at(-1).label, 'Read');
+  assert.equal(running.progress.at(-1).detail, 'app.js');
+  assert.match(running.progressText, /^Read: app\.js$/);
+  assert.ok(h.events.some(event => event.type === 'conversation:review'
+    && event.review?.progress?.some(step => step.label === 'Read')));
   const snapshotDir = h.manager.reviews.get(started.review.id).snapshotDir;
   assert.notEqual(snapshotDir, workspace);
   assert.equal(h.manager.get(childId).cwd, snapshotDir);
@@ -10960,4 +10971,19 @@ test('local fallback failures retain both providers and the fallback reason thro
   assert.equal(result.fallback_reason, 'web_page_unavailable'); assert.equal(result.deepseek_error.status, 404);
   assert.equal(result.code, 'web_fetch_network'); assert.equal(result.retryable, true);
   h.finish('codex');
+});
+
+test('deleting a conversation removes its tool projection index files as well as its transcript', async t => {
+  const h = fixture(t);
+  const conversation = h.manager.create('codex', undefined, 'Projection cleanup');
+  const indexDir = h.manager.historyStore.indexDir;
+  fs.mkdirSync(indexDir, { recursive: true });
+  const generation = '11111111-1111-1111-1111-111111111111';
+  const projection = path.join(indexDir, conversation.id + '.idx.' + generation + '.1.tool');
+  const other = path.join(indexDir, 'other.idx.' + generation + '.1.tool');
+  fs.writeFileSync(projection, '{}');
+  fs.writeFileSync(other, '{}');
+  await h.manager.deleteConversation(conversation.id);
+  assert.equal(fs.existsSync(projection), false);
+  assert.equal(fs.existsSync(other), true);
 });

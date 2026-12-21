@@ -56,9 +56,13 @@ public enum LocalChatTransportError: Error, Equatable, CustomStringConvertible {
     case unavailable
 
     public var description: String {
+        message(chinese: AppLanguage.current.usesChinese)
+    }
+
+    public func message(chinese: Bool) -> String {
         switch self {
-        case .notHTTP: return "服务商返回了非 HTTP 响应 / Provider returned a non-HTTP response"
-        case .unavailable: return "无法连接到服务商 / Could not reach the provider"
+        case .notHTTP: return chinese ? "服务商返回了非 HTTP 响应" : "Provider returned a non-HTTP response"
+        case .unavailable: return chinese ? "无法连接到服务商" : "Could not reach the provider"
         }
     }
 }

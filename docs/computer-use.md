@@ -70,6 +70,13 @@ conversation. Web tasks share one dedicated persistent Chrome profile under
 the Camellia data directory, so only one web task or login window can use that
 profile at a time.
 
+A web target can instead select `surface: "project"` and optionally `page_id`.
+This attaches the same four tools to the visible shared localhost project
+browser described in [Project preview browser](design/project-browser.md).
+Project mode preserves the visible tab on finish and supports element/region
+annotations plus per-annotation `resolved` or `blocked` results. Background
+web remains the default and keeps the behavior below.
+
 When approval is required, `camellia_computer_use_start` returns
 `awaiting_approval` and the model must wait instead of retrying. A compact
 modal dialog over Camellia shows the real target separately from the
@@ -183,9 +190,9 @@ After a task starts, the work panel shows a compact card with:
   dominate the normal card;
 - **Stop** (all tasks), which aborts the task, closes the upstream session and
   records "Stopped by the user";
-- **Take over** (desktop tasks only), which closes the automated session,
+- **Take over** (desktop and project-preview tasks), which closes the automated session,
   records "Taken over by the user" plus a distinct `take-over` audit action,
-  and hands the manual continuation to the user.
+  and hands the manual continuation to the user. Project tabs stay open.
 - **Open login window** (web tasks), which opens a visible Chrome window on
   Camellia's web profile at the last observed site so the user can sign in.
   It appears as the primary action on a `needs_login` task, and as an optional
@@ -200,12 +207,13 @@ separate Recent-actions list.
 
 Stop and Take over use the same safe termination path: no late input can land
 after either one. The difference is intent and reporting. Take over is
-meaningful for desktop tasks because the real application window remains for
-the user to continue. A web task runs in a headless Chrome on Camellia's own
-profile, so Take over cannot hand over that browser state; it only releases
-the automated session, and manual continuation happens through the visible
-login window. The work panel therefore shows **Stop** for web tasks and keeps
-both Stop and Take over for desktop tasks.
+meaningful for desktop and project-preview tasks because the real application
+window or project tab remains for the user to continue. A background web task
+runs in a headless Chrome on Camellia's own profile, so Take over cannot hand
+over that browser state; it only releases the automated session, and manual
+continuation happens through the visible login window. The work panel
+therefore shows **Stop** for background web tasks and keeps both Stop and Take
+over for desktop and project-preview tasks.
 
 The work panel's `view` sync keeps the latest screenshot preview and last
 observation while the app session owns the task, including after Finish. A

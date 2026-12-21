@@ -68,6 +68,7 @@ const methods = {
   shortcutsGet: 'shortcuts-get', setShortcutRecording: 'shortcuts-recording',
   settingsOverlay: 'settings-overlay',
   savePastedText: 'save-pasted-text',
+  saveClipboardFile: 'save-clipboard-file',
   openFileExternally: 'open-file-externally', openInVSCode: 'open-in-vscode', vscodeInstallations: 'vscode-installations',
 };
 let testUpstream = null;

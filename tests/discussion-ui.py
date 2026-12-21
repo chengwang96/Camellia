@@ -262,7 +262,7 @@ with tempfile.TemporaryDirectory(prefix='discussion-ui-', ignore_cleanup_errors=
             author.click()
             page.locator('#identityPrompt').fill(programmer)
             page.evaluate("window.CamelliaI18n.setLanguage('zh-CN')")
-            expect(page.locator('#identityTitle')).to_have_text('编辑身份 prompt')
+            expect(page.locator('#identityTitle')).to_have_text('编辑身份提示词')
             page.screenshot(path=str(preview / 'discussion-identity-light.png'), animations='disabled')
             page.emulate_media(color_scheme='dark')
             page.set_viewport_size({'width':390,'height':844})

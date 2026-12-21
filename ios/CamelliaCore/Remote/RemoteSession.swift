@@ -98,9 +98,9 @@ final class RemoteSession {
 
         var errorDescription: String? {
             switch self {
-            case .notPaired: return "这台电脑还没有完成配对。"
-            case .invalidPage: return "电脑返回了无法继续的会话分页。"
-            case .invalidSnapshot: return "电脑返回的会话与请求不一致。"
+            case .notPaired: return AppLanguage.current.usesChinese ? "这台电脑还没有完成配对。" : "This computer has not finished pairing."
+            case .invalidPage: return AppLanguage.current.usesChinese ? "电脑返回了无法继续的会话分页。" : "Could not load the next page of conversations from the computer."
+            case .invalidSnapshot: return AppLanguage.current.usesChinese ? "电脑返回的会话与请求不一致。" : "The computer returned a different conversation than requested."
             }
         }
     }

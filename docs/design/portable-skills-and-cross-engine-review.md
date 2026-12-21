@@ -445,6 +445,11 @@ The work panel gets a review card with engine, mode, state, target hash, and
 findings. Context events record `review-start`, `review-settle`,
 and `review-stale`.
 
+Running reviews also surface bounded live progress: the reviewer's current
+tool action, a short history of recent actions, and elapsed time. The review
+panel updates these once per second while the job is active; the work-panel
+card shows the latest action without opening the review sheet.
+
 ## Entry points and activation
 
 Use the header Review button or its keyboard shortcut. Users can also ask for

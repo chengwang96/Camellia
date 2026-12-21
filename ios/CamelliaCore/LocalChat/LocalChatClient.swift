@@ -20,14 +20,18 @@ public enum LocalChatError: Error, Equatable, CustomStringConvertible {
     case transport(String)
 
     public var description: String {
+        message(chinese: AppLanguage.current.usesChinese)
+    }
+
+    public func message(chinese: Bool) -> String {
         switch self {
-        case .cancelled: return "已取消 / Cancelled"
-        case .noKeys: return "没有启用的 API 密钥 / No enabled API keys"
-        case .unsupportedFormat: return "API 回复格式不受支持 / Unsupported API response format"
-        case .tooLarge: return "API 响应过大 / API response too large"
-        case .eventTooLarge: return "API 事件过大 / API event too large"
-        case .interrupted: return "回复连接中断，未自动重发 / Reply interrupted; not automatically resent"
-        case .noText: return "API 未返回文字 / API returned no text"
+        case .cancelled: return chinese ? "已取消" : "Cancelled"
+        case .noKeys: return chinese ? "没有启用的 API 密钥" : "No enabled API keys"
+        case .unsupportedFormat: return chinese ? "API 回复格式不受支持" : "Unsupported API response format"
+        case .tooLarge: return chinese ? "API 响应过大" : "API response too large"
+        case .eventTooLarge: return chinese ? "API 事件过大" : "API event too large"
+        case .interrupted: return chinese ? "回复连接中断，未自动重发" : "Reply interrupted; not automatically resent"
+        case .noText: return chinese ? "API 未返回文字" : "API returned no text"
         case .apiError(let detail): return detail
         case .streamError(let detail): return detail
         case .transport(let detail): return detail
@@ -185,10 +189,10 @@ public final class LocalChatClient: @unchecked Sendable {
         if isCancelled { throw LocalChatError.cancelled }
         let path = route.isAnthropic ? "/messages" : "/chat/completions"
         guard let url = URL(string: route.baseURL + path) else {
-            throw LocalChatError.transport("API 地址无效 / Invalid API URL")
+            throw LocalChatError.transport(LocalChatConfigError.invalidURL.description)
         }
         guard let payload = try? JSONSerialization.data(withJSONObject: body, options: [.withoutEscapingSlashes]) else {
-            throw LocalChatError.transport("API 请求无法序列化 / Request could not be encoded")
+            throw LocalChatError.transport(AppLanguage.current.usesChinese ? "API 请求无法序列化" : "Request could not be encoded")
         }
         guard payload.count <= LocalChatRequestBudget.maximumBytes else {
             throw LocalChatRequestError.requestTooLarge
@@ -242,7 +246,7 @@ public final class LocalChatClient: @unchecked Sendable {
         }
         let reply = JSONObject(dictionary: object)
         if reply.has("error") {
-            throw LocalChatError.apiError("API 返回错误 / API error: "
+            throw LocalChatError.apiError((AppLanguage.current.usesChinese ? "API 返回错误：" : "API error: ")
                 + LocalChatHTTPError.redact(source, keys: []))
         }
         listener.onResponse(reply)
@@ -338,7 +342,7 @@ public final class LocalChatClient: @unchecked Sendable {
                 if chunk.has("error") || chunk.text("type") == "error" {
                     let detail = LocalChatHTTPError.redact(data, keys: [])
                     throw LocalChatError.streamError(
-                        "API 返回错误，已保留部分回复 / API stream error; partial reply kept"
+                        (AppLanguage.current.usesChinese ? "API 返回错误，已保留部分回复" : "API stream error; partial reply kept")
                             + (detail.isEmpty ? "" : "\n" + detail))
                 }
                 if wireProtocol == "anthropic" {

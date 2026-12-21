@@ -245,3 +245,45 @@ The automated performance run uses controlled background load, not a person
 typing during the action. The user checklist includes that scenario. Status:
 **PENDING USER**.
 
+## Unified preview workspace acceptance
+
+Date: 2026-12-21 (Asia/Hong_Kong)
+
+- `node --test tests/project-discovery.test.js tests/project-browser.test.js tests/project-browser-lifecycle.test.js tests/markdown-render.test.js tests/markdown-preview.test.js`
+  -> **31/31 PASS**: discovery, annotation ownership, same-tab Agent lifecycle,
+  public-browser storage and permission isolation, type-aware restart restore,
+  project-only navigation and Markdown cancellation.
+- `node tests/project-discovery-live.cjs` -> **PASS**: a real Node listener is
+  discovered with its PID and page title and ranked as conversation-linked.
+- `node tests/project-browser-live.cjs` -> **PASS**: real Electron views share
+  the filled value, activate the button, mask password values, approve and
+  verify an upload, capture element and region annotations, resolve both,
+  emulate 390×844, approve another local origin and preserve the tab on
+  takeover.
+- `node tests/project-browser-app-live.cjs` -> **PASS twice** against the
+  unified workspace: production discovery listed the local fixture before the
+  workbench opened it, selected the real button through the project preload,
+  persisted its screenshot, added the annotation and image to the composer,
+  retained two file tabs, created a real browser tab from the new-tab page,
+  switched and closed tabs, and preserved the project form value at 390px.
+- `python tests/project-browser-ui.py` -> **PASS** at 1440×900, 844×390 and
+  390×844: same-width project chooser, URL/candidate selection, new-tab file,
+  browser and project actions, per-type toolbars, tab switching and closing,
+  active-tab scrolling, annotation editing, composer handoff and layout.
+- `python tests/file-preview-resize-ui.py`, `python tests/html-preview-ui.py`,
+  `python tests/work-panel-ui.py`, `python tests/context-browser-ui.py` and
+  `python tests/git-panel-ui.py` -> **PASS**: file width persistence and
+  bounds, HTML preview isolation, panel coordination, context browsing and
+  Git preview compatibility after moving files into the preview workspace.
+- Related existing checks: **710/710 PASS** across Computer Use, remote
+  Computer Use, shared conversations, i18n and the new project tests. The
+  existing Computer Use panel, work-panel and full Electron smoke suites also
+  passed.
+- `npm test` -> **4172 tests: 4159 PASS, 13 skipped, 0 failed**.
+- `python tests/i18n-ui.py` -> **PASS**.
+- `npm run pack` followed by `node tests/verify-package.cjs` -> **PASS**:
+  459 packaged source files match the final sources.
+
+The project-preview implementation and remaining boundaries are documented in
+[Project preview browser](design/project-browser.md).
+

@@ -217,7 +217,13 @@ test('real Windows grandchildren share a hidden console after the caller exits a
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
     if (fs.existsSync(resultFile)) {
-      result ||= JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+      if (!result) {
+        try { result = JSON.parse(fs.readFileSync(resultFile, 'utf8')); }
+        catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+        }
+      }
+      if (!result) { await new Promise(resolve => setTimeout(resolve, 25)); continue; }
       try { process.kill(result.workerPid, 0); }
       catch (error) { if (error.code !== 'ESRCH') throw error; stopped = true; break; }
     }

@@ -686,7 +686,7 @@ class ConversationHistory {
           fs.unlinkSync(path.join(this.indexDir, name));
     } catch (error) { if (error.code !== 'ENOENT') this.report(error); }
   }
-  async removeAsync(id) {
+  async removeAsync(id, indexNames) {
     this.forget(id);
     const temporary = this.tempById.get(id);
     if (temporary) {
@@ -696,8 +696,10 @@ class ConversationHistory {
     try { await fs.promises.unlink(this.index(id)); } catch (error) { if (error.code !== 'ENOENT') this.report(error); }
     try { await fs.promises.unlink(this.index(id) + '.refs.json'); } catch (error) { if (error.code !== 'ENOENT') this.report(error); }
     try {
-      for (const name of await fs.promises.readdir(this.indexDir))
-        if (name.startsWith(id + '.idx.') && /^[a-f0-9-]{36}\.\d+\.tool$/.test(name.slice(id.length + 5)))
+      const prefix = id + '.idx.';
+      const names = indexNames || await fs.promises.readdir(this.indexDir);
+      for (const name of names)
+        if (name.startsWith(prefix) && /^[a-f0-9-]{36}\.\d+\.tool$/.test(name.slice(prefix.length)))
           await fs.promises.unlink(path.join(this.indexDir, name));
     } catch (error) { if (error.code !== 'ENOENT') this.report(error); }
   }

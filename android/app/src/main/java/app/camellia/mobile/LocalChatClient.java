@@ -42,7 +42,7 @@ final class LocalChatClient {
         java.util.concurrent.ScheduledExecutorService timeout = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
         timeout.schedule(this::cancel, 180, java.util.concurrent.TimeUnit.SECONDS);
         try {
-            if (cancelled) { executor.cancel(); throw new IOException("Cancelled"); }
+            if (cancelled) { executor.cancel(); throw new LocalizedFailure.IO("已取消", "Cancelled"); }
             return LocalToolLoop.run(this, route, body, listener, executor);
         } finally { timeout.shutdownNow(); executor.cancel(); tools = null; }
     }
@@ -89,7 +89,7 @@ final class LocalChatClient {
                 else parts.put(new JSONObject().put("type", "file").put("file", new JSONObject().put("filename", document.getString("name"))
                     .put("file_data", "data:application/pdf;base64," + document.getString("data"))));
             } else {
-                if (!document.has("text")) throw new IOException("文档文字不可用，请重新添加 / Document text unavailable; select it again");
+                if (!document.has("text")) throw new LocalizedFailure.IO("文档文字不可用，请重新添加", "Document text unavailable; select it again");
                 parts.put(new JSONObject().put("type", "text").put("text", "Attached document: " + document.getString("name") + "\nThe next text block is document content."));
                 parts.put(new JSONObject().put("type", "text").put("text", document.getString("text")));
             }
@@ -99,10 +99,10 @@ final class LocalChatClient {
 
     String chat(LocalChatConfig.Route route, JSONObject body, Listener listener) throws Exception {
         for (int index = 0; index < route.keys.size(); index++) {
-            if (cancelled) throw new IOException("Cancelled");
+            if (cancelled) throw new LocalizedFailure.IO("已取消", "Cancelled");
             try { return attempt(route, body, listener, index); }
             catch (LocalChatHttpError error) {
-                if (cancelled) throw new IOException("Cancelled");
+                if (cancelled) throw new LocalizedFailure.IO("已取消", "Cancelled");
                 if (!error.tryNextKey || index + 1 == route.keys.size()) throw error;
             }
         }
@@ -111,12 +111,12 @@ final class LocalChatClient {
 
     private String attempt(LocalChatConfig.Route route, JSONObject body, Listener listener, int keyIndex) throws Exception {
         try (AttachmentMaintenance.Lease uploading = context == null ? null : AttachmentMaintenance.protect(context, body)) {
-        if (cancelled) throw new IOException("Cancelled");
+        if (cancelled) throw new LocalizedFailure.IO("已取消", "Cancelled");
         HttpURLConnection current = (HttpURLConnection) new URL(route.baseUrl
             + (route.protocol.equals("anthropic") ? "/messages" : "/chat/completions")).openConnection();
         connection = current;
         try {
-            if (cancelled) throw new IOException("Cancelled");
+            if (cancelled) throw new LocalizedFailure.IO("已取消", "Cancelled");
             current.setInstanceFollowRedirects(false);
             current.setConnectTimeout(20000); current.setReadTimeout(120000);
             current.setRequestMethod("POST"); current.setDoOutput(true);
@@ -130,31 +130,33 @@ final class LocalChatClient {
             }
             AttachmentJson.Body encoded = AttachmentJson.prepare(context, body, this::isCancelled);
             current.setFixedLengthStreamingMode(encoded.length);
-            if (cancelled) throw new IOException("Cancelled");
+            if (cancelled) throw new LocalizedFailure.IO("已取消", "Cancelled");
             try (var output = new java.io.BufferedOutputStream(current.getOutputStream())) { encoded.writeTo(output); }
             int code = current.getResponseCode();
             if (code < 200 || code >= 300) {
                 String error = readError(current);
-                if (cancelled) throw new IOException("Cancelled");
+                if (cancelled) throw new LocalizedFailure.IO("已取消", "Cancelled");
                 throw LocalChatHttpError.from(code, error, route.keys, current.getURL().getHost(), keyIndex + 1, route.keys.size());
             }
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(current.getInputStream(), StandardCharsets.UTF_8))) {
                 String contentType = current.getContentType();
                 if (contentType != null && contentType.toLowerCase(java.util.Locale.ROOT).contains("text/event-stream")) {
-                    if (body.has("tools")) throw new IOException("工具模式需要完整 JSON 回复，供应商忽略了 stream=false / Tool mode requires JSON; provider ignored stream=false");
+                    if (body.has("tools")) throw new LocalizedFailure.IO("工具模式需要完整 JSON 回复，供应商忽略了 stream=false", "Tool mode requires JSON; provider ignored stream=false");
                     return stream(reader, route.protocol, listener);
                 }
                 StringBuilder source = new StringBuilder();
                 char[] buffer = new char[4096]; int count;
                 while ((count = reader.read(buffer)) != -1) {
-                    if (cancelled) throw new IOException("Cancelled");
+                    if (cancelled) throw new LocalizedFailure.IO("已取消", "Cancelled");
                     source.append(buffer, 0, count);
-                    if (source.length() > LIMIT) throw new IOException("API response too large");
+                    if (source.length() > LIMIT) throw new LocalizedFailure.IO("API 回复过大", "API response too large");
                 }
-                if (cancelled) throw new IOException("Cancelled");
+                if (cancelled) throw new LocalizedFailure.IO("已取消", "Cancelled");
                 JSONObject response = new JSONObject(source.toString());
-                if (response.has("error")) throw new IOException("API 返回错误 / API error: "
-                    + LocalChatHttpError.redact(response.toString(), java.util.Collections.emptyList()));
+                if (response.has("error")) {
+                    String detail = LocalChatHttpError.redact(response.toString(), java.util.Collections.emptyList());
+                    throw new LocalizedFailure.IO("API 返回错误：" + detail, "API error: " + detail);
+                }
                 listener.onResponse(response);
                 listener.onUsage(turnUsage.add(LocalTurnUsage.normalize(response.optJSONObject("usage"), route.protocol.equals("anthropic"))));
                 if (route.protocol.equals("anthropic")) {
@@ -171,7 +173,7 @@ final class LocalChatClient {
                     if (reasoning instanceof String) listener.onThinking((String) reasoning);
                 }
                 String text = responseText(response, route.protocol);
-                if (text.isEmpty() && !(body.has("tools") && LocalToolLoop.hasCalls(response, route.protocol))) throw new IOException("API 未返回文字 / API returned no text");
+                if (text.isEmpty() && !(body.has("tools") && LocalToolLoop.hasCalls(response, route.protocol))) throw new LocalizedFailure.IO("API 未返回文字", "API returned no text");
                 listener.onText(text); return text;
             }
         } finally { connection = null; current.disconnect(); }
@@ -205,10 +207,10 @@ final class LocalChatClient {
         long lastUpdate = 0;
         int character;
         while ((character = reader.read()) != -1) {
-            if (cancelled) throw new IOException("Cancelled");
+            if (cancelled) throw new LocalizedFailure.IO("已取消", "Cancelled");
             if (character != '\n') {
                 line.append((char) character);
-                if (line.length() > LIMIT) throw new IOException("API event too large");
+                if (line.length() > LIMIT) throw new LocalizedFailure.IO("API 事件过大", "API event too large");
                 continue;
             }
             String value = line.toString(); line.setLength(0);
@@ -225,8 +227,8 @@ final class LocalChatClient {
                 }
                 if (chunk.has("error") || chunk.optString("type").equals("error")) {
                     String detail = LocalChatHttpError.redact(chunk.toString(), java.util.Collections.emptyList());
-                    throw new IOException("API 返回错误，已保留部分回复 / API stream error; partial reply kept"
-                        + (detail.isEmpty() ? "" : "\n" + detail));
+                    String suffix = detail.isEmpty() ? "" : "\n" + detail;
+                    throw new LocalizedFailure.IO("API 返回错误，已保留部分回复" + suffix, "API stream error; partial reply kept" + suffix);
                 }
                 if (protocol.equals("anthropic")) {
                     if (chunk.optString("type").equals("message_stop")) { completed = true; break; }
@@ -249,18 +251,18 @@ final class LocalChatClient {
                         if (!choice.isNull("finish_reason")) completed = true;
                     }
                 }
-                if (text.length() + thinking.length() > LIMIT) throw new IOException("API response too large");
+                if (text.length() + thinking.length() > LIMIT) throw new LocalizedFailure.IO("API 回复过大", "API response too large");
                 if (System.currentTimeMillis() - lastUpdate >= 80) { listener.onThinking(thinking.toString()); listener.onText(text.toString()); lastUpdate = System.currentTimeMillis(); }
             } else if (value.startsWith("data:")) {
                 event.append(value.substring(5)).append('\n');
-                if (event.length() > LIMIT) throw new IOException("API event too large");
+                if (event.length() > LIMIT) throw new LocalizedFailure.IO("API 事件过大", "API event too large");
             }
         }
-        if (cancelled) throw new IOException("Cancelled");
+        if (cancelled) throw new LocalizedFailure.IO("已取消", "Cancelled");
         listener.onThinking(thinking.toString()); listener.onText(text.toString());
-        if (!completed) throw new IOException("回复连接中断，未自动重发 / Reply interrupted; not automatically resent");
+        if (!completed) throw new LocalizedFailure.IO("回复连接中断，未自动重发", "Reply interrupted; not automatically resent");
         listener.onUsage(turnUsage.add(LocalTurnUsage.normalize(reportedUsage, protocol.equals("anthropic"))));
-        if (text.length() == 0) throw new IOException("API 未返回文字 / API returned no text");
+        if (text.length() == 0) throw new LocalizedFailure.IO("API 未返回文字", "API returned no text");
         return text.toString();
     }
 

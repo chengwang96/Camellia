@@ -23,13 +23,17 @@ public enum LocalChatRequestError: Error, Equatable, CustomStringConvertible {
     case requestTooLarge
 
     public var description: String {
+        message(chinese: AppLanguage.current.usesChinese)
+    }
+
+    public func message(chinese: Bool) -> String {
         switch self {
         case .invalidAttachment:
-            return "附件数据不可用，请重新添加 / Attachment unavailable; select it again"
+            return chinese ? "附件数据不可用，请重新添加" : "Attachment unavailable; select it again"
         case .documentTextUnavailable:
-            return "文档文字不可用，请重新添加 / Document text unavailable; select it again"
+            return chinese ? "文档文字不可用，请重新添加" : "Document text unavailable; select it again"
         case .requestTooLarge:
-            return "本次输入和附件超过 16 MiB 请求预算，请减少附件或文字 / Input and attachments exceed the 16 MiB request budget; reduce attachments or text"
+            return chinese ? "本次输入和附件超过 16 MiB 请求预算，请减少附件或文字" : "Input and attachments exceed the 16 MiB request budget; reduce attachments or text"
         }
     }
 }

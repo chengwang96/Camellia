@@ -241,14 +241,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    var usesChinese: Bool {
-        switch preferences.language {
-        case .simplifiedChinese: return true
-        case .english: return false
-        case .system:
-            return Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
-        }
-    }
+    var usesChinese: Bool { preferences.language.usesChinese }
 
     private var session: RemoteSession?
     /// The list session, exposed read-only so the conversation-attachment
@@ -848,7 +841,7 @@ final class AppModel: ObservableObject {
 
     func restartComputer(_ computer: PairedComputer) async throws {
         guard let endpoint = computer.endpoint, let token = computer.token else {
-            throw NSError(domain: "Camellia", code: 401, userInfo: [NSLocalizedDescriptionKey: "请先配对这台电脑。"])
+            throw NSError(domain: "Camellia", code: 401, userInfo: [NSLocalizedDescriptionKey: usesChinese ? "请先配对这台电脑。" : "Pair this computer first."])
         }
         let chinese = usesChinese
         let requestId = UUID().uuidString.lowercased()
@@ -2496,7 +2489,7 @@ final class AppModel: ObservableObject {
                 }
                 adopt(updated)
             } catch {
-                outcome(.refused("无法保存操作：\(Self.describe(error))"))
+                outcome(.refused(AppLanguage.current.usesChinese ? "无法保存操作：\(Self.describe(error))" : "Could not save the action: \(Self.describe(error))"))
                 return false
             }
             guard stored else {
@@ -2660,7 +2653,7 @@ final class AppModel: ObservableObject {
             } catch {
                 // The desktop may already have acted. If clearing the journal
                 // did not persist, the only safe state is still "unconfirmed".
-                final = .unconfirmed("无法保存操作结果：\(Self.describe(error))。请重试同一请求。")
+                final = .unconfirmed(AppLanguage.current.usesChinese ? "无法保存操作结果：\(Self.describe(error))。请重试同一请求。" : "Could not save the result: \(Self.describe(error)). Retry the same request.")
             }
         }
         activeCommandTasks.remove(id)
@@ -2821,7 +2814,7 @@ final class AppModel: ObservableObject {
                 else if !submitted, visible { self.notice = Notice(text: message, serious: false) }
             case .transportUnconfirmed(let error):
                 if visible {
-                    if submitted { self.outgoing = .unconfirmed(visibleText, "未收到电脑确认：\(error)") }
+                    if submitted { self.outgoing = .unconfirmed(visibleText, AppLanguage.current.usesChinese ? "未收到电脑确认：\(error)" : "No confirmation from the computer: \(error)") }
                     self.report(result)
                 }
             }
@@ -2895,7 +2888,7 @@ final class AppModel: ObservableObject {
             return nil
         }
         guard attachments.count + conversations.count <= access.attachmentCount else {
-            notice = Notice(text: "当前电脑最多 \(access.attachmentCount) 个附件，更新电脑端可提高限额。", serious: false)
+            notice = Notice(text: usesChinese ? "当前电脑最多 \(access.attachmentCount) 个附件，更新电脑端可提高限额。" : "This computer supports up to \(access.attachmentCount) attachments. Update the desktop app to raise the limit.", serious: false)
             return nil
         }
         do {
@@ -3000,7 +2993,7 @@ final class AppModel: ObservableObject {
                 if visible { self.outgoing = .unconfirmed(visibleText, message) }
             case .transportUnconfirmed(let error):
                 if visible {
-                    self.outgoing = .unconfirmed(visibleText, "未收到电脑确认：\(error)")
+                    self.outgoing = .unconfirmed(visibleText, AppLanguage.current.usesChinese ? "未收到电脑确认：\(error)" : "No confirmation from the computer: \(error)")
                     self.report(result)
                 }
             }
@@ -3151,7 +3144,7 @@ final class AppModel: ObservableObject {
               let target = openId, let computer = current?.address else { return }
         let room = access.attachmentCount - attachments.count - conversationAttachments.count
         guard room > 0, count <= room else {
-            notice = Notice(text: "当前电脑最多 \(access.attachmentCount) 个附件，更新电脑端可提高限额。", serious: false)
+            notice = Notice(text: usesChinese ? "当前电脑最多 \(access.attachmentCount) 个附件，更新电脑端可提高限额。" : "This computer supports up to \(access.attachmentCount) attachments. Update the desktop app to raise the limit.", serious: false)
             return
         }
         let existing = attachments
@@ -3224,7 +3217,7 @@ final class AppModel: ObservableObject {
         }
         let room = access.attachmentCount - attachments.count - conversationAttachments.count
         guard room > 0, filesToAdd.count <= room else {
-            notice = Notice(text: "当前电脑最多 \(access.attachmentCount) 个附件，更新电脑端可提高限额。", serious: false)
+            notice = Notice(text: usesChinese ? "当前电脑最多 \(access.attachmentCount) 个附件，更新电脑端可提高限额。" : "This computer supports up to \(access.attachmentCount) attachments. Update the desktop app to raise the limit.", serious: false)
             return
         }
         let existing = attachments
@@ -3304,7 +3297,7 @@ final class AppModel: ObservableObject {
         }
         let room = access.attachmentCount - attachments.count - conversationAttachments.count
         guard room > 0 else {
-            notice = Notice(text: "当前电脑最多 \(access.attachmentCount) 个附件，更新电脑端可提高限额。", serious: false)
+            notice = Notice(text: usesChinese ? "当前电脑最多 \(access.attachmentCount) 个附件，更新电脑端可提高限额。" : "This computer supports up to \(access.attachmentCount) attachments. Update the desktop app to raise the limit.", serious: false)
             return
         }
         let existing = attachments
@@ -3353,7 +3346,9 @@ final class AppModel: ObservableObject {
                 self.attachments.append(contentsOf: added)
                 if !added.isEmpty { self.stashDraft() }
                 if failure == nil, !added.isEmpty {
-                    self.notice = Notice(text: "粘贴的文本已转为 .txt 附件 · \(text.utf16.count) 个字符", serious: false)
+                    self.notice = Notice(text: AppLanguage.current.usesChinese
+                        ? "粘贴的文本已转为 .txt 附件 · \(text.utf16.count) 个字符"
+                        : "Pasted text attached as a .txt file · \(text.utf16.count) characters", serious: false)
                 }
                 if let failure { self.notice = Notice(text: failure, serious: false) }
                 self.publish()
@@ -3383,7 +3378,7 @@ final class AppModel: ObservableObject {
         guard conversation.id != openId,
               !conversationAttachments.contains(where: { $0.id == conversation.id }) else { return }
         guard attachments.count + conversationAttachments.count < access.attachmentCount else {
-            notice = Notice(text: "当前电脑最多 \(access.attachmentCount) 个附件，更新电脑端可提高限额。", serious: false)
+            notice = Notice(text: usesChinese ? "当前电脑最多 \(access.attachmentCount) 个附件，更新电脑端可提高限额。" : "This computer supports up to \(access.attachmentCount) attachments. Update the desktop app to raise the limit.", serious: false)
             return
         }
         conversationAttachments.append(conversation)
@@ -3499,7 +3494,7 @@ final class AppModel: ObservableObject {
                 AppStores.attachmentStore.remove(reference)
             }
         } catch {
-            notice = Notice(text: "无法保存草稿：\(Self.describe(error))", serious: false)
+            notice = Notice(text: usesChinese ? "无法保存草稿：\(Self.describe(error))" : "Could not save the draft: \(Self.describe(error))", serious: false)
         }
     }
 
@@ -3600,7 +3595,7 @@ final class AppModel: ObservableObject {
             editingSeq = nil
             return true
         } catch {
-            notice = Notice(text: "无法保存已确认的发送记录：\(Self.describe(error))", serious: false)
+            notice = Notice(text: usesChinese ? "无法保存已确认的发送记录：\(Self.describe(error))" : "Could not save the confirmed send: \(Self.describe(error))", serious: false)
             return false
         }
     }
@@ -4360,9 +4355,7 @@ final class AppModel: ObservableObject {
     /// the message a queue behind the failure.
     nonisolated static func describe(_ error: Error) -> String {
         if let failure = error as? RemoteApi.Failure {
-            let language = MobilePreferences(store: UserDefaultsPreferenceStore()).language
-            let chinese = language == .simplifiedChinese
-                || (language == .system && Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true)
+            let chinese = AppLanguage.current.usesChinese
             return RemoteFailure.httpMessage(status: failure.status, detail: failure.detail, chinese: chinese)
         }
         return error.localizedDescription

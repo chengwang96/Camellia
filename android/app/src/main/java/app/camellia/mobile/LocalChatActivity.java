@@ -127,7 +127,7 @@ public final class LocalChatActivity extends Activity {
     }
 
     private void storageFailure(Exception error) {
-        storageError = ErrorDetails.withSummary(tr("聊天数据尚未保存，请重试。", "Chat data has not been saved. Retry."), error);
+        storageError = ErrorDetails.withSummary(chinese, tr("聊天数据尚未保存，请重试。", "Chat data has not been saved. Retry."), error);
         if (status != null) status.setText(storageError);
         if (storageRetry != null) storageRetry.setVisibility(View.VISIBLE);
     }
@@ -148,13 +148,13 @@ public final class LocalChatActivity extends Activity {
                 if (isDestroyed() || revision != storageRevision) return;
                 store = value;
                 if (conversationId != null && store.conversation(conversationId) != null) detail(); else list();
-                if (value.cleanupError != null && status != null) status.setText(ErrorDetails.withSummary(tr("旧数据副本清理失败，下次打开时会重试。", "Old data cleanup failed; it will retry next time."), value.cleanupError));
+                if (value.cleanupError != null && status != null) status.setText(ErrorDetails.withSummary(chinese, tr("旧数据副本清理失败，下次打开时会重试。", "Old data cleanup failed; it will retry next time."), value.cleanupError));
                 if (value.pendingError != null) storageFailure(value.pendingError);
             }
             public void failed(Exception error) {
                 if (isDestroyed() || revision != storageRevision) return;
                 store = null; shell(tr("本机聊天不可用", "Local chat unavailable"));
-                content.addView(text(ErrorDetails.withSummary(tr("无法读取或解密本机数据。原数据已保留。", "Could not read or decrypt local data. Stored data was preserved."), error), 15, ink));
+                content.addView(text(ErrorDetails.withSummary(chinese, tr("无法读取或解密本机数据。原数据已保留。", "Could not read or decrypt local data. Stored data was preserved."), error), 15, ink));
                 content.addView(button(tr("重新读取", "Read again"), "localStorageLoadRetry", () -> loadStore(recover)));
             }
         });
@@ -425,9 +425,9 @@ public final class LocalChatActivity extends Activity {
         ChatDockLayout.attach(root, scroll, content, dock, chatStyle, tag); return bar;
     }
     private void failure(Exception error) {
-        String detail = ErrorDetails.describe(error);
+        String detail = ErrorDetails.describe(error, chinese);
         boolean userFacing = error instanceof IllegalArgumentException || error instanceof java.io.IOException || error instanceof IllegalStateException;
-        status.setText(userFacing ? detail : ErrorDetails.withSummary(
+        status.setText(userFacing ? detail : ErrorDetails.withSummary(chinese,
             tr("操作失败，未自动重试。请检查配置或稍后重试。", "Operation failed; not automatically retried. Check configuration or try later."), error));
     }
     private String title(JSONObject conversation) { return conversation.optString("title").isEmpty() ? tr("新会话", "New conversation") : conversation.optString("title"); }
@@ -732,7 +732,7 @@ public final class LocalChatActivity extends Activity {
                 }
                 public void failed(Exception error) {
                     if (isDestroyed() || revision != storageRevision || !target.equals(conversationId)) return;
-                    content.addView(text(ErrorDetails.withSummary(tr("无法读取会话，原数据已保留。", "Could not read this chat. Stored data was preserved."), error), 14, ink));
+                    content.addView(text(ErrorDetails.withSummary(chinese, tr("无法读取会话，原数据已保留。", "Could not read this chat. Stored data was preserved."), error), 14, ink));
                     content.addView(button(tr("重新读取", "Read again"), "localConversationLoadRetry", () -> detail()));
                 }
             });
@@ -934,7 +934,7 @@ public final class LocalChatActivity extends Activity {
             } catch (Exception error) {
                 ChatAttachments.discard(this, encoded, documents);
                 imported.close();
-                problem = ErrorDetails.withSummary(tr("无法添加附件。", "Cannot add attachment."), error);
+                problem = ErrorDetails.withSummary(chinese, tr("无法添加附件。", "Cannot add attachment."), error);
             } finally {
                 String failure = problem;
                 runOnUiThread(() -> { if (failure != null) attachmentReads.fail(key);
@@ -984,7 +984,7 @@ public final class LocalChatActivity extends Activity {
                     imported.close();
                     attachmentReads.fail(readKey);
                     ChatAttachments.discard(LocalChatActivity.this, images, documents);
-                    handler.post(() -> { if (foreground) status.setText(ErrorDetails.withSummary(
+                    handler.post(() -> { if (foreground) status.setText(ErrorDetails.withSummary(chinese,
                         tr("无法保存附件草稿。", "Could not save the attachment draft."), error)); });
                 }
             });
@@ -992,7 +992,7 @@ public final class LocalChatActivity extends Activity {
             imported.close();
             attachmentReads.fail(readKey);
             ChatAttachments.discard(this, images, documents);
-            handler.post(() -> { if (foreground) status.setText(ErrorDetails.withSummary(
+            handler.post(() -> { if (foreground) status.setText(ErrorDetails.withSummary(chinese,
                 tr("无法保存附件草稿。", "Could not save the attachment draft."), error)); });
         }
     }
@@ -1415,10 +1415,10 @@ public final class LocalChatActivity extends Activity {
                                     process.put(position, entry); runningReply.put("process", process);
                                     store.checkpoint(replyHandle, runningReply, !entry.optString("status").equals("running"), new LocalChatStore.Callback<>() {
                                         public void done(Void value) {}
-                                        public void failed(Exception error) { if (generation == ticket) finishRun(ErrorDetails.withSummary(tr("无法保存工具记录，已停止。", "Could not save tool trace; stopped."), error), "interrupted"); }
+                                        public void failed(Exception error) { if (generation == ticket) finishRun(ErrorDetails.withSummary(chinese, tr("无法保存工具记录，已停止。", "Could not save tool trace; stopped."), error), "interrupted"); }
                                     });
                                     if (liveProcess != null && runningId.equals(conversationId)) liveProcess.update(process, true);
-                                } catch (Exception error) { finishRun(ErrorDetails.withSummary(tr("无法保存工具记录，已停止。", "Could not save tool trace; stopped."), error), "interrupted"); }
+                                } catch (Exception error) { finishRun(ErrorDetails.withSummary(chinese, tr("无法保存工具记录，已停止。", "Could not save tool trace; stopped."), error), "interrupted"); }
                             });
                         }
                         @Override public void onText(String text) {
@@ -1430,10 +1430,10 @@ public final class LocalChatActivity extends Activity {
                                     runningReply.put("content", latest); lastCheckpoint = System.currentTimeMillis();
                                     store.checkpoint(replyHandle, runningReply, true, new LocalChatStore.Callback<>() {
                                         public void done(Void value) {}
-                                        public void failed(Exception error) { if (generation == ticket) finishRun(ErrorDetails.withSummary(tr("无法保存回复，已停止请求。", "Could not save reply; request stopped."), error), "interrupted"); }
+                                        public void failed(Exception error) { if (generation == ticket) finishRun(ErrorDetails.withSummary(chinese, tr("无法保存回复，已停止请求。", "Could not save reply; request stopped."), error), "interrupted"); }
                                     });
                                 }
-                                catch (Exception error) { finishRun(ErrorDetails.withSummary(tr("无法保存回复，已停止请求。", "Could not save reply; request stopped."), error), "interrupted"); return; }
+                                catch (Exception error) { finishRun(ErrorDetails.withSummary(chinese, tr("无法保存回复，已停止请求。", "Could not save reply; request stopped."), error), "interrupted"); return; }
                             }
                             if (liveMarkdown != null && conversationId != null && conversationId.equals(runningId)) renderLiveBody();
                         });
@@ -1442,8 +1442,8 @@ public final class LocalChatActivity extends Activity {
                     if (useTools) active.chatWithTools(route, request, listener, new LocalWebTools());
                     else active.chat(route, request, listener);
                 } catch (Exception error) {
-                    problem = error instanceof java.io.IOException ? ErrorDetails.describe(error)
-                        : ErrorDetails.withSummary(tr("API 回复格式不受支持。", "Unsupported API response format."), error);
+                    problem = error instanceof java.io.IOException ? ErrorDetails.describe(error, chinese)
+                        : ErrorDetails.withSummary(chinese, tr("API 回复格式不受支持。", "Unsupported API response format."), error);
                 }
                 String result = problem;
                 handler.post(() -> { if (generation == ticket) finishRun(result, result == null ? "complete" : "error"); });

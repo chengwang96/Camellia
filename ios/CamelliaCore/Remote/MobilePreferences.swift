@@ -10,6 +10,19 @@ public enum AppLanguage: String, CaseIterable, Sendable {
     case simplifiedChinese = "zh-CN"
     case english = "en"
 
+    /// Used by errors created off the main actor, outside the SwiftUI locale.
+    public static var current: AppLanguage {
+        MobilePreferences(store: UserDefaultsPreferenceStore()).language
+    }
+
+    public var usesChinese: Bool {
+        switch self {
+        case .simplifiedChinese: return true
+        case .english: return false
+        case .system: return Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
+        }
+    }
+
     /// The tag handed to `Locale`, which wants BCP-47 rather than the stored value.
     public var tag: String? {
         switch self {
