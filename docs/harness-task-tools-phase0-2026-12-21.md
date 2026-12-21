@@ -21,7 +21,7 @@ DSH 0.3.0-rc.4 was resolved by the refresh script but rejected by Camellia's set
 
 | Harness / path | Mount point | Model-visible result | Native task tools retained | Status |
 | --- | --- | --- | --- | --- |
-| Claude Code / API | `--mcp-config` in `claude-session.js` | First request exposes `ScheduleWakeup` and `ToolSearch`/`DeferredToolPlaceholder`; the deferred list includes `Cron*`, `TaskStop` and `Monitor`; `TodoWrite`/`TaskCreate`/`TaskUpdate`/`TaskList` are not declared directly. A local `select:camellia_get_goal` trace loaded the Goal tool into the next request | `ScheduleWakeup` directly; task tools deferred through ToolSearch | T1/T2 and retained discovery asserted by `npm run test:tools`; T3 trace local only; T4 call not proven in this audit |
+| Claude Code / API | `--mcp-config` in `claude-session.js` | First request exposes `ScheduleWakeup` and `ToolSearch`/`DeferredToolPlaceholder`; the deferred list includes `Cron*`, `TaskStop` and `Monitor`; `TodoWrite`/`TaskCreate`/`TaskUpdate`/`TaskList` are not declared directly | `ScheduleWakeup` directly; task tools deferred through ToolSearch | T1/T2, retained discovery and the `ToolSearch` load of `mcp__camellia_goals__camellia_get_goal` are asserted by `npm run test:tools` |
 | Claude Code / subscription | Not a Camellia connection path in this build | N/A | N/A | Marked N/A; do not infer from API tests |
 | Codex / API | `mcp_servers.camellia_goals` in the app-server start/resume config | Inline configuration path; native audit declared 14 tools including the native `goals__*` namespace | `goals__create_goal`, `goals__get_goal`, `goals__update_goal`; this runtime did not declare `update_plan` in the captured request | T1/T2 by existing bridge tests and native audit; T3/T4 bridge covered, real model choice external |
 | Codex / subscription | Same app-server config, with the subscription account | Same shape as API; no separate fixture account is claimed | `update_plan` | Mount/config path inspected; no real subscription acceptance recorded |
@@ -29,9 +29,9 @@ DSH 0.3.0-rc.4 was resolved by the refresh script but rejected by Camellia's set
 | DSH / subscription | Not a Camellia connection path in this build | N/A | N/A | Marked N/A; do not infer from API tests |
 | Kimi / API | ACP `session/new` `mcpServers` | Caller server path uses the same inline patch when the runtime contract matches | `TodoList`, `CreateGoal`, `UpdateGoal`, `Cron*` | Mount/config reviewed; not separately accepted with a real API account |
 | Kimi / subscription | ACP caller server; `camellia_goals` is made non-deferred by the version-gated inline patch | Inline in the first request (new session, local fixture) | `TodoList` and native goal/schedule tools remain declared | T1–T4 proven locally for new, resume, fork, user-MCP coexistence and continued calls; real account behavior remains external |
-| Antigravity / API | Python bridge merges `mcpServers` from ACP `session/new` | Caller server merged into the SDK config; native audit declared 14 tools including `schedule`, `manage_task` and `manage_subagents` | `schedule`, `manage_task`, `manage_subagents` | T1/T2 by bridge code and SDK smoke; native retention asserted by `npm run test:tools`; T4 call not proven in this audit |
+| Antigravity / API | Python bridge merges `mcpServers` from ACP `session/new` | Caller server merged into the SDK config; native audit declared 14 tools including `schedule`, `manage_task` and `manage_subagents` | `schedule`, `manage_task`, `manage_subagents` | T1/T2 by bridge code and SDK smoke; native retention and the `call_mcp_tool` Goal call are asserted by `npm run test:tools` |
 | Antigravity / subscription | CLI session MCP when runtime supports it | Session-level mount; not exercised with a real account in this audit | Native CLI tools retained | Requires runtime support; unsupported runtimes fail explicitly |
-| Grok / API | ACP `session/new`/`load` `mcpServers` | Inline caller server; native audit declared 25 tools including `todo_write` and `scheduler_*` | `todo_write`, `scheduler_create`, `scheduler_delete`, `scheduler_list` | T1/T2 configured; real API smoke passed |
+| Grok / API | ACP `session/new`/`load` `mcpServers` | Inline caller server; native audit declared 25 tools including `todo_write` and `scheduler_*` | `todo_write`, `scheduler_create`, `scheduler_delete`, `scheduler_list` | T1–T4 configured and bridged through `search_tool` then `use_tool`; real API smoke passed |
 | Grok / subscription | Same ACP path with the subscription account | Same session-level mount shape | Same native tools retained | Mount/config inspected; real subscription behavior external |
 
 ## Context and cost baseline
@@ -65,26 +65,27 @@ The repair keeps the model capability intact. A version- and marker-checked runt
 ## Verification run (2026-12-21)
 
 - `npm run test:tools` now asserts the retained native task tools on each engine's first request: Codex `goals__*`; DSH `todo_write` plus native goals; Kimi `TodoList`, `CreateGoal`, `GetGoal`, `UpdateGoal` and `Cron*`; Antigravity `manage_task`, `manage_subagents` and `schedule`; Grok `todo_write` and `scheduler_*`. Claude asserts `ToolSearch`, `DeferredToolPlaceholder` and `ScheduleWakeup`, because its task schemas are intentionally deferred.
+- The same audit mounts a real `camellia_goals` bridge and asserts an actual `camellia_get_goal` call on every mounted path: Claude through `ToolSearch`, Codex and Kimi through the qualified MCP tool, Grok through `search_tool` then `use_tool`, Antigravity through `call_mcp_tool`, and DSH ACP chat through the qualified MCP tool. Headless DSH is checked through a direct bridge call because that launch path does not expose caller MCP tools.
 - `npm run test:tools`: Claude, Codex, DSH, Kimi, Antigravity, Grok and DSH chat all passed; diagnostics were regenerated in the ignored `dist/tools-native-audit.json`.
 - `node tests/kimi-cli-smoke.cjs`, `node --test tests/kimi-tool-availability.test.js`, `npm run test:codex`, `npm run test:grok`, `npm run test:antigravity` and `node tests/kimi-subscription-smoke.cjs` passed.
 - `node --test tests/kimi-tool-availability.test.js` passed twice concurrently; each run takes about 37 seconds and binds every step to its own JSON-RPC response.
 - `node --test tests/kimi-steer.test.js tests/goal-default-routing.test.js tests/dsh-plan-projection.test.js tests/acp-session.test.js` passed 71/71, including the new explicit failure case for a Kimi runtime without inline Goal support.
 - The first full-suite run of this revision passed 4,157 of 4,171 cases with one unrelated timing failure in the Windows background-process fixture; that test passes 10/10 in isolation. The fixture now tolerates a partially written result file.
-- The clean full-suite rerun passed: 4,172 tests on commit `baffe535`, 4,159 passed, 13 skipped, 0 failed. The 13 skips are platform-specific Unix cases.
+- The clean detached checkout at commit `c4ad72d3` passed 4,159 tests, 4,145 passed, 14 skipped, 0 failed. The skip list is platform-specific.
 - The V3 file set passes `git diff --check --ignore-space-at-eol`; LF-to-CRLF warnings remain repository checkout noise.
 
 ## Phase 5 status
 
 Phases 0–4 are implemented: the capability matrix and diagnostic evidence are above; Kimi's deferred-loading failure has a tested runtime repair; Goal and schedule defaults are centralized; DSH todo projection is result-gated; and native task retention is asserted by the six-engine audit. Deterministic regression is the check below.
 
-Phase 5's real-model acceptance is blocked by missing paid signed-in accounts and supported subscription runtimes. This is an external acceptance gap, not a claim that the local protocol tests failed. The exact unrun cases are:
+Real-account acceptance is outside the requested scope. The deterministic capability and bridge tests above are the acceptance record. The following cases were intentionally not run and are not claimed as passing:
 
 - Claude Code, Codex, Kimi, Antigravity and Grok real signed-in account sessions were not driven through a paid model call in this phase. A fixture can prove registration, discovery and bridge execution, but not the provider's voluntary tool choice.
 - Antigravity subscription needs a supported CLI runtime and a real account before it can be marked T4/T5.
 - Native Goal/Schedule persistence and continuation differ by harness and were not claimed as part of Camellia Goal's lifecycle.
 - The Phase 5 U01–U12 real-model behavior matrix has not been run. `tests/goal-default-routing.test.js` proves the shared prompt carries the correct defaults on all six engines, but it does not prove a model's voluntary choice in a live account.
 
-The implementation and deterministic acceptance are complete. Real-account U01–U12 and Antigravity subscription acceptance remain external and are not reported as passing.
+The implementation and deterministic acceptance are complete. Real-account U01–U12 and Antigravity subscription acceptance were excluded by the user and are not reported as passing.
 
 ## Reproduction
 
