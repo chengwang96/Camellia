@@ -89,7 +89,7 @@ try:
         expect(page.locator('#runtime-path-antigravity-api')).to_have_count(0)
         # An update link without a previous result still checks automatically.
         page.goto(url + '?page=engines&engine=dsh&focus=updates', wait_until='networkidle')
-        expect(page.locator('[data-update=dsh]')).to_be_visible()
+        expect(page.locator('[data-runtime-action=update][data-runtime-engine=dsh]')).to_be_visible()
         assert ('runtimeCheckUpdates', None) in runtime_calls
         page.locator('[data-engine=antigravity]').click()
         expect(page.locator('#runtime-path-antigravity-subscription')).to_be_visible()
@@ -150,11 +150,12 @@ try:
         expect(page.locator('.runtime-card:visible [data-runtime-status]')).to_have_text('Installed')
         expect(page.locator('[data-install=dsh]')).to_have_count(0)
         assert ('runtimeEnsure', {'engine': 'dsh'}) in runtime_calls
-        page.locator('#checkRuntimeUpdates').click()
-        expect(page.locator('[data-update=dsh]')).to_be_visible()
-        page.locator('[data-update=dsh]').click()
+        page.locator('[data-engine=dsh]').click()
+        page.locator('[data-check-updates=dsh]').click()
+        expect(page.locator('[data-runtime-action=update][data-runtime-engine=dsh]')).to_be_visible()
+        page.locator('[data-runtime-action=update][data-runtime-engine=dsh]').click()
         expect(page.locator('#status')).to_contain_text('Updated DeepSeek Harness to v9.9.9')
-        expect(page.locator('[data-update=dsh]')).to_have_count(0)
+        expect(page.locator('[data-runtime-action=update][data-runtime-engine=dsh]')).to_have_count(0)
         assert ('runtimeUpdate', {'engine': 'dsh'}) in runtime_calls
         picker_result = {'canceled': False, 'path': str(script)}
         field.locator('[data-path-action="browse"]').click()

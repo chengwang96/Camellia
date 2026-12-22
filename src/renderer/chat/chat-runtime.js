@@ -17,7 +17,7 @@ const engineAvatar = engine => '<div class="turn-avatar engine-mark" data-engine
 let chatAvatar = engineAvatar(harnessId);
 const chatApi = Object.fromEntries(['Send', 'Steer', 'Cancel', 'GetSettings', 'SaveSettings', 'ControlRespond', 'Find',
   'ListSessions', 'LoadSession', 'CreateDraftSession', 'ForkSession', 'RenameSession', 'ArchiveSession', 'DeleteSession', 'MetaOp',
-  'GoalGet', 'GoalStart', 'GoalPause', 'GoalResume', 'GoalComplete', 'GoalClear', 'VisualizeGet',
+  'GoalGet', 'GoalStart', 'GoalPause', 'GoalResume', 'GoalComplete', 'GoalClear', 'GoalRetryVerification', 'VisualizeGet',
   'MessageQueueAdd', 'MessageQueueEdit', 'MessageQueueEditBegin', 'MessageQueueEditSave',
   'MessageQueueEditCancel', 'MessageQueueSteer'].map(action => [
   action[0].toLowerCase() + action.slice(1), (payload, engine = harnessId) =>

@@ -730,6 +730,10 @@ public struct RemoteGoal: Sendable, Identifiable, Equatable {
     public let armed: Bool
     public let completedAt: Int64
     public let roundsStarted: Int
+    public let verificationStatus: String
+    public let verificationReason: String
+    public let verificationDetail: String
+    public let blockedReason: String
 
     public init(_ json: JSONObject) {
         id = json.text("id")
@@ -738,6 +742,11 @@ public struct RemoteGoal: Sendable, Identifiable, Equatable {
         armed = json.bool("armed")
         completedAt = json.long("completedAt")
         roundsStarted = json.int("roundsStarted")
+        let verification = json.object("verification")
+        verificationStatus = verification?.text("status") ?? ""
+        verificationReason = verification?.text("reason") ?? ""
+        verificationDetail = verification?.text("detail") ?? ""
+        blockedReason = json.object("blockedReason")?.text("message") ?? ""
     }
 
     public var isComplete: Bool { phase == "complete" }
@@ -745,6 +754,10 @@ public struct RemoteGoal: Sendable, Identifiable, Equatable {
     /// Whether the desktop is actively working towards it. Armed and active
     /// together, because an unarmed active goal is one a person paused.
     public var isRunning: Bool { phase == "active" && armed }
+    /// The claim failed a conclusive check; automatic work then stopped.
+    public var verificationRejected: Bool { verificationStatus == "rejected" }
+    /// A checker could not produce a trustworthy verdict.
+    public var verificationInconclusive: Bool { ["inconclusive", "error"].contains(verificationStatus) }
 }
 
 public struct RemoteTask: Sendable, Identifiable, Equatable {

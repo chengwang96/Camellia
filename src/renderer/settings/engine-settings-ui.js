@@ -582,12 +582,49 @@ window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, o
     navigate({ page: 'subscriptions', focus: next });
   }
   let runtimeRows = [], runtimeUpdateInfo = {}, runtimeUpdateFailure = {}, runtimeUpdatesBusy = false;
+  const updatePromptTimers = new Map();
+  const updatePromptWaitMs = 30000;
   const runtimeUpdating = new Set();
   const runtimeReinstalling = new Set();
   const runtimeUninstalling = new Set();
   const isRuntimeUpdating = id => runtimeUpdating.has(id) || runtimeRows.some(row => row.id === id && row.updating);
   const isRuntimeReinstalling = id => runtimeReinstalling.has(id) || runtimeRows.some(row => row.id === id && row.reinstalling);
   const isRuntimeUninstalling = id => runtimeUninstalling.has(id) || runtimeRows.some(row => row.id === id && row.uninstalling);
+  const rowHasUpdate = (id, info, row = runtimeRows.find(item => item.id === id)) =>
+    Boolean(info?.updateAvailable && info.latest && info.latest !== row?.version
+      && (id !== 'antigravity' || info.mode === row?.mode));
+  let updatePromptArmed = {};
+  const updatePromptDue = id => {
+    const due = updatePromptArmed[id];
+    if (!due) return false;
+    const info = runtimeUpdateInfo[id];
+    return rowHasUpdate(id, info);
+  };
+  const clearUpdatePrompt = (id, rerender = true) => {
+    clearTimeout(updatePromptTimers.get(id));
+    updatePromptTimers.delete(id);
+    delete updatePromptArmed[id];
+    if (rerender) renderRuntimes(runtimeRows);
+  };
+  const releaseUpdatePrompt = id => clearUpdatePrompt(id);
+  const armUpdatePrompt = (id, waitMs = updatePromptWaitMs) => {
+    if (!updatePromptDue(id) || updatePromptTimers.has(id)) return;
+    const timer = setTimeout(() => releaseUpdatePrompt(id), waitMs);
+    timer?.unref?.();
+    updatePromptTimers.set(id, timer);
+  };
+  const armCachedUpdatePrompts = (rows = runtimeRows) => {
+    for (const [id, info] of Object.entries(runtimeUpdateInfo)) {
+      const row = rows.find(item => item.id === id);
+      if (!info?.updateAvailable || info.latest === row?.version) {
+        if (updatePromptArmed[id] || updatePromptTimers.has(id)) clearUpdatePrompt(id, false);
+        else delete updatePromptArmed[id];
+        continue;
+      }
+      updatePromptArmed[id] = true;
+      armUpdatePrompt(id);
+    }
+  };
   const runtimePathDrafts = new Map();
   let pythonState = {};
   let runtimePathBusy = false;
@@ -679,13 +716,19 @@ window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, o
     if (row.external) return `<p class="hint runtime-update runtime-external-update"><span ${marker} data-i18n>Update this CLI using its original installer</span>${api.runtimeReinstall ? ` <button data-reinstall="${id}" data-i18n ${runtimePathBusy ? 'disabled' : ''}>Use Camellia</button>` : ''}</p>`;
     const info = runtimeUpdateInfo[id];
     // Mode changes must not reuse the SDK's version check for the native CLI.
-    if (id === 'antigravity' && info && info.mode !== row.mode) return `<span ${marker} data-i18n class="badge good">Installed</span>`;
-    if (!info || info.installed && info.installed !== row.version) return `<span ${marker} data-i18n class="badge good">Installed</span>`;
-    if (!info.checkable) return `<p ${marker} class="hint runtime-update" data-i18n>${info.external ? 'Update this CLI using its original installer' : 'Updates ship with the app'}</p>`;
-    if (info.error) return `<p ${marker} class="hint runtime-update"><span data-i18n>Update check failed</span> · ${esc(info.error)}</p>`;
-    if (!info.installed) return `<span ${marker} data-i18n class="badge good">Installed</span>`;
-    if (info.updateAvailable && info.latest !== row.version) return `<p class="hint runtime-update"><span ${marker} data-i18n class="badge">v${esc(info.latest)} is available</span> <button data-update="${id}" data-i18n ${runtimeUpdatesBusy ? 'disabled' : ''}>Update</button></p>`;
-    return `<span ${marker} data-i18n class="badge good">Up to date</span>`;
+    if (id === 'antigravity' && info && info.mode !== row.mode) return `<span class="runtime-version-actions"><span ${marker} data-i18n class="badge good">Installed</span><button type="button" data-check-updates="${id}" data-i18n ${runtimeUpdatesBusy ? 'disabled' : ''}>Check for updates</button></span>`;
+    const update = rowHasUpdate(id, info, row);
+    if (!info || info.installed && info.installed !== row.version) return `<span class="runtime-version-actions"><span ${marker} data-i18n class="badge good">Installed</span><button type="button" data-check-updates="${id}" data-i18n ${runtimeUpdatesBusy ? 'disabled' : ''}>Check for updates</button></span>`;
+    if (!info.checkable) return `<span class="runtime-version-actions"><span ${marker} class="hint runtime-update" data-i18n>${info.external ? 'Update this CLI using its original installer' : 'Updates ship with the app'}</span><button type="button" data-check-updates="${id}" data-i18n ${runtimeUpdatesBusy ? 'disabled' : ''}>Check for updates</button></span>`;
+    if (info.error) return `<span class="runtime-version-actions"><span ${marker} class="hint runtime-update"><span data-i18n>Update check failed</span> · ${esc(info.error)}</span><button type="button" data-check-updates="${id}" data-i18n ${runtimeUpdatesBusy ? 'disabled' : ''}>Check for updates</button></span>`;
+    if (!info.installed) return `<span class="runtime-version-actions"><span ${marker} data-i18n class="badge good">Installed</span><button type="button" data-check-updates="${id}" data-i18n ${runtimeUpdatesBusy ? 'disabled' : ''}>Check for updates</button></span>`;
+    if (update) {
+      const prompted = Boolean(updatePromptArmed[id]);
+      const label = prompted ? 'Update' : 'Check for updates';
+      const badge = prompted ? `<span data-i18n class="badge">v{0} is available</span>`.replace('{0}', () => esc(info.latest)) : '';
+      return `<span class="runtime-version-actions"><span ${marker}>${badge || '<span data-i18n class="badge good">Installed</span>'}</span><button type="button" data-runtime-action="${prompted ? 'update' : 'check'}" ${prompted ? `data-update="${id}"` : `data-check-updates="${id}"`} data-runtime-engine="${id}" data-i18n ${runtimeUpdatesBusy ? 'disabled' : ''}>${label}</button></span>`;
+    }
+    return `<span class="runtime-version-actions"><span ${marker} data-i18n class="badge good">Up to date</span><button type="button" data-check-updates="${id}" data-i18n ${runtimeUpdatesBusy ? 'disabled' : ''}>Check for updates</button></span>`;
   }
   function renderRuntimes(rows) {
     runtimeRows = rows;
@@ -709,6 +752,7 @@ window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, o
       if (row.updateFailure) runtimeUpdateFailure[row.id] = row.updateFailure;
       else delete runtimeUpdateFailure[row.id];
     }
+    armCachedUpdatePrompts();
     renderRuntimes(rows);
   }
   function showSelectedRuntime() {
@@ -730,12 +774,26 @@ window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, o
   async function checkRuntimeUpdates() {
     if (runtimeUpdatesBusy) return;
     runtimeUpdatesBusy = true;
-    $('checkRuntimeUpdates').disabled = true;
+    document.querySelectorAll('[data-check-updates], [data-runtime-action]').forEach(button => { button.disabled = true; });
     status('Checking for updates…');
     try {
       const result = await api.runtimeCheckUpdates();
       if (!result.ok) throw new Error(result.error);
+      // The version badge stays for one short window after a check. If the
+      // update is left waiting, the row returns to its normal check action.
+      // Starting another check replaces the previous prompt window; timers
+      // are per engine so one engine's pending offer cannot hide another's.
+      for (const timer of updatePromptTimers.values()) clearTimeout(timer);
+      updatePromptTimers.clear();
       runtimeUpdateInfo = Object.fromEntries(result.engines.map(row => [row.id, row]));
+      for (const info of result.engines) {
+        if (rowHasUpdate(info.id, info)) {
+          updatePromptArmed[info.id] = true;
+          armUpdatePrompt(info.id);
+        } else {
+          delete updatePromptArmed[info.id];
+        }
+      }
       for (const id of Object.keys(runtimeUpdateFailure)) {
         const info = runtimeUpdateInfo[id];
         if (info?.latest && info.updateAvailable) continue;
@@ -743,9 +801,11 @@ window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, o
       }
       status('');
     } catch (error) { status(error.message, true); }
-    finally { runtimeUpdatesBusy = false; $('checkRuntimeUpdates').disabled = false; renderRuntimes(runtimeRows); }
+    finally {
+      runtimeUpdatesBusy = false;
+      renderRuntimes(runtimeRows);
+    }
   }
-  $('checkRuntimeUpdates').onclick = checkRuntimeUpdates;
   async function runtimePage({ checkUpdates = false } = {}) {
     const selectedEngine = engine;
     try {
@@ -894,7 +954,15 @@ window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, o
     }
     const logsButton = e.target.closest('[data-runtime-logs]');
     if (logsButton) { api.openLogs?.(); return; }
-    if (e.target.closest('[data-check-updates]')) { await checkRuntimeUpdates(); return; }
+    const checkButton = e.target.closest('[data-check-updates]');
+    if (checkButton) { await checkRuntimeUpdates(); return; }
+    const versionAction = e.target.closest('[data-runtime-action]');
+    if (versionAction) {
+      const id = versionAction.dataset.runtimeEngine;
+      if (versionAction.dataset.runtimeAction === 'check') { await checkRuntimeUpdates(); return; }
+      versionAction.dataset.update = id;
+      updateButton = versionAction;
+    }
     const uninstallButton = e.target.closest('[data-uninstall]');
     if (uninstallButton) {
       const id = uninstallButton.dataset.uninstall;
@@ -982,6 +1050,9 @@ window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, o
           delete runtimeUpdateInfo[updatingEngine];
           await runtimePage();
         }
+        delete updatePromptArmed[updatingEngine];
+        clearTimeout(updatePromptTimers.get(updatingEngine));
+        updatePromptTimers.delete(updatingEngine);
         await checkRuntimeUpdates();
         if (reinstall) status(t('Reinstalled with Camellia. Future updates are managed here.') + (result.runtime?.warning ? '\n' + result.runtime.warning : ''));
         else if (result.changed) {

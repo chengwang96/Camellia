@@ -9,7 +9,7 @@ const { PassThrough } = require('node:stream');
 const { EventEmitter, once } = require('node:events');
 const TOML = require('smol-toml');
 const { CodexSession, CONTINUATION_INSTRUCTIONS } = require('../src/engines/codex-session');
-const { CodexClient, codexSpawnSpec, QUESTION_INSTRUCTIONS, COMPLETION_INSTRUCTIONS } = require('../src/engines/codex-client');
+const { CodexClient, codexSpawnSpec, ACTION_INSTRUCTIONS, QUESTION_INSTRUCTIONS, COMPLETION_INSTRUCTIONS } = require('../src/engines/codex-client');
 const { apiContextWindow } = require('../src/engines/codex-models');
 const { ClaudeHistory } = require('../src/engines/claude-history');
 const { createCodex } = require('../src/engines/codex');
@@ -1088,7 +1088,7 @@ test('Codex API metadata adds native patch support without overriding known mode
   const questions = codexSpawnSpec({ ...options, allowUserQuestions: true });
   assert.deepEqual(questions.args,
     ['app-server', '-c', 'features.default_mode_request_user_input=true']);
-  assert.equal(questions.developerInstructions, QUESTION_INSTRUCTIONS + '\n\n' + COMPLETION_INSTRUCTIONS);
+  assert.equal(questions.developerInstructions, ACTION_INSTRUCTIONS + '\n\n' + QUESTION_INSTRUCTIONS + '\n\n' + COMPLETION_INSTRUCTIONS);
   assert.deepEqual(codexSpawnSpec({ ...options, allowUserQuestions: true, contextWindow: 65536 }).args,
     ['app-server', '-c', 'model_context_window=65536', '-c', 'features.default_mode_request_user_input=true']);
   assert.deepEqual(codexSpawnSpec({ ...options, connection: 'subscription', contextWindow: 128000 }).args, ['app-server']);
@@ -1100,7 +1100,7 @@ test('Codex API metadata adds native patch support without overriding known mode
   assert.equal(codexSpawnSpec({ ...options, model: 'gpt-6-sol' }).model, 'gpt-6-sol', 'user catalog keeps its model profile');
   fs.writeFileSync(path.join(home, 'config.toml'), TOML.stringify({ developer_instructions: 'Use short replies.' }));
   assert.equal(codexSpawnSpec({ ...options, allowUserQuestions: true }).developerInstructions,
-    'Use short replies.\n\n' + QUESTION_INSTRUCTIONS + '\n\n' + COMPLETION_INSTRUCTIONS);
+    ACTION_INSTRUCTIONS + '\n\nUse short replies.\n\n' + QUESTION_INSTRUCTIONS + '\n\n' + COMPLETION_INSTRUCTIONS);
   assert.equal(require('../runtimes/codex/package.json').dependencies['@openai/codex'], '0.179.0', 'Review native metadata when upgrading Codex');
 });
 

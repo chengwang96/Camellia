@@ -442,7 +442,7 @@ test('rejected claims feed back into the next round and three rejections block',
   h.goal.resume(); assert.equal(h.goal.view().verifyStreak, 0);
 });
 
-test('a verifier that cannot run counts as an execution error and blocks after three', async t => {
+test('a verifier that cannot run is retried without spending work rounds and stops as an inconclusive check', async t => {
   const h = setup(t, { verifyCompletion: async () => { throw new Error('engine down'); } });
   h.goal.start({ objective: 'Finish' });
   for (let i = 0; i < 3; i++) {
@@ -450,7 +450,11 @@ test('a verifier that cannot run counts as an execution error and blocks after t
     await h.settle();
   }
   assert.equal(h.goal.view().phase, 'blocked');
-  assert.equal(h.goal.view().blockedReason.code, 'repeated-errors');
+  assert.equal(h.goal.view().blockedReason.code, 'verification-error');
+  assert.equal(h.goal.view().verification.status, 'error');
+  assert.equal(h.goal.view().verification.attempt, 3);
+  assert.equal(h.goal.view().errorStreak, 0, 'checker failures must not consume the work-error budget');
+  assert.equal(h.prompts.length, 1, 'retrying the checker must not rerun the completed work');
 });
 
 test('pausing mid-verification discards the verdict', async t => {

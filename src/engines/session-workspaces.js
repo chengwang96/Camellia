@@ -231,28 +231,41 @@ function assertDeletable(id) {
 }
 
 // Permanent delete: transcript file plus every display-metadata entry.
-async function removeSession(id) {
+function receiptSnapshot(id) {
+  const file = history.find ? history.find(id) : null;
+  return { file, snapshot: file ? { ...history.head(file), file } : null };
+}
+
+async function removeSession(id, { preserveFile = false, prepare } = {}) {
   assertDeletable(id);
-  const removed = history.remove ? await history.remove(id) : false;
+  const { file, snapshot } = prepare ? prepare(id) || receiptSnapshot(id) : receiptSnapshot(id);
+  const removed = !preserveFile && history.remove ? await history.remove(id) : false;
   saveSessionMeta((m) => {
     forgetSessionMeta(m, [id]);
   });
-  return { ok: true, removed: Boolean(removed) };
+  const result = { ok: true, removed: Boolean(removed) };
+  Object.defineProperty(result, 'snapshot', { value: snapshot, enumerable: false });
+  Object.defineProperty(result, 'file', { value: file, enumerable: false });
+  return result;
 }
 
 // Batch removal keeps the per-file safety check, but commits the display
 // metadata once. A large archived queue otherwise rewrites the full settings
 // file for every transcript and can block the main process.
-async function removeSessions(ids, onProgress = () => {}) {
+async function removeSessions(ids, onProgress = () => {}, { preserveFile = () => false, prepare } = {}) {
   const unique = [...new Set(ids)];
   for (const id of unique) assertDeletable(id);
   const removed = new Map();
   const deleted = new Set();
   const completed = [];
+  const snapshots = new Map();
   try {
     for (const id of unique) {
       const startedAt = Date.now();
-      const value = history.remove ? Boolean(await history.remove(id)) : false;
+      const prepared = prepare ? prepare(id) || receiptSnapshot(id) : receiptSnapshot(id);
+      const source = prepared.file, snapshot = prepared.snapshot;
+      const value = !preserveFile(id) && history.remove ? Boolean(await history.remove(id)) : false;
+      if (snapshot) snapshots.set(id, snapshot);
       removed.set(id, value);
       if (value) deleted.add(id);
       completed.push(id);
@@ -263,7 +276,9 @@ async function removeSessions(ids, onProgress = () => {}) {
       forgetSessionMeta(m, completed);
     });
   }
-  return { ok: true, removed, deleted };
+  const result = { ok: true, removed, deleted };
+  Object.defineProperty(result, 'snapshots', { value: snapshots, enumerable: false });
+  return result;
 }
 
 function archiveSession(id, archived) {
@@ -440,7 +455,7 @@ async function transcript(id) {
 }
 
 
-return { listSessions, listArchived, removeSession, removeSessions, sessionMeta, resolveContext, recordContext, renameSession, archiveSession, metaOp, promoteSession, transcript };
+return { listSessions, listArchived, removeSession, removeSessions, receiptSnapshot, sessionMeta, resolveContext, recordContext, renameSession, archiveSession, metaOp, promoteSession, transcript };
 }
 
 module.exports = { createSessionWorkspaces, directoryExists, relocatedWorkspaceCwd };

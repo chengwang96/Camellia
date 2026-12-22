@@ -90,6 +90,19 @@ private struct GoalCard: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 8)
+            if goal.verificationRejected || goal.verificationInconclusive {
+                Button("仅重试核查") {
+                    model.controlGoalRetryVerification()
+                }
+                .font(.caption.weight(.medium))
+                .buttonStyle(.plain)
+                .foregroundColor(Palette.ink)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(minHeight: 40)
+                .background(Capsule(style: .continuous).fill(Palette.surface))
+                .accessibilityLabel(model.usesChinese ? "仅重试核查：\(goal.objective)" : "Retry verification only: \(goal.objective)")
+            }
             if goal.roundsStarted > 0 {
                 Text("\(goal.roundsStarted)")
                     .font(.caption2)
@@ -122,6 +135,8 @@ private struct GoalCard: View {
     }
 
     private var label: String {
+        if goal.verificationRejected { return "独立核查未通过" }
+        if goal.verificationInconclusive { return "核查未完成" }
         if goal.isComplete { return "目标已完成" }
         if goal.isBlocked { return "目标受阻" }
         return goal.isRunning ? "目标进行中" : "目标已暂停"

@@ -21,8 +21,9 @@ const { startApiRouter } = require('../api/api-router.js');
 const routerConfig = require('../api/api-router-config.js');
 const { createCompactionSummarizer } = require('../api/compaction-summarizer.js');
 const { ClaudeSession } = require('../engines/claude-session.js');
-const { ClaudeHistory } = require('../engines/claude-history.js');
-const { readJson, writeJson } = require('../shared/json-store.js');
+const { ClaudeHistory, validSessionId } = require('../engines/claude-history.js');
+const { readJson, writeJson, writeText } = require('../shared/json-store.js');
+const { cleanupTombstone } = require('./cleanup-ownership.js');
 const { normalizeLanguage, translate } = require('../shared/i18n.js');
 const keyboardShortcuts = require('../shared/shortcuts.js');
 const { BackendProcess } = require('./backend-process.js');
@@ -320,16 +321,32 @@ function defaultConfig() {
   };
 }
 
+let configReadCache = null, configSnapshotCache = null;
+function configSignature(file) {
+  try {
+    const stat = fs.statSync(file);
+    return `${stat.dev}/${stat.ino}/${stat.size}/${stat.mtimeMs}/${stat.ctimeMs}`;
+  } catch (error) {
+    if (error.code === 'ENOENT') return 'missing';
+    throw error;
+  }
+}
 function loadConfig(strict = false) {
   try {
-    const parsed = readJson(configPath(), {});
+    const file = configPath(), signature = configSignature(file);
+    if (configReadCache?.file === file && configReadCache.signature === signature) {
+      return cacheConfig(configReadCache.config, strict);
+    }
+    const parsed = readJson(file, {});
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error("Desktop configuration must be a JSON object");
     const config = { ...defaultConfig(), ...parsed };
     if (config.reviewDefaults) {
       const { maxTokens, gate, turnGate, ...reviewDefaults } = config.reviewDefaults;
       config.reviewDefaults = reviewDefaults;
     }
-    return config;
+    configReadCache = { file, signature, config };
+    configSnapshotCache = null;
+    return cacheConfig(config, strict);
   } catch (err) {
     if (strict) throw err;
     log(err.message);
@@ -341,8 +358,27 @@ function saveConfig(patch) {
   // Do not overwrite an unreadable existing configuration with defaults.
   const next = { ...loadConfig(true), ...patch };
   writeJson(configPath(), next);
+  configReadCache = { file: configPath(), signature: configSignature(configPath()), config: next };
+  configSnapshotCache = null;
   storageConfigRevision++;
   return next;
+}
+function cacheConfig(config, strict) {
+  if (strict) return config;
+  // The cache document is immutable between reads. Build one deep snapshot
+  // per revision, then return an independent shallow view so callers cannot
+  // mutate that snapshot while repeated reads avoid cloning the full file.
+  if (configSnapshotCache?.config !== config) configSnapshotCache = { config, value: structuredClone(config) };
+  const cached = configSnapshotCache.value;
+  const view = {}, copies = new Map();
+  for (const key of Object.keys(cached)) Object.defineProperty(view, key, { enumerable: true,
+    get() {
+      if (!copies.has(key)) copies.set(key, structuredClone(cached[key]));
+      return copies.get(key);
+    },
+    set(value) { copies.set(key, value); },
+  });
+  return view;
 }
 function resolvedShortcuts(config = loadConfig()) {
   return keyboardShortcuts.resolve(config.shortcuts);
@@ -3390,6 +3426,7 @@ if (!gotSingleInstanceLock) {
   const storageActivity = () => migrationBusy || cleanupActivity();
   const storageCleanup = new StorageCleanup({
     dataDir: app.getPath('userData'), conversations: sharedConversations,
+    metadata: () => loadConfig(),
     offload: true, revision: () => storageConfigRevision + (remoteDesktop?.attachmentRevision() ?? 0),
     isActive: storageActivity,
     histories: [claudeHistory, kimiHistory, codex.history, antigravity.history, dshChat.history, grokChat.history],
@@ -3448,8 +3485,39 @@ if (!gotSingleInstanceLock) {
     catch (error) { return { ok: false, error: error.message }; }
   });
   ipcMain.handle('dsh:storage-clean', async (_event, payload) => {
-    try { const result = await storageCleanup.clean(payload?.token); remoteDesktop?.attachmentsChanged(); return { ok: true, ...result }; }
-    catch (error) { return { ok: false, error: error.message }; }
+    try {
+      const result = await storageCleanup.clean(payload?.token, payload?.selectedGroups);
+      if (result.metadata?.length) {
+        const current = loadConfig(), keys = ['codexMeta', 'kimiMeta', 'antigravityMeta', 'sharedMeta',
+          'codexSessionConnections', 'kimiSessionConnections', 'grokSessionConnections',
+          'codexSessionAccounts', 'kimiSessionAccounts', 'antigravitySessionAccounts', 'grokSessionAccounts'];
+        const patch = {};
+        for (const group of result.metadata) {
+          const engineKeys = { codex: ['codexMeta', 'codexSessionConnections', 'codexSessionAccounts'],
+            kimi: ['kimiMeta', 'kimiSessionConnections', 'kimiSessionAccounts'],
+            antigravity: ['antigravityMeta', 'antigravitySessionAccounts'],
+            grok: ['grokSessionConnections', 'grokSessionAccounts'],
+            shared: ['sharedMeta', 'sharedChat'] }[group.engine] || keys;
+          for (const key of engineKeys) {
+            const value = current[key];
+            if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+            const next = { ...value };
+            let changed = false;
+            for (const id of group.ids) {
+              if (Object.hasOwn(next, id)) { delete next[id]; changed = true; }
+              for (const [owner, row] of Object.entries(next)) if (row && typeof row === 'object'
+                && !Array.isArray(row) && Object.hasOwn(row, id)) {
+                const copy = { ...row }; delete copy[id]; next[owner] = copy; changed = true;
+              }
+            }
+            if (changed) patch[key] = next;
+          }
+        }
+        if (Object.keys(patch).length) saveConfig(patch);
+      }
+      remoteDesktop?.attachmentsChanged();
+      return { ok: true, ...result };
+    } catch (error) { return { ok: false, error: error.message }; }
   });
   // File transfers check the selected data, while whole-directory maintenance
   // still needs the complete profile to be idle before restarting.
@@ -3605,7 +3673,53 @@ if (!gotSingleInstanceLock) {
   const notifyArchivedChanged = (source, id, action, ids) => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('dsh:archived-changed', { source, id, action, ...(ids ? { ids } : {}) });
   };
+  const archivedMetaKey = source => ({ claude: 'claudeMeta', kimi: 'kimiMeta', codex: 'codexMeta',
+    antigravity: 'antigravityMeta', shared: 'sharedMeta' }[source] || null);
   let deletingAllArchived = false;
+  function writeCleanupTombstone(record, reason) {
+    // Capture identities before the logical record disappears. writeText
+    // uses a unique temporary plus rename, so a crash exposes either the old
+    // receipt or the complete new one, never a half-written JSON document.
+    const saved = cleanupTombstone(app.getPath('userData'), record, reason);
+    const directory = path.join(app.getPath('userData'), 'conversations', 'cleanup-tombstones');
+    writeText(path.join(directory, record.id + '.json'), JSON.stringify(saved));
+    return saved;
+  }
+  function sharedNativeOwners() {
+    const owners = new Set();
+    for (const conversation of sharedConversations.items.values()) {
+      for (const [engine, segment] of Object.entries(conversation.segments || {})) {
+        if (validSessionId(segment?.nativeId)) owners.add(engine + ':' + segment.nativeId.toLowerCase());
+      }
+      for (const segment of Object.values(conversation.modelSessions || {})) {
+        if (validSessionId(segment?.nativeId)) owners.add(segment.engine + ':' + segment.nativeId.toLowerCase());
+      }
+      for (const segment of conversation.retiredSegments || []) {
+        if (validSessionId(segment?.nativeId)) owners.add(segment.engine + ':' + segment.nativeId.toLowerCase());
+      }
+    }
+    return owners;
+  }
+  const sharedNative = (engine, id) => sharedNativeOwners().has(engine + ':' + id.toLowerCase());
+  function archivedRecord(record) {
+    if (!record?.id || !validSessionId(record.id)) return null;
+    const settings = loadConfig(), meta = record.metaKey ? settings[record.metaKey] || {} : {};
+    const nativeId = record.nativeId || record.id;
+    const segment = validSessionId(nativeId) ? { engine: record.engine, nativeId } : null;
+    // Archived engine conversations are one native identity. The logical
+    // metadata ID is the archived runtime ID, not the transcript filename.
+    return { id: record.id, origin: record.engine, currentEngine: record.engine,
+      segments: segment ? { [record.engine]: segment } : {},
+      retiredSegments: [], modelSessions: {}, metaKey: record.metaKey,
+      titles: meta.titles?.[record.id] };
+  }
+  async function cleanupDeletedConversation(record, reason) {
+    try { writeCleanupTombstone(record, reason); }
+    catch (error) {
+      log(`Conversation tombstone (${reason}) failed: ${error.message}`);
+      throw error;
+    }
+  }
   // Permanent delete of one conversation from the sidebar: stop and clear any
   // goal that owns it (a running goal must be paused first), drop its native
   // connection binding, then remove the transcript and every metadata entry.
@@ -3617,8 +3731,23 @@ if (!gotSingleInstanceLock) {
     }
     if (source === 'shared') {
       if (sharedConversations.busy(id)) throw new Error('Stop this conversation before deleting it');
+      const record = sharedConversations.items.get(id);
+      // The receipt is durable before the logical record is removed.
+      if (record) await cleanupDeletedConversation(record, 'delete');
       await sharedConversations.deleteConversation(id);
-    } else await archivedSources()[source].removeSession(id);
+      // The receipt is now the recovery record; leave it for Space cleanup to
+      // finish and retire. Do not silently continue if its write failed.
+    } else {
+      const preserveFile = sharedNative(source, id);
+      const result = await archivedSources()[source].removeSession(id, { preserveFile,
+        prepare: sessionId => {
+          const snapshot = archivedSources()[source].receiptSnapshot(sessionId);
+          if (snapshot?.snapshot) writeCleanupTombstone(archivedRecord({ ...snapshot.snapshot,
+            id: sessionId, engine: source, metaKey: archivedMetaKey(source) }), 'delete');
+          return snapshot;
+        } });
+      void result;
+    }
     const bindingKeys = [
       { kimi: 'kimiSessionConnections', codex: 'codexSessionConnections' }[source],
       { kimi: 'kimiSessionAccounts', codex: 'codexSessionAccounts' }[source],
@@ -3645,15 +3774,25 @@ if (!gotSingleInstanceLock) {
     }
     const removed = new Set();
     const deleted = new Set();
+    const protectedNatives = source === 'shared' ? null : sharedNativeOwners();
     const progress = update => {
       if (update.removed) removed.add(update.id);
       if (update.deleted) deleted.add(update.id);
       onProgress?.(update);
     };
     try {
+      const records = source === 'shared' ? unique.map(id => sharedConversations.items.get(id)).filter(Boolean) : [];
+      if (source === 'shared') for (const record of records) await cleanupDeletedConversation(record, 'batch-delete');
       const result = source === 'shared'
         ? await sharedConversations.deleteConversations(unique, progress)
-        : await archivedSources()[source].removeSessions(unique, progress);
+        : await archivedSources()[source].removeSessions(unique, progress,
+          { preserveFile: id => protectedNatives.has(source + ':' + id.toLowerCase()),
+            prepare: id => {
+              const snapshot = archivedSources()[source].receiptSnapshot(id);
+              if (snapshot?.snapshot) writeCleanupTombstone(archivedRecord({ ...snapshot.snapshot,
+                id, engine: source, metaKey: archivedMetaKey(source) }), 'batch-delete');
+              return snapshot;
+            } });
       for (const id of result.deleted || []) deleted.add(id);
       return { ...result, deleted };
     } finally {

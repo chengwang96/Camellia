@@ -69,6 +69,22 @@ An in-memory planning exercise covered this selection rule, cyclic references, d
 
 Route the desktop, archived single/batch, remote and internal cleanup paths through one service. Archive only changes visibility. Deleting a message has a separate boundary and must never trigger whole-thread cleanup.
 
+The shipped implementation uses a deliberately narrow commit boundary. A
+permanent delete atomically writes a `conversations/cleanup-tombstones/<id>.json`
+record with the conversation and engine-scoped native IDs before removing the
+logical record and its bindings. A failed receipt write aborts before the
+logical record is touched. The next manually confirmed Space cleanup groups those exact mirrors,
+complete tool records and a dedicated runtime home. The tombstone contains no
+message text and is never itself authority to touch an unrelated path. This
+avoids performing a second full-history scan inside the delete click while still
+making the former identities discoverable after the logical record is gone.
+
+A surviving segment for the same native ID protects its file. Tombstone
+identities are matched within their engine scope, so an identical ID in another
+engine is independent. Unlinked legacy copies remain opt-in; a backup index can
+classify a missing logical conversation but does not turn arbitrary native files
+into confirmed deletions.
+
 1. Record the association between an owner, its storage scope and each engine ID as soon as the engine opens, including replacements, forks and abandoned starts. Include derived files created later. Add a reverse index to avoid synchronous scans of other histories in `purge()`.
 2. Stop pending writes and release the target's transports. Persist a minimal deletion job containing the scoped IDs, revision, resource identities and step status **before** removing the logical record. Store no transcript, prompt, raw secret or chat title in the job.
 3. Commit the logical removal and the pending job together. Update the sidebar and other clients after commit, showing a pending state if physical cleanup is unfinished. Clean exclusive resources through the same planner as Space cleanup. When other conversations own a resource, drop only this owner's reference. Batch operations commit metadata once per batch and report results per conversation.

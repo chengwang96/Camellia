@@ -49,6 +49,68 @@ test('JSON projections preserve missing-file fallbacks, invalidate writes and ne
   });
 });
 
+test('validated desktop configuration snapshots stay isolated and see external edits', t => {
+  const h = createHarness(); t.after(() => h.cleanup());
+  const file = path.join(h.userData, 'desktop-config.json');
+  writeJson(file, { claude: { model: 'first' }, language: 'en' });
+  const first = h.call('get-settings').config;
+  first.claude.model = 'mutated by caller';
+  const second = h.call('get-settings').config;
+  assert.equal(second.claude.model, 'first', 'callers cannot mutate the cached document');
+  const original = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs, 'readFileSync', (source, ...args) => {
+    if (source === file) reads++;
+    return original(source, ...args);
+  });
+  h.call('get-settings');
+  h.call('get-settings');
+  assert.equal(reads, 0, 'unchanged configuration is parsed once');
+  fs.writeFileSync(file, JSON.stringify({ claude: { model: 'external' }, language: 'zh' }));
+  assert.equal(h.call('get-settings').config.claude.model, 'external');
+  assert.equal(h.call('get-settings').config.language, 'zh');
+  assert.equal(reads, 1, 'an external edit invalidates the cache');
+});
+
+test('two configuration snapshots cannot share nested object identities', t => {
+  const h = createHarness(); t.after(() => h.cleanup());
+  const file = path.join(h.userData, 'desktop-config.json');
+  writeJson(file, { claude: { model: 'first' }, codexMeta: { titles: { one: 'One' } } });
+  const first = h.call('get-settings').config, second = h.call('get-settings').config;
+  assert.notEqual(first.claude, second.claude);
+  assert.notEqual(first.codexMeta.titles, second.codexMeta.titles);
+  first.claude.model = 'mutated';
+  first.codexMeta.titles.one = 'mutated';
+  assert.equal(second.claude.model, 'first');
+  assert.equal(second.codexMeta.titles.one, 'One');
+  assert.equal(h.call('get-settings').config.claude.model, 'first');
+});
+
+test('warm desktop configuration reads meet the 50-run latency regression target', t => {
+  const h = createHarness(); t.after(() => h.cleanup());
+  const file = path.join(h.userData, 'desktop-config.json');
+  const bindings = {};
+  for (let index = 0; index < 2000; index++) bindings['conversation-' + index] = { model: 'fixture', account: 'a' };
+  writeJson(file, { language: 'en', codexMeta: { titles: bindings, archived: bindings },
+    codexSessionConnections: bindings, codexSessionAccounts: bindings });
+  // Warm the process cache once; the measured path is the repeated settings
+  // read performed during navigation and sidebar refreshes.
+  h.call('get-settings');
+  const samples = [];
+  for (let index = 0; index < 50; index++) {
+    const started = performance.now();
+    const result = h.call('get-settings');
+    samples.push(performance.now() - started);
+    assert.equal(result.config.codexMeta.titles['conversation-1999'].model, 'fixture');
+  }
+  samples.sort((a, b) => a - b);
+  const p95 = samples[Math.floor(samples.length * 0.95) - 1];
+  // The documented target is a short cached navigation under 150 ms. Keep
+  // headroom for shared CI machines while still failing on a full clone or
+  // physical reread regression.
+  assert.ok(p95 < 150, `warm configuration p95 was ${p95.toFixed(2)} ms (samples: ${samples.slice(-5).map(v => v.toFixed(1)).join(', ')})`);
+});
+
 test('atomic configuration replacement leaves original data and no temporary files after a failed rename', t => {
   const h = createHarness(); t.after(() => h.cleanup());
   const file = path.join(h.root, 'config.json');

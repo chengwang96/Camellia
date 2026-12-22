@@ -11,6 +11,9 @@ const { toolModelId } = require('../shared/codex-tool-model');
 const { appVersion } = require('../shared/app-version');
 
 const QUESTION_INSTRUCTIONS = 'Camellia can show a choice dialog when you call request_user_input. For a choice dialog, use request_user_input rather than request_user_input_async, which does not open this dialog. If you need the user to choose among concrete options before continuing, use that tool instead of ending with a plain-text list of choices, and wait for the answer before making changes that depend on it. Do not ask when the existing request already authorizes a reasonable action; continue the work. If the tool is unavailable, ask in normal text.';
+// Cross-engine behavior lives in camellia-policy.js. Codex only adds the
+// details specific to its app-server dialog and its tool availability.
+const ACTION_INSTRUCTIONS = 'Follow the Camellia policy in the turn prefix. In Codex, use the request_user_input dialog only for concrete choices that materially change the work; otherwise proceed with a sensible default.';
 const COMPLETION_INSTRUCTIONS = 'Do not end a turn with only a statement that you will do something next. If you intend to take an action, call the necessary tools in the same turn instead of ending after describing it. Send a final answer only after the work is done or when you actually need input from the user.';
 
 // The app-server spawns helpers (MCP tool servers, plugin-sync git) that inherit
@@ -210,9 +213,14 @@ function codexSpawnSpec({ runtime, home, configHome = home, connection = 'subscr
   // Camellia renders task questions as its own dialog, so turn the tool on for
   // chat sessions. Discussions keep it off through their own feature policy.
   if (allowUserQuestions) args.push('-c', 'features.default_mode_request_user_input=true');
+  // Put the action rule before the user's config so custom instructions can
+  // narrow it, while Camellia's dialog guidance still follows both.
+  const developerInstructions = allowUserQuestions
+    ? [ACTION_INSTRUCTIONS, config.developer_instructions, QUESTION_INSTRUCTIONS, COMPLETION_INSTRUCTIONS].filter(Boolean).join('\n\n')
+    : undefined;
   return { exe: runtime.file, args, cwd, env: environment, model: runtimeModel,
-    ...(allowUserQuestions ? { developerInstructions: [config.developer_instructions, QUESTION_INSTRUCTIONS, COMPLETION_INSTRUCTIONS].filter(Boolean).join('\n\n') } : {}),
+    ...(developerInstructions ? { developerInstructions } : {}),
     permissions: { approvalPolicy: config.approval_policy || 'untrusted', sandbox: config.sandbox_mode || 'workspace-write' } };
 }
 
-module.exports = { CodexClient, codexEnvironment, codexSpawnSpec, QUESTION_INSTRUCTIONS, COMPLETION_INSTRUCTIONS };
+module.exports = { CodexClient, codexEnvironment, codexSpawnSpec, ACTION_INSTRUCTIONS, QUESTION_INSTRUCTIONS, COMPLETION_INSTRUCTIONS };

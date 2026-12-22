@@ -8,17 +8,21 @@ const { readRecoverableJson, writeJson } = require('../shared/json-store');
 const MAX_WAIT_MS = 60 * 60 * 1000;
 const MAX_TIMER_MS = 0x7fffffff;
 const BUSY_RETRY_MS = 5000;
+const MAX_VERIFICATION_ATTEMPTS = 3;
+const MIN_VERIFICATION_DEADLINE_MS = 30 * 1000;
+const MAX_VERIFICATION_DEADLINE_MS = 10 * 60 * 1000;
 
 // One driver owns its saved goal, continuation timer and in-flight turn.
 // Loading a saved goal never grants permission to continue automatically.
 class ClaudeGoal {
-  constructor({ file, getSession, ensureSession, resolveWorkspace, onChange, log, onLoadError = () => {}, setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now, verifyCompletion, isBusy }) {
-    Object.assign(this, { file, getSession, ensureSession, resolveWorkspace, onChange, log, onLoadError, setTimer, clearTimer, now, verifyCompletion, isBusy });
+  constructor({ file, getSession, ensureSession, resolveWorkspace, onChange, log, onLoadError = () => {}, setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now, verifyCompletion, isBusy, verificationTimeoutMs }) {
+    Object.assign(this, { file, getSession, ensureSession, resolveWorkspace, onChange, log, onLoadError, setTimer, clearTimer, now, verifyCompletion, isBusy, verificationTimeoutMs });
     this.goal = null;
     this.armed = false;
     this.timer = null;
     this.owner = null;
     this.verification = null;
+    this.verificationTimer = null;
     this.storageError = null;
     this.loadError = null;
   }
@@ -86,6 +90,10 @@ class ClaudeGoal {
 
   cancelVerification() {
     const verification = this.verification;
+    if (this.verificationTimer) {
+      this.clearTimer(this.verificationTimer);
+      this.verificationTimer = null;
+    }
     this.verification = null;
     verification?.abort();
   }
@@ -120,6 +128,7 @@ class ClaudeGoal {
       blockerStreak: 0, lastBlocker: null,
       waiting: null, waitStreak: 0, lastWait: null,
       verifyStreak: 0, lastVerify: null, verifying: null, verified: null,
+      verification: null,
       sessionId: payload.sessionId || null, workspaceId: this.resolveWorkspace(payload),
       ...(payload.engine ? { engine: payload.engine } : {}),
     };
@@ -149,24 +158,26 @@ class ClaudeGoal {
         previousObjective: this.goal.objective, previousCriterion: this.goal.criterion || null },
       blockedReason: null, errorStreak: 0, lastErrorSubtype: null, blockerStreak: 0, lastBlocker: null,
       waiting: null, waitStreak: 0, lastWait: null,
-      verifyStreak: 0, lastVerify: null, verifying: null, verified: null });
+      verifyStreak: 0, lastVerify: null, verifying: null, verified: null, verification: null, manualComplete: false });
     if (!saved) return { ok: false, goal: this.view(), error: this.storageError.message };
     if (this.armed && !this.ownedSession()?.running) this.schedule(100);
     return { ok: true, updated: true, goal: this.view() };
   }
 
-  setPhase(phase, { interrupt = true } = {}) {
+  setPhase(phase, { interrupt = true, manual = false } = {}) {
     if (!this.goal) return { ok: false, error: "No current goal" };
     const session = this.ownedSession();
     this.armed = false;
     this.cancelTimer();
     this.cancelVerification();
-    const saved = this.touch({ ...this.stoppedClock(), phase, blockedReason: null, verifying: null, waiting: null, waitStreak: 0, lastWait: null });
+    const saved = this.touch({ ...this.stoppedClock(), phase, blockedReason: null, verifying: null,
+      ...(phase === 'complete' ? { manualComplete: manual === true, verified: manual ? null : this.goal.verified || null } : {}),
+      waiting: null, waitStreak: 0, lastWait: null });
     if (saved && interrupt) this.interrupt(session);
     return { ok: saved, goal: this.view(), ...(!saved ? { error: this.storageError.message } : {}) };
   }
 
-  resume({ adoptSession, engine } = {}) {
+  resume({ adoptSession, engine, carryFindings = false } = {}) {
     if (!this.goal) return { ok: false, error: "No current goal" };
     if (this.goal.phase === 'complete') return { ok: false, error: "This goal is already complete. Start a new goal to do more work." };
     if (adoptSession && (this.getSession() !== adoptSession || !adoptSession.running)) return { ok: false, error: 'The current turn is no longer available' };
@@ -182,10 +193,38 @@ class ClaudeGoal {
     this.owner = adoptSession ? { goalId: this.goal.id, gen: adoptSession.gen } : null;
     if (!this.touch({ phase: 'active', activeSince: this.now(), roundsStarted: this.goal.roundsStarted + (adoptSession && !alreadyCounted ? 1 : 0),
       ...(adoptSession && engine ? { engine } : {}), blockedReason: null, errorStreak: 0, lastErrorSubtype: null,
-      blockerStreak: 0, lastBlocker: null, waiting: null, waitStreak: 0, lastWait: null, verifyStreak: 0, lastVerify: null, verifying: null }))
+      blockerStreak: 0, lastBlocker: null, waiting: null, waitStreak: 0, lastWait: null, verifying: null,
+      verifyStreak: 0, lastVerify: null, ...(carryFindings ? {} : { verification: null }) }))
       return { ok: false, goal: this.view(), error: this.storageError.message };
     if (!adoptSession) this.schedule(100);
     return { ok: true, resumed: true, goal: this.view() };
+  }
+
+  retryVerification() {
+    if (!this.goal) return { ok: false, error: 'No current goal' };
+    const saved = this.goal.verification;
+    if (!saved || typeof saved.report !== 'string' || !saved.report.trim())
+      return { ok: false, error: 'There is no saved completion claim to recheck' };
+    if (this.isBusy?.()) return { ok: false, error: 'Wait for this conversation to finish or stop it before rechecking' };
+    if (this.verification || saved.status === 'running') return { ok: false, error: 'This claim is already being checked' };
+    const session = this.getSession();
+    if (session?.running || this.isBusy?.()) return { ok: false, error: 'Wait for this conversation to finish or stop it before rechecking' };
+    this.cancelTimer();
+    this.armed = true;
+    this.owner = null;
+    if (!this.touch({ phase: 'active', activeSince: this.now(), blockedReason: null, verifying: null, manualComplete: false,
+      verifyStreak: 0, lastVerify: null,
+      verification: { ...saved, claimId: 'verify-' + this.now().toString(36), attempt: 0, attempts: 0,
+        status: 'pending', source: 'retry', completedAt: null } }))
+      return { ok: false, goal: this.view(), error: this.storageError.message };
+    void this.verify(saved.report, { report: saved.report, assistantSeq: saved.assistantSeq, source: 'retry-only',
+      claimId: this.goal.verification.claimId, attempt: 1 });
+    return { ok: true, goal: this.view() };
+  }
+
+  settleVerification(verdict) {
+    if (!this.verification || !this.goal || this.goal.phase !== 'active' || !this.armed) return false;
+    return this.finishVerification(this.verification, verdict);
   }
 
   clear({ interrupt = false } = {}) {
@@ -210,6 +249,19 @@ class ClaudeGoal {
     if (this.owner?.goalId === this.goal?.id && this.owner?.gen === session.gen && session.sessionId && !this.goal.sessionId) {
       this.touch({ sessionId: session.sessionId });
     }
+  }
+
+  rememberAssistantSeq(seq) {
+    if (!this.goal || !Number.isSafeInteger(seq)) return;
+    const record = this.goal.verification;
+    if (record && record.assistantSeq == null && ['running', 'pending'].includes(record.status)) {
+      this.touch({ verification: { ...record, assistantSeq: seq } });
+    }
+  }
+
+  setOwnerAssistantSeq(seq) {
+    if (!this.owner || !Number.isSafeInteger(seq)) return;
+    this.owner.assistantSeq = seq;
   }
 
   ownedSession() {
@@ -302,18 +354,19 @@ class ClaudeGoal {
     return true;
   }
 
-  block(code, message) {
+  block(code, message, patch = {}) {
     if (!this.goal) return;
     this.armed = false;
     this.cancelTimer();
     this.cancelVerification();
-    this.touch({ ...this.stoppedClock(), phase: 'blocked', blockedReason: { code, message }, verifying: null, waiting: null, waitStreak: 0, lastWait: null });
+    this.touch({ ...this.stoppedClock(), phase: 'blocked', blockedReason: { code, message }, verifying: null, waiting: null, waitStreak: 0, lastWait: null, ...patch });
     this.log(`goal: blocked (${code}): ${message}`);
   }
 
   handleResult(event) {
     const session = this.getSession();
     if (!this.owner || this.owner.goalId !== this.goal?.id || this.owner.gen !== session?.gen) return;
+    const ownerAssistantSeq = this.owner.assistantSeq ?? null;
     this.rememberSession(session);
     this.owner = null;
     if (!this.armed || this.goal.phase !== 'active') return;
@@ -346,7 +399,11 @@ class ClaudeGoal {
       return;
     }
     if (signal?.type === 'complete') {
-      if (this.touch({ waiting: null, waitStreak: 0, lastWait: null })) void this.verify(event.goalReport?.reason || event.result);
+      if (this.touch({ waiting: null, waitStreak: 0, lastWait: null })) void this.verify(event.goalReport?.reason || event.result, {
+        report: event.goalReport ? String(event.goalReport.reason || '') : String(event.result || ''),
+        assistantSeq: Number.isSafeInteger(event.assistantSeq) ? event.assistantSeq
+          : Number.isSafeInteger(ownerAssistantSeq) ? ownerAssistantSeq : null,
+      });
       return;
     }
     if (signal?.type === 'blocked') {
@@ -362,37 +419,107 @@ class ClaudeGoal {
 
   // A completion claim is never taken at face value when a verifier is wired:
   // an independent session checks it against the goal and criterion first.
-  async verify(report) {
+  async verify(report, { report: fullReport, assistantSeq = null, source = 'agent', claimId: requestedClaimId, attempt: requestedAttempt } = {}) {
     if (!this.goal || this.goal.phase !== 'active' || !this.armed) return;
     if (this.verification) return;
     if (typeof this.verifyCompletion !== 'function') { this.setPhase('complete'); return; }
     const goal = this.goal;
     const verification = new AbortController();
     this.verification = verification;
-    if (!this.touch({ verifying: { at: this.now(), report: String(report || '').slice(0, 4000) } })) return;
+    const previous = goal.verification;
+    const sameClaim = Boolean(previous?.claimId && Number.isSafeInteger(previous.assistantSeq) && previous.assistantSeq === assistantSeq
+      && ['rejected', 'inconclusive', 'error', 'running', 'pending'].includes(previous.status));
+    const claimId = requestedClaimId || (!requestedAttempt && sameClaim ? previous.claimId : 'verify-' + this.now().toString(36));
+    const attempt = Number.isInteger(requestedAttempt) && requestedAttempt > 0 ? requestedAttempt
+      : previous?.claimId === claimId ? (previous.attempt || 0) + 1 : 1;
+    const claimReport = String(fullReport ?? report ?? '').slice(0, 12000);
+    const timeoutMs = Math.max(MIN_VERIFICATION_DEADLINE_MS, Math.min(MAX_VERIFICATION_DEADLINE_MS,
+      Number.isFinite(this.verificationTimeoutMs) ? this.verificationTimeoutMs : MIN_VERIFICATION_DEADLINE_MS));
+    verification.timedOut = false;
+    verification.markTimedOut = () => {
+      verification.timedOut = true;
+      verification.abort(new Error('Verification timed out'));
+    };
+    const timer = this.setTimer(() => {
+      verification.markTimedOut();
+    }, timeoutMs);
+    this.verificationTimer = timer;
+    verification.claimId = claimId;
+    verification.attempt = attempt;
+    if (!this.touch({
+      verifying: { at: this.now(), report: claimReport.slice(0, 4000), claimId, attempt },
+      verification: { ...previous, claimId, report: claimReport, at: previous?.claimId === claimId ? previous.at : this.now(),
+        assistantSeq: assistantSeq ?? previous?.assistantSeq ?? null, attempts: attempt, attempt, status: 'running',
+        source, ...(previous?.lastReason ? { lastReason: previous.lastReason } : {}) },
+    })) { this.clearTimer(timer); return; }
     let verdict;
-    try { verdict = await this.verifyCompletion({ objective: goal.objective, criterion: goal.criterion || '', report }, { signal: verification.signal }); }
-    catch (error) { verdict = { error: error.message }; }
-    if (this.verification !== verification || this.goal !== goal || this.goal.phase !== 'active' || !this.armed) return;
+    try {
+      verdict = await this.verifyCompletion({ objective: goal.objective, criterion: goal.criterion || '', report: claimReport }, { signal: verification.signal, claimId, attempt });
+    } catch (error) {
+      verdict = { status: error?.name === 'AbortError' ? 'cancelled' : 'error', error: error.message, code: error?.code || 'verification-error' };
+    } finally {
+      this.clearTimer(timer);
+      if (this.verificationTimer === timer) this.verificationTimer = null;
+    }
+    return this.finishVerification(verification, verdict);
+  }
+
+  finishVerification(verification, verdict) {
+    if (this.verification !== verification || !this.goal || this.goal.phase !== 'active' || !this.armed) return;
+    const timedOut = Boolean(verification.timedOut);
     this.verification = null;
     if (!this.touch({ verifying: null })) return;
-    if (verdict.pass === true) {
-      if (!this.touch({ verifyStreak: 0, lastVerify: null, verified: { at: this.now(), evidence: verdict.reason || '' } })) return;
+    const status = verdict?.status || (verdict?.pass === true ? 'pass' : verdict?.pass === false ? 'reject' : timedOut ? 'inconclusive' : 'error');
+    const outcome = { pass: 'passed', reject: 'rejected', rejected: 'rejected', inconclusive: 'inconclusive',
+      error: 'error', cancelled: 'cancelled' }[status] || 'inconclusive';
+    const detail = String(verdict?.detail || verdict?.reason || verdict?.error || '').trim().slice(0, 12000);
+    const reason = String(verdict?.reason || verdict?.error || '').trim().slice(0, 2000);
+    const diagnostic = { ...(verdict?.diagnostic || {}), ...(verdict?.code ? { code: verdict.code } : {}),
+      ...(timedOut ? { code: 'verification-timeout' } : {}) };
+    const saved = this.goal.verification || {};
+    const claimId = saved.claimId;
+    const claimReport = saved.report || '';
+    const attempt = saved.attempt || 1;
+    const record = { ...saved, claimId, report: claimReport, at: saved.at || this.now(),
+      assistantSeq: saved.assistantSeq ?? null, attempts: attempt, attempt, status: outcome,
+      ...(diagnostic.code ? { code: diagnostic.code } : {}),
+      ...(reason ? { reason } : {}), ...(detail ? { detail } : {}), ...(Object.keys(diagnostic).length ? { diagnostic } : {}),
+      completedAt: this.now() };
+    if (outcome === 'passed') {
+      if (!this.touch({ verifyStreak: 0, lastVerify: null, manualComplete: false, verification: { ...record, status: 'passed' },
+        verified: { at: this.now(), evidence: verdict.reason || verdict.detail || '' } })) return;
       this.setPhase('complete');
       return;
     }
-    if (verdict.pass === false) {
+    if (outcome === 'rejected') {
       const streak = (this.goal.verifyStreak || 0) + 1;
-      if (!this.touch({ verifyStreak: streak, lastVerify: verdict.reason || 'The verifier found the goal incomplete', errorStreak: 0, lastErrorSubtype: null })) return;
-      if (streak >= 3) { this.block('verification-failed', this.goal.lastVerify); return; }
+      const findings = detail || reason || 'The verifier found the goal incomplete';
+      if (!this.touch({ verifyStreak: streak, lastVerify: findings, verification: record, errorStreak: 0, lastErrorSubtype: null })) return;
+      if (saved.source === 'retry-only') {
+        this.block('verification-failed', findings, { verification: record });
+        return;
+      }
+      if (streak >= 3) {
+        this.block('verification-failed', findings, { verification: record });
+        return;
+      }
       this.schedule(1200);
       return;
     }
-    // The verifier itself failed to run; treat it as a transient execution error.
-    const streak = (this.goal.errorStreak || 0) + 1;
-    if (!this.touch({ errorStreak: streak, lastErrorSubtype: 'verification-error' })) return;
-    if (streak >= 3) { this.block('repeated-errors', 'Verification could not run 3 times in a row. ' + (verdict.error || '')); return; }
-    this.schedule(1200 * streak, () => { void this.verify(report); });
+    if (outcome === 'cancelled' && !timedOut) return;
+    // A checker that could not run or reach a verdict is retried without
+    // spending a Goal work round or being mistaken for an engine failure.
+    if (!this.touch({ verification: record, errorStreak: 0, lastErrorSubtype: null })) return;
+    if (attempt >= MAX_VERIFICATION_ATTEMPTS) {
+      const code = outcome === 'inconclusive' ? 'verification-inconclusive' : 'verification-error';
+      const message = outcome === 'inconclusive'
+        ? (reason || 'The independent check did not produce a reliable verdict.')
+        : 'Verification could not run after ' + attempt + ' attempts. ' + (detail || reason || '');
+      this.block(code, message, { verification: record });
+      return;
+    }
+    this.schedule(1200 * attempt, () => { void this.verify(claimReport, { report: claimReport, assistantSeq: record.assistantSeq,
+      source: saved.source === 'retry-only' ? 'retry-only' : 'retry', claimId, attempt: attempt + 1 }); });
   }
 }
 
@@ -462,6 +589,8 @@ function goalPrompt(goal) {
     'If a failure, missing essential input or required permission prevents all useful progress, explain what is needed to unblock it and output <goal:blocked> followed by a short reason on its own line. Try reasonable alternatives first. Camellia pauses after three consecutive blocker reports. Treat an operation that is still running as waiting.',
     goal.lastBlocker ? `Previous blocker report (${goal.blockerStreak}/3): ${goal.lastBlocker}. Check whether it can be resolved or independent work remains. If it still blocks all progress, report it again.` : '',
     goal.lastVerify ? `The verifier rejected the completion claim (${goal.verifyStreak}/3): ${goal.lastVerify}. Address these gaps with real changes, then re-verify before claiming completion again.` : '',
+    goal.verification?.status === 'rejected' && goal.verification?.detail && goal.verification.detail !== goal.lastVerify
+      ? `Latest verification findings:\n${goal.verification.detail}` : '',
     'Do not quote or put status markers in code blocks. Otherwise keep working; Camellia will continue automatically after this response.',
   ].filter(Boolean).join('\n\n');
 }

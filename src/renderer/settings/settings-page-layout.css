@@ -187,6 +187,24 @@
 .storage-review-summary:empty {
   display: none;
 }
+.storage-review-summary .setting-row {
+  cursor: default;
+}
+.storage-review-summary label.setting-row {
+  cursor: pointer;
+}
+.storage-review-summary label.setting-row > span:first-child {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.storage-review-summary input[type="checkbox"] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--settings-accent);
+}
 
 #dataPage #storageDetails {
   margin: 10px 0 0;
@@ -647,24 +665,6 @@
   margin: 0;
 }
 
-#enginesPage .download-save {
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 2px;
-  padding: 0;
-}
-
-#enginesPage .download-save p {
-  flex: 1 1 auto;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 12px;
-}
-
-#enginesPage .download-save button {
-  flex: none;
-}
-
 #runtimeCards .runtime-card {
   min-width: 0;
   padding: 12px 0 0;
@@ -1042,14 +1042,6 @@
     flex: 1 1 auto;
   }
 
-  #enginesPage .download-save {
-    align-items: flex-start;
-    flex-wrap: wrap;
-  }
-
-  #enginesPage .download-save button {
-    margin-left: auto;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

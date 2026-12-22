@@ -157,6 +157,34 @@ reparse points, or they will repeatedly count the same runtime files.
 
 Open **Settings → Data & backups → Space cleanup** to scan and review unused files before confirming deletion. Opening the page does not start a scan or cleanup.
 
+Conversation deletion and upgrade cleanup share one ownership view. A permanent
+delete first writes a small tombstone under
+`conversations/cleanup-tombstones/` and then removes the logical record. The
+tombstone stores the conversation ID and engine-scoped native IDs that were
+positively associated with it; it stores no message text. The manual scan uses
+those IDs to group the former mirror, complete tool records and its dedicated
+runtime home, so the cleanup remains discoverable even if the delete action is
+interrupted. The tombstone is not itself a second deletion command.
+
+The preview has two deletion rows. **Deleted conversation data** is selected by
+default when a tombstone or an older import index identifies the former logical
+conversation. **Unlinked legacy copies** is off by default and contains
+Camellia-owned mirrors whose current record no longer names them. A group is
+offered only after the scanner has checked current conversation segments, parked
+and retired segments, live processes, import backups, discussions, drafts and
+recent-file protection. A native ID owned by a surviving conversation is never
+claimed through a tombstone or through a same-named file in another engine.
+
+Selecting a group changes the reviewed total. Confirmation rechecks the preview,
+the selected identities and the surviving references before unlinking anything.
+Shared files remain reachable from an unselected group and count once. A group
+whose file changed, became busy or failed partway remains visible with an error;
+it is never silently promoted into the approved set. After a successful removal,
+only the affected metadata IDs are dropped. A tombstone is retired only after
+every file it names is verified absent; a partial failure keeps it for retry.
+The next scan is expected to report no remaining items
+in the approved groups.
+
 Reference matching uses shared prefixes rather than searching the entire input
 once per candidate path. Scans yield between directories/files and every 4 MiB
 of reads, keeping the main event loop responsive. SQLite/WAL and other unknown

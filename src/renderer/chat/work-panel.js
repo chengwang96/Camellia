@@ -1,5 +1,5 @@
 'use strict';
-window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, gitPanel, getEngine, onComputerUseSync, onProjectPreview }) => {
+window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, gitPanel, getEngine, onComputerUseSync, onProjectPreview, getGoal }) => {
   const panel = document.getElementById('workPanel'), body = document.getElementById('workPanelBody');
   const footer = document.getElementById('workPanelFooter'), count = document.getElementById('workPanelCount');
   const toggle = document.getElementById('workPanelToggle'), badge = document.getElementById('workPanelBadge');
@@ -7,6 +7,7 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
   const t = value => window.CamelliaI18n.t(value);
   let tasks = [], selected = null, epoch = 0, fileTicket = 0, busy = false, reviews = [];
   let computerUse = null, computerHistory = null;
+  let goal = null;
   let computerUseProfile = null, computerUseLoginPoll = null;
   let computerUseGeneration = 0, computerUseStateVersion = 0, computerUseSyncTicket = 0;
   let computerPreviewDialog = null, computerPreviewRestoreFocus = true;
@@ -147,6 +148,70 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
   function section(label, value) {
     if (!value) return;
     const node = el('section', 'work-detail-section'); node.append(el('h3', '', t(label)), el('p', '', value)); body.append(node); return node;
+  }
+  function goalSection() {
+    if (!goal?.id) return null;
+    const verification = goal.verification;
+    const blocked = goal.blockedReason;
+    if (!verification && !blocked && goal.phase !== 'active') return null;
+    const group = disclosure('Goal verification', 'goal-verification', true);
+    const summary = group.querySelector('summary');
+    const status = verification?.status === 'passed' ? 'Verified'
+      : verification?.status === 'rejected' ? 'Not passed'
+        : verification?.status === 'inconclusive' ? 'No verdict'
+          : verification?.status === 'running' ? 'Checking' : blocked ? 'Stopped' : 'Active';
+    summary.append(el('span', 'work-section-count', t(status)));
+    group.append(el('p', 'work-goal-objective', goal.objective || ''));
+    if (goal.criterion) group.append(el('p', 'work-goal-meta', t('Completion criterion') + ': ' + goal.criterion));
+    if (verification?.attempt) group.append(el('p', 'work-goal-meta',
+      t('Verification attempt {0}').replace('{0}', String(verification.attempt))));
+    if (blocked?.message) group.append(el('p', 'work-goal-reason', blocked.message));
+    if (verification?.reason && verification.reason !== blocked?.message) group.append(el('p', 'work-goal-reason', verification.reason));
+    const full = verification?.detail || blocked?.message || '';
+    if (full) {
+      const details = disclosure('Full check details', 'goal-verification-details', false);
+      details.append(el('pre', 'work-context-json', full));
+      group.append(details);
+    }
+    if (verification?.status === 'rejected' || verification?.status === 'inconclusive' || verification?.status === 'error') {
+      const retry = commandButton('Retry verification only', () => void retryVerification(), 'work-action');
+      group.append(retry);
+    }
+    if (blocked && verification?.status === 'rejected') {
+      const continueWork = commandButton('Continue fixing', () => void resumeGoal(true), 'work-action work-primary');
+      group.append(continueWork);
+    }
+    return group;
+  }
+  async function retryVerification() {
+    if (!context.sessionId || busy) return false;
+    const ticket = beginBusy();
+    try {
+      const result = await window.dshDesktop.conversationCommand({ engine: getEngine?.() || '', action: 'goal-retry-verification',
+        payload: { sessionId: context.sessionId } });
+      if (!result?.ok) throw new Error(result?.error || t('Could not retry verification'));
+      goal = result.goal || goal;
+      render();
+      setStatus(t('Retrying the independent check without rerunning the work.'));
+      return true;
+    } catch (error) {
+      setError(error.message); return false;
+    } finally { endBusy(ticket); }
+  }
+  async function resumeGoal(carryFindings = false) {
+    if (!context.sessionId || busy) return false;
+    const ticket = beginBusy();
+    try {
+      const result = await window.dshDesktop.conversationCommand({ engine: getEngine?.() || '', action: 'goal-resume',
+        payload: { sessionId: context.sessionId, carryFindings } });
+      if (!result?.ok) throw new Error(result?.error || t('Could not resume the goal'));
+      goal = result.goal || goal;
+      render();
+      setStatus(t('Goal resumed. Continuing automatically…'));
+      return true;
+    } catch (error) {
+      setError(error.message); return false;
+    } finally { endBusy(ticket); }
   }
   async function loadReviews() {
     if (!context.sessionId || !getEngine) return;
@@ -812,6 +877,8 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
     } else {
       const computer = computerUseCard();
       if (computer) body.append(computer);
+      const goalCard = goalSection();
+      if (goalCard) body.append(goalCard);
       const audit = computerAuditCard();
       if (audit) body.append(audit);
       let changes = null;
@@ -890,6 +957,7 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
       gitPanel?.reset(); render(); renderCards();
     },
     syncComputerUseState,
+    goal(value) { goal = value || null; render(); },
     update(value) {
       pendingTasks = orderedTasks(value || []);
       if (updateTimer === null) updateTimer = setTimeout(flushUpdate, 50);

@@ -19,7 +19,9 @@ scripts = json.loads(subprocess.check_output([
     "kimi:{share:build('kimi','share'),pin:build('kimi','pin'),"
     "batchDelete:build('kimi','delete','',true,true)},"
     "doubao:{batchDelete:build('doubao','delete','',true,true)},"
-    "qwen:{batchDelete:build('qwen','delete','',true,true)}"
+    "qwen:{batchDelete:build('qwen','delete','',true,true),"
+    "batchDeleteSecond:build('qwen','delete','',true,true)},"
+    "yuanbao:{batchDeleteSecond:build('yuanbao','delete','',true,true)}"
     "}));",
 ], cwd=repo, text=True, encoding='utf-8'))
 
@@ -231,6 +233,38 @@ with sync_playwright() as p:
     assert qwen_batch['ok'] is True, qwen_batch
     assert page.evaluate("document.querySelector('#menu').hidden") is True
     assert page.evaluate("document.querySelector('#model-menu button').textContent") == 'Delete model'
+
+    page.close()
+    page = browser.new_page()
+    page.set_content("""
+      <!doctype html><html><body>
+        <div id="sidebar">
+          <a href="https://yuanbao.tencent.com/chat/agent-a/conversation-1">
+            <div class="yb-recent-conv-list__item" data-conversation-id="agent-a/conversation-1">
+              <span>Conversation</span>
+              <button aria-label="更多">...</button>
+            </div>
+          </a>
+        </div>
+        <div id="menu" role="menu" hidden>
+          <button role="menuitem">删除</button>
+        </div>
+        <script>
+          const menu = document.querySelector('#menu');
+          document.querySelector('button[aria-label="更多"]').addEventListener('click', () => { menu.hidden = false; });
+          menu.addEventListener('click', () => { menu.hidden = true; });
+        </script>
+      </body></html>
+    """)
+    yuanbao_batch = page.evaluate(json.loads(subprocess.check_output([
+        'node', '-e',
+        "const p=require('./src/shared/web-providers').PROVIDERS.yuanbao;"
+        "const {sessionActionScript}=require('./src/shared/web-layout-runtime');"
+        "process.stdout.write(JSON.stringify(sessionActionScript(p,"
+        "{sessionId:'agent-a/conversation-1',action:'delete',autoConfirm:true,batch:true})));",
+    ], cwd=repo, text=True, encoding='utf-8')))
+    assert yuanbao_batch['ok'] is True, yuanbao_batch
+    assert page.evaluate("document.querySelector('#menu').hidden") is True
 
     page.close()
     page = browser.new_page()

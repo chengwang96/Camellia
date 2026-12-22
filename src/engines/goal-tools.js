@@ -74,6 +74,9 @@ function validateTool(name, args, extraTools = []) {
     } else if (revision) {
       if (Object.hasOwn(args, 'status')) throw new Error('Do not combine a goal revision with a status report');
       if (!Object.hasOwn(args, 'user_request')) throw new Error('Missing argument: user_request');
+    } else if (Object.hasOwn(args, 'status') && args.status === 'complete' && typeof args.reason === 'string'
+        && /^\s*(?:not|incomplete|blocked|failed|cannot|can't|unable)/i.test(args.reason)) {
+      throw new Error('A completion report needs a completed outcome. Report status: blocked with the unmet requirement instead.');
     } else {
       if (!Object.hasOwn(args, 'status')) throw new Error('Provide objective or criterion to revise the goal, action to control it, or status to report an outcome');
       if (Object.hasOwn(args, 'user_request')) throw new Error('user_request is only used for a goal revision or control action');

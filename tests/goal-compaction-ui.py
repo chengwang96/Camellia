@@ -140,12 +140,8 @@ with sync_playwright() as p:
               receiveGoal({sessionId:context.sessionId, goal:currentGoal, error:currentGoal.storageError});
             }''')
             expect(page.locator('#statusLine')).to_have_text('Could not save goal state: disk full')
-            expect(page.locator('#goalChipRow')).to_contain_text('Goal blocked')
-            reason = page.locator('#goalChipRow .goal-blocked-reason')
-            expect(reason).to_have_text('Could not save goal state: disk full')
-            expect(page.locator('#goalChipRow .goal-blocked-code')).to_have_count(0)
-            assert reason.evaluate('(node) => node.scrollWidth <= node.clientWidth')
-            page.locator('#goalChipRow .goal-chip').first.click()
+            assert page.locator('#goalChipRow .goal-chip').count() == 0
+            page.locator('#goalToggle').click()
             expect(page.locator('.dsh-pop')).to_contain_text('Could not save goal state: disk full')
             page.keyboard.press('Escape')
             long_reason = ('Execution failed 3 times in a row. The provider rejected the request before any output.\\n'
@@ -155,19 +151,8 @@ with sync_playwright() as p:
                 blockedReason:{code:'repeated-errors', message:reason}});
               receiveGoal({sessionId:context.sessionId, goal:currentGoal});
             }''', long_reason)
-            blocked = page.locator('#goalChipRow .goal-blocked-detail')
-            expect(blocked).to_be_visible()
-            expect(blocked.locator('.goal-blocked-code')).to_have_text('repeated-errors')
-            expect(blocked.locator('.goal-blocked-reason')).to_have_text(long_reason)
-            expect(page.locator('#goalChipRow .goal-chip').first).to_have_attribute('title',
-                                                                                 re.compile('Why blocked|为什么受阻'))
-            assert blocked.locator('.goal-blocked-reason').evaluate(
-                '(node) => node.scrollWidth <= node.clientWidth')
-            page.context.grant_permissions(['clipboard-read', 'clipboard-write'])
-            blocked.locator('.goal-blocked-copy').click()
-            expect(page.locator('#statusLine')).to_have_text(re.compile('Copied blocked details|已复制受阻详情'))
-            assert 'repeated-errors' in page.evaluate('navigator.clipboard.readText()')
-            page.locator('#goalChipRow .goal-chip').first.click()
+            chip = page.locator('#goalToggle')
+            chip.click()
             menu = page.locator('.dsh-pop')
             expect(menu.locator('[data-goal-blocked="reason"]')).to_have_text(long_reason)
             expect(menu.locator('[data-goal-blocked="reason"]')).to_have_class(re.compile('multiline'))

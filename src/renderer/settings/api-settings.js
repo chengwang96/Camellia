@@ -2768,6 +2768,7 @@ async function refresh(initial = false) {
   await preferences;
 }
 let storagePreview = null, storageBusy = false;
+const storageSelected = new Set();
 let pluginCacheState = null;
 function renderPluginCacheMaintenance(state) {
   pluginCacheState = state;
@@ -2796,23 +2797,51 @@ $('maintainPluginCaches').onclick = async () => {
 const storageBytes = bytes => bytes < 1024 ? fmt(bytes) + ' B' : bytes < 1024 ** 2 ? fmt(bytes / 1024) + ' KiB' : bytes < 1024 ** 3 ? fmt(bytes / 1024 ** 2) + ' MiB' : fmt(bytes / 1024 ** 3) + ' GiB';
 function storageControls() {
   $('scanStorage').disabled = storageBusy || dataMigrationBusy;
-  $('cleanStorage').disabled = storageBusy || dataMigrationBusy || !storagePreview?.candidates.length;
+  const groups = new Set((storagePreview?.cleanupGroups || []).map(group => group.id));
+  $('cleanStorage').disabled = storageBusy || dataMigrationBusy || !storagePreview?.candidates.some(entry =>
+    !groups.has(entry.id) || storageSelected.has(entry.id));
   $('maintainPluginCaches').disabled = storageBusy || dataMigrationBusy || !api.pluginCacheMaintain;
 }
 function storageEstimate(preview) {
-  const count = preview.candidates.reduce((total, entry) => total + entry.count, 0);
-  const bytes = preview.candidates.reduce((total, entry) => total + entry.bytes, 0);
+  const groups = preview.cleanupGroups || [];
+  const groupIds = new Set(groups.map(group => group.id));
+  const selected = new Set(groups.filter(group => storageSelected.has(group.id)).map(group => group.id));
+  const candidates = preview.candidates.filter(entry => !groupIds.has(entry.id) || selected.has(entry.id));
+  const count = candidates.reduce((total, entry) => total + entry.count, 0);
+  const bytes = candidates.reduce((total, entry) => total + entry.bytes, 0);
   return window.CamelliaI18n.t('{0} files · {1} eligible for cleanup').replace('{0}', () => fmt(count)).replace('{1}', () => storageBytes(bytes));
+}
+function storageCategoryGroups(category) {
+  return (storagePreview?.cleanupGroups || []).filter(group => group.category === category);
+}
+function storageRefreshGroupControls() {
+  for (const input of $('storageSummary').querySelectorAll('[data-storage-category]')) {
+    const groups = storageCategoryGroups(input.dataset.storageCategory);
+    const selected = groups.filter(group => storageSelected.has(group.id)).length;
+    input.checked = groups.length > 0 && selected === groups.length;
+    input.indeterminate = selected > 0 && selected < groups.length;
+  }
+  for (const input of $('storageSummary').querySelectorAll('[data-storage-group]'))
+    input.checked = storageSelected.has(input.dataset.storageGroup);
+  if (storagePreview) $('storageStatus').textContent = storageEstimate(storagePreview);
+  storageControls();
+}
+function storageToggleCategory(category, checked) {
+  for (const group of storageCategoryGroups(category)) {
+    if (checked) storageSelected.add(group.id); else storageSelected.delete(group.id);
+  }
+  storageRefreshGroupControls();
 }
 $('scanStorage').onclick = async () => {
   if (storageBusy) return;
-  storageBusy = true; storagePreview = null; storageControls();
+  storageBusy = true; storagePreview = null; storageSelected.clear(); storageControls();
   $('storageStatus').textContent = window.CamelliaI18n.t('Checking file ownership…');
   $('storageSummary').replaceChildren(); $('storageFiles').replaceChildren(); $('storageDetails').hidden = true;
   try {
     const result = await api.storageScan();
     if (!result.ok) throw new Error(result.error);
     storagePreview = result;
+    for (const group of result.cleanupGroups || []) if (group.defaultSelected) storageSelected.add(group.id);
     $('storageStatus').textContent = result.candidates.length ? storageEstimate(result) : window.CamelliaI18n.t('No safely removable files found.');
     const groups = new Map();
     for (const entry of result.candidates) {
@@ -2820,6 +2849,57 @@ $('scanStorage').onclick = async () => {
       group.count += entry.count; group.bytes += entry.bytes; groups.set(entry.category, group);
     }
     $('storageSummary').innerHTML = [...groups].map(([category, group]) => `<div class="setting-row"><h2 data-i18n>${esc(category)}</h2><span>${esc(fmt(group.count))} · ${esc(storageBytes(group.bytes))}</span></div>`).join('');
+    if (result.cleanupGroups?.length) {
+      const categories = [...new Set(result.cleanupGroups.map(group => group.category))];
+      const categoryRows = categories.map(category => {
+        const values = result.cleanupGroups.filter(group => group.category === category);
+        const count = values.reduce((total, group) => total + group.count, 0);
+        const bytes = values.reduce((total, group) => total + group.bytes, 0);
+        const selected = values.filter(group => storageSelected.has(group.id)).length;
+        return `<label class="setting-row"><span><input type="checkbox" data-storage-category="${esc(category)}" ${selected === values.length ? 'checked' : ''}> <strong>${esc(window.CamelliaI18n.t(category))}</strong></span><span>${esc(fmt(count))} · ${esc(storageBytes(bytes))}</span></label>`;
+      }).join('');
+      $('storageSummary').insertAdjacentHTML('afterbegin', categoryRows);
+      for (const input of $('storageSummary').querySelectorAll('[data-storage-category]'))
+        input.onchange = () => storageToggleCategory(input.dataset.storageCategory, input.checked);
+      const visible = [...result.cleanupGroups].sort((a, b) => Number(b.defaultSelected) - Number(a.defaultSelected)).slice(0, 200);
+      const rows = visible.map(group => `<label class="setting-row"><span><input type="checkbox" data-storage-group="${esc(group.id)}" ${storageSelected.has(group.id) ? 'checked' : ''}> ${esc(window.CamelliaI18n.t(group.category))} <code>${esc(group.conversationId || group.id)}</code></span><span>${esc(fmt(group.count))} · ${esc(storageBytes(group.bytes))}</span></label>`).join('');
+      $('storageSummary').insertAdjacentHTML('beforeend', rows);
+      for (const input of $('storageSummary').querySelectorAll('[data-storage-group]')) input.onchange = () => {
+        if (input.checked) storageSelected.add(input.dataset.storageGroup); else storageSelected.delete(input.dataset.storageGroup);
+        storageRefreshGroupControls();
+      };
+      storageRefreshGroupControls();
+      if (result.cleanupGroups.length > visible.length) {
+        const more = document.createElement('p');
+        more.className = 'hint';
+        more.textContent = window.CamelliaI18n.t('More groups are available in the candidate list. The confirmed set still uses the full scan.');
+        $('storageSummary').append(more);
+      }
+    }
+    if (result.protectedGroups?.length) {
+      const heading = document.createElement('p');
+      heading.innerHTML = '<strong>' + esc(window.CamelliaI18n.t('Protected')) + '</strong>';
+      $('storageSummary').append(heading);
+      for (const group of result.protectedGroups.slice(0, 100)) {
+        const row = document.createElement('div');
+        row.className = 'setting-row';
+        row.innerHTML = '<span><strong>' + esc(window.CamelliaI18n.t('Retained')) + '</strong> <code>' +
+          esc(group.conversationId || group.id) + '</code></span><span>' +
+          esc(group.reasons.join('; ')) + '</span>';
+        $('storageSummary').append(row);
+      }
+    }
+    if (result.retired?.length) {
+      const notice = document.createElement('p');
+      notice.textContent = window.CamelliaI18n.t('{0} completed conversation receipts were retired.').replace('{0}', () => fmt(result.retired.length));
+      $('storageSummary').append(notice);
+    }
+    if (result.retry?.length) {
+      const notice = document.createElement('p');
+      notice.className = 'hint';
+      notice.textContent = window.CamelliaI18n.t('{0} groups remain; scan again before retrying.').replace('{0}', () => fmt(result.retry.length));
+      $('storageSummary').append(notice);
+    }
     if (result.backups) {
       const summary = window.CamelliaI18n.t('{0} backups · {1} stored · {2} reclaimable')
         .replace('{0}', () => fmt(result.backups.count)).replace('{1}', () => storageBytes(result.backups.bytes))
@@ -2855,7 +2935,7 @@ $('scanStorage').onclick = async () => {
 };
 $('cleanStorage').onclick = () => {
   if (storageBusy || !storagePreview?.candidates.length) return;
-  $('cleanStorageEstimate').textContent = storageEstimate(storagePreview);
+  $('cleanStorageEstimate').textContent = storageEstimate(storagePreview) + '. ' + window.CamelliaI18n.t('Selected groups: {0}').replace('{0}', () => String(storageSelected.size));
   $('cleanStorageDialog').showModal();
 };
 $('confirmCleanStorage').onclick = async () => {
@@ -2865,7 +2945,7 @@ $('confirmCleanStorage').onclick = async () => {
   storagePreview = null; storageBusy = true; storageControls();
   $('storageStatus').textContent = window.CamelliaI18n.t('Rechecking references and cleaning…');
   try {
-    const result = await api.storageClean(token);
+    const result = await api.storageClean(token, [...storageSelected]);
     if (!result.ok) throw new Error(result.error);
     $('storageStatus').textContent = window.CamelliaI18n.t('Removed {0} files ({1}). Skipped {2} candidates; {3} errors. Scan again to review remaining files.')
       .replace('{0}', () => fmt(result.files)).replace('{1}', () => storageBytes(result.bytes)).replace('{2}', () => fmt(result.skipped)).replace('{3}', () => fmt(result.errors.length));

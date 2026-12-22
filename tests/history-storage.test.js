@@ -73,6 +73,26 @@ test('cold indexing is chunked; 100 warm remote refreshes never reread or repars
       warmRetainedHeapIncreaseMiB: +((process.memoryUsage().heapUsed - heapBefore) / 1048576).toFixed(3) } : {}) }));
 });
 
+test('history page lookups read only the requested index slice and stay bounded across a large transcript', t => {
+  const h = fixture(t);
+  const count = 5000;
+  h.seed(Array.from({ length: count }, (_, i) => ({ seq: i + 1, role: i % 2 ? 'assistant' : 'user', text: 'row ' + i })));
+  const first = h.history.page('sample', { limit: 100 });
+  assert.equal(first.rows.length, 100);
+  assert.equal(first.rows[0].seq, count - 99);
+  assert.equal(first.nextBefore, count - 99);
+  const baseline = { ...h.history.metrics };
+  for (let i = 0; i < 50; i++) {
+    const page = h.history.page('sample', { limit: 100 });
+    assert.equal(page.rows.at(-1).text, 'row ' + (count - 1));
+  }
+  assert.equal(h.history.metrics.rebuilds, baseline.rebuilds);
+  assert.ok(h.history.metrics.indexBytes - baseline.indexBytes < 100 * 80 * 64,
+    'warm paging must not reread the complete sparse index');
+  assert.ok(h.history.metrics.historyBytes - baseline.historyBytes <= 50 * 100 * 128,
+    'warm paging reads only the selected rows, not the whole transcript');
+});
+
 test('append updates only the new index record and retains cached immutable messages', t => {
   const h = fixture(t);
   h.seed(Array.from({ length: 600 }, (_, i) => ({ seq: i + 1, role: 'user', text: 'message ' + i })));
@@ -469,6 +489,24 @@ test('desktop pages preserve continuation and reject a cursor from the history b
   manager.append(c, { role: 'revision', replacesSeq: 249, text: 'Revised' });
   assert.equal(manager.load('codex', c.id, { before: 151, version: page.historyPage.version }).ok, false);
   assert.equal(manager.messages(c).at(-1).text, 'Revised');
+});
+
+test('large-history paging stays bounded and meets the warm-page latency regression target', t => {
+  const { manager, conversation: c } = managerFixture(t);
+  for (let index = 0; index < 5000; index++) manager.append(c, { role: index % 2 ? 'assistant' : 'user',
+    text: 'Large history row ' + index + ' ' + 'payload '.repeat(20) });
+  manager.load('codex', c.id, {});
+  const samples = [];
+  for (let index = 0; index < 50; index++) {
+    const started = performance.now();
+    const page = manager.load('codex', c.id, {});
+    samples.push(performance.now() - started);
+    assert.equal(page.messages.length, 100);
+    assert.equal(page.truncated, false);
+  }
+  samples.sort((a, b) => a - b);
+  const p95 = samples[Math.floor(samples.length * 0.95) - 1];
+  assert.ok(p95 < 150, `warm history p95 was ${p95.toFixed(2)} ms (samples: ${samples.slice(-5).map(v => v.toFixed(1)).join(', ')})`);
 });
 
 test('model continuation reads only messages beyond its own native cursor', t => {

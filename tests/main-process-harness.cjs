@@ -27,7 +27,7 @@ function createHarness(existingRoot, { respondToInterrupts = false, clearGoogleC
   };
   const electron = {
     shell,
-    BrowserWindow: { getAllWindows: () => [] },
+    BrowserWindow: { getAllWindows: () => [], fromWebContents: () => null },
     session: {
       fromPartition: () => ({ setProxy: async () => {}, resolveProxy: async () => 'PROXY 127.0.0.1:18899' }),
       defaultSession: { setProxy: async () => {} },
@@ -94,6 +94,7 @@ function createHarness(existingRoot, { respondToInterrupts = false, clearGoogleC
     },
     module: { exports: {} }, __dirname: mainDir,
     process: mockProcess, Buffer, URL, AbortSignal, AbortController, console,
+    structuredClone,
     setTimeout: (fn) => { timers.set(++timerId, fn); return timerId; },
     clearTimeout: (id) => timers.delete(id),
   };
@@ -107,7 +108,12 @@ function createHarness(existingRoot, { respondToInterrupts = false, clearGoogleC
   function call(channel, payload, event = null) {
     const handler = handlers.get('dsh:' + channel);
     if (!handler) throw new Error('Unknown IPC: ' + channel);
-    return handler(event, payload);
+    const result = handler(event, payload);
+    // IPC replies come from the main-process VM realm. Keep the harness's
+    // return values in the test realm so deepStrictEqual compares values, not
+    // realm-specific prototypes. Promises are normalized after settlement.
+    const normalize = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+    return result && typeof result.then === 'function' ? result.then(normalize) : normalize(result);
   }
   function folder(name) { const dir = path.join(root, name); fs.mkdirSync(dir, { recursive: true }); return dir; }
   function configureApi() {

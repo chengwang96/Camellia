@@ -43,9 +43,9 @@ module.exports = { inspectInWorker };
 if (!isMainThread && require.main === module) {
   async function prepare() {
     const { StorageCleanup } = require('./storage-cleanup');
-    const { operation, references, options, dataDir, histories, conversations, liveOwners, active, now, maxVisited } = workerData;
+    const { operation, references, options, dataDir, histories, conversations, liveOwners, active, now, maxVisited, metadata } = workerData;
     const cleanup = new StorageCleanup({ dataDir, histories, conversations: { items: new Map(conversations) },
-      liveOwners: () => liveOwners, isActive: () => active, now: () => now, maxVisited });
+      liveOwners: () => liveOwners, isActive: () => active, now: () => now, maxVisited, metadata: () => metadata });
     const { verification, ...result } = operation === 'retention'
       ? await cleanup.retentionInventory() : await cleanup.inventory(references, options);
     parentPort.on('message', () => {
