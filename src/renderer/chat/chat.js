@@ -869,13 +869,6 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     return mdRender(src, false, '', window.CamelliaChatControls.sourceRegistry(sources));
   }
 
-  chat.addEventListener('click', event => {
-    if (event.target.closest('video')) return;
-    const link = event.target.closest('.md [data-chat-file]');
-    if (!link) return;
-    event.preventDefault();
-    void openFilePreview(link.dataset.chatFile, { line: Number(link.dataset.chatLine) || 0, anchor: link.dataset.chatAnchor || '' });
-  });
   chat.addEventListener('keydown', event => {
     if (!['Enter', ' '].includes(event.key)) return;
     if (event.target.matches('.chat-inline-image')) {
@@ -1140,7 +1133,13 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   // ---------- popovers ----------
   function closePops() {
     window.CamelliaActionMenu.dismissContextMenu();
-    for (const p of openPops) p.remove();
+    for (const p of openPops) {
+      const onClose = p.camelliaOnClose;
+      p.camelliaOnClose = null;
+      p.camelliaAnchor?.setAttribute('aria-expanded', 'false');
+      p.remove();
+      onClose?.();
+    }
     openPops = [];
     $('modelPill').classList.remove('open');
     $('attachBtn').setAttribute('aria-expanded', 'false');
@@ -1707,6 +1706,30 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     return [...new Set(items.length ? items : Array.from(data.files || []))];
   }
 
+  // Dropped files resolve to native paths; an in-memory drop falls back to the
+  // same bounded clipboard-file store so every format follows one attachment
+  // path regardless of whether it arrived as a paste or a drag.
+  async function droppedAttachmentPaths(dataTransfer) {
+    const paths = [];
+    const previewPath = dataTransfer?.getData(attachmentDragType);
+    if (previewPath) paths.push(previewPath);
+    const files = Array.from(dataTransfer?.files || []);
+    if (!files.length) return paths;
+    const resolved = await Promise.all(files.map(async file => {
+      let filePath = file.path || '';
+      try { filePath = window.dshDesktop.attachmentPath(file) || filePath; }
+      catch (_error) { /* dropped bytes may not have a filesystem path */ }
+      if (filePath) return filePath;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let result;
+      if (file.type.startsWith('image/')) result = await window.dshDesktop.saveClipboardImage({ type: file.type, bytes });
+      if (!result?.ok) result = await window.dshDesktop.saveClipboardFile({ name: file.name, type: file.type, bytes });
+      if (!result.ok) throw new Error(result.error);
+      return result.attachment.path;
+    }));
+    return paths.concat(resolved);
+  }
+
   function addAttachments(paths, { inline = true, slot } = {}) {
     if (!Array.isArray(paths)) paths = paths ? [paths] : [];
     // The picker opens above a textarea that loses focus. Capture the user's
@@ -1811,8 +1834,10 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       const text = document.createElement('span');
       text.className = 'queue-text';
       const attachments = Array.isArray(message.attachments) ? message.attachments : [];
-      text.textContent = message.displayText || message.text || attachments.map(item => item.name).join(', ');
-      text.title = message.error || attachments.map(item => item.name).join(', ');
+      const content = message.displayText || message.text || attachments.map(item => item.name).join(', ');
+      text.textContent = content;
+      text.title = message.error || content;
+      window.CamelliaTooltip?.bind(text, () => message.error || (text.scrollWidth > text.clientWidth ? content : ''));
       row.append(label, text);
 
       if (!local && message.state && (source === 'mobile' || message.state !== 'queued')) {
@@ -1960,21 +1985,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       ...file, attachmentNumber: Number(file.attachmentNumber) || index + 1,
       attachmentId: file.attachmentId || crypto.randomUUID(),
     }));
-    const queuedItems = attachmentReferences.numbered(rawQueuedAttachments);
-    if (queuedItems.some(({ number }, index) => number !== index + 1)) {
-      const compact = rawQueuedAttachments.map((file, index) => ({ ...file, attachmentNumber: index + 1 }));
-      editor.value = attachmentReferences.rebase(editor.value, rawQueuedAttachments, compact);
-      rawQueuedAttachments.splice(0, rawQueuedAttachments.length, ...compact);
-    }
     let queuedAttachments = rawQueuedAttachments.map((file, index) => ({ ...file, attachmentNumber: index + 1 }));
-    const addFiles = document.createElement('button');
-    addFiles.type = 'button'; addFiles.className = 'queue-editor-add';
-    addFiles.textContent = t('Add attachments');
-    addFiles.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg><span></span>';
-    addFiles.querySelector('span').textContent = t('Add attachments');
-    const attachmentActions = document.createElement('div');
-    attachmentActions.className = 'queue-editor-attachments-actions';
-    attachmentActions.append(addFiles);
     const status = document.createElement('p');
     status.className = 'queue-editor-status'; status.setAttribute('role', 'status');
     const actions = document.createElement('div'); actions.className = 'queue-editor-actions';
@@ -1984,7 +1995,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     save.type = 'submit'; save.textContent = t('Save');
     // A file-only message remains valid, and an attachment chip can be the
     // only visible text after the user removes the last typed character.
-    const validate = () => { save.disabled = editor.value.length > 16000; };
+    const validate = () => {
+      save.disabled = editor.disabled || !editor.value.trim() && !queuedAttachments.length;
+    };
     actions.append(cancel, save); form.append(title, detail, editor);
     let released = false;
     const release = () => {
@@ -2002,11 +2015,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       save.disabled = true; editor.disabled = true;
       try {
         const prompt = editor.value.trim();
-        if (!prompt && !queuedAttachments.length) {
-          save.disabled = false; validate();
-          status.textContent = t('Enter a message first');
-          return;
-        }
+        if (!prompt && !queuedAttachments.length) return;
         const result = await chatApi.messageQueueEditSave({ sessionId, queueId: message.id,
           prompt, preparedPrompt: buildPrompt(prompt, queuedAttachments), editToken, attachments: queuedAttachments });
         if (!result?.ok) throw new Error(result?.error || t('Could not edit the queued message'));
@@ -2031,6 +2040,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         const before = editor.value;
         editor.value = attachmentReferences.rebase(before, queuedAttachments, next);
         queuedAttachments = next.map((file, index) => ({ ...file, attachmentNumber: index + 1 }));
+        editor.value = attachmentReferences.rebase(editor.value, next, queuedAttachments);
         const caret = Math.min(String(before).length, editor.value.length);
         editor.setSelectionRange(caret, caret);
         queueEditor.sync(true);
@@ -2043,6 +2053,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         validate();
       },
       showRemove: false,
+      showDetachedRemove: true,
     });
     const insertQueuedAttachments = (paths, { inline = true, slot } = {}) => {
       if (!Array.isArray(paths)) paths = paths ? [paths] : [];
@@ -2051,9 +2062,13 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       const added = [];
       for (const path of paths) {
         if (!path) continue;
+        if (chatProfile.supportsImages === false && isImagePath(path)) {
+          status.textContent = 'This engine cannot accept images. Your attachments are retained; switch engines or remove the images to continue.';
+          continue;
+        }
         let file = next.find(item => item.path === path);
         if (!file) {
-          file = { path, name: String(path).split(/[\\/]/).pop(), isImage: isImagePath(path), isVideo: isVideoPath(path),
+        file = { path, name: String(path).split(/[\\/]/).pop(), isImage: isImagePath(path), isVideo: isVideoPath(path),
             attachmentNumber: next.length + 1, attachmentId: crypto.randomUUID() };
           next.push(file);
         }
@@ -2110,19 +2125,25 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       insertQueuedAttachments([result.attachment.path]);
       status.textContent = t('Pasted text is now a .txt attachment · ' + text.length + ' characters');
     }, true);
+    form.addEventListener('dragover', event => {
+      event.preventDefault(); form.classList.add('dragging');
+    });
+    form.addEventListener('dragleave', event => {
+      if (!form.contains(event.relatedTarget)) form.classList.remove('dragging');
+    });
+    form.addEventListener('drop', async event => {
+      event.preventDefault(); form.classList.remove('dragging');
+      try {
+        const paths = await droppedAttachmentPaths(event.dataTransfer);
+        if (paths.length) insertQueuedAttachments(paths);
+      } catch (error) {
+        status.textContent = error?.message || t('Could not add attachments');
+      }
+    });
     dialog.addEventListener('close', () => {
       dialog.remove();
     }, { once: true });
-    addFiles.onclick = async () => {
-      try {
-        const result = await window.dshDesktop.pickAttachments();
-        if (result.canceled) return;
-        insertQueuedAttachments(result.paths || []);
-      } catch (error) {
-        status.textContent = error.message || t('Could not add attachments');
-      }
-    };
-    form.append(attachmentActions, status, actions);
+    form.append(status, actions);
     dialog.append(form);
     document.body.append(dialog);
     validate();
@@ -2674,7 +2695,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     queue.push(pending);
     let paths = [];
     try { paths = await clipboardFilePaths(files); }
-    catch (error) { setStatus(error?.message || 'Could not attach the pasted file.'); }
+    catch (error) { setStatus(error?.message || 'Could not attach the pasted file.'); return; }
     // Finish in paste order even if the second screenshot was saved first.
     // A navigation or send discards the entire old draft's pending queue.
     pending.paths = paths;
@@ -2918,13 +2939,110 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     cancel.dataset.i18n = ''; submit.dataset.i18n = '';
     const status = document.createElement('div'); status.className = 'message-edit-status'; status.dataset.i18n = ''; status.hidden = true; status.setAttribute('role', 'status');
     controls.append(cancel, submit); form.append(textarea, hint, status, controls); div.appendChild(form); div.classList.add('editing');
-    const editor = window.CamelliaAttachmentEditor.create(textarea, { files: () => div.messageData.attachments });
-    const state = { div, form, textarea, editor, submit, cancel, status, sessionId: context.sessionId }; editingMessage = state;
+    const state = { div, form, textarea, submit, cancel, status, sessionId: context.sessionId,
+      originalAttachments: div.messageData.attachments, attachments: div.messageData.attachments.map(file => ({ ...file })) };
+    let editor;
+    const removeAttachmentsFromEdit = (numbers, removeText = false) => {
+      const remove = new Set(numbers.map(Number));
+      const next = attachmentReferences.numbered(state.attachments)
+        .filter(({ number }) => !remove.has(number)).map(({ file }) => file);
+      if (next.length === state.attachments.length) return;
+      editor.remember(true);
+      const before = textarea.value;
+      textarea.value = removeText ? '' : attachmentReferences.rebase(before, state.attachments, next);
+      state.attachments = next.map((file, index) => ({ ...file, attachmentNumber: index + 1 }));
+      textarea.value = attachmentReferences.rebase(textarea.value, next, state.attachments);
+      const caret = removeText ? 0 : Math.min(String(before).length, textarea.value.length);
+      textarea.setSelectionRange(caret, caret);
+      editor.sync(true);
+      resize();
+      editor.focus(caret, caret);
+    };
+    editor = window.CamelliaAttachmentEditor.create(textarea, {
+      files: () => state.attachments,
+      removeComposerAttachments: removeAttachmentsFromEdit,
+      restoreFiles(files) {
+        state.attachments = files;
+        editor.sync(true);
+        resize();
+      },
+      showRemove: false,
+      showDetachedRemove: true,
+    });
+    state.editor = editor; editingMessage = state;
+    const addAttachmentsToEdit = (paths, { slot } = {}) => {
+      if (!Array.isArray(paths)) paths = paths ? [paths] : [];
+      const at = slot || editor.selection();
+      const next = state.attachments.slice();
+      const added = [];
+      for (const filePath of paths) {
+        if (!filePath) continue;
+        if (chatProfile.supportsImages === false && isImagePath(filePath)) {
+          showMessageEditStatus(state, 'This engine cannot accept images. Your attachments are retained; switch engines or remove the images to continue.', true);
+          continue;
+        }
+        let file = next.find(item => item.path === filePath);
+        if (!file) {
+          file = { path: filePath, name: String(filePath).split(/[\\/]/).pop(), isImage: isImagePath(filePath),
+            isVideo: isVideoPath(filePath), attachmentNumber: next.length + 1, attachmentId: crypto.randomUUID() };
+          next.push(file);
+        }
+        if (!added.includes(file)) added.push(file);
+      }
+      if (!added.length) return;
+      editor.remember();
+      state.attachments = next;
+      const refs = added.map(file => attachmentReferences.promptReference(file.attachmentNumber)).join('');
+      editor.insert(refs, at, false);
+      editor.sync(true);
+      resize();
+      editor.focus(textarea.selectionStart ?? textarea.value.length);
+    };
+    for (const field of [textarea, editor.surface]) field.addEventListener('paste', async event => {
+      const files = clipboardFiles(event);
+      if (event.defaultPrevented) return;
+      const slot = editor.selection();
+      if (files.length) {
+        event.preventDefault();
+        let paths = [];
+        try { paths = await clipboardFilePaths(files); }
+        catch (error) { showMessageEditStatus(state, error?.message || window.CamelliaI18n.t('Could not attach the pasted file.'), true); return; }
+        if (paths.length) addAttachmentsToEdit(paths, { slot });
+        return;
+      }
+      const text = event.clipboardData?.getData('text/plain');
+      if (!window.CamelliaLongPaste.shouldAttach(text)) return;
+      event.preventDefault();
+      let result;
+      try { result = await window.dshDesktop.savePastedText({ text }); }
+      catch (error) { result = { ok: false, error: error?.message }; }
+      if (!result?.ok) {
+        showMessageEditStatus(state, result?.error || window.CamelliaI18n.t('Could not save the pasted text.'), true);
+        return;
+      }
+      addAttachmentsToEdit([result.attachment.path], { slot });
+      showMessageEditStatus(state, window.CamelliaI18n.t('Pasted text is now a .txt attachment · ' + text.length + ' characters'));
+    }, true);
+    form.addEventListener('dragover', event => {
+      event.preventDefault(); form.classList.add('dragging');
+    });
+    form.addEventListener('dragleave', event => {
+      if (!form.contains(event.relatedTarget)) form.classList.remove('dragging');
+    });
+    form.addEventListener('drop', async event => {
+      event.preventDefault(); form.classList.remove('dragging');
+      try {
+        const paths = await droppedAttachmentPaths(event.dataTransfer);
+        if (paths.length) addAttachmentsToEdit(paths);
+      } catch (error) {
+        showMessageEditStatus(state, error?.message || window.CamelliaI18n.t('Could not add attachments'), true);
+      }
+    });
     const resize = () => {
       const previousHeight = textarea.offsetHeight;
       textarea.style.height = 'auto';
       textarea.style.height = Math.min(320, Math.max(100, textarea.scrollHeight)) + 'px';
-      submit.disabled = !textarea.value.trim() && !div.messageData.attachments.length;
+      submit.disabled = !textarea.value.trim() && !state.attachments.length;
       if (textarea.offsetHeight > previousHeight) requestAnimationFrame(() => {
         if (editingMessage === state) controls.scrollIntoView({ block: 'nearest' });
       });
@@ -3034,17 +3152,21 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (editingMessage === state) editingMessage = null;
     state.form.hidden = true;
     state.div.classList.remove('editing');
+    state.div.messageData.attachments = state.attachments;
     setUserMessageContent(state.div, text, at);
   }
 
   function snapshotMessageEdit(state) {
     if (!state) return null;
-    return { state, text: state.textarea.value, originalText: state.div.messageData.text, originalAt: state.div.messageData.at };
+    return { state, text: state.textarea.value, attachments: state.attachments.map(file => ({ ...file })),
+      originalText: state.div.messageData.text, originalAt: state.div.messageData.at,
+      originalAttachments: state.div.messageData.attachments };
   }
 
   function closeMessageEditAfterRecovery(edit) {
     if (!edit) return;
     if (edit.text !== edit.originalText) suspendedMessageDrafts.set(edit.state.div, edit.text);
+    edit.state.div.messageData.attachments = edit.attachments;
     edit.state.form.remove();
     if (editingMessage === edit.state) editingMessage = null;
     edit.state.div.classList.remove('editing');
@@ -3053,6 +3175,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
 
   function restoreMessageEditAfterRecoveryFailure(edit) {
     if (!edit || edit.state.sessionId !== context.sessionId || !edit.state.div.isConnected || editingMessage) return false;
+    edit.state.attachments = edit.attachments.map(file => ({ ...file }));
+    edit.state.div.messageData.attachments = edit.originalAttachments;
     setUserMessageContent(edit.state.div, edit.originalText, edit.originalAt);
     edit.state.form.hidden = false;
     edit.state.div.classList.add('editing');
@@ -3172,9 +3296,10 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     if (sending) return;
     if (conversationBusy() || contextBusy()) { showMessageEditStatus(state, 'Wait for this conversation to finish or stop it first.', true); return; }
     const draftText = state.textarea.value, text = draftText.trim();
-    const atts = state.div.messageData.attachments.filter(item => !item.autoOverflow || text === state.div.messageData.text);
+    const atts = state.attachments.filter(item => !item.autoOverflow || text === state.div.messageData.text);
     if (!text && !atts.length) { showMessageEditStatus(state, 'Message cannot be empty', true); return; }
     const originalText = state.div.messageData.text, originalAt = state.div.messageData.at;
+    const editedAttachments = atts.slice();
     const pendingSwitch = pendingSwitchFor(state.sessionId);
     const switchNow = Boolean(pendingSwitch && pendingSwitch.engine === harnessId && loadedEngine !== harnessId);
     const sendContext = { sessionId: state.sessionId, openSeq: sessionOpenSeq, dispatched: true, cancelled: false,
@@ -3267,8 +3392,10 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     pendingRow.remove();
     state.form.remove();
     state.div.messageData.seq = res.userSeq;
-    if (res.overflowAttachments || state.div.messageData.attachments.some(item => item.autoOverflow))
-      syncOverflowAttachments(state.div, res.overflowAttachments || atts);
+    state.div.messageData.attachments = editedAttachments;
+    renderUserBubble(state.div, text, editedAttachments);
+    if (res.overflowAttachments || editedAttachments.some(item => item.autoOverflow))
+      syncOverflowAttachments(state.div, res.overflowAttachments || editedAttachments);
     if (sendContext.switchMode || pendingSwitchFor(state.sessionId)) {
       adoptCommittedEngine(state.sessionId, harnessId);
       void Promise.resolve(window.dshDesktop.conversationSwitch?.({ engine: harnessId,
@@ -6335,7 +6462,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     input.focus();
   });
 
-  function openActionMenu(anchor, actions, position, { dismissOnMousedown = true } = {}) {
+  function openActionMenu(anchor, actions, position, { dismissOnMousedown = true, onClose = null } = {}) {
     closePops();
     const pop = window.CamelliaActionMenu.open(anchor, actions, position, {
       finish: action => {
@@ -6344,6 +6471,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         else anchor.focus({ preventScroll: true });
       },
     });
+    pop.camelliaAnchor = anchor;
+    pop.camelliaOnClose = onClose;
+    anchor.setAttribute('aria-expanded', 'true');
     if (!dismissOnMousedown) pop.dataset.dismissOnMousedown = 'false';
     openPops.push(pop);
     return pop;
@@ -6479,7 +6609,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   $('projectBrowserStage').appendChild(fileViewer);
   const projectBrowser = window.createProjectBrowser?.({
     context, setStatus,
-    openFilePreview: openFilePreviewInPanel, closeFilePreview: closeFilePreviewInPanel, cancelPreview,
+    openFilePreview: openFilePreviewInPanel, closeFilePreview: closeFilePreviewInPanel, cancelPreview, openActionMenu,
     closeOtherPanels: () => { workPanel.setOpen(false); contextPanel?.setOpen(false); reviewPanel?.setOpen(false); },
     closeGitViewer: () => gitUI?.markClosed(),
     onAnnotations: ({ prompt, attachments: paths }) => {

@@ -146,6 +146,8 @@ def exercise(browser, theme, language, width, full_workflow):
     expect(page.locator('#workPanel')).to_be_hidden()
     expect(page.locator('#fileViewer')).to_be_visible()
     expect(page.locator('#fileViewer')).to_have_attribute('data-mode', 'git')
+    expect(page.locator('#fileViewerMeta')).to_be_visible()
+    expect(page.locator('#fileViewerMeta')).to_contain_text('main')
     expect(page.locator('#fileViewerExternal')).to_be_hidden()
     expect(page.locator('#fileViewerReveal')).to_be_hidden()
     assert page.evaluate('gitCalls.filter(call => call.type === "status").length') == status_calls

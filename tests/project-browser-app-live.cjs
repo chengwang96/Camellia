@@ -36,6 +36,8 @@ async function electronMain() {
   }));
   fs.writeFileSync(path.join(shared, sessionId + '.jsonl'), JSON.stringify({ role: 'user', seq: 1, text: 'Open the project preview' }) + '\n');
   const pageUrl = { current: '' };
+  const stopPageUrl = process.env.CAMELLIA_PROJECT_STOP_FIXTURE_PORT
+    ? 'http://127.0.0.1:' + process.env.CAMELLIA_PROJECT_STOP_FIXTURE_PORT + '/' : '';
   let server = null;
   if (process.env.CAMELLIA_PROJECT_FIXTURE_PORT) {
     pageUrl.current = 'http://127.0.0.1:' + process.env.CAMELLIA_PROJECT_FIXTURE_PORT + '/';
@@ -45,7 +47,8 @@ async function electronMain() {
     pageUrl.current = 'http://127.0.0.1:' + server.address().port + '/';
   }
   fs.appendFileSync(path.join(shared, sessionId + '.jsonl'), JSON.stringify({
-    role: 'assistant', seq: 2, text: 'The local project is running at ' + pageUrl.current,
+    role: 'assistant', seq: 2, text: 'The local project is running at ' + pageUrl.current
+      + (stopPageUrl ? ' and the temporary stop fixture is at ' + stopPageUrl : ''),
   }) + '\n');
   const localContents = [];
   app.on('web-contents-created', (_event, contents) => {
@@ -86,6 +89,78 @@ async function electronMain() {
     const expectedUrl = pageUrl.current;
     assert.ok(discovered.state.discovery.candidates.some(candidate => candidate.url === expectedUrl),
       'the production discovery lists the local fixture');
+    let projectStopped = false;
+    let projectRestarted = false;
+    if (stopPageUrl) {
+      const stopCandidate = discovered.state.discovery.candidates.find(candidate => candidate.url === stopPageUrl);
+      assert.ok(stopCandidate, 'the production discovery lists the independent stop fixture');
+      const readState = () => mainWindow.webContents.executeJavaScript(`window.dshDesktop.projectBrowserCommand('state', {
+        sessionId:${JSON.stringify(sessionId)}
+      })`);
+      const reachable = () => new Promise(resolve => {
+        const request = http.get(stopPageUrl, { timeout: 500 }, response => { response.resume(); resolve(true); });
+        request.on('timeout', () => request.destroy());
+        request.on('error', () => resolve(false));
+      });
+      await mainWindow.webContents.executeJavaScript('window.CamelliaProjectPreview.showLauncher()');
+      const buttonDisabled = await mainWindow.webContents.executeJavaScript(`(() => {
+        const item = document.querySelector('#projectLauncherList [data-project-url=${JSON.stringify(stopPageUrl)}]');
+        const button = item?.querySelector('.project-discovery-stop');
+        if (!button) throw new Error('the running project stop button did not render');
+        button.click();
+        return button.disabled;
+      })()`);
+      assert.equal(buttonDisabled, true);
+      let remembered = null;
+      const stopDeadline = Date.now() + 15000;
+      while (Date.now() < stopDeadline) {
+        const current = await readState();
+        remembered = current.state.discovery.candidates.find(candidate => candidate.remembered
+          && candidate.url === stopPageUrl && candidate.runtimeState === 'stopped') || null;
+        if (remembered && !await reachable()) { projectStopped = true; break; }
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      assert.equal(projectStopped, true, 'the real stop button closed the project and retained a stopped card');
+      assert.equal(remembered.restartFile, undefined);
+      assert.equal(remembered.restartArgs, undefined);
+      await mainWindow.webContents.executeJavaScript('window.CamelliaProjectPreview.refresh()');
+      const startDisabled = await mainWindow.webContents.executeJavaScript(`(() => {
+        const item = document.querySelector('#projectLauncherList [data-project-url=${JSON.stringify(stopPageUrl)}]');
+        const button = item?.querySelector('.project-discovery-start');
+        if (!button) throw new Error('the stopped project start button did not render');
+        button.click();
+        return button.disabled;
+      })()`);
+      assert.equal(startDisabled, true);
+      let restartedCandidate = null;
+      let restartState = null;
+      try {
+        const restartDeadline = Date.now() + 15000;
+        while (Date.now() < restartDeadline) {
+          const current = await readState();
+          restartState = current;
+          restartedCandidate = current.state.discovery.candidates.find(candidate => candidate.url === stopPageUrl
+            && candidate.runtimeState === 'running') || null;
+          if (restartedCandidate && await reachable()) { projectRestarted = true; break; }
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        assert.equal(projectRestarted, true, 'the retained project card restarted the real listener: '
+          + JSON.stringify(restartState?.state.discovery || {}));
+      } finally {
+        const current = await mainWindow.webContents.executeJavaScript(`window.dshDesktop.projectBrowserCommand('discover', {
+          sessionId:${JSON.stringify(sessionId)}
+        })`);
+        const active = current.state.discovery.candidates.find(candidate => candidate.url === stopPageUrl
+          && candidate.runtimeState === 'running');
+        if (active) {
+          const cleanup = await mainWindow.webContents.executeJavaScript(`window.dshDesktop.projectBrowserCommand('stop-project', {
+            sessionId:${JSON.stringify(sessionId)}, candidateId:${JSON.stringify(active.id)}
+          })`);
+          assert.equal(cleanup.ok, true, cleanup.error);
+        }
+      }
+      await mainWindow.webContents.executeJavaScript('window.CamelliaProjectPreview.hideLauncher()');
+    }
     const opened = await mainWindow.webContents.executeJavaScript(`window.dshDesktop.projectBrowserCommand('open', {
       sessionId:${JSON.stringify(sessionId)}, workspaceId:null, url:${JSON.stringify(pageUrl.current)}
     })`);
@@ -112,6 +187,19 @@ async function electronMain() {
       sessionId:${JSON.stringify(sessionId)}, pageId:${JSON.stringify(opened.pageId)}, enabled:true, type:'element'
     })`);
     assert.equal(annotationMode.ok, true, annotationMode.error);
+    await contents.executeJavaScript("document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true, cancelable:true}))");
+    let annotationCancelled = false;
+    const cancelDeadline = Date.now() + 5000;
+    while (Date.now() < cancelDeadline) {
+      annotationCancelled = await mainWindow.webContents.executeJavaScript("!document.querySelector('#projectBrowserPanel').hidden && !document.querySelector('#projectBrowserAnnotateElement').classList.contains('is-active')");
+      if (annotationCancelled) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.equal(annotationCancelled, true, 'Escape exits native annotation without closing the workspace');
+    const restartAnnotation = await mainWindow.webContents.executeJavaScript(`window.dshDesktop.projectBrowserCommand('annotation-mode', {
+      sessionId:${JSON.stringify(sessionId)}, pageId:${JSON.stringify(opened.pageId)}, enabled:true, type:'element'
+    })`);
+    assert.equal(restartAnnotation.ok, true, restartAnnotation.error);
     await contents.executeJavaScript(`(() => {
       const rect = document.querySelector('#increment').getBoundingClientRect();
       const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
@@ -212,9 +300,8 @@ async function electronMain() {
     await mainWindow.webContents.executeJavaScript(`window.CamelliaProjectPreview.selectProjectTab(${JSON.stringify(opened.pageId)})`);
     assert.equal(await mainWindow.webContents.executeJavaScript("document.querySelector('#projectBrowserTools').hidden"), false);
     await mainWindow.webContents.executeJavaScript(`(() => {
-      const select = document.querySelector('#projectBrowserViewport');
-      select.value = '390x844';
-      select.dispatchEvent(new Event('change', {bubbles:true}));
+      document.querySelector('#projectBrowserViewport').click();
+      document.querySelector('.action-menu [data-viewport="390x844"]').click();
     })()`);
     await new Promise(resolve => setTimeout(resolve, 150));
     assert.equal(await contents.executeJavaScript('innerWidth'), 390);
@@ -256,6 +343,7 @@ async function electronMain() {
     console.log('APP_LIVE_RESULT ' + JSON.stringify({
       ok: true, pageOpened: true, annotationCreated: true, screenshot: true,
       composerAttachments: composer.chips, browserTab: true, mediaClick: true, viewport: 390, sharedState: true,
+      projectStopped, projectRestarted,
     }));
   } finally {
     if (server) await new Promise(resolve => server.close(resolve));
@@ -267,23 +355,65 @@ if (!process.versions.electron) {
   const { spawn } = require('node:child_process');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-project-app-'));
   fs.mkdirSync(path.join(root, 'app'));
-  const env = { ...process.env, CAMELLIA_PROJECT_APP_ROOT: root };
-  delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(require('electron'), [__filename], { env, stdio: 'inherit', windowsHide: true });
-  const timer = setTimeout(() => {
-    if (process.platform === 'win32') spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-    else child.kill('SIGKILL');
-  }, 120000);
-  child.once('error', error => {
-    clearTimeout(timer);
-    console.error(error);
+  let stopChild = null;
+  const cleanStopFixture = () => {
+    if (stopChild && stopChild.exitCode === null && stopChild.signalCode === null) stopChild.kill();
+  };
+  (async () => {
+    const server = createFixtureServer();
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const reservation = require('node:net').createServer();
+    await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
+    const stopPort = reservation.address().port;
+    await new Promise(resolve => reservation.close(resolve));
+    const stopScript = path.join(root, 'stop-fixture.cjs');
+    fs.writeFileSync(stopScript, `
+      const http = require('node:http');
+      const server = http.createServer((_request, response) => {
+        response.writeHead(200, {'content-type':'text/html'});
+        response.end('<!doctype html><title>Stop fixture</title><p>Stop me</p>');
+      });
+      server.listen(Number(process.argv[2]), '127.0.0.1', () => console.log(server.address().port));
+    `);
+    stopChild = spawn(process.execPath, [stopScript, String(stopPort)], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+    const reportedStopPort = await new Promise((resolve, reject) => {
+      let output = '';
+      const timer = setTimeout(() => reject(new Error('stop fixture did not report its port')), 10000);
+      stopChild.stdout.setEncoding('utf8');
+      stopChild.stdout.on('data', chunk => {
+        output += chunk;
+        const port = Number(output.trim());
+        if (Number.isInteger(port) && port > 0) { clearTimeout(timer); resolve(port); }
+      });
+      stopChild.once('error', error => { clearTimeout(timer); reject(error); });
+      stopChild.once('exit', code => { clearTimeout(timer); reject(new Error('stop fixture exited early: ' + code)); });
+    });
+    assert.equal(reportedStopPort, stopPort);
+    const env = { ...process.env, CAMELLIA_PROJECT_APP_ROOT: root,
+      CAMELLIA_PROJECT_FIXTURE_PORT: String(server.address().port),
+      CAMELLIA_PROJECT_STOP_FIXTURE_PORT: String(stopPort) };
+    delete env.ELECTRON_RUN_AS_NODE;
+    const child = spawn(require('electron'), [__filename], { env, stdio: 'inherit', windowsHide: true });
+    const timer = setTimeout(() => {
+      if (process.platform === 'win32') spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      else child.kill('SIGKILL');
+    }, 120000);
+    let finished = false;
+    const finish = (code, error) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      cleanStopFixture();
+      if (error) console.error(error);
+      server.close(() => { removeTree(root); process.exitCode = code; });
+    };
+    child.once('error', error => finish(1, error));
+    child.once('exit', code => finish(code ?? 1));
+  })().catch(error => {
+    console.error(error.stack || error.message);
+    cleanStopFixture();
     removeTree(root);
     process.exitCode = 1;
-  });
-  child.once('exit', code => {
-    clearTimeout(timer);
-    removeTree(root);
-    process.exitCode = code ?? 1;
   });
 } else {
   electronMain().catch(error => {

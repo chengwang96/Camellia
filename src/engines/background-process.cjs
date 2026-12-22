@@ -19,7 +19,7 @@ function startWindowsWorker(spec, fd, spawnProcess) {
   // can allocate a visible one. Keep the target attached to this hidden worker
   // until it exits. IPC reports the target PID, never the bootstrap PID.
   const worker = spawnProcess(process.execPath, [__filename, '--windows-worker'], {
-    cwd: spec.cwd, env: { ...process.env, ...spec.env }, shell: false,
+    cwd: spec.cwd, env: { ...process.env, ...spec.env, ELECTRON_RUN_AS_NODE: '1' }, shell: false,
     windowsVerbatimArguments: false, windowsHide: true, detached: true,
     stdio: ['ignore', fd, fd, 'ipc'],
   });

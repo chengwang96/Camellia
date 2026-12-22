@@ -293,11 +293,56 @@ with sync_playwright() as playwright:
     row.evaluate('el=>beginMessageEdit(el)')
     editor = row.locator('.message-editor .attachment-editor')
     expect(editor).to_be_visible()
+    expect(row.locator('.message-edit-attach')).to_have_count(0)
+    page.evaluate("""() => {
+      const data=new DataTransfer();
+      data.items.add(new File([new Uint8Array([37,80,68,70])],'edited.pdf',{type:'application/pdf'}));
+      document.querySelector('.message-editor .attachment-editor')
+        .dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));
+    }""")
+    page.wait_for_function("editingMessage?.attachments?.some(file => file.name === 'edited.pdf')")
+    assert page.evaluate("editingMessage.div.messageData.attachments.some(file => file.name === 'edited.pdf')") is False
+    expect(row.locator('.message-editor .attachment-ref-name').filter(has_text='edited.pdf')).to_be_visible()
+    page.evaluate("""() => {
+      const data=new DataTransfer();
+      data.items.add(new File([new Uint8Array([37,80,68,70])],'dropped.pdf',{type:'application/pdf'}));
+      document.querySelector('.message-editor')
+        .dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:data}));
+    }""")
+    page.wait_for_function("editingMessage?.attachments?.some(file => file.name === 'dropped.pdf')")
+    expect(row.locator('.message-editor .attachment-ref-name').filter(has_text='dropped.pdf')).to_be_visible()
+    # Keyboard-delete a legacy attachment without relying on the mouse remove
+    # button, then confirm cancel restores the original transcript row.
+    row.locator('.message-editor .attachment-editor-detached .attachment-ref-chip').first.focus()
+    page.keyboard.press('Backspace')
+    assert page.evaluate("editingMessage.attachments.length") == 4
+    row.locator('.message-edit-buttons > button[type="button"]').click()
+    expect(row.locator('.message-editor')).to_have_count(0)
+    assert page.evaluate("editingMessage === null")
+    expect(chips).to_have_count(4)
+    row.evaluate('el=>beginMessageEdit(el)')
+    editor = row.locator('.message-editor .attachment-editor')
+    expect(editor).to_be_visible()
     editor.press('Control+End')
     page.keyboard.insert_text('补充')
     editor.press('Escape')
     expect(editor).to_have_count(0)
     expect(chips).to_have_count(4)
+    row.evaluate('el=>beginMessageEdit(el)')
+    editor = row.locator('.message-editor .attachment-editor')
+    expect(editor).to_be_visible()
+    page.evaluate("""() => {
+      const data=new DataTransfer();
+      data.items.add(new File([new Uint8Array([37,80,68,70])],'sent-edit.pdf',{type:'application/pdf'}));
+      document.querySelector('.message-editor .attachment-editor')
+        .dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));
+    }""")
+    page.wait_for_function("editingMessage?.attachments?.some(file => file.name === 'sent-edit.pdf')")
+    row.locator('.message-editor button.primary').click()
+    page.wait_for_function('Boolean(window.sentPayload)')
+    assert page.evaluate("sentPayload.attachments.some(file => file.name === 'sent-edit.pdf')")
+    expect(row.locator('.message-editor')).to_have_count(0)
+    page.evaluate('running=false; sending=false; updateConversationControls(); updateSendEnabled()')
     # Two clipboard writes finish out of order while the user keeps typing.
     page.evaluate("""() => {
       window.saves=[];

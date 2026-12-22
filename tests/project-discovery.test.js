@@ -2,7 +2,11 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { discoverLocalProjects, extractLocalUrls, candidateScore, pathContained } = require('../src/main/project-discovery');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { discoverLocalProjects, extractLocalUrls, candidateScore, pathContained, startWorkspaceProject, restartLocalProject, stopLocalProject } = require('../src/main/project-discovery');
+const { removeTree } = require('./test-fs.cjs');
 
 test('localhost URL extraction keeps ports and ignores trailing prose', () => {
   const urls = extractLocalUrls('Open http://127.0.0.1:4173/ then http://localhost:5173/settings. Also https://example.com:3000');
@@ -48,6 +52,98 @@ test('discovery ranks conversation links before common ports and filters non-HTT
   assert.equal(candidates.some(row => row.port === 9602), false);
   assert.equal(candidates.some(row => row.port === 8000), false);
   assert.equal(candidates.some(row => row.port === 9000), false);
+});
+
+test('workspace manifests appear stopped without launching during discovery', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-stopped-project-'));
+  try {
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+      name: 'Stopped demo', scripts: { dev: 'node server.js --port 4310' },
+    }));
+    let probed = false;
+    const candidates = await discoverLocalProjects({
+      context: { cwd: root, workspacePath: root, platform: process.platform, urls: [], selfAppRoot: path.join(root, 'camellia-app') },
+      inventory: [], probe: async () => { probed = true; return { ok: false }; },
+    });
+    assert.equal(probed, false);
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0].runtimeState, 'stopped');
+    assert.equal(candidates[0].startCwd, root);
+    assert.equal(candidates[0].startScript, 'dev');
+    assert.equal(candidates[0].port, 4310);
+  } finally { removeTree(root); }
+});
+
+test('explicit project start uses native Node and npm without a shell', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-start-project-'));
+  try {
+    const node = path.join(root, process.platform === 'win32' ? 'node.exe' : 'node');
+    const npm = path.join(root, 'npm-cli.js');
+    fs.writeFileSync(node, 'runtime'); fs.writeFileSync(npm, 'npm');
+    let spec;
+    const receipt = await startWorkspaceProject({
+      candidate: { startCwd: root, startScript: 'dev' }, logRoot: root, resourcesPath: '',
+      env: { ...process.env, PATH: root, npm_execpath: npm },
+      start: async value => { spec = value; return { pid: 12345 }; },
+    });
+    assert.equal(receipt.pid, 12345);
+    assert.equal(spec.file, node);
+    assert.equal(spec.cwd, root);
+    assert.deepEqual(spec.args, [npm, 'run', 'dev']);
+    assert.equal(spec.waitForExit, false);
+    assert.equal(path.isAbsolute(spec.logFile), true);
+  } finally { removeTree(root); }
+});
+
+test('an external discovered project keeps native restart metadata without a shell', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-restart-project-'));
+  try {
+    const project = path.join(root, 'project with spaces');
+    fs.mkdirSync(project);
+    const server = path.join(project, 'server.js');
+    fs.writeFileSync(server, 'console.log("fixture")');
+    fs.writeFileSync(path.join(project, 'package.json'), JSON.stringify({ name: 'External fixture' }));
+    const candidates = await discoverLocalProjects({
+      context: { cwd: root, workspacePath: root, platform: process.platform, urls: ['http://127.0.0.1:4310/'] },
+      inventory: [{
+        port: 4310, pid: 42, name: path.basename(process.execPath), executablePath: process.execPath,
+        commandLine: `"${process.execPath}" "${server}" --port 4310`,
+      }],
+      probe: async () => ({ ok: true, html: true, title: 'External fixture', status: 200 }),
+    });
+    const candidate = candidates.find(row => row.port === 4310);
+    assert.equal(candidate.restartFile, process.execPath);
+    assert.deepEqual(candidate.restartArgs, [server, '--port', '4310']);
+    assert.equal(candidate.restartCwd, project);
+    let spec;
+    await restartLocalProject({
+      candidate: { ...candidate, runtimeState: 'starting' }, logRoot: root,
+      start: async value => { spec = value; return { pid: 12345 }; },
+    });
+    assert.equal(spec.file, process.execPath);
+    assert.equal(spec.cwd, project);
+    assert.deepEqual(spec.args, [server, '--port', '4310']);
+    assert.equal(spec.waitForExit, false);
+    await assert.rejects(restartLocalProject({ candidate, logRoot: root }), /not allowlisted/);
+  } finally { removeTree(root); }
+});
+
+test('project stop targets a validated process tree without a shell', async () => {
+  let windows;
+  const result = await stopLocalProject({
+    candidate: { pid: 42, runtimeState: 'stopping' }, platform: 'win32',
+    execute: async (file, args, timeout) => { windows = { file, args, timeout }; },
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(windows, { file: 'taskkill.exe', args: ['/PID', '42', '/T', '/F'], timeout: 12000 });
+  let posix;
+  await stopLocalProject({
+    candidate: { pid: 43, runtimeState: 'stopping' }, platform: 'linux',
+    kill: (pid, signal) => { posix = { pid, signal }; },
+  });
+  assert.deepEqual(posix, { pid: 43, signal: 'SIGTERM' });
+  await assert.rejects(stopLocalProject({ candidate: { pid: 0, runtimeState: 'stopping' } }), /not allowlisted/);
+  await assert.rejects(stopLocalProject({ candidate: { pid: 42, runtimeState: 'running' } }), /not allowlisted/);
 });
 
 test('candidate scoring marks a workspace process without overstating its origin', () => {

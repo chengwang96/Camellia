@@ -79,6 +79,7 @@ test('Windows bootstrap reports the target PID and detaches only the hidden work
   assert.deepEqual(called.args, [path.resolve(__dirname, '../src/engines/background-process.cjs'), '--windows-worker']);
   assert.deepEqual(sent, spec);
   assert.equal(called.options.shell, false); assert.equal(called.options.windowsHide, true);
+  assert.equal(called.options.env.ELECTRON_RUN_AS_NODE, '1');
   assert.equal(called.options.detached, true); assert.equal(called.options.stdio[3], 'ipc');
   assert.equal(disconnected, true); assert.equal(unrefed, true);
   assert.throws(() => fs.fstatSync(called.options.stdio[1]), { code: 'EBADF' });

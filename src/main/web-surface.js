@@ -90,6 +90,7 @@ function createWebSurfaceManager({
       revealToken: 0,
       revealWatchdog: null,
       layoutReady: false,
+      retainSidebarUntilManual: false,
     });
   }
 
@@ -147,6 +148,10 @@ function createWebSurfaceManager({
     if (emitTimer || disposed) return;
     emitTimer = setTimeout(() => {
       emitTimer = null;
+      if (providerStates && [...providerStates.values()].some(state => state.batchDelete)) {
+        emitSoon();
+        return;
+      }
       const window = windowForUse();
       if (!window) return;
       window.webContents.send('dsh:web-surface-state', publicState());
@@ -321,6 +326,16 @@ function createWebSurfaceManager({
 
   function attachProviderSession(state) {
     const providerSession = session.fromPartition(state.provider.partition);
+    const workerPreload = path.join(__dirname, 'web-service-worker-preload.js');
+    try {
+      const scripts = providerSession.getPreloadScripts?.() || [];
+      const existing = scripts.find(script => script.type === 'service-worker'
+        && script.filePath === workerPreload);
+      if (!existing) providerSession.registerPreloadScript?.({ type: 'service-worker', filePath: workerPreload });
+      else state.workerPreloadRegistered = true;
+    } catch (error) {
+      log('Web service worker preload: ' + error.message);
+    }
     providerSession.setPermissionRequestHandler((_contents, permission, callback) => {
       callback(permission === 'clipboard-sanitized-write');
     });
@@ -599,6 +614,8 @@ function createWebSurfaceManager({
   function selectProvider(id) {
     const state = ensureProvider(id);
     if (!state) return { ok: false, error: 'Unknown web provider.' };
+    const previous = currentState();
+    if (previous && previous !== state && previous.retainSidebarUntilManual) previous.retainSidebarUntilManual = false;
     applyContentWidth(state);
     if (visible) {
       setVisible(true);
@@ -611,6 +628,7 @@ function createWebSurfaceManager({
 
   function navigate(value) {
     const state = currentState();
+    state.retainSidebarUntilManual = false;
     const target = canonicalSessionUrl(state.provider, value);
     if (!target || !navigationAllowed(state.provider, target)) return { ok: false, error: 'This web address is not allowed.' };
     state.currentUrl = target;
@@ -627,6 +645,7 @@ function createWebSurfaceManager({
 
   function newConversation() {
     const state = currentState();
+    state.retainSidebarUntilManual = false;
     state.currentUrl = state.provider.startUrl;
     state.error = null;
     const contents = state.view?.webContents;
@@ -646,6 +665,7 @@ function createWebSurfaceManager({
 
   function reload(ignoreCache = false) {
     const state = currentState();
+    state.retainSidebarUntilManual = false;
     const contents = state.view?.webContents;
     if (!contents || contents.isDestroyed()) return { ok: false, error: 'The web page is not ready.' };
     armReveal(state);
@@ -682,6 +702,7 @@ function createWebSurfaceManager({
 
   async function clearSession() {
     const state = currentState();
+    state.retainSidebarUntilManual = false;
     const targetSession = session.fromPartition(state.provider.partition);
     await targetSession.clearStorageData();
     state.sessions = [];
@@ -702,10 +723,11 @@ function createWebSurfaceManager({
     return extractionScript(provider, profiles?.[provider.id], {
       expectedSessions: state.sessions.length > 0,
       forceSync: reason === 'manual',
+      retainSidebarUntilManual: state.retainSidebarUntilManual === true,
     });
   }
 
-  async function extractNow(providerId = currentProvider, reason = 'poll') {
+  async function extractNow(providerId = currentProvider, reason = 'poll', options = {}) {
     const state = providerStates.get(providerId);
     const contents = state?.view?.webContents;
     if (!state || !contents || contents.isDestroyed() || state.extracting) return { ok: false };
@@ -719,11 +741,12 @@ function createWebSurfaceManager({
       const sessions = normalizeSessions(state.provider, result.sessions);
       const previousSessions = state.sessions;
       const signInPage = /(?:^|[./_-])(?:sign[-_]?in|login|log[-_]?in)(?:[./?#_-]|$)/i.test(String(result.url || ''));
-      const preserveDuringNavigation = reason !== 'manual' && sessions.length === 0 && previousSessions.length > 0
+      const preserveDuringNavigation = reason !== 'manual' && !state.batchDelete && sessions.length === 0 && previousSessions.length > 0
         && !signInPage && (result.layout?.sidebarMarked === true || state.loading === true);
       const nextSessions = preserveDuringNavigation ? previousSessions : sessions;
       const changed = JSON.stringify(nextSessions) !== JSON.stringify(previousSessions);
       const missingAfterHistory = !preserveDuringNavigation && sessions.length === 0 && previousSessions.length > 0 && !signInPage;
+      if (reason === 'manual' || signInPage || sessions.length > 0) state.retainSidebarUntilManual = false;
       state.sessions = nextSessions;
       state.currentUrl = navigationAllowed(state.provider, result.url) ? String(result.url) : state.currentUrl;
       state.title = cleanTitle(result.title, state.title || state.provider.label);
@@ -738,10 +761,8 @@ function createWebSurfaceManager({
       };
       state.error = null;
       if (changed || reason !== 'poll') persistSoon();
-      // History links with real boxes mean the provider application has
-      // rendered its navigation and Camellia has already hidden it.
       if (!state.ready && state.layoutReady) revealProvider(state);
-      emitSoon();
+      if (options.deferEmit !== true && !state.batchDelete) emitSoon();
       return { ok: true, state: publicState() };
     } catch (error) {
       if (token !== state.revealToken) return { ok: false };
@@ -755,10 +776,8 @@ function createWebSurfaceManager({
         true,
       ).catch(() => {});
       log('Web sessions extraction: ' + error.message);
-      // The provider page is a better fallback than a permanent placeholder,
-      // but only once the current document is actually laid out.
       if (!state.ready && state.layoutReady) revealProvider(state);
-      emitSoon();
+      if (options.deferEmit !== true && !state.batchDelete) emitSoon();
       return { ok: false, error: error.message };
     } finally {
       state.extracting = false;
@@ -957,25 +976,34 @@ function createWebSurfaceManager({
     const contents = state.view?.webContents;
     if (!contents || contents.isDestroyed()) return { ok: false, error: 'The web page is not ready.' };
     const autoConfirm = payload.autoConfirm !== false;
-    const script = sessionActionScript(state.provider, { sessionId: session.id, action, value, autoConfirm });
+    const script = sessionActionScript(state.provider, {
+      sessionId: session.id, action, value, autoConfirm, batch: payload.batch === true,
+    });
     if (!script) return { ok: false, error: 'This action is unavailable for the provider.' };
+    const batchDelete = action === 'delete' && payload.batch === true;
     let result;
     try {
       result = await contents.executeJavaScript(script, true);
     } catch (error) {
       if (action === 'delete') {
         await new Promise(resolve => setTimeout(resolve, 250));
-        await extractNow(state.provider.id, 'delete-navigation');
+        await extractNow(state.provider.id, 'delete-navigation', { deferEmit: batchDelete });
         if (!state.sessions.some(item => item.id === session.id)) {
+          if (!batchDelete && !state.batchDelete) emitSoon();
           return { ok: true, action, sessionId: session.id, state: publicState() };
         }
       }
       return { ok: false, error: error.message };
     }
     if (!result?.ok) return { ok: false, error: result?.error || 'The website action failed.' };
+    if (action === 'delete' && result.confirmed !== true
+      && state.sessions.some(item => item.id === session.id)) {
+      return { ok: false, error: 'The website did not confirm that the conversation was deleted.' };
+    }
     if (action === 'share') contents.focus();
     else {
       if (action === 'delete' && result.confirmed === true) {
+        state.retainSidebarUntilManual = true;
         state.sessions = state.sessions.filter(item => item.id !== session.id);
         const nextUrl = contents.getURL() || state.currentUrl;
         state.currentUrl = navigationAllowed(state.provider, nextUrl)
@@ -984,12 +1012,49 @@ function createWebSurfaceManager({
           : state.provider.startUrl;
         state.title = cleanTitle(contents.getTitle(), state.title || state.provider.label);
         persistSoon();
-        emitSoon();
+        if (!batchDelete && !state.batchDelete) emitSoon();
       }
       await new Promise(resolve => setTimeout(resolve, action === 'delete' ? 200 : 500));
-      await extractNow(state.provider.id, 'session-action');
+      await extractNow(state.provider.id, 'session-action', { deferEmit: batchDelete });
     }
+    if (!batchDelete && !state.batchDelete) emitSoon();
     return { ok: true, action, sessionId: session.id, state: publicState() };
+  }
+
+  async function deleteSessions(payload = {}) {
+    const state = currentState();
+    const ids = [...new Set((Array.isArray(payload.sessionIds) ? payload.sessionIds : [])
+      .map(value => String(value || ''))
+      .filter(Boolean))];
+    if (!ids.length) return { ok: false, error: 'Choose web conversations to delete.' };
+    if (state.batchDelete) return { ok: false, error: 'A web conversation deletion is already running.' };
+    state.batchDelete = { pending: ids.length };
+    const results = [];
+    try {
+      for (const sessionId of ids) {
+        await extractNow(state.provider.id, 'batch-delete', { deferEmit: true });
+        if (!state.sessions.some(item => item.id === sessionId)) {
+          results.push({ sessionId, ok: true, removed: true });
+          state.batchDelete.pending -= 1;
+          continue;
+        }
+        const result = await sessionAction({ sessionId, action: 'delete', autoConfirm: true, batch: true });
+        results.push({ sessionId, ok: result.ok === true, ...(result.ok ? {} : { error: result.error }) });
+        state.batchDelete.pending -= 1;
+        if (result.ok) await extractNow(state.provider.id, 'batch-delete', { deferEmit: true });
+      }
+    } finally {
+      state.batchDelete = null;
+    }
+    if (!state.sessions.length && !/(?:^|[./_-])(?:sign[-_]?in|login|log[-_]?in)(?:[./?#_-]|$)/i.test(state.currentUrl)) {
+      state.retainSidebarUntilManual = true;
+    }
+    emitSoon();
+    return {
+      ok: results.some(result => result.ok),
+      results,
+      state: publicState(),
+    };
   }
 
   function providerMenu(payload = {}) {
@@ -1052,6 +1117,7 @@ function createWebSurfaceManager({
     if (action === 'apply-layout') return applyProfile(payload.profile);
     if (action === 'reset-layout') return resetProfile();
     if (action === 'session-action') return sessionAction(payload);
+    if (action === 'delete-sessions') return deleteSessions(payload);
     return { ok: false, error: 'Unknown web surface action.' };
   }
 

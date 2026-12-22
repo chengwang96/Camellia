@@ -106,6 +106,7 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
     const location = previewLocation.line ? ':' + previewLocation.line : '';
     const filePath = file.path && file.path + location;
     const meta = $('fileViewerMeta');
+    meta.hidden = !file.office;
     if (file.office) {
       const summary = document.createElement('span');
       summary.className = 'file-preview-meta-summary';
@@ -130,7 +131,7 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
       meta.replaceChildren(summary, actions);
       return;
     }
-    meta.textContent = [formatFileSize(file.size), filePath].filter(Boolean).join('  ·  ');
+    meta.textContent = '';
   }
   // A toast in the chat's status line is easy to miss while the user is
   // looking at the preview, so editor failures also appear inside the panel.
@@ -1017,7 +1018,8 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
       fileViewer.dataset.mode = 'preview';
       $('fileViewerTitle').textContent = String(filePath).split(/[\\/]/).pop() || '';
       $('fileViewerType').textContent = t('Preview');
-      $('fileViewerMeta').textContent = filePath;
+      $('fileViewerMeta').hidden = true;
+      $('fileViewerMeta').textContent = '';
       body.replaceChildren();
       const loading = document.createElement('p');
       loading.className = 'file-preview-notice file-preview-loading';
@@ -1046,7 +1048,8 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
       previewedFile = { path: filePath, name: String(filePath).split(/[\\/]/).pop(), kind: 'unsupported' };
       $('fileViewerTitle').textContent = previewedFile.name;
       $('fileViewerType').textContent = window.CamelliaI18n.t('Preview');
-      $('fileViewerMeta').textContent = filePath;
+      $('fileViewerMeta').hidden = true;
+      $('fileViewerMeta').textContent = '';
       editButton.hidden = true;
       fileViewer.hidden = false;
       renderUnsupportedPreview(result?.error || t('The file could not be opened.'));

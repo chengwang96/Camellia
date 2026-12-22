@@ -22,10 +22,13 @@ function harness({
   holdDomReady = false, holdInsertCSS = false, holdExtraction = false,
   preservePageUrl = false, failFirstLoadPartitions = [], pollIntervalMs = 2500,
   destroyContextAfterDelete = false,
+  deleteClearsAll = false, fakeProvider = 'deepseek',
+  providerUrls = null,
 } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-web-surface-'));
   if (cache) fs.writeFileSync(path.join(root, 'web-sessions.json'), JSON.stringify(cache));
   const sessions = new Map();
+  const preloadScripts = [];
   const deletedSessions = new Set();
   const ipcHandlers = new Map();
   const events = [];
@@ -40,6 +43,7 @@ function harness({
       this.holdInsertCSS = holdInsertCSS;
       this.holdExtraction = holdExtraction;
       this.destroyContextAfterDelete = destroyContextAfterDelete;
+      this.deleteClearsAll = deleteClearsAll;
       this.url = 'about:blank';
       this.title = '';
       this.destroyed = false;
@@ -111,7 +115,14 @@ function harness({
       if (source.includes('cfg.moreSelector')) {
         const action = /"action":"([^"]+)"/.exec(source)?.[1] || '';
         const sessionId = /"sessionId":"([^"]+)"/.exec(source)?.[1] || '';
-        if (action === 'delete' && sessionId) deletedSessions.add(sessionId);
+        if (action === 'delete' && sessionId) {
+          if (this.deleteClearsAll) {
+            deletedSessions.add('current');
+            deletedSessions.add('previous');
+            deletedSessions.add('38400000000000001');
+            deletedSessions.add('38400000000000002');
+          } else deletedSessions.add(sessionId);
+        }
         if (action === 'delete' && this.destroyContextAfterDelete) {
           throw new Error('Execution context was destroyed');
         }
@@ -125,19 +136,50 @@ function harness({
           candidates: [{ pattern: '/a/chat/s/:id', count: 1, classes: ['history-link'], samplePaths: ['/a/chat/s/current'] }],
         };
       }
+      const configuredUrl = providerUrls?.[fakeProvider];
       const transient = this.historyMode === 'transient';
       const fallback = this.historyMode === 'fallback';
-      const candidateSessions = transient || fallback ? [] : [
-        { url: 'https://chat.deepseek.com/a/chat/s/current?from=page', title: 'Current' },
-        { url: 'https://chat.deepseek.com/a/chat/s/previous', title: 'Previous' },
-      ];
+      const rows = fakeProvider === 'kimi'
+        ? [
+          { id: 'current', url: 'https://www.kimi.com/chat/current', title: 'Current' },
+          { id: 'previous', url: 'https://www.kimi.com/chat/previous', title: 'Previous' },
+        ]
+        : fakeProvider === 'doubao'
+          ? [
+            { id: '38400000000000001', url: 'https://www.doubao.com/chat/38400000000000001', title: 'Current' },
+            { id: '38400000000000002', url: 'https://www.doubao.com/chat/38400000000000002', title: 'Previous' },
+          ]
+          : fakeProvider === 'qwen'
+            ? [
+              { id: 'current', url: 'https://www.qianwen.com/chat/current', title: 'Current' },
+              { id: 'previous', url: 'https://www.qianwen.com/chat/previous', title: 'Previous' },
+            ]
+            : fakeProvider === 'yuanbao'
+              ? [
+                { id: 'agent/current', url: 'https://yuanbao.tencent.com/chat/agent/current', title: 'Current' },
+                { id: 'agent/previous', url: 'https://yuanbao.tencent.com/chat/agent/previous', title: 'Previous' },
+              ]
+          : [
+            { id: 'current', url: 'https://chat.deepseek.com/a/chat/s/current?from=page', title: 'Current' },
+            { id: 'previous', url: 'https://chat.deepseek.com/a/chat/s/previous', title: 'Previous' },
+          ];
+      const candidateSessions = transient || fallback ? [] : rows;
+      const visibleSessions = candidateSessions.filter(row => !deletedSessions.has(row.url.split('/').pop().split('?')[0]));
+      const pageUrl = this.preservePageUrl ? this.url
+        : configuredUrl ? configuredUrl
+        : fakeProvider === 'kimi' ? 'https://www.kimi.com/chat/current'
+          : fakeProvider === 'doubao' ? 'https://www.doubao.com/chat/38400000000000001'
+            : fakeProvider === 'qwen' ? 'https://www.qianwen.com/chat/current'
+              : fakeProvider === 'yuanbao' ? 'https://yuanbao.tencent.com/chat/agent/current'
+            : 'https://chat.deepseek.com/a/chat/s/current';
       return {
-        url: this.preservePageUrl ? this.url : (this.partition.includes('kimi')
-          ? 'https://www.kimi.com/chat/kimi-current'
-          : 'https://chat.deepseek.com/a/chat/s/current'),
-        title: 'DeepSeek current',
-        sessions: candidateSessions.filter(row => !deletedSessions.has(row.url.split('/').pop().split('?')[0])),
-        layout: { historyCount: transient || fallback ? 0 : 2, sidebarMarked: !fallback, pageReady: false },
+        url: pageUrl,
+        title: fakeProvider === 'kimi' ? 'Kimi current'
+          : fakeProvider === 'doubao' ? 'Doubao current'
+            : fakeProvider === 'qwen' ? 'Qwen current'
+              : fakeProvider === 'yuanbao' ? 'Yuanbao current' : 'DeepSeek current',
+        sessions: visibleSessions,
+        layout: { historyCount: transient || fallback ? 0 : visibleSessions.length, sidebarMarked: !fallback || this.deleteClearsAll, pageReady: false },
       };
     }
   }
@@ -173,6 +215,8 @@ function harness({
   const fakeSession = {
     setPermissionRequestHandler() {},
     setPermissionCheckHandler() {},
+    getPreloadScripts() { return preloadScripts; },
+    registerPreloadScript(script) { preloadScripts.push(script); return 'preload-id'; },
     async clearStorageData() { sessions.set('cleared', true); },
   };
   const app = {
@@ -202,7 +246,7 @@ function harness({
     pollIntervalMs,
     log: () => {},
   });
-  return { manager, window, sessions, ipcHandlers, events, external, menuTemplates, nativeTheme, root };
+  return { manager, window, sessions, preloadScripts, ipcHandlers, events, external, menuTemplates, nativeTheme, root };
 }
 
 test('web surface creates a private view, extracts independent history and persists state', async () => {
@@ -232,6 +276,10 @@ test('web surface creates a private view, extracts independent history and persi
     assert.equal(state.state.layout.sidebarMarked, true);
     assert.equal(state.state.layout.status, 'ok');
     assert.ok(fixture.ipcHandlers.has('dsh:web-surface-command'));
+    assert.deepEqual(fixture.preloadScripts, [{
+      type: 'service-worker',
+      filePath: path.join(__dirname, '../src/main/web-service-worker-preload.js'),
+    }]);
     const contentWidth = await fixture.manager.command('content-width', { width: 900 });
     assert.equal(contentWidth.ok, true);
     assert.match(view.webContents.executedScripts.at(-1), /--camellia-chat-content-width/);
@@ -239,7 +287,8 @@ test('web surface creates a private view, extracts independent history and persi
     assert.equal((await fixture.manager.command('content-width', { width: 20 })).ok, false);
     const providerMenu = await fixture.manager.command('provider-menu', { x: 400, y: 60 });
     assert.equal(providerMenu.ok, true);
-    assert.deepEqual(fixture.menuTemplates[0].map(item => item.label), ['DeepSeek Web', 'Kimi Web', 'Doubao Web']);
+    assert.deepEqual(fixture.menuTemplates[0].map(item => item.label),
+      ['DeepSeek Web', 'Kimi Web', 'Doubao Web', 'Qwen Web', 'Yuanbao Web']);
     assert.equal(fixture.menuTemplates[0][0].checked, true);
     assert.equal((await fixture.manager.command('session-action', {
       sessionId: 'current', action: 'share',
@@ -311,6 +360,115 @@ test('deletion still refreshes if the provider navigates before the script settl
     removeTree(fixture.root);
   }
 });
+
+test('a batched delete defers sidebar state until the whole batch finishes', async () => {
+  const fixture = harness();
+  try {
+    await fixture.manager.command('show', {
+      provider: 'deepseek',
+      bounds: { x: 260, y: 64, width: 900, height: 700 },
+    });
+    await until(() => fixture.manager.publicState().ready && fixture.manager.publicState().sessions.length === 2, 800);
+    await new Promise(resolve => setTimeout(resolve, 450));
+    const before = fixture.events.length;
+    const result = await fixture.manager.command('session-action', {
+      sessionId: 'previous',
+      action: 'delete',
+      autoConfirm: true,
+      batch: true,
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.state.sessions.some(session => session.id === 'previous'), false);
+    await new Promise(resolve => setTimeout(resolve, 80));
+    const emitted = fixture.events.slice(before)
+      .filter(event => event.channel === 'dsh:web-surface-state').length;
+    assert.equal(emitted, 0, 'a batched row must not repaint the sidebar on its own');
+  } finally {
+    fixture.manager.dispose();
+    removeTree(fixture.root);
+  }
+});
+
+test('a bulk deletion of the last session keeps the layout hidden until a manual refresh', async () => {
+  const fixture = harness({ deleteClearsAll: true });
+  try {
+    await fixture.manager.command('show', {
+      provider: 'deepseek',
+      bounds: { x: 260, y: 64, width: 900, height: 700 },
+    });
+    await until(() => fixture.manager.publicState().ready && fixture.manager.publicState().sessions.length === 2, 800);
+    const result = await fixture.manager.command('delete-sessions', {
+      sessionIds: ['current'],
+    });
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.results.map(item => item.ok), [true]);
+    assert.equal(result.state.sessions.length, 0);
+    assert.equal(result.state.layout.historyCount, 0);
+  } finally {
+    fixture.manager.dispose();
+    removeTree(fixture.root);
+  }
+});
+
+for (const provider of ['kimi', 'doubao', 'qwen', 'yuanbao']) {
+  test(`${provider} bulk deletion defers the last state update and keeps the site sidebar hidden`, async () => {
+    const fixture = harness({ fakeProvider: provider, deleteClearsAll: true });
+    try {
+      const shown = await fixture.manager.command('show', {
+        provider,
+        bounds: { x: 260, y: 64, width: 900, height: 700 },
+      });
+      assert.equal(shown.ok, true);
+      await until(() => fixture.manager.publicState().ready === true, 1200);
+      await until(() => fixture.manager.publicState().sessions.length === 2, 800);
+      const view = fixture.window.contentView.children[0];
+      const before = fixture.events.filter(event => event.channel === 'dsh:web-surface-state').length;
+      await until(() => view.webContents.extractCalls >= 2, 800);
+      const sessionId = provider === 'doubao' ? '38400000000000001'
+        : provider === 'yuanbao' ? 'agent/current' : 'current';
+      await new Promise(resolve => setTimeout(resolve, 80));
+      const settled = fixture.events.filter(event => event.channel === 'dsh:web-surface-state').length;
+      const result = await fixture.manager.command('delete-sessions', {
+        sessionIds: [sessionId],
+      });
+      assert.equal(result.ok, true);
+      assert.equal(result.state.sessions.length, 0);
+      const emitted = fixture.events.filter(event => event.channel === 'dsh:web-surface-state').length;
+      assert.equal(emitted, settled, 'deleting a row must not repaint the sidebar by itself');
+    } finally {
+      fixture.manager.dispose();
+      removeTree(fixture.root);
+    }
+  });
+}
+
+test('bulk delete resynchronizes between provider re-renders instead of reporting stale rows', async () => {
+  const fixture = harness({ fakeProvider: 'kimi' });
+  try {
+    await fixture.manager.command('show', {
+      provider: 'kimi',
+      bounds: { x: 260, y: 64, width: 900, height: 700 },
+    });
+    await until(() => fixture.manager.publicState().sessions.length === 2, 800);
+    const view = fixture.window.contentView.children[0];
+    const scripts = [];
+    const execute = view.webContents.executeJavaScript.bind(view.webContents);
+    view.webContents.executeJavaScript = async source => {
+      scripts.push(source);
+      return execute(source);
+    };
+    const result = await fixture.manager.command('delete-sessions', {
+      sessionIds: ['current', 'previous'],
+    });
+    assert.equal(result.ok, true);
+    assert.ok(scripts.filter(source => source.includes('cfg.moreSelector')).length >= 2);
+    assert.equal(result.results.filter(item => item.ok).length, 2);
+  } finally {
+    fixture.manager.dispose();
+    removeTree(fixture.root);
+  }
+});
+
 
 test('a provider view reveals after layout without waiting for history', async () => {
   const fixture = harness({ historyMode: 'transient' });
@@ -535,7 +693,7 @@ test('switching to an already-preloaded provider is immediate', async () => {
   const fixture = harness();
   try {
     fixture.manager.preload();
-    await until(() => fixture.window.contentView.children.length === 3);
+    await until(() => fixture.window.contentView.children.length === 5);
     await new Promise(resolve => setTimeout(resolve, 350));
     const shown = await fixture.manager.command('show', {
       provider: 'kimi',
@@ -643,13 +801,14 @@ test('preload opens every provider home page hidden without changing the active 
   try {
     const result = fixture.manager.preload();
     assert.equal(result.ok, true);
-    assert.deepEqual(result.providers, ['deepseek', 'kimi', 'doubao']);
-    assert.equal(fixture.window.contentView.children.length, 3);
+    assert.deepEqual(result.providers, ['deepseek', 'kimi', 'doubao', 'qwen', 'yuanbao']);
+    assert.equal(fixture.window.contentView.children.length, 5);
     assert.equal(fixture.window.contentView.children.every(view => view.visible === false), true);
     assert.equal(fixture.manager.publicState().provider, 'deepseek');
     assert.deepEqual(
       fixture.window.contentView.children.map(view => view.webContents.url),
-      ['https://chat.deepseek.com/', 'https://www.kimi.com/', 'https://www.doubao.com/chat/'],
+      ['https://chat.deepseek.com/', 'https://www.kimi.com/', 'https://www.doubao.com/chat/',
+        'https://www.qianwen.com/', 'https://yuanbao.tencent.com/'],
     );
   } finally {
     fixture.manager.dispose();
@@ -698,15 +857,16 @@ test('preload verifies every provider while the current Web page is visible', as
     await until(() => fixture.window.contentView.children[0].visible === true);
     const result = fixture.manager.preload();
     assert.equal(result.ok, true);
-    assert.deepEqual(result.providers, ['deepseek', 'kimi', 'doubao']);
-    assert.equal(fixture.window.contentView.children.length, 3);
+    assert.deepEqual(result.providers, ['deepseek', 'kimi', 'doubao', 'qwen', 'yuanbao']);
+    assert.equal(fixture.window.contentView.children.length, 5);
     assert.equal(fixture.window.contentView.children[0].visible, true);
     assert.equal(fixture.window.contentView.children[1].visible, false);
     assert.equal(fixture.window.contentView.children[2].visible, false);
     assert.equal(fixture.manager.publicState().provider, 'deepseek');
     assert.deepEqual(
       fixture.window.contentView.children.map(view => view.webContents.url),
-      ['https://chat.deepseek.com/', 'https://www.kimi.com/', 'https://www.doubao.com/chat/'],
+      ['https://chat.deepseek.com/', 'https://www.kimi.com/', 'https://www.doubao.com/chat/',
+        'https://www.qianwen.com/', 'https://yuanbao.tencent.com/'],
     );
   } finally {
     fixture.manager.dispose();
@@ -718,15 +878,15 @@ test('preload retries only a provider whose first load failed', async () => {
   const fixture = harness({ failFirstLoadPartitions: ['persist:camellia-web-kimi'] });
   try {
     const first = fixture.manager.preload();
-    assert.deepEqual(first.providers, ['deepseek', 'kimi', 'doubao']);
-    await until(() => fixture.window.contentView.children.length === 3);
+    assert.deepEqual(first.providers, ['deepseek', 'kimi', 'doubao', 'qwen', 'yuanbao']);
+    await until(() => fixture.window.contentView.children.length === 5);
     const [deepseek, kimi] = fixture.window.contentView.children;
     await until(() => kimi.webContents.loadAttempts === 1);
     assert.equal(kimi.webContents.url, 'https://www.kimi.com/');
     assert.equal(deepseek.webContents.loadAttempts, 1);
 
     const second = fixture.manager.preload();
-    assert.deepEqual(second.providers, ['deepseek', 'kimi', 'doubao']);
+    assert.deepEqual(second.providers, ['deepseek', 'kimi', 'doubao', 'qwen', 'yuanbao']);
     await until(() => kimi.webContents.loadAttempts === 2);
     assert.equal(deepseek.webContents.loadAttempts, 1);
     assert.equal(kimi.webContents.url, 'https://www.kimi.com/');

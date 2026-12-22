@@ -21,7 +21,7 @@ function chatRenderer(cwd = 'D:/Code/DSH') {
   };
   vm.createContext(context);
   vm.runInContext(source.slice(source.indexOf('  function splitTableRow('), source.indexOf('  // Chat block layout')), context);
-  vm.runInContext(source.slice(source.indexOf('  function mdRender('), source.indexOf("  chat.addEventListener('click'")), context);
+  vm.runInContext(source.slice(source.indexOf('  function mdRender('), source.indexOf("  chat.addEventListener('keydown'")), context);
   return context.mdRender;
 }
 

@@ -116,8 +116,11 @@ async function runCases(cases, root) {
           const settings = { connection: 'api', model: profile.model, permissionMode: 'ask', thinkingBudget: level };
           const session = await host.drivers[engine].ensure({ conversationId: randomUUID(), cwd, settings });
           assert.notEqual(session.sendUserMessage(marker + ': Reply briefly. Do not use tools.'), false);
+          // Windows Defender can scan a freshly extracted native CLI for over a
+          // minute on first launch; keep the failure bound generous enough for
+          // that cold start under two parallel workers.
           const result = await Promise.race([done, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(
-            `Native turn timed out: ${engine} ${profile.model} ${level || 'Default'}; captured ${requests.length - start} requests\n${logs.slice(-8).join('\n')}`)), 60000); })]);
+            `Native turn timed out: ${engine} ${profile.model} ${level || 'Default'}; captured ${requests.length - start} requests\n${logs.slice(-8).join('\n')}`)), 180000); })]);
           assert.equal(Boolean(result.is_error), false, result.result || result.subtype);
           assert.match(String(result.result), /Thinking control passed/);
           const sent = requests.slice(start).filter(request => request.marker === marker);

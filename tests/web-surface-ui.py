@@ -18,6 +18,8 @@ web_bridge = r"""(() => {
     {id:'deepseek',label:'DeepSeek Web',shortLabel:'DeepSeek',brand:'deepseek'},
     {id:'kimi',label:'Kimi Web',shortLabel:'Kimi',brand:'kimi'},
     {id:'doubao',label:'Doubao Web',shortLabel:'Doubao',brand:'doubao'},
+    {id:'qwen',label:'Qwen Web',shortLabel:'Qwen',brand:'qwen'},
+    {id:'yuanbao',label:'Yuanbao Web',shortLabel:'Yuanbao',brand:'yuanbao'},
   ];
   const sessions = {
     deepseek: [
@@ -29,6 +31,12 @@ web_bridge = r"""(() => {
     ],
     doubao: [
       {id:'doubao-active',title:'Doubao active conversation',url:'https://www.doubao.com/chat/doubao-active'},
+    ],
+    qwen: [
+      {id:'qwen-active',title:'Qwen active conversation',url:'https://www.qianwen.com/chat/qwen-active'},
+    ],
+    yuanbao: [
+      {id:'agent-id/yuanbao-active',title:'Yuanbao active conversation',url:'https://yuanbao.tencent.com/chat/agent-id/yuanbao-active'},
     ],
   };
   let state = {
@@ -105,6 +113,18 @@ web_bridge = r"""(() => {
       for (const listener of window.webListeners) listener(state);
       return {ok:true,action:payload.action,sessionId:payload.sessionId};
     }
+    if (action === 'delete-sessions') {
+      const list = sessions[state.provider];
+      const results = [];
+      for (const sessionId of payload.sessionIds) {
+        const index = list.findIndex(item => item.id === sessionId);
+        results.push({sessionId, ok:index >= 0});
+        if (index >= 0) list.splice(index, 1);
+      }
+      state = {...state, sessions:[...list], activeId:list.length ? state.activeId : null};
+      for (const listener of window.webListeners) listener(state);
+      return {ok:results.some(item => item.ok), results, state};
+    }
     if (action === 'diagnose') return {
       ok:true, provider:state.provider,
       diagnostics:{links:[1,2,3],candidates:[{pattern:'/chat/:id',count:2,classes:['next-sidebar-history-item__link']}]},
@@ -148,7 +168,7 @@ with sync_playwright() as p:
     expect(page.locator('#webSessionList')).to_be_visible()
     expect(page.locator('#sessionList')).to_be_hidden()
     expect(page.locator('#webSurfaceStage')).to_be_visible()
-    expect(page.locator('#engineSwitch option')).to_have_count(3)
+    expect(page.locator('#engineSwitch option')).to_have_count(5)
     expect(page.locator('#engineSwitch')).to_have_value('deepseek')
     page.mouse.move(1200, 700)
     provider_style = page.evaluate("""() => {
@@ -294,9 +314,8 @@ with sync_playwright() as p:
     expect(page.locator('[data-web-session-id="ds-active"]')).to_have_attribute('aria-checked', 'true')
     expect(page.locator('[data-web-session-id="ds-other"] .web-session-more')).to_have_count(0)
     page.locator('.web-session-bulk-delete').click()
-    page.wait_for_function("window.webCalls.some(call => call.action === 'session-action'"
-                           " && call.payload.action === 'delete'"
-                           " && call.payload.sessionId === 'ds-active')")
+    page.wait_for_function("window.webCalls.some(call => call.action === 'delete-sessions'"
+                           " && call.payload.sessionIds.includes('ds-active'))")
     assert page.evaluate('window.confirmCalls.length') == 1
     expect(page.locator('.web-session-bulk')).to_have_count(0)
     expect(page.locator('[data-web-session-id="ds-active"]')).to_have_count(0)
@@ -407,7 +426,7 @@ with sync_playwright() as p:
     assert page.evaluate("document.querySelector('[data-surface-option=web]').scrollHeight") \
         == page.evaluate("document.querySelector('[data-surface-option=web]').clientHeight")
     assert page.evaluate("[...document.querySelectorAll('#engineSwitch option')].map(option => option.textContent)") \
-        == ['DeepSeek Web', 'Kimi Web', '豆包 Web']
+        == ['DeepSeek Web', 'Kimi Web', '豆包 Web', '千问 Web', '元宝 Web']
     expect(page.locator('#webSessionList')).to_have_attribute('aria-label', '网页会话')
     expect(page.locator('#webSessionList span', has_text='网页会话')).to_have_count(1)
     page.evaluate("window.CamelliaI18n.setLanguage('en')")

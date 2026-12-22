@@ -67,6 +67,9 @@ function harness(directory = root()) {
   const drivers = [];
   const external = [];
   const partitions = [];
+  const starts = [];
+  const restarts = [];
+  const stops = [];
   const ipc = new Map();
   class FakeContents extends EventEmitter {
     constructor() {
@@ -137,9 +140,17 @@ function harness(directory = root()) {
     }),
     discoverProjects: async () => [{
       id: '42:4173', url: 'http://127.0.0.1:4173/', title: 'Conversation project',
-      port: 4173, pid: 42, processName: 'node.exe', status: 200,
+      port: 4173, pid: 42, processName: 'node.exe', status: 200, runtimeState: 'running',
+      restartFile: 'C:\\node\\node.exe', restartArgs: ['D:\\work\\external\\server.js', '--port', '4173'], restartCwd: 'D:\\work\\external',
       relation: 'conversation', reason: 'Linked from this conversation', score: 200,
-    }],
+    }, {
+      id: 'workspace:stopped', url: '', title: 'Stopped demo', port: null, pid: null, processName: '', status: 0,
+      runtimeState: 'stopped', relation: 'workspace', reason: 'Project in this workspace', score: 45,
+      startCwd: 'D:\\work\\fixture', startScript: 'dev', projectRoot: 'D:\\work\\fixture',
+    }].filter(candidate => candidate.pid !== 42 || restarts.length > 0 || !stops.some(item => item.pid === 42)),
+    projectStarter: async ({ candidate }) => { starts.push(candidate); return { pid: 7001 }; },
+    projectRestarter: async ({ candidate }) => { restarts.push(candidate); return { pid: 7002 }; },
+    projectStopper: async ({ candidate }) => { stops.push(candidate); return { ok: true, pid: candidate.pid }; },
     driverFactory: ({ pageId, contents }) => {
       const driver = {
         pageId, contents, closed: false, actions: [],
@@ -171,7 +182,7 @@ function harness(directory = root()) {
     projectBrowser: manager,
     loadConfig: () => ({ computerUse: { enabled: true, requireApproval: false } }),
   });
-  return { directory, manager, computer, drivers, external, partitions, ipc, window };
+  return { directory, manager, computer, drivers, external, partitions, starts, restarts, stops, ipc, window };
 }
 
 test('project surface uses one tab through start, annotation, verify, finish and takeover', async () => {
@@ -312,6 +323,76 @@ test('saved project and browser tabs restore their types without eagerly creatin
     await fixture.computer.close();
     await fixture.manager.dispose();
     removeTree(directory);
+  }
+});
+
+test('start-project launches only an allowlisted stopped workspace candidate', async () => {
+  const fixture = harness();
+  try {
+    await fixture.manager.command('discover', { sessionId: 'session-a' });
+    await assert.rejects(fixture.manager.command('start-project', {
+      sessionId: 'session-a', candidateId: 'not-discovered',
+    }), /not found/);
+    const started = await fixture.manager.command('start-project', {
+      sessionId: 'session-a', candidateId: 'workspace:stopped',
+    });
+    assert.equal(started.ok, true);
+    assert.equal(fixture.starts.length, 1);
+    assert.equal(fixture.starts[0].startCwd, 'D:\\work\\fixture');
+    const candidate = started.state.discovery.candidates.find(row => row.id === 'workspace:stopped');
+    assert.equal(candidate.runtimeState, 'starting');
+    assert.equal(candidate.pid, 7001);
+    await fixture.manager.command('start-project', { sessionId: 'session-a', candidateId: 'workspace:stopped' });
+    assert.equal(fixture.starts.length, 1, 'repeated clicks do not launch duplicates');
+  } finally {
+    await fixture.computer.close();
+    await fixture.manager.dispose();
+    removeTree(fixture.directory);
+  }
+});
+
+test('stop-project retains an external project and restarts it without exposing process arguments', async () => {
+  const fixture = harness();
+  try {
+    await fixture.manager.command('discover', { sessionId: 'session-a' });
+    await assert.rejects(fixture.manager.command('stop-project', {
+      sessionId: 'session-a', candidateId: 'not-discovered',
+    }), /not found/);
+    assert.equal(fixture.stops.length, 0);
+    const stopped = await fixture.manager.command('stop-project', {
+      sessionId: 'session-a', candidateId: '42:4173',
+    });
+    assert.equal(stopped.ok, true);
+    assert.equal(fixture.stops.length, 1);
+    assert.equal(fixture.stops[0].pid, 42);
+    assert.equal(fixture.stops[0].port, 4173);
+    assert.equal(fixture.stops[0].runtimeState, 'stopping');
+    assert.equal(stopped.state.discovery.candidates.some(row => row.id === '42:4173'), false);
+    const remembered = stopped.state.discovery.candidates.find(row => row.remembered);
+    assert.equal(remembered.title, 'Conversation project');
+    assert.equal(remembered.runtimeState, 'stopped');
+    assert.equal(remembered.restartFile, undefined);
+    assert.equal(remembered.restartArgs, undefined);
+    assert.equal(remembered.restartCwd, undefined);
+    await assert.rejects(fixture.manager.command('stop-project', {
+      sessionId: 'session-a', candidateId: '42:4173',
+    }), /not found/);
+    assert.equal(fixture.stops.length, 1);
+    const restarted = await fixture.manager.command('start-project', {
+      sessionId: 'session-a', candidateId: remembered.id,
+    });
+    assert.equal(restarted.ok, true);
+    assert.equal(fixture.restarts.length, 1);
+    assert.equal(fixture.restarts[0].restartCwd, 'D:\\work\\external');
+    assert.equal(fixture.starts.length, 0);
+    assert.equal(restarted.state.discovery.candidates.find(row => row.id === remembered.id).runtimeState, 'starting');
+    const rediscovered = await fixture.manager.command('discover', { sessionId: 'session-a' });
+    assert.equal(rediscovered.state.discovery.candidates.some(row => row.id === '42:4173' && row.runtimeState === 'running'), true);
+    assert.equal(rediscovered.state.discovery.candidates.some(row => row.remembered), false);
+  } finally {
+    await fixture.computer.close();
+    await fixture.manager.dispose();
+    removeTree(fixture.directory);
   }
 });
 

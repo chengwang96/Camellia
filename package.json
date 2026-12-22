@@ -189,6 +189,7 @@
     },
     "asarUnpack": [
       "src/engines/background-process.cjs",
+      "src/main/web-service-worker-preload.js",
       "src/shared/json-lines.js",
       "src/engines/goal-mcp-stdio.js",
       "src/engines/goal-mcp-result.js",

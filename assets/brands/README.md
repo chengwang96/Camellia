@@ -9,6 +9,8 @@ Local assets identify the engines integrated into Camellia and are bundled for o
 | `codex.png` | Unmodified Codex cloud mark from the official OpenAI desktop app 26.908.4834.0, `webview/assets/codex-app-ga-logo-3e5209898ca3.png`. OpenAI brand artwork, used to identify the Codex integration; not covered by the Lobe Icons license. |
 | `kimi.svg` | [Kimi's official brand guide](https://moonshotai.github.io/Branding-Guide/), `scenarios/04-k-only/k-only-color.svg`; supplied white variant for colored backgrounds. |
 | `doubao.svg` | [Lobe Icons Doubao color mark](https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/doubao-color.svg), MIT; see `LICENSE-lobe-icons`. Used only to identify the Doubao Web integration. |
+| `qwen.svg` | [Lobe Icons Qwen color mark](https://unpkg.com/@lobehub/icons-static-svg@latest/icons/qwen-color.svg), MIT; see `LICENSE-lobe-icons`. Used only to identify the Qwen Web integration. |
+| `yuanbao.svg` | [Lobe Icons Yuanbao color mark](https://unpkg.com/@lobehub/icons-static-svg@latest/icons/yuanbao-color.svg), MIT; see `LICENSE-lobe-icons`. Used only to identify the Yuanbao Web integration. |
 | `grok.svg` | Original geometric G mark created for the Grok Build integration; not an official xAI logo. |
 | `ollama.svg` | [Lobe Icons Ollama mark](https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/ollama.svg), MIT; see `LICENSE-lobe-icons`. |
 | `nvidia.svg` | [Lobe Icons NVIDIA color mark](https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/nvidia-color.svg), MIT; see `LICENSE-lobe-icons`. |

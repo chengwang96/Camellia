@@ -258,6 +258,141 @@ const PROVIDERS = Object.freeze({
       `,
     }),
   }),
+  qwen: Object.freeze({
+    id: 'qwen',
+    label: 'Qwen Web',
+    shortLabel: 'Qwen',
+    brand: 'qwen',
+    startUrl: 'https://www.qianwen.com/',
+    partition: 'persist:camellia-web-qwen',
+    navigationHosts: [
+      'qianwen.com', 'qwen.ai', 'alibaba.com', 'aliyun.com', 'alicdn.com',
+      'account.aliyun.com', 'passport.aliyun.com',
+      'login.taobao.com', 'taobao.com', 'alipay.com',
+    ],
+    history: Object.freeze({
+      anchorSelector: 'a[href*="/c/"], a[href*="/chat/"]',
+      titleSelector: '',
+      idPattern: '^/(?:c|chat)/([^/?#]+)',
+    }),
+    sessionActions: Object.freeze({
+      moreSelector: 'button[aria-label*="更多"], button[aria-label*="More"], button[aria-label*="操作"], [class*="more"], [class*="action"]',
+      menuSelector: '[class*="ant-dropdown-menu"]',
+      labels: Object.freeze({
+        rename: ['重命名', 'Rename'],
+        pin: ['置顶', '取消置顶', 'Pin', 'Unpin'],
+        share: ['分享', 'Share'],
+        delete: ['删除', 'Delete'],
+      }),
+    }),
+    layout: Object.freeze({
+      sidebarSelectors: [
+        'aside',
+        '[class*="qwen-sidebar"]',
+        '[class*="sidebar-container"]',
+        '[class*="history-list"]',
+        '[class*="sidebar"]',
+        '[class*="history"]',
+        '[class*="conversation-list"]',
+        '[class*="bg-pc-sidebar"]',
+      ],
+      readySelectors: ['.message-input-wrapper', '.message-input-textarea', '[class*="chat-input"]', '[class*="composer"]'],
+      promoSelectors: [],
+      promoText: [
+        '升级会员', '开通会员', '会员权益', '下载客户端', '下载应用',
+        'Upgrade', 'Membership', 'Download app', 'Get the app',
+      ],
+      css: `
+        ${COMMON_LAYOUT_CSS}
+        [data-camellia-web-site-sidebar] { display: none !important; }
+        [data-camellia-web-hidden] { display: none !important; }
+        html[data-camellia-web-hide-site-sidebar] [class*="sidebar"],
+        html[data-camellia-web-hide-site-sidebar] [class*="bg-pc-sidebar"],
+        html[data-camellia-web-hide-site-sidebar] aside { display: none !important; }
+        .message-input-wrapper {
+          box-sizing: border-box !important;
+          width: min(100%, var(--camellia-chat-content-width, 768px)) !important;
+          max-width: var(--camellia-chat-content-width, 768px) !important;
+          margin-left: auto !important;
+          margin-right: auto !important;
+        }
+        html, body {
+          background-color: light-dark(#fff, #151517) !important;
+          overscroll-behavior: none;
+        }
+      `,
+    }),
+  }),
+  yuanbao: Object.freeze({
+    id: 'yuanbao',
+    label: 'Yuanbao Web',
+    shortLabel: 'Yuanbao',
+    brand: 'yuanbao',
+    startUrl: 'https://yuanbao.tencent.com/',
+    partition: 'persist:camellia-web-yuanbao',
+    navigationHosts: [
+      'yuanbao.tencent.com', 'tencent.com', 'qq.com', 'weixin.qq.com',
+      'open.weixin.qq.com', 'graph.qq.com',
+    ],
+    history: Object.freeze({
+      anchorSelector: 'a[href*="/chat/"]',
+      titleSelector: '',
+      idPattern: '^/chat/([^/?#]+/[^/?#]+)',
+    }),
+    sessionActions: Object.freeze({
+      moreSelector: 'button[aria-label*="更多"], button[aria-label*="More"], button[aria-label*="操作"], [class*="more"], [class*="action"]',
+      labels: Object.freeze({
+        rename: ['重命名', 'Rename'],
+        pin: ['置顶', '取消置顶', 'Pin', 'Unpin'],
+        share: ['分享', 'Share'],
+        delete: ['删除', 'Delete'],
+      }),
+    }),
+    layout: Object.freeze({
+      sidebarSelectors: [
+        '.yb-nav',
+        '.yb-nav__content-wrapper',
+        '[class*="sidebar"]',
+        '[class*="recent"]',
+        'aside',
+      ],
+      readySelectors: ['.ql-editor', '.agent-chat__input-box', '[class*="input"]', '[class*="editor"]'],
+      promoSelectors: [
+        '[class*="download"]',
+        '[class*="install"]',
+        '[class*="desktop"]',
+      ],
+      promoText: [
+        '下载电脑版', '安装电脑版', '下载客户端', '获取客户端',
+        'Download', 'Install', 'Get app',
+      ],
+      css: `
+        ${COMMON_LAYOUT_CSS}
+        [data-camellia-web-site-sidebar] { display: none !important; }
+        [data-camellia-web-hidden] { display: none !important; }
+        html[data-camellia-web-hide-site-sidebar] .yb-nav,
+        html[data-camellia-web-hide-site-sidebar] .yb-nav-fixed,
+        html[data-camellia-web-hide-site-sidebar] .yb-nav__content-wrapper,
+        html[data-camellia-web-hide-site-sidebar] [class*="sidebar"],
+        html[data-camellia-web-hide-site-sidebar] aside { display: none !important; }
+        .ql-editor {
+          box-sizing: border-box !important;
+          width: min(100%, var(--camellia-chat-content-width, 768px)) !important;
+        }
+        .agent-dialogue__content--common__input__content {
+          box-sizing: border-box !important;
+          width: min(100%, var(--camellia-chat-content-width, 768px)) !important;
+          max-width: var(--camellia-chat-content-width, 768px) !important;
+          margin-left: auto !important;
+          margin-right: auto !important;
+        }
+        html, body {
+          background-color: light-dark(#fff, #151517) !important;
+          overscroll-behavior: none;
+        }
+      `,
+    }),
+  }),
 });
 
 const PROVIDER_LIST = Object.freeze(Object.values(PROVIDERS));
