@@ -5,7 +5,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { createProjectPageDriver, normalizeProjectUrl, isLoopbackUrl, cleanText } = require('./project-browser-debugger');
 const { createAnnotationStore } = require('./project-browser-annotations');
-const { discoverLocalProjects } = require('./project-discovery');
+const { discoverLocalProjects, startWorkspaceProject, restartLocalProject, stopLocalProject } = require('./project-discovery');
 
 function finiteBounds(value) {
   if (!value || typeof value !== 'object') return null;
@@ -24,6 +24,7 @@ function createProjectBrowser({
   dataDir = app.getPath('userData'), log = () => {}, onEvent = () => {},
   driverFactory = createProjectPageDriver, annotations = null, offscreen = false,
   conversationContext = null, discoverProjects = discoverLocalProjects, discoveryIntervalMs = 15000,
+  projectStarter = startWorkspaceProject, projectRestarter = restartLocalProject, projectStopper = stopLocalProject,
 }) {
   const root = path.join(dataDir, 'project-browser');
   const tabsFile = path.join(root, 'tabs.json');
@@ -31,6 +32,9 @@ function createProjectBrowser({
   const tabs = new Map();
   const agents = new Map();
   const discoveries = new Map();
+  const launches = new Map();
+  const stops = new Set();
+  const stoppedProjects = new Map();
   const activeBySession = new Map();
   let visibleSessionId = null;
   let bounds = null;
@@ -78,6 +82,7 @@ function createProjectBrowser({
     const owned = [...tabs.values()].filter(tab => tab.sessionId === sessionId);
     const activePageId = activeBySession.get(sessionId) || owned[0]?.pageId || null;
     const agent = agents.get(sessionId);
+    const discovery = discoveries.get(sessionId) || { candidates: [], scanning: false, lastRunAt: 0, error: '' };
     return {
       ok: true,
       visible: visibleSessionId === sessionId,
@@ -93,7 +98,73 @@ function createProjectBrowser({
         viewport: tab.viewport,
       })),
       annotations: sessionId ? store.list(sessionId) : [],
-      discovery: discoveries.get(sessionId) || { candidates: [], scanning: false, lastRunAt: 0, error: '' },
+      discovery: {
+        ...discovery,
+        candidates: (discovery.candidates || []).map(candidate => {
+          const publicCandidate = { ...candidate };
+          delete publicCandidate.restartFile;
+          delete publicCandidate.restartArgs;
+          delete publicCandidate.restartCwd;
+          return publicCandidate;
+        }),
+      },
+    };
+  }
+
+  function projectIdentity(candidate) {
+    const root = candidate.startCwd || candidate.restartCwd || candidate.projectRoot;
+    if (root) {
+      const resolved = path.resolve(root);
+      return 'root:' + (process.platform === 'win32' ? resolved.toLowerCase() : resolved);
+    }
+    return candidate.url ? 'url:' + candidate.url : '';
+  }
+
+  function rememberStoppedProject(sessionId, candidate) {
+    const identity = projectIdentity(candidate);
+    if (!identity) return;
+    if (!stoppedProjects.has(sessionId)) stoppedProjects.set(sessionId, new Map());
+    stoppedProjects.get(sessionId).set(identity, {
+      ...candidate,
+      id: 'remembered:' + createHash('sha256').update(sessionId + ':' + identity).digest('hex').slice(0, 16),
+      runtimeState: 'stopped', remembered: true, pid: null, processName: '', status: 0,
+      startError: '', stopError: '',
+    });
+  }
+
+  function applyStoppedProjects(sessionId, candidates) {
+    const history = stoppedProjects.get(sessionId);
+    if (!history) return;
+    for (const candidate of candidates) {
+      if (candidate.runtimeState === 'running') history.delete(projectIdentity(candidate));
+    }
+    for (const [identity, candidate] of history) {
+      if (!candidates.some(item => projectIdentity(item) === identity)) candidates.push({ ...candidate });
+    }
+    candidates.sort((a, b) => (b.score || 0) - (a.score || 0) || (a.port || 0) - (b.port || 0));
+  }
+
+  function applyLaunchState(sessionId, candidates) {
+    for (const [key, launch] of launches) {
+      if (launch.sessionId !== sessionId) continue;
+      if (Date.now() - launch.startedAt > 60000) { launches.delete(key); continue; }
+      const running = candidates.find(candidate => candidate.runtimeState === 'running'
+        && (candidate.projectRoot === launch.root || candidate.restartCwd === launch.root || candidate.pid === launch.pid));
+      if (running) { launches.delete(key); continue; }
+      const stopped = candidates.find(candidate => candidate.runtimeState === 'stopped'
+        && (candidate.startCwd === launch.root || candidate.restartCwd === launch.root));
+      if (stopped) { stopped.runtimeState = 'starting'; stopped.pid = launch.pid; }
+    }
+  }
+
+  async function discoveryContext(sessionId) {
+    const context = await conversationContext(sessionId);
+    return {
+      ...context,
+      selfPids: [process.pid],
+      selfProcessName: path.basename(process.execPath),
+      selfExecutablePath: process.execPath,
+      selfAppRoot: app.getAppPath?.() || '',
     };
   }
 
@@ -108,13 +179,12 @@ function createProjectBrowser({
     });
     emit(sessionId);
     try {
-      const context = await conversationContext(sessionId);
-      const candidates = await discoverProjects({ context: {
-        ...context,
-        selfPids: [process.pid],
-        selfProcessName: path.basename(process.execPath),
-        selfExecutablePath: process.execPath,
-      } });
+      const candidates = await discoverProjects({ context: await discoveryContext(sessionId) });
+      applyStoppedProjects(sessionId, candidates);
+      applyLaunchState(sessionId, candidates);
+      for (const candidate of candidates) {
+        if (stops.has(sessionId + ':' + candidate.id)) candidate.runtimeState = 'stopping';
+      }
       if (discoveries.get(sessionId)?.ticket !== ticket) return previous?.candidates || [];
       discoveries.set(sessionId, { ticket, candidates, scanning: false, lastRunAt: Date.now(), error: '' });
       emit(sessionId);
@@ -425,6 +495,74 @@ function createProjectBrowser({
     if (action === 'discover') {
       await refreshDiscovery(sessionId, true);
       return { ok: true, state: publicState(sessionId) };
+    }
+    if (action === 'start-project') {
+      const candidate = discoveries.get(sessionId)?.candidates?.find(item => item.id === payload.candidateId);
+      if (!candidate || !['stopped', 'starting'].includes(candidate.runtimeState)) throw new Error('Project start candidate was not found');
+      if (candidate.runtimeState === 'starting') return { ok: true, state: publicState(sessionId) };
+      const context = await conversationContext?.(sessionId) || {};
+      const normalize = value => {
+        const resolved = path.resolve(String(value || ''));
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      };
+      const roots = [context.cwd, context.workspacePath].filter(Boolean).map(normalize);
+      const workspaceStart = Boolean(candidate.startCwd && roots.includes(normalize(candidate.startCwd)));
+      const rememberedRestart = Boolean(candidate.remembered && candidate.restartFile && candidate.restartCwd
+        && Array.isArray(candidate.restartArgs));
+      if (!workspaceStart && !rememberedRestart) throw new Error('Project is outside the current workspace');
+      const launchRoot = path.resolve(workspaceStart ? candidate.startCwd : candidate.restartCwd);
+      candidate.runtimeState = 'starting';
+      candidate.startError = '';
+      emit(sessionId);
+      try {
+        const starter = workspaceStart ? projectStarter : projectRestarter;
+        const receipt = await starter({ candidate: { ...candidate }, logRoot: root });
+        const launch = { sessionId, root: launchRoot, pid: receipt.pid, startedAt: Date.now() };
+        launches.set(sessionId + ':' + launch.root, launch);
+        candidate.pid = receipt.pid;
+        emit(sessionId);
+        const timer = setTimeout(() => void refreshDiscovery(sessionId, true), 2000);
+        timer.unref?.();
+        return { ok: true, state: publicState(sessionId) };
+      } catch (error) {
+        candidate.runtimeState = 'stopped';
+        candidate.startError = cleanText(error.message, 500);
+        emit(sessionId);
+        throw error;
+      }
+    }
+    if (action === 'stop-project') {
+      const cached = discoveries.get(sessionId)?.candidates?.find(item => item.id === payload.candidateId);
+      const key = sessionId + ':' + payload.candidateId;
+      if (stops.has(key)) return { ok: true, state: publicState(sessionId) };
+      if (!cached || cached.runtimeState !== 'running' || !Number.isInteger(Number(cached.pid)) || Number(cached.pid) < 1)
+        throw new Error('Project stop candidate was not found');
+      stops.add(key);
+      cached.runtimeState = 'stopping';
+      cached.stopError = '';
+      emit(sessionId);
+      try {
+        const candidates = await discoverProjects({ context: await discoveryContext(sessionId) });
+        const candidate = candidates.find(item => item.id === cached.id && item.runtimeState === 'running'
+          && Number(item.pid) === Number(cached.pid) && item.port === cached.port);
+        if (!candidate) {
+          rememberStoppedProject(sessionId, cached);
+          await refreshDiscovery(sessionId, true);
+          return { ok: true, state: publicState(sessionId) };
+        }
+        candidate.runtimeState = 'stopping';
+        await projectStopper({ candidate: { ...candidate } });
+        rememberStoppedProject(sessionId, candidate);
+        await refreshDiscovery(sessionId, true);
+        return { ok: true, state: publicState(sessionId) };
+      } catch (error) {
+        cached.runtimeState = 'running';
+        cached.stopError = cleanText(error.message, 500);
+        emit(sessionId);
+        throw error;
+      } finally {
+        stops.delete(key);
+      }
     }
     if (action === 'show') return open({ ...payload, sessionId, makeVisible: true });
     const tab = tabFor(sessionId, payload.pageId);

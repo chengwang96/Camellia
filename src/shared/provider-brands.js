@@ -6,6 +6,7 @@
 })(typeof window === 'object' ? window : globalThis, function () {
   const TYPES = {
     ollama: 'ollama', deepseek: 'deepseek', kimi: 'kimi', 'kimi-code': 'kimi',
+    qwen: 'qwen', yuanbao: 'yuanbao',
     gemini: 'gemini', commandcode: 'commandcode', mimo: 'mimo',
     'mimo-token-plan-cn': 'mimo', 'mimo-token-plan-sgp': 'mimo', 'mimo-token-plan-ams': 'mimo',
     opencode: 'opencode', 'opencode-go': 'opencode', qclaw: 'qclaw',
@@ -21,11 +22,17 @@
     [/(^|\.)xiaomimimo\.com$/, 'mimo'],
     [/(^|\.)opencode\.ai$/, 'opencode'],
     [/(^|\.)qclaw\.qq\.com$/, 'qclaw'],
+    [/(^|\.)qwen\.ai$/, 'qwen'],
+    [/(^|\.)qianwen\.com$/, 'qwen'],
+    [/(^|\.)yuanbao\.tencent\.com$/, 'yuanbao'],
+    [/(^|\.)dashscope\.aliyuncs\.com$/, 'qwen'],
   ];
   const NAMES = [
     [/\bollama\b/i, 'ollama'],
     [/\bdeepseek\b/i, 'deepseek'],
     [/\b(kimi|moonshot)\b/i, 'kimi'],
+    [/\b(qwen|qianwen)\b/i, 'qwen'],
+    [/(yuanbao|元宝)/i, 'yuanbao'],
     [/\b(gemini|google ai)\b/i, 'gemini'],
     [/\bnvidia\b/i, 'nvidia'],
     [/\bcommand\s*code\b/i, 'commandcode'],

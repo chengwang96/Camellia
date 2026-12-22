@@ -49,6 +49,7 @@
       const removeButton = document.createElement('button');
       removeButton.type = 'button';
       removeButton.className = 'attachment-ref-remove';
+      removeButton.dataset.attachmentNumber = String(number);
       removeButton.title = t('Remove');
       removeButton.setAttribute('aria-label', t('Remove') + ' · ' + fullName);
       removeButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18"/></svg>';
@@ -67,7 +68,14 @@
         preview?.(file.path);
       });
       chip.addEventListener('keydown', event => {
-        if (event.target !== chip || ![' ', 'Enter'].includes(event.key)) return;
+        if (event.target !== chip) return;
+        if (['Backspace', 'Delete'].includes(event.key) && removeMany) {
+          event.preventDefault();
+          event.stopPropagation();
+          removeMany([number]);
+          return;
+        }
+        if (![' ', 'Enter'].includes(event.key)) return;
         event.preventDefault();
         preview?.(file.path);
       });
@@ -93,7 +101,7 @@
   // surface. Only drafts with references need a rich editing surface. Selection
   // offsets use the serialized text on both sides of that transition.
   function create(input, { files, select, restoreFiles, removalUndo, preview, remove, removeComposerAttachments,
-    showRemove = true, onChange } = {}) {
+    showRemove = true, showDetachedRemove = showRemove, onChange } = {}) {
     const removeMany = removeComposerAttachments || ((numbers, removeText = false) => {
       for (const number of numbers) remove?.(number, removeText);
     });
@@ -207,7 +215,7 @@
       if (nextKey !== detachedKey) {
         detachedKey = nextKey;
         detached.hidden = !detachedItems.length;
-        detached.replaceChildren(...detachedItems.map(item => referenceChip(item, true, preview, showRemove ? removeMany : null, true)));
+        detached.replaceChildren(...detachedItems.map(item => referenceChip(item, true, preview, showDetachedRemove ? removeMany : null, true)));
       }
     }
 
@@ -245,8 +253,21 @@
     }
     function changed() {
       const { start, end } = selection();
+      const previous = rendered;
       input.value = read(surface);
       input.setSelectionRange(start, end);
+      // Compare the last rendered draft with the edit. Looking only for
+      // surviving chips misses the last one: after it disappears, every file
+      // would otherwise become "unreferenced" and reappear in the tray.
+      if (previous !== input.value && files().length) {
+        const before = new Set(refs.tokenize(previous, files())
+          .filter(part => part.file).map(part => part.file));
+        const after = new Set(refs.tokenize(input.value, files())
+          .filter(part => part.file).map(part => part.file));
+        const removed = new Set([...before].filter(file => !after.has(file)));
+        const missing = refs.numbered(files()).filter(item => removed.has(item.file));
+        if (missing.length) removeMany(missing.map(item => item.number), !input.value);
+      }
       // Leave the live text nodes alone while typing, especially during IME.
       rendered = input.value;
       if (!surface.querySelector('.attachment-ref-chip')) sync(true);
@@ -305,6 +326,13 @@
     for (const field of [input, surface]) {
       field.addEventListener('keydown', event => {
         if (event.isComposing || composing || input.disabled) return;
+        const focusedChip = event.target.closest?.('.attachment-ref-chip');
+        if (focusedChip && ['Backspace', 'Delete'].includes(event.key)) {
+          event.preventDefault();
+          event.stopPropagation();
+          removeMany([Number(focusedChip.dataset.attachmentNumber)]);
+          return;
+        }
         if (event.target.closest('.attachment-ref-chip') && [' ', 'Enter'].includes(event.key)) {
           locate(event); return;
         }

@@ -9,13 +9,17 @@ scripts = json.loads(subprocess.check_output([
     'node', '-e',
     "const providers=require('./src/shared/web-providers').PROVIDERS;"
     "const {sessionActionScript}=require('./src/shared/web-layout-runtime');"
-    "const build=(provider,action,value='',autoConfirm=true)=>sessionActionScript(providers[provider],"
-    "{sessionId:'session-1',action,value,autoConfirm});"
+    "const build=(provider,action,value='',autoConfirm=true,batch=false)=>sessionActionScript(providers[provider],"
+    "{sessionId:'session-1',action,value,autoConfirm,batch});"
     "process.stdout.write(JSON.stringify({"
     "deepseek:{rename:build('deepseek','rename','Renamed by Camellia'),"
     "delete:build('deepseek','delete'),"
-    "deleteNative:build('deepseek','delete','',false),pin:build('deepseek','pin')},"
-    "kimi:{share:build('kimi','share'),pin:build('kimi','pin')}"
+    "deleteNative:build('deepseek','delete','',false),pin:build('deepseek','pin'),"
+    "batchDelete:build('deepseek','delete','',true,true)},"
+    "kimi:{share:build('kimi','share'),pin:build('kimi','pin'),"
+    "batchDelete:build('kimi','delete','',true,true)},"
+    "doubao:{batchDelete:build('doubao','delete','',true,true)},"
+    "qwen:{batchDelete:build('qwen','delete','',true,true)}"
     "}));",
 ], cwd=repo, text=True, encoding='utf-8'))
 
@@ -149,10 +153,84 @@ with sync_playwright() as p:
 
     page.close()
     page = browser.new_page()
+    page.set_content(deepseek_fixture)
+    batch_deleted = page.evaluate(scripts['deepseek']['batchDelete'])
+    assert batch_deleted == {'ok': True, 'action': 'delete', 'confirmed': True}, batch_deleted
+    assert page.evaluate("document.querySelector('#menu').hidden") is True
+
+    page.close()
+    page = browser.new_page()
     page.set_content(kimi_fixture)
     shared = page.evaluate(scripts['kimi']['share'])
     assert shared == {'ok': True, 'action': 'share'}, shared
     assert page.evaluate('window.actions') == ['share']
+
+    page.close()
+    page = browser.new_page()
+    page.set_content(kimi_fixture)
+    kimi_batch = page.evaluate(scripts['kimi']['batchDelete'])
+    assert kimi_batch['ok'] is True, kimi_batch
+    assert page.evaluate("document.querySelector('#menu').hidden") is True
+
+    page.close()
+    page = browser.new_page()
+    page.set_content("""
+      <!doctype html><html><body>
+        <div id="sidebar">
+          <a href="https://www.doubao.com/chat/38400000000000001">
+            <div data-testid="conversation-list-v2-item" data-conversation-id="38400000000000001">
+              <span>Conversation</span>
+              <div data-sidebar-item-actions>
+                <button aria-label="更多">...</button>
+              </div>
+            </div>
+          </a>
+        </div>
+        <div id="menu" role="menu" hidden>
+          <button role="menuitem">删除对话</button>
+        </div>
+        <script>
+          const menu = document.querySelector('#menu');
+          document.querySelector('button[aria-label="更多"]').addEventListener('click', () => { menu.hidden = false; });
+          menu.addEventListener('click', () => { menu.hidden = true; });
+        </script>
+      </body></html>
+    """)
+    doubao_batch = page.evaluate(json.loads(subprocess.check_output([
+        'node', '-e',
+        "const p=require('./src/shared/web-providers').PROVIDERS.doubao;"
+        "const {sessionActionScript}=require('./src/shared/web-layout-runtime');"
+        "process.stdout.write(JSON.stringify(sessionActionScript(p,"
+        "{sessionId:'38400000000000001',action:'delete',autoConfirm:true,batch:true})));",
+    ], cwd=repo, text=True, encoding='utf-8')))
+    assert doubao_batch['ok'] is True, doubao_batch
+    assert page.evaluate("document.querySelector('#menu').hidden") is True
+
+    page.close()
+    page = browser.new_page()
+    page.set_content("""
+      <!doctype html><html><body>
+        <div id="model-menu" class="qwen-chat-v2-dropdown-menu">
+          <button role="menuitem">Delete model</button>
+        </div>
+        <a href="https://www.qianwen.com/chat/session-1" id="qwenConversation">
+          <span>Conversation</span>
+          <button aria-label="更多" id="qwenMore">...</button>
+        </a>
+        <div id="menu" class="ant-dropdown-menu" role="menu" hidden>
+          <button role="menuitem">删除</button>
+        </div>
+        <script>
+          const menu = document.querySelector('#menu');
+          document.querySelector('#qwenMore').addEventListener('click', () => { menu.hidden = false; });
+          menu.addEventListener('click', () => { menu.hidden = true; });
+        </script>
+      </body></html>
+    """)
+    qwen_batch = page.evaluate(scripts['qwen']['batchDelete'])
+    assert qwen_batch['ok'] is True, qwen_batch
+    assert page.evaluate("document.querySelector('#menu').hidden") is True
+    assert page.evaluate("document.querySelector('#model-menu button').textContent") == 'Delete model'
 
     page.close()
     page = browser.new_page()

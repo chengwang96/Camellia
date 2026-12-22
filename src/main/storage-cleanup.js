@@ -19,7 +19,7 @@ const { inspectInWorker } = require('./storage-cleanup-worker');
 const PROTECTION_MS = 24 * 60 * 60 * 1000;
 const READ_CHUNK_BYTES = 64 * 1024;
 const MAX_RECORD_BYTES = 32 * 1024 * 1024;
-const MAX_VISITED_ENTRIES = 100000;
+const MAX_VISITED_ENTRIES = 1000000;
 const ATTACHMENT_CATEGORIES = new Set(['Unused remote attachments', 'Unused discussion attachments']);
 const SENSITIVE_CATEGORIES = new Set(['Handoffs and summaries', 'Unused pasted attachments', 'Unused Codex plugin caches',
   'Old import backups', 'Legacy import backups', ...ATTACHMENT_CATEGORIES]);
@@ -272,23 +272,59 @@ class StorageCleanup {
     const cachePath = file => /^codex\/api\/conversations\/[a-zA-Z0-9_-]+\/\.tmp$/.test(path.relative(this.dataDir, file).split(path.sep).join('/'));
     const dependencyPath = file => /^dsh-chat\/conversations\/[a-zA-Z0-9_-]+\/profiles\/node_modules(?:\/[^/]+(?:\/[^/]+)?)?$/.test(path.relative(this.dataDir, file).split(path.sep).join('/'));
     const managedLink = file => this.isLink(file) && (cachePath(file) || dependencyPath(file));
-    const readEngine = async directory => {
+    // A directory containing an unexpected link cannot be verified. A link in
+    // a live or retained home still stops the whole scan, but an unused engine
+    // home is protected individually: one foreign link there (for example a
+    // plugin cache junction created by the native engine) must not hide every
+    // other cleanup candidate.
+    const blockedEngineHomes = new Set();
+    const readEngine = async (directory, home) => {
+      const owned = owners.has(path.basename(home));
       await yieldScan();
       for (const name of entries(directory)) {
         const file = path.join(directory, name);
         if (cachePath(file) || managedLink(file)) continue;
-        const stat = this.safeStat(file);
-        if (stat?.isDirectory()) await readEngine(file);
-        else read(file);
+        let stat;
+        try { stat = this.safeStat(file); }
+        catch (error) {
+          if (error.message !== 'Linked paths are excluded from space cleanup') throw error;
+          if (owned) throw error;
+          blockedEngineHomes.add(home);
+          continue;
+        }
+        if (stat?.isDirectory()) await readEngine(file, home);
+        else {
+          try { read(file); }
+          catch (error) {
+            if (error.message !== 'Linked paths are excluded from space cleanup') throw error;
+            if (owned) throw error;
+            blockedEngineHomes.add(home);
+          }
+        }
       }
     };
     for (const relative of engineRoots) {
-      try { await readEngine(path.join(this.dataDir, relative)); }
-      catch (error) {
-        if (error.message === 'Linked paths are excluded from space cleanup') return { candidates: [], skipped: 1 };
-        throw error;
+      const root = path.join(this.dataDir, relative);
+      for (const name of entries(root)) {
+        const home = path.join(root, name);
+        let stat;
+        try { stat = this.safeStat(home); }
+        catch (error) {
+          if (error.message !== 'Linked paths are excluded from space cleanup') throw error;
+          if (owners.has(name)) return { candidates: [], skipped: 1 };
+          blockedEngineHomes.add(home);
+          continue;
+        }
+        if (!stat?.isDirectory()) { read(home); continue; }
+        try { await readEngine(home, home); }
+        catch (error) {
+          if (error.message !== 'Linked paths are excluded from space cleanup') throw error;
+          if (owners.has(name)) return { candidates: [], skipped: 1 };
+          blockedEngineHomes.add(home);
+        }
       }
     }
+    skipped += blockedEngineHomes.size;
     const handoffDir = path.join(sharedDir, 'handoffs');
     const handoffs = entries(handoffDir).filter(name => /^[a-f0-9-]{36}\.md$|^conversation-[a-f0-9-]{36}\.(?:md|jsonl)$/i.test(name));
     for (const name of handoffs) if (/^[a-f0-9-]{36}\.md$/i.test(name)) read(path.join(handoffDir, name));
@@ -364,7 +400,13 @@ class StorageCleanup {
     for (const id of entries(apiHomes)) {
       if (!validSessionId(id)) continue;
       const directory = path.join(apiHomes, id);
-      if (!this.safeStat(directory)?.isDirectory()) continue;
+      let directoryStat;
+      try { directoryStat = this.safeStat(directory); }
+      catch (error) {
+        if (error.message !== 'Linked paths are excluded from space cleanup') throw error;
+        continue;
+      }
+      if (!directoryStat?.isDirectory()) continue;
       entries(directory);
       const file = path.join(directory, '.tmp');
       let stat;
@@ -387,7 +429,7 @@ class StorageCleanup {
     for (const entry of managed) await add(entry.file, entry.category, entry.recursive, entry.id);
     for (const relative of engineRoots) {
       const directory = path.join(this.dataDir, relative);
-      for (const id of entries(directory)) if (validSessionId(id) && !owners.has(id)) await add(path.join(directory, id), 'Unused engine directories', true, id);
+      for (const id of entries(directory)) if (validSessionId(id) && !owners.has(id) && !blockedEngineHomes.has(path.join(directory, id))) await add(path.join(directory, id), 'Unused engine directories', true, id);
     }
     if (!attachmentsOnly) {
       if (active) skipped += retained.candidates.length + retained.legacyCandidates.length;

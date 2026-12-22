@@ -1,6 +1,6 @@
 'use strict';
 
-window.createProjectBrowser = ({ context, onAnnotations, setStatus, openFilePreview, closeFilePreview, cancelPreview = () => {}, closeOtherPanels = () => {}, closeGitViewer = () => {} }) => {
+window.createProjectBrowser = ({ context, onAnnotations, setStatus, openFilePreview, closeFilePreview, openActionMenu, cancelPreview = () => {}, closeOtherPanels = () => {}, closeGitViewer = () => {} }) => {
   const api = window.dshDesktop;
   const $ = id => document.getElementById(id);
   const panel = $('projectBrowserPanel');
@@ -132,24 +132,79 @@ window.createProjectBrowser = ({ context, onAnnotations, setStatus, openFilePrev
   function renderDiscovery() {
     const discovery = state?.discovery || { candidates: [], scanning: false, error: '' };
     const candidates = discovery.candidates || [];
-    $('projectLauncherStatus').textContent = discovery.scanning ? t('Scanning local development servers…')
+    $('projectLauncherStatus').textContent = discovery.scanning ? ''
       : discovery.error || (candidates.length ? '' : t('No local development servers found yet.'));
     $('projectLauncherRefresh').disabled = discovery.scanning;
+    $('projectLauncherRefresh').classList.toggle('is-refreshing', discovery.scanning);
+    $('projectLauncherRefresh').setAttribute('aria-busy', String(discovery.scanning));
     $('projectLauncherCurrent').hidden = !state?.activePageId;
     const list = $('projectLauncherList');
     list.hidden = !candidates.length;
     list.replaceChildren();
     for (const candidate of candidates) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'project-discovery-item';
-      button.dataset.projectUrl = candidate.url;
+      const runtimeState = candidate.runtimeState || 'running';
+      const running = runtimeState === 'running';
+      const previewable = running;
+      const item = document.createElement('div');
+      item.className = 'project-discovery-item is-' + runtimeState;
+      item.dataset.projectUrl = candidate.url || '';
+      const summary = document.createElement(previewable ? 'button' : 'div');
+      summary.className = 'project-discovery-summary';
+      if (previewable) {
+        summary.type = 'button';
+        summary.onclick = () => openPreviewWithUrl(candidate.url);
+      }
       const title = document.createElement('strong'); title.textContent = candidate.title;
+      const heading = document.createElement('span'); heading.className = 'project-discovery-title'; heading.append(title);
+      const runtime = document.createElement('span'); runtime.className = 'project-runtime-status is-' + runtimeState;
+      const icons = {
+        running: '<path d="m5 3 8 5-8 5Z" fill="currentColor"/>',
+        starting: '<path d="M8 2a6 6 0 1 1-5.2 3" fill="none" stroke="currentColor" stroke-width="1.5"/>',
+        stopping: '<rect x="4" y="4" width="8" height="8" rx="1" fill="currentColor"/>',
+        stopped: '<rect x="4" y="4" width="8" height="8" rx="1" fill="currentColor"/>',
+      };
+      runtime.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true">' + icons[runtimeState] + '</svg>';
+      const stateLabel = running ? 'Running' : runtimeState === 'starting' ? 'Starting…'
+        : runtimeState === 'stopping' ? 'Stopping…' : 'Stopped';
+      const runtimeLabel = document.createElement('span'); runtimeLabel.textContent = t(stateLabel); runtime.append(runtimeLabel);
+      runtime.title = running ? t('Running') + ' · HTTP ' + candidate.status : t(stateLabel);
+      runtime.setAttribute('aria-label', runtime.title);
+      heading.append(runtime);
       const meta = document.createElement('small');
-      meta.textContent = [t(candidate.reason), candidate.processName, ':' + candidate.port].filter(Boolean).join(' · ');
-      button.append(title, meta);
-      button.onclick = () => openPreviewWithUrl(candidate.url);
-      list.append(button);
+      meta.textContent = [t(candidate.reason), candidate.port ? ':' + candidate.port : ''].filter(Boolean).join(' · ');
+      meta.title = [candidate.processName, candidate.url].filter(Boolean).join(' · ');
+      summary.append(heading, meta);
+      item.append(summary);
+      if (running) {
+        const stop = document.createElement('button');
+        stop.type = 'button'; stop.className = 'project-discovery-action project-discovery-stop';
+        stop.textContent = t('Stop');
+        stop.title = t('Stop project');
+        stop.onclick = async () => {
+          stop.disabled = true;
+          const result = report(await command('stop-project', { candidateId: candidate.id }));
+          if (result.ok && result.state) { state = result.state; render(); }
+          else if (stop.isConnected) stop.disabled = false;
+        };
+        item.append(stop);
+      } else if (runtimeState === 'stopped') {
+        const start = document.createElement('button');
+        start.type = 'button'; start.className = 'project-discovery-action project-discovery-start';
+        start.textContent = t('Start');
+        start.title = t('Start project');
+        start.onclick = async () => {
+          start.disabled = true;
+          const result = report(await command('start-project', { candidateId: candidate.id }));
+          if (result.ok && result.state) { state = result.state; render(); }
+          else if (start.isConnected) start.disabled = false;
+        };
+        item.append(start);
+      }
+      if (candidate.stopError || candidate.startError) {
+        const error = document.createElement('small'); error.className = 'project-discovery-error'; error.textContent = candidate.stopError || candidate.startError;
+        item.append(error);
+      }
+      list.append(item);
     }
   }
 
@@ -240,7 +295,7 @@ window.createProjectBrowser = ({ context, onAnnotations, setStatus, openFilePrev
       const close = document.createElement('button');
       close.type = 'button';
       close.className = 'workspace-tab-close';
-      close.textContent = '×';
+      close.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg>';
       close.setAttribute('aria-label', t('Close preview') + ' · ' + title);
       const closeEntry = event => {
         event.stopPropagation();
@@ -471,8 +526,10 @@ window.createProjectBrowser = ({ context, onAnnotations, setStatus, openFilePrev
     panel.classList.toggle('is-file-preview', fileActive() || fileViewer.dataset.mode === 'git');
     panel.classList.toggle('is-browser-preview', activePreview.kind === 'browser');
     renderTabs();
-    $('projectBrowserNav').hidden = !nativeActive();
-    $('projectBrowserTools').hidden = !projectActive;
+    const gitActive = fileViewer.dataset.mode === 'git';
+    $('projectBrowserToolbar').hidden = gitActive || !nativeActive();
+    $('projectBrowserNav').hidden = gitActive || !nativeActive();
+    $('projectBrowserTools').hidden = gitActive || !projectActive;
     $('projectBrowserHome').hidden = !homeActive();
     if (homeActive()) renderHomeArtifacts();
     if (document.activeElement !== $('projectBrowserUrl')) $('projectBrowserUrl').value = nativeActive() ? tab?.url || '' : '';
@@ -485,7 +542,10 @@ window.createProjectBrowser = ({ context, onAnnotations, setStatus, openFilePrev
     $('projectBrowserAnnotateElement').disabled = !projectActive || !tab;
     $('projectBrowserAnnotateRegion').disabled = !projectActive || !tab;
     $('projectBrowserExternal').disabled = !nativeActive() || !tab;
-    $('projectBrowserViewport').value = tab?.viewport ? tab.viewport.width + 'x' + tab.viewport.height : '';
+    const viewportValue = tab?.viewport ? tab.viewport.width + 'x' + tab.viewport.height : '';
+    $('projectBrowserViewport').dataset.viewport = viewportValue;
+    $('projectBrowserViewportLabel').textContent = viewportValue ? viewportValue.replace('x', ' × ') : t('Responsive');
+    $('projectBrowserViewport').disabled = !projectActive || !tab;
     $('projectBrowserAgentState').textContent = projectActive && state.agentControlled ? t('Agent controlling') : '';
     $('projectBrowserError').hidden = !nativeActive() || !tab?.error;
     $('projectBrowserError').textContent = nativeActive() ? tab?.error || '' : '';
@@ -545,6 +605,7 @@ window.createProjectBrowser = ({ context, onAnnotations, setStatus, openFilePrev
     visible = true;
     panel.hidden = false;
     panel.classList.add('is-file-preview');
+    $('projectBrowserToolbar').hidden = true;
     $('projectBrowserNav').hidden = true;
     $('projectBrowserTools').hidden = true;
     $('projectBrowserHome').hidden = true;
@@ -629,9 +690,10 @@ window.createProjectBrowser = ({ context, onAnnotations, setStatus, openFilePrev
   }
 
   $('projectBrowserPanel').onkeydown = event => {
-    if (event.key !== 'Escape' || !fileViewer.hidden) return;
+    if (event.key !== 'Escape' || (!annotationMode && !selection && editor.hidden)) return;
     event.preventDefault();
-    void hide();
+    event.stopPropagation();
+    cancelAnnotation();
   };
   $('projectLauncherNav').onsubmit = event => {
     event.preventDefault();
@@ -672,17 +734,31 @@ window.createProjectBrowser = ({ context, onAnnotations, setStatus, openFilePrev
     panel.classList.toggle('is-fullscreen', fullscreen);
     const label = t(fullscreen ? 'Exit fullscreen' : 'Fullscreen');
     $('projectBrowserFullscreen').setAttribute('aria-label', label);
+    $('projectBrowserFullscreen').setAttribute('aria-pressed', String(fullscreen));
     $('projectBrowserFullscreen').title = label;
+    $('projectBrowserFullscreenIcon').setAttribute('d', fullscreen
+      ? 'M3 8h5V3M21 8h-5V3M3 16h5v5M21 16h-5v5'
+      : 'M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5');
     pushBounds();
   };
-  $('projectBrowserViewport').onchange = async event => {
-    const value = event.target.value;
+  async function setViewport(value) {
     const match = /^(\d+)x(\d+)$/.exec(value);
     const result = report(await command('viewport', {
       pageId: state?.activePageId,
       viewport: match ? { width: Number(match[1]), height: Number(match[2]) } : null,
     }));
     if (result.ok) { state = result.state; render(); }
+  }
+  $('projectBrowserViewport').onclick = () => {
+    const button = $('projectBrowserViewport');
+    const current = button.dataset.viewport || '';
+    void command('hide');
+    openActionMenu(button, ['', '390x844', '844x390', '768x1024'].map(value => ({
+      label: value ? value.replace('x', ' × ') : t('Responsive'),
+      current: value === current,
+      dataset: { viewport: value },
+      run: () => { void setViewport(value); },
+    })), null, { onClose: () => { void syncNativeAfterOverlay(); } });
   };
 
   function annotate(type) {
@@ -694,14 +770,15 @@ window.createProjectBrowser = ({ context, onAnnotations, setStatus, openFilePrev
   }
   $('projectBrowserAnnotateElement').onclick = () => annotate('element');
   $('projectBrowserAnnotateRegion').onclick = () => annotate('region');
-  $('projectAnnotationCancel').onclick = () => {
+  function cancelAnnotation() {
     annotationMode = false;
     selection = null;
     editor.hidden = true;
     void command('annotation-mode', { pageId: state?.activePageId, enabled: false });
     render();
     void syncNativeAfterOverlay();
-  };
+  }
+  $('projectAnnotationCancel').onclick = cancelAnnotation;
   $('projectAnnotationEditor').onsubmit = async event => {
     event.preventDefault();
     if (!selection || busy) return;

@@ -101,6 +101,11 @@ back into Camellia history.
   counted terminal line per burst; `npm run dev:verbose` retains every raw line.
 - The embedded pages have no Node integration, no Camellia preload bridge and
   no shared renderer session.
+- The provider page and service-worker preloads replace
+  `navigator.setAppBadge()` and `navigator.clearAppBadge()` with resolved
+  no-ops. Electron otherwise forwards a site's unread count to Camellia's
+  Windows taskbar overlay, so a hidden Kimi page could leave a number that no
+  Camellia conversation explains and only a restart or page reload cleared.
 - Login, QR codes, cookies and site storage remain inside the provider
   partition. Camellia never reads or exports cookie values.
 - Main-frame navigation is restricted to each provider and its authentication

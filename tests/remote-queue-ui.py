@@ -85,8 +85,12 @@ window.dshDesktop.conversationCommand = async request => {
     if(action==='message-queue-edit-save') {
       if(!entry || entry.editToken!==payload.editToken) return {ok:false,error:'This edit is no longer active; reopen the message before saving'};
       savedQueueEdit=payload;
-      entry.text=payload.prompt.trim(); entry.state='queued'; delete entry.editToken; delete entry.editingBy;
+      entry.text=payload.prompt.trim();
+      entry.displayText=payload.prompt.replace(/\[Attachment #\d+\]/g,'').trim() || payload.prompt.trim();
+      entry.prompt=payload.preparedPrompt;
       if(payload.attachments) entry.attachments=payload.attachments;
+      else entry.attachments=entry.attachments||[];
+      entry.text=payload.prompt.trim(); entry.state='queued'; delete entry.editToken; delete entry.editingBy;
       queueState.queueVersion++;
       return {ok:true,...queueState};
     }
@@ -148,6 +152,8 @@ with sync_playwright() as p:
               'Review the completed results <img src=x onerror=alert(1)>',
               'Package the final files',
             ])
+            expect(queue.locator('.queue-text').nth(0)).to_have_attribute('title', 'Computer queued first')
+            expect(queue.locator('.queue-text').nth(1)).to_have_attribute('title', 'Review the completed results <img src=x onerror=alert(1)>')
             assert queue.locator('.queue-item').nth(0).get_attribute('data-source') == 'desktop'
             assert queue.locator('.queue-item').nth(1).get_attribute('data-source') == 'mobile'
             expect(queue.locator('.queue-item').nth(0).locator('.queue-index').first).to_have_text('Computer queued 1')
@@ -161,6 +167,17 @@ with sync_playwright() as p:
             expect(queue).to_be_visible()
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
             assert queue.evaluate('(element) => element.scrollWidth <= element.clientWidth')
+            short = queue.locator('.queue-text').nth(0)
+            assert short.evaluate('(element) => element.scrollWidth <= element.clientWidth')
+            short.hover()
+            page.wait_for_timeout(400)
+            expect(page.locator('#camelliaTooltip')).to_be_hidden()
+            truncated = queue.locator('.queue-text').nth(1)
+            assert truncated.evaluate('(element) => element.scrollWidth > element.clientWidth')
+            truncated.hover()
+            expect(page.locator('#camelliaTooltip')).to_have_text('Review the completed results <img src=x onerror=alert(1)>')
+            expect(page.locator('#camelliaTooltip')).not_to_contain_text('notes.txt')
+            page.mouse.move(0, 0)
             page.locator('.input-zone').screenshot(path=str(repo / 'artifacts' / f'remote-queue-narrow-{theme}.png'), animations='disabled')
             page.set_viewport_size({'width': 1100, 'height': 820})
 
@@ -170,8 +187,8 @@ with sync_playwright() as p:
             queue.locator('.queue-edit').nth(1).click()
             editor = page.get_by_role('dialog', name='Edit queued message')
             expect(editor).to_contain_text('Mobile queued')
-            expect(editor.locator('.attachment-ref-chip')).to_contain_text('notes.txt')
-            expect(editor.get_by_role('textbox')).to_have_value('Review the completed results <img src=x onerror=alert(1)>')
+            expect(editor.locator('.attachment-editor-detached .attachment-ref-chip')).to_contain_text('notes.txt')
+            assert page.evaluate("document.querySelector('.queue-editor > form > textarea').value") == 'Review the completed results <img src=x onerror=alert(1)>'
             editor.get_by_role('textbox').fill('Phone revised on computer')
             editor.get_by_role('button', name='Cancel', exact=True).click()
             expect(queue.locator('.queue-text').nth(1)).to_have_text('Review the completed results <img src=x onerror=alert(1)>')
@@ -183,29 +200,67 @@ with sync_playwright() as p:
             expect(page.locator('#input')).to_have_value('Keep my unsent draft')
             assert page.evaluate("queueState.queue[1].source==='mobile' && queueState.queue[1].order===2 && queueState.queue[1].attachments[0].name==='notes.txt'")
 
-            # The editor can add a file, renders it as a chip, and saves the
-            # new attachment list with a prompt rebuilt from those files.
+            # Pasted files render as inline chips, and saving rebuilds the
+            # prompt from the resulting attachment list.
             page.evaluate("queueState.queue[1].state='queued'")
             queue.locator('.queue-edit').nth(1).click()
-            expect(editor.locator('.attachment-ref-chip')).to_contain_text('notes.txt')
+            expect(editor.locator('.attachment-editor-detached .attachment-ref-chip')).to_contain_text('notes.txt')
             page.evaluate('''() => {
               const area=document.querySelector('.queue-editor .attachment-editor');
               area.focus();
               const selection=getSelection();
-              selection.selectAllChildren(area); selection.collapseToEnd();
+              const range=document.createRange();
+              range.selectNodeContents(area); range.collapse(false);
+              selection.removeAllRanges(); selection.addRange(range);
+              const data=new DataTransfer();
+              data.items.add(new File([new Uint8Array([1,2,3])],'queued-added.txt',{type:'text/plain'}));
+              area.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));
             }''')
-            editor.get_by_role('button', name='Add attachments').click()
-            expect(editor.locator('.attachment-ref-chip')).to_contain_text(['notes.txt', 'queued-added.txt'])
-            assert page.evaluate("document.querySelector('.queue-editor textarea').value.endsWith('[Attachment #2]')")
+            page.wait_for_function("document.querySelector('.queue-editor .attachment-editor').textContent.includes('queued-added.txt')")
+            expect(editor.locator('.attachment-editor .attachment-ref-chip')).to_contain_text('queued-added.txt')
+            assert page.evaluate("[...document.querySelectorAll('.queue-editor .attachment-ref-chip')].map(chip=>chip.dataset.tooltip)") == ['notes.txt', 'D:/Fixture/queued-added.txt']
+            expect(editor.get_by_role('button', name='Add attachments')).to_have_count(0)
             editor.get_by_role('button', name='Save', exact=True).click()
             expect(editor).to_have_count(0)
             assert page.evaluate("savedQueueEdit.attachments.map(file=>file.name).join(',')") == 'notes.txt,queued-added.txt'
-            assert page.evaluate("savedQueueEdit.prompt.endsWith('[Attachment #2]')")
+            assert page.evaluate("savedQueueEdit.prompt.includes('[Attachment #2]')")
             assert page.evaluate("savedQueueEdit.preparedPrompt.includes('queued-added.txt')")
             assert page.evaluate("savedQueueEdit.preparedPrompt.includes('/Fixture/notes.txt')") is False
 
+            # The same dropped-bytes path used by "edit my message" must add a
+            # queue attachment at the current caret.
+            page.evaluate("queueState.queue[1].state='queued'")
+            queue.locator('.queue-edit').nth(1).click()
+            page.evaluate('''() => {
+              const area=document.querySelector('.queue-editor .attachment-editor');
+              area.focus();
+              const selection=getSelection();
+              const range=document.createRange();
+              range.selectNodeContents(area); range.collapse(false);
+              selection.removeAllRanges(); selection.addRange(range);
+              const data=new DataTransfer();
+              data.items.add(new File([new Uint8Array([1,2,3])],'dropped.pdf',{type:'application/pdf'}));
+              document.querySelector('.queue-editor form')
+                .dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:data}));
+            }''')
+            page.wait_for_function("document.querySelector('.queue-editor .attachment-editor').textContent.includes('dropped.pdf')")
+            editor.get_by_role('button', name='Cancel', exact=True).click()
+
+            # A legacy file without an inline label stays in the compact tray
+            # and Backspace/Delete removes the focused chip without hovering.
+            page.evaluate("queueState.queue[1].state='queued'")
+            queue.locator('.queue-edit').nth(1).click()
+            expect(editor.locator('.attachment-editor-detached .attachment-ref-chip')).to_contain_text('notes.txt')
+            editor.locator('.attachment-editor-detached .attachment-ref-chip').focus()
+            page.keyboard.press('Backspace')
+            expect(editor.locator('.attachment-editor-detached .attachment-ref-chip')).to_have_count(0)
+            editor.get_by_role('button', name='Save', exact=True).click()
+            expect(editor).to_have_count(0)
+            assert page.evaluate("queueState.queue[1].attachments.map(file=>file.name).join(',')") == 'queued-added.txt'
+            assert page.evaluate("queueState.queue[1].text.includes('notes.txt')") is False
+
             # The editor's own paste path adds files at its caret and keeps
-            # attachment rows compact, without a duplicate remove.
+            # attachment rows compact.
             page.evaluate("queueState.queue[1].state='queued'")
             queue.locator('.queue-edit').nth(1).click()
             page.evaluate('''() => {
@@ -219,13 +274,13 @@ with sync_playwright() as p:
             }''')
             page.wait_for_function("document.querySelector('.queue-editor .attachment-editor').textContent.includes('queued-pasted.png')")
             expect(editor.locator('.attachment-ref-chip').last).to_contain_text('queued-pasted.png')
-            expect(editor.locator('.attachment-ref-remove')).to_have_count(0)
+            expect(editor.locator('.attachment-editor .attachment-ref-remove')).to_have_count(0)
             expect(editor.locator('.attachment-ref-name').filter(has_text='queued-pasted.png')).to_be_visible()
             editor.screenshot(path=str(repo / 'artifacts' / f'queue-editor-paste-{theme}.png'), animations='disabled')
             editor.get_by_role('button', name='Save', exact=True).click()
             expect(editor).to_have_count(0)
             assert page.evaluate("savedQueueEdit.attachments.at(-1).name") == 'queued-pasted.png'
-            assert page.evaluate("savedQueueEdit.prompt.includes('[Attachment #3]')")
+            assert page.evaluate("savedQueueEdit.prompt.includes('[Attachment #2]')")
             assert page.evaluate("savedClipboardImage.type") == 'image/png'
 
             page.evaluate("queueState.queue[1].state='queued'")

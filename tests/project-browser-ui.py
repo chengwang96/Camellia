@@ -22,13 +22,25 @@ bridge += r"""(() => {
     tabs:[{pageId:1,kind:'project',url:'http://localhost:3000/',title:'Fixture project',loading:false,error:'',
       canGoBack:false,canGoForward:false,viewport:null}], annotations:[],
     discovery:{candidates:[{id:'42:4173',url:'http://127.0.0.1:4173/',title:'Conversation project',
-      port:4173,pid:42,processName:'node.exe',status:200,relation:'conversation',
-      reason:'Linked from this conversation',score:200}],scanning:false,lastRunAt:0,error:''}};
+      port:4173,pid:42,processName:'node.exe',status:200,runtimeState:'running',relation:'conversation',
+      reason:'Linked from this conversation',score:200},
+      {id:'workspace:stopped',url:'',title:'Stopped demo',port:null,pid:null,processName:'',status:0,runtimeState:'stopped',
+        relation:'workspace',reason:'Project in this workspace',score:45,startCwd:'D:/work/stopped',startScript:'dev'}],scanning:false,lastRunAt:0,error:''}};
   window.projectPublicState = () => ({ok:true,state:JSON.parse(JSON.stringify(window.projectState))});
   window.dshDesktop.projectBrowserCommand = async (action, payload) => {
     window.projectCommands.push({action,payload});
     const state = window.projectState;
     if (action === 'state' || action === 'discover') return window.projectPublicState();
+    if (action === 'start-project') {
+      const candidate = state.discovery.candidates.find(item => item.id === payload.candidateId);
+      if (candidate) { candidate.runtimeState = 'starting'; candidate.pid = 12345; }
+      return {ok:true,...window.projectPublicState()};
+    }
+    if (action === 'stop-project') {
+      const candidate = state.discovery.candidates.find(item => item.id === payload.candidateId);
+      if (candidate) candidate.runtimeState = 'stopping';
+      return {ok:true,...window.projectPublicState()};
+    }
     if (action === 'hide') { state.visible = false; return {ok:true}; }
     if (action === 'bounds') return {ok:true};
     if (action === 'annotation-mode') return {ok:true};
@@ -97,6 +109,28 @@ def assert_tab_centers(page):
     assert offsets and max(offsets) <= 1, offsets
 
 
+def assert_file_action_centers(page):
+    metrics = page.locator('#fileViewerReveal, #fileViewerExternal').evaluate_all("""buttons => buttons.map(button => {
+      const box = button.getBoundingClientRect();
+      const icon = button.querySelector('svg').getBoundingClientRect();
+      const style = getComputedStyle(button);
+      return {id:button.id, dx:(icon.x + icon.width / 2) - (box.x + box.width / 2),
+        dy:(icon.y + icon.height / 2) - (box.y + box.height / 2), padding:style.padding,
+        width:box.width, height:box.height, iconDisplay:getComputedStyle(button.querySelector('svg')).display};
+    })""")
+    for metric in metrics:
+        assert abs(metric['dx']) <= 1 and abs(metric['dy']) <= 1, metrics
+
+
+def close_tab(tab):
+    tab.hover()
+    close = tab.locator('.workspace-tab-close')
+    expect(close).to_be_visible()
+    bounds = close.bounding_box()
+    assert bounds and bounds['width'] >= 30 and bounds['height'] >= 30, bounds
+    close.click()
+
+
 def check(browser, width, height):
     page = browser.new_page(viewport={'width': width, 'height': height}, reduced_motion='reduce')
     errors = []
@@ -157,8 +191,62 @@ def check(browser, width, height):
         page.set_viewport_size({'width': width, 'height': height})
         page.locator('#projectBrowserToggle').click()
     expect(page.locator('#projectLauncher')).to_be_visible()
-    expect(page.locator('#projectLauncherList .project-discovery-item')).to_have_count(1)
-    page.locator('#projectLauncherList .project-discovery-item').click()
+    expect(page.locator('#projectLauncherRefresh')).to_have_text('')
+    expect(page.locator('#projectLauncherRefresh svg')).to_be_visible()
+    page.evaluate("window.CamelliaProjectPreview.__test.getState().discovery.scanning = true; window.CamelliaProjectPreview.__test.render()")
+    expect(page.locator('#projectLauncherStatus')).to_have_text('')
+    expect(page.locator('#projectLauncherRefresh')).to_have_attribute('aria-busy', 'true')
+    assert page.evaluate("document.querySelector('#projectLauncherRefresh').classList.contains('is-refreshing')")
+    page.evaluate("window.CamelliaProjectPreview.__test.getState().discovery.scanning = false; window.CamelliaProjectPreview.__test.render()")
+    expect(page.locator('#projectLauncherList .project-discovery-item')).to_have_count(2)
+    expect(page.locator('#projectLauncherList .project-runtime-status.is-running')).to_have_text('Running')
+    expect(page.locator('#projectLauncherList .project-runtime-status.is-running')).to_have_attribute('title', 'Running · HTTP 200')
+    stopped = page.locator('#projectLauncherList .project-discovery-item.is-stopped')
+    expect(stopped).to_contain_text('Stopped demo')
+    expect(stopped.locator('.project-runtime-status')).to_have_text('Stopped')
+    assert not page.evaluate("projectCommands.some(row => row.action === 'start-project')")
+    stopped.locator('.project-discovery-start').click()
+    expect(page.locator('#projectLauncherList .project-runtime-status.is-starting')).to_have_text('Starting…')
+    starting = page.locator('#projectLauncherList .project-discovery-item.is-starting')
+    expect(starting.locator('.project-discovery-start')).to_have_count(0)
+    assert starting.inner_text().count('Starting…') == 1
+    assert page.evaluate("projectCommands.filter(row => row.action === 'start-project').length === 1")
+    running = page.locator('#projectLauncherList .project-discovery-item.is-running')
+    expect(running.locator('.project-discovery-stop')).to_have_text('Stop')
+    expect(running.locator('.project-discovery-stop')).to_have_attribute('title', 'Stop project')
+    running.locator('.project-discovery-stop').click()
+    expect(page.locator('#projectLauncherList .project-runtime-status.is-stopping')).to_have_text('Stopping…')
+    expect(page.locator('#projectLauncherList .project-discovery-stop')).to_have_count(0)
+    stopping = page.locator('#projectLauncherList .project-discovery-item.is-stopping')
+    expect(stopping.locator('.project-discovery-start')).to_have_count(0)
+    assert stopping.inner_text().count('Stopping…') == 1
+    if width == 390:
+        page.screenshot(path=str(preview / 'project-launcher-stopping-390x844.png'), animations='disabled')
+    assert page.evaluate("projectCommands.filter(row => row.action === 'stop-project').length === 1")
+    assert not page.evaluate("projectCommands.some(row => row.action === 'open' && row.payload.url === 'http://127.0.0.1:4173/')")
+    page.evaluate("""() => {
+      const candidate = window.CamelliaProjectPreview.__test.getState().discovery.candidates.find(row => row.id === '42:4173');
+      candidate.runtimeState = 'stopped';
+      candidate.remembered = true;
+      candidate.pid = null;
+      window.CamelliaProjectPreview.__test.render();
+    }""")
+    remembered = page.locator('#projectLauncherList [data-project-url="http://127.0.0.1:4173/"]')
+    expect(remembered.locator('.project-runtime-status')).to_have_text('Stopped')
+    expect(remembered.locator('.project-discovery-start')).to_have_text('Start')
+    if width == 390:
+        page.screenshot(path=str(preview / 'project-launcher-stopped-390x844.png'), animations='disabled')
+    remembered.locator('.project-discovery-start').click()
+    expect(remembered.locator('.project-runtime-status')).to_have_text('Starting…')
+    expect(remembered.locator('.project-discovery-start')).to_have_count(0)
+    assert remembered.inner_text().count('Starting…') == 1
+    assert page.evaluate("projectCommands.filter(row => row.action === 'start-project').length === 2")
+    page.evaluate("""() => {
+      const candidate = window.CamelliaProjectPreview.__test.getState().discovery.candidates.find(row => row.id === '42:4173');
+      candidate.runtimeState = 'running';
+      window.CamelliaProjectPreview.__test.render();
+    }""")
+    page.locator('#projectLauncherList .project-discovery-item.is-running .project-discovery-summary').click()
     expect(page.locator('#projectBrowserPanel')).to_be_visible()
     expect(page.locator('#projectLauncher')).to_be_hidden()
     expect(page.locator('#projectBrowserUrl')).to_have_value('http://127.0.0.1:4173/')
@@ -206,12 +294,30 @@ def check(browser, width, height):
     expect(page.locator('#projectBrowserPanel')).to_be_visible()
     expect(page.locator('#projectLauncher')).to_be_hidden()
     expect(page.locator('#fileViewer')).to_be_visible()
+    expect(page.locator('#fileViewerMeta')).to_be_hidden()
+    assert_file_action_centers(page)
+    if width == 390:
+        page.locator('.file-viewer-actions').screenshot(path=str(preview / 'file-preview-actions-390.png'), animations='disabled')
     expect(page.locator('.workspace-tab[data-kind="file"]')).to_have_count(1)
     workspace_bounds = page.locator('#projectBrowserPanel').bounding_box()
     assert abs(workspace_bounds['height'] - height) <= 1, workspace_bounds
     assert abs(workspace_bounds['y']) <= 1, workspace_bounds
     expect(page.locator('#fileViewerClose')).to_be_hidden()
-    page.locator('.workspace-tab.is-active .workspace-tab-close').click()
+    active_tab = page.locator('.workspace-tab.is-active')
+    active_close = active_tab.locator('.workspace-tab-close')
+    expect(active_close).to_be_hidden()
+    rest_bounds = active_tab.bounding_box()
+    close_bounds = active_close.bounding_box()
+    assert close_bounds['width'] >= 30 and close_bounds['height'] >= 30, close_bounds
+    if width == 390:
+        page.locator('#projectBrowserClose').screenshot(path=str(preview / 'project-workspace-close-390.png'), animations='disabled')
+        page.locator('#projectBrowserTabs').screenshot(path=str(preview / 'project-tabs-rest-390.png'), animations='disabled')
+    active_tab.hover()
+    expect(active_close).to_be_visible()
+    assert abs(active_tab.bounding_box()['width'] - rest_bounds['width']) <= 1
+    if width == 390:
+        page.locator('#projectBrowserTabs').screenshot(path=str(preview / 'project-tabs-hover-390.png'), animations='disabled')
+    active_close.click()
     expect(page.locator('.workspace-tab[data-kind="file"]')).to_have_count(0)
     page.evaluate("window.CamelliaProjectPreview.openFile('C:/fixture/readme.md')")
     expect(page.locator('#fileViewer')).to_be_visible()
@@ -235,11 +341,11 @@ def check(browser, width, height):
     expect(page.locator('.workspace-tab[data-kind="file"]')).to_have_count(3)
     page.locator('.workspace-tab[data-kind="file"]').last.click(button='middle')
     expect(page.locator('.workspace-tab[data-kind="file"]')).to_have_count(2)
-    page.locator('.workspace-tab[data-kind="file"]').first.locator('.workspace-tab-close').click()
+    close_tab(page.locator('.workspace-tab[data-kind="file"]').first)
     expect(page.locator('.workspace-tab[data-kind="file"]')).to_have_count(1)
     page.locator('.workspace-tab[data-kind="file"]').first.locator('.workspace-tab-label').click()
     expect(page.locator('#fileViewerClose')).to_be_hidden()
-    page.locator('.workspace-tab.is-active .workspace-tab-close').click()
+    close_tab(page.locator('.workspace-tab.is-active'))
     expect(page.locator('.workspace-tab[data-kind="file"]')).to_have_count(0)
     page.evaluate("""() => {
       const artifact = document.createElement('button');
@@ -315,14 +421,56 @@ def check(browser, width, height):
     expect(page.locator('.workspace-tab[data-kind="project"]')).to_have_count(1)
     page.locator('.workspace-tab[data-kind="project"][data-id="1"]').locator('.workspace-tab-label').click()
     expect(page.locator('#projectBrowserTools')).to_be_visible()
-    page.locator('#projectBrowserViewport').select_option('390x844')
+    toolbar_alignment = page.evaluate("""() => {
+      const nav = document.querySelector('#projectBrowserNav').getBoundingClientRect();
+      const tools = document.querySelector('#projectBrowserTools').getBoundingClientRect();
+      return {delta:Math.abs(nav.top - tools.top), scrollWidth:document.querySelector('#projectBrowserToolbar').scrollWidth};
+    }""")
+    assert toolbar_alignment['delta'] <= 1, toolbar_alignment
+    page.screenshot(path=str(preview / f'project-toolbar-{width}x{height}.png'), animations='disabled')
+    page.locator('#projectBrowserViewport').click()
+    viewport_menu = page.locator('.action-menu[role="menu"]')
+    expect(viewport_menu).to_be_visible()
+    expect(viewport_menu.locator('[role="menuitem"]')).to_have_count(4)
+    expect(page.locator('#projectBrowserViewport')).to_have_attribute('aria-expanded', 'true')
+    viewport_menu.locator('[data-viewport="390x844"]').click()
+    expect(page.locator('#projectBrowserViewport')).to_have_attribute('aria-expanded', 'false')
+    expect(page.locator('#projectBrowserViewportLabel')).to_have_text('390 × 844')
+    page.locator('#projectBrowserViewport').click()
+    page.keyboard.press('Escape')
+    expect(page.locator('.action-menu[role="menu"]')).to_have_count(0)
+    expect(page.locator('#projectBrowserViewport')).to_have_attribute('aria-expanded', 'false')
+    expect(page.locator('#projectBrowserViewport')).to_be_focused()
     assert page.evaluate("projectCommands.some(row => row.action === 'viewport' && row.payload.viewport.width === 390 && row.payload.viewport.height === 844)")
-    page.locator('#projectBrowserFullscreen').click()
+    fullscreen_button = page.locator('#projectBrowserFullscreen')
+    fullscreen_icon = page.locator('#projectBrowserFullscreenIcon')
+    enter_icon = fullscreen_icon.get_attribute('d')
+    expect(fullscreen_button).to_have_attribute('aria-label', 'Fullscreen')
+    expect(fullscreen_button).to_have_attribute('aria-pressed', 'false')
+    if width == 390:
+        fullscreen_button.screenshot(path=str(preview / 'project-fullscreen-enter-390.png'), animations='disabled')
+    fullscreen_button.click()
     assert page.locator('#projectBrowserPanel').evaluate("node => node.classList.contains('is-fullscreen')")
-    page.locator('#projectBrowserFullscreen').click()
+    expect(fullscreen_button).to_have_attribute('aria-label', 'Exit fullscreen')
+    expect(fullscreen_button).to_have_attribute('aria-pressed', 'true')
+    exit_icon = fullscreen_icon.get_attribute('d')
+    assert exit_icon != enter_icon
+    if width == 390:
+        fullscreen_button.screenshot(path=str(preview / 'project-fullscreen-exit-390.png'), animations='disabled')
+    fullscreen_button.click()
+    expect(fullscreen_button).to_have_attribute('aria-label', 'Fullscreen')
+    expect(fullscreen_button).to_have_attribute('aria-pressed', 'false')
+    assert fullscreen_icon.get_attribute('d') == enter_icon
+    assert not page.locator('#projectBrowserPanel').evaluate("node => node.classList.contains('is-fullscreen')")
 
     page.locator('#projectBrowserAnnotateElement').click()
     assert page.evaluate("projectCommands.some(row => row.action === 'annotation-mode' && row.payload.enabled && row.payload.type === 'element')")
+    page.keyboard.press('Escape')
+    expect(page.locator('#projectBrowserPanel')).to_be_visible()
+    assert page.evaluate("projectCommands.some(row => row.action === 'annotation-mode' && row.payload.enabled === false)")
+    page.keyboard.press('Escape')
+    expect(page.locator('#projectBrowserPanel')).to_be_visible()
+    page.locator('#projectBrowserAnnotateElement').click()
     page.evaluate("""() => window.receiveProjectSelection({
       sessionId:'shared-fixture', pageId:1,
       selection:{type:'element',url:'http://localhost:3000/',rect:{x:20,y:400,width:350,height:48},
@@ -349,7 +497,7 @@ def check(browser, width, height):
         page.locator('#projectAnnotationTray > summary').click()
     bounds = page.locator('#projectBrowserPanel').bounding_box()
     assert bounds['width'] <= width and bounds['height'] <= height, (width, height, bounds)
-    page.locator('.workspace-tab[data-kind="project"] .workspace-tab-close').click()
+    close_tab(page.locator('.workspace-tab[data-kind="project"]'))
     expect(page.locator('#projectBrowserPanel')).to_be_hidden()
     assert page.evaluate("projectState.visible === false")
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
@@ -369,19 +517,19 @@ def check_last_local_tabs(browser):
     page.evaluate("window.CamelliaProjectPreview.openFile('C:/fixture/last.md')")
     expect(page.locator('#fileViewer')).to_be_visible()
     expect(page.locator('.workspace-tab[data-kind="file"]')).to_have_count(1)
-    page.locator('.workspace-tab[data-kind="file"] .workspace-tab-close').click()
+    close_tab(page.locator('.workspace-tab[data-kind="file"]'))
     expect(page.locator('#projectBrowserPanel')).to_be_hidden()
     page.evaluate("window.CamelliaProjectPreview.openNewTab()")
     expect(page.locator('#projectBrowserPanel')).to_be_visible()
     expect(page.locator('.workspace-tab[data-kind="home"]')).to_have_count(1)
-    page.locator('.workspace-tab[data-kind="home"] .workspace-tab-close').click()
+    close_tab(page.locator('.workspace-tab[data-kind="home"]'))
     expect(page.locator('#projectBrowserPanel')).to_be_hidden()
     page.evaluate("window.CamelliaProjectPreview.openNewTab()")
     page.locator('#projectHomeBrowser').click()
     page.locator('#projectHomeBrowserUrl').fill('https://example.com/')
     page.locator('#projectHomeBrowserForm button[type="submit"]').click()
     expect(page.locator('.workspace-tab[data-kind="browser"]')).to_have_count(1)
-    page.locator('.workspace-tab[data-kind="browser"] .workspace-tab-close').click()
+    close_tab(page.locator('.workspace-tab[data-kind="browser"]'))
     expect(page.locator('#projectBrowserPanel')).to_be_hidden()
     assert errors == [], errors
     page.close()

@@ -64,11 +64,14 @@ with sync_playwright() as playwright:
         # Keyboard activation uses the same handler as a click, with no page navigation.
         link.focus()
         page.keyboard.press('Enter')
+        page.wait_for_function('path => previewRequests.includes(path)', arg=doc_path)
         expect(page.locator('#fileViewer')).to_be_visible()
         expect(page.locator('#fileViewerTitle')).to_have_text('configuration.md')
-        expect(page.locator('#fileViewerMeta')).to_contain_text(f'{doc_path}:{doc_line}')
+        expect(page.locator('#fileViewerMeta')).to_be_hidden()
+        expect(page.locator('#fileViewerMeta')).to_have_text('')
         expect(page.locator(f'.file-preview-markdown h3[data-preview-line="{doc_line}"]')).to_be_in_viewport()
-        assert page.evaluate('previewRequests') == [doc_path]
+        requests = page.evaluate('previewRequests')
+        assert requests == [doc_path], requests
         assert page.url == original_url
         page.screenshot(path=str(screenshots / f'chat-markdown-preview-{theme}.png'), animations='disabled')
         page.locator('#fileViewerClose').click()

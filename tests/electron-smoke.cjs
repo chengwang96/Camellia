@@ -538,7 +538,8 @@ async function main() {
     })()`);
     assert.ok(webSurface, 'The Web surface did not become visible');
     assert.equal(webSurface.state.provider, 'deepseek');
-    assert.deepEqual(webSurface.options.map(option => option[0]), ['deepseek', 'kimi', 'doubao']);
+    assert.deepEqual(webSurface.options.map(option => option[0]),
+      ['deepseek', 'kimi', 'doubao', 'qwen', 'yuanbao']);
     assert.equal(await home.webContents.executeJavaScript("document.querySelector('#engineSwitch').hidden"), true);
     assert.equal(await home.webContents.executeJavaScript("document.querySelector('#webProviderButton').hidden"), false);
     assert.equal(await home.webContents.executeJavaScript("document.querySelector('#webProviderLabel').textContent"), 'DeepSeek Web');
@@ -594,7 +595,7 @@ async function main() {
     const recordSwitchLoad = () => { switchPageLoads++; };
     home.webContents.on('dom-ready', recordSwitchLoad);
     Menu.getApplicationMenu().items.find(item => item.label === 'Engine').submenu.items.find(item => item.label === 'Switch to DSH').click();
-    await waitWindow("document.body.dataset.harness === 'dsh' && typeof uiReady !== 'undefined' && uiReady && !loadingSession && !switchingEngine");
+    await waitWindow("document.body.dataset.harness === 'dsh' && typeof uiReady !== 'undefined' && uiReady && !loadingSession && !switchingEngine && currentModel === 'shared-api-a'");
     assert.equal(switchPageLoads, 0, 'The native engine menu must not reload the chat document');
     assert.equal(await home.webContents.executeJavaScript('context.sessionId'), 'switch-fixture-a');
     assert.equal(await home.webContents.executeJavaScript('currentModel'), 'shared-api-a');
@@ -604,7 +605,7 @@ async function main() {
     await home.webContents.executeJavaScript('window.dshDesktop.switchMode("home")'); await waitWindow("document.querySelector('#enterCodex')");
     await waitWindow("document.querySelector('#recentSessions .session-card[data-session-id=switch-fixture-a]')");
     await home.webContents.executeJavaScript("document.querySelector('#recentSessions .session-card[data-session-id=switch-fixture-a]').click()");
-    await waitWindow("document.body.dataset.harness === 'dsh' && typeof uiReady !== 'undefined' && uiReady && !loadingSession && context.sessionId === 'switch-fixture-a'");
+    await waitWindow("document.body.dataset.harness === 'dsh' && typeof uiReady !== 'undefined' && uiReady && !loadingSession && context.sessionId === 'switch-fixture-a' && currentModel === 'shared-api-a'");
     assert.equal((await home.webContents.executeJavaScript('chatApi.loadSession("switch-fixture-a")')).currentEngine, 'claude');
     assert.equal(await home.webContents.executeJavaScript('pendingSwitchFor()?.engine'), 'dsh');
     assert.match(await home.webContents.executeJavaScript("document.querySelector('#chat .switch-hint')?.textContent || ''"), /Next message continues with DeepSeek Harness/);
@@ -612,11 +613,11 @@ async function main() {
     assert.equal(await home.webContents.executeJavaScript('input.value'), 'Keep this unsent draft[Attachment #1]');
     switchPageLoads = 0;
     await home.webContents.executeJavaScript('openHistorySession("switch-fixture-b")');
-    await waitWindow("document.body.dataset.harness === 'claude' && typeof uiReady !== 'undefined' && uiReady && !loadingSession && context.sessionId === 'switch-fixture-b'");
+    await waitWindow("document.body.dataset.harness === 'claude' && typeof uiReady !== 'undefined' && uiReady && !loadingSession && context.sessionId === 'switch-fixture-b' && currentModel === 'shared-api-b'");
     assert.equal(await home.webContents.executeJavaScript('currentModel'), 'shared-api-b');
     assert.equal(await home.webContents.executeJavaScript('input.value'), '');
     await home.webContents.executeJavaScript('openHistorySession("switch-fixture-a")');
-    await waitWindow("document.body.dataset.harness === 'dsh' && typeof uiReady !== 'undefined' && uiReady && !loadingSession && context.sessionId === 'switch-fixture-a'");
+    await waitWindow("document.body.dataset.harness === 'dsh' && typeof uiReady !== 'undefined' && uiReady && !loadingSession && context.sessionId === 'switch-fixture-a' && currentModel === 'shared-api-a'");
     assert.equal(await home.webContents.executeJavaScript('currentModel'), 'shared-api-a');
     assert.equal(switchPageLoads, 0, 'Opening conversations with different saved engines must not reload the chat document');
     assert.equal(new URL(home.webContents.getURL()).searchParams.get('harness'), 'dsh');

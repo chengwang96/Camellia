@@ -49,6 +49,11 @@ recognised development-server command. A runtime name such as `node.exe` or a
 common port alone is insufficient. Camellia's own executables and process are
 excluded, and the root URL must return HTML; JSON-only and other non-HTML
 services are omitted. The bounded HTML response is used for the page title.
+Candidates that respond are labelled **Running**, with the HTTP status available
+in the status tooltip. Discovery never launches a project. Workspace manifests
+with a `dev` or `start` script are listed as **Stopped** when no matching server
+is running; **Start** is an explicit user action that runs the allowlisted npm
+script with the bundled Node.js runtime, without a shell, and records logs.
 
 `conversationContext` supplies the current workspace path and local URLs from
 up to 80 recent messages, capped at 300 KB of text. Results are cached for ten
@@ -85,11 +90,15 @@ without destroying its native view. File activation hides the native view and
 closes the Git surface before loading the selected file.
 
 The workspace is an in-flow right-hand column on desktop, with its own top tab
-strip and window controls. File tabs show only file actions, browser tabs show
+strip and window controls. Navigation and project tools share one single-row
+toolbar; narrow widths scroll it horizontally instead of wrapping. File tabs
+show only file actions, browser tabs show
 the address bar, and project tabs additionally show annotation and viewport
 tools. Small screens use an overlay while preserving access to the conversation
 drawer. Resize controls size the whole workspace, retain saved widths and
-respect narrow viewport bounds.
+respect narrow viewport bounds. The viewport selector uses the shared action
+menu; the native page is temporarily hidden while that menu is open and restored
+when it closes.
 
 ## Agent contract
 
@@ -123,7 +132,8 @@ that a visual issue was fixed.
 `src/main/project-browser-preload.js` supplies element and region selection.
 The main renderer owns the comment form, so page content never supplies a
 privileged editing surface. Short landscape layouts use a scrollable overlay;
-the native page is hidden while an annotation overlay is active.
+the native page is hidden while an annotation overlay is active. Escape cancels
+the active selection or annotation editor without closing the workspace.
 
 An annotation stores:
 

@@ -7,6 +7,7 @@ function extractionScript(provider, profileValue = null, options = {}) {
     id: provider.id,
     expectedSessions: options.expectedSessions === true,
     forceSync: options.forceSync === true,
+    retainSidebarUntilManual: options.retainSidebarUntilManual === true,
     history: provider.history,
     layout: {
       sidebarSelectors: provider.layout.sidebarSelectors,
@@ -24,6 +25,7 @@ function extractionScript(provider, profileValue = null, options = {}) {
     const root = document.documentElement;
     const hiddenBeforeMeasure = [...document.querySelectorAll('[data-camellia-web-site-sidebar]')];
     const rootHiddenBeforeMeasure = root.hasAttribute('data-camellia-web-hide-site-sidebar');
+    const hasRenderedHistory = root.hasAttribute('data-camellia-web-had-history');
     // Provider navigation is hidden from the first frame by the preload boot
     // CSS. It has to be laid out for one measurement pass; the decision below
     // restores the final state synchronously, before the browser paints.
@@ -96,6 +98,17 @@ function extractionScript(provider, profileValue = null, options = {}) {
           node = node.parentElement;
         }
       }
+    } else if (!cfg.forceSync && (hasRenderedHistory || cfg.retainSidebarUntilManual)) {
+      // Closing the last provider conversation is a history transition, not a
+      // sign-out or layout failure. Keep the provider sidebar hidden across
+      // that empty state instead of showing it again after the final delete.
+      root.setAttribute('data-camellia-web-hide-site-sidebar', '');
+      root.removeAttribute('data-camellia-web-site-sidebar-visible');
+      root.removeAttribute('data-camellia-web-empty-polls');
+      sidebarMarked = true;
+      for (const selector of cfg.layout.sidebarSelectors) {
+        try { document.querySelectorAll(selector).forEach(markSidebar); } catch {}
+      }
     } else if (cfg.forceSync
       || /(?:^|[./_-])(?:sign[-_]?in|login|log[-_]?in)(?:[./?#_-]|$)/i.test(location.href)
       || (!cfg.expectedSessions && !root.hasAttribute('data-camellia-web-hide-site-sidebar'))) {
@@ -122,6 +135,7 @@ function extractionScript(provider, profileValue = null, options = {}) {
         }
       }
     }
+    if (rows.length) root.setAttribute('data-camellia-web-had-history', '');
     let hiddenCount = 0;
     const hiddenNodes = new Set();
     const hide = node => {
@@ -187,7 +201,7 @@ function extractionScript(provider, profileValue = null, options = {}) {
   })()`;
 }
 
-function sessionActionScript(provider, { sessionId, action, value = '', autoConfirm = true }) {
+function sessionActionScript(provider, { sessionId, action, value = '', autoConfirm = true, batch = false }) {
   const labels = provider.sessionActions?.labels?.[action];
   if (!labels?.length) return null;
   const config = JSON.stringify({
@@ -196,11 +210,13 @@ function sessionActionScript(provider, { sessionId, action, value = '', autoConf
     idAttribute: provider.history.idAttribute,
     urlTemplate: provider.history.urlTemplate,
     moreSelector: provider.sessionActions.moreSelector,
+    menuSelector: provider.sessionActions.menuSelector || '',
     labels,
     action,
     value: String(value || ''),
     sessionId: String(sessionId || ''),
     autoConfirm: autoConfirm !== false,
+    batch: batch === true,
   });
   return `(async () => {
     const cfg = ${config};
@@ -209,6 +225,18 @@ function sessionActionScript(provider, { sessionId, action, value = '', autoConf
       && getComputedStyle(node).display !== 'none'
       && getComputedStyle(node).visibility !== 'hidden');
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const dismissMenus = () => {
+      for (const node of document.querySelectorAll(
+        '[role="menu"], [class*="dropdown"], [class*="popover"], [class*="menu"]')) {
+        if (!visible(node)) continue;
+        const label = clean(node.textContent);
+        if (!/删除|重命名|置顶|分享|delete|rename|pin|share/i.test(label)) continue;
+        node.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true,
+        }));
+        if (visible(node)) node.style.setProperty('display', 'none', 'important');
+      }
+    };
     const waitFor = async (find, timeout = 1800) => {
       const started = Date.now();
       do {
@@ -239,9 +267,26 @@ function sessionActionScript(provider, { sessionId, action, value = '', autoConf
         } catch { return false; }
       });
       if (!anchor) throw new Error('Conversation item was not found on the official page.');
-      const item = anchor.closest('.next-sidebar-history-item') || anchor;
-      const more = item.querySelector(cfg.moreSelector) || anchor.querySelector(cfg.moreSelector);
+      let item = anchor.closest('.next-sidebar-history-item') || anchor;
+      let more = item.querySelector(cfg.moreSelector) || anchor.querySelector(cfg.moreSelector);
+      if (!more) {
+        if (cfg.batch) {
+          more = document.querySelector(cfg.moreSelector);
+          item = more?.closest('.next-sidebar-history-item') || more;
+        }
+      }
       if (!more) throw new Error('Conversation actions were not found on the official page.');
+      if (!anchor.getClientRects().length && cfg.batch) {
+        const alternate = [...document.querySelectorAll(cfg.anchorSelector)].find(node => {
+          const url = urlFor(node);
+          if (!url) return false;
+          try {
+            const match = new RegExp(cfg.idPattern).exec(url.pathname);
+            return match && match[1] === cfg.sessionId;
+          } catch { return false; }
+        });
+        if (alternate) item = alternate.closest('.next-sidebar-history-item') || alternate;
+      }
       const preventNavigation = event => event.preventDefault();
       anchor.addEventListener('click', preventNavigation, true);
       try {
@@ -249,15 +294,25 @@ function sessionActionScript(provider, { sessionId, action, value = '', autoConf
       } finally {
         setTimeout(() => anchor.removeEventListener('click', preventNavigation, true), 0);
       }
-      const candidateSelector = '[role="menuitem"], [role="option"], [class*="menu"], [class*="dropdown"], [tabindex], button, li';
+      const candidateSelector = cfg.menuSelector
+        ? cfg.menuSelector + ' [role="menuitem"], ' + cfg.menuSelector + ' [role="option"], '
+          + cfg.menuSelector + ' button, ' + cfg.menuSelector + ' li, ' + cfg.menuSelector
+        : '[role="menuitem"], [role="option"], [class*="menu"], [class*="dropdown"], [tabindex], button, li';
       const actionItem = await waitFor(() => {
         const candidates = [...document.querySelectorAll(candidateSelector)]
           .filter(node => visible(node) && !node.disabled && node.getAttribute('aria-disabled') !== 'true');
-        return candidates.find(node => cfg.labels.includes(clean(node.textContent)))
-          || candidates.find(node => cfg.labels.some(label => clean(node.textContent).startsWith(label)
-            && clean(node.textContent).length <= label.length + 8 && node.children.length <= 2));
+        const exact = candidates.find(node => cfg.labels.includes(clean(node.textContent)));
+        if (exact) return exact;
+        const near = candidates.find(node => cfg.labels.some(label => clean(node.textContent).startsWith(label)
+          && clean(node.textContent).length <= label.length + 8 && node.children.length <= 2));
+        if (!cfg.batch) return near;
+        return near && /button|menuitem|option|item/i.test(
+          [near.getAttribute('role'), ...near.classList].filter(Boolean).join(' ')) ? near : null;
       });
-      if (!actionItem) throw new Error('The website did not expose the ' + cfg.action + ' action.');
+      if (!actionItem) {
+        dismissMenus();
+        throw new Error('The website did not expose the ' + cfg.action + ' action.');
+      }
       actionItem.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
 
       if (cfg.action === 'pin' || cfg.action === 'share') {
@@ -327,12 +382,14 @@ function sessionActionScript(provider, { sessionId, action, value = '', autoConf
             || !anchor.isConnected || !visible(anchor), 60000);
         }
         const confirmed = Boolean(await waitFor(() => !anchor.isConnected || !visible(anchor), 1600));
+        if (cfg.batch && !confirmed) dismissMenus();
         await sleep(150);
         return { ok: true, action: cfg.action, confirmed };
       }
 
       throw new Error('Unsupported conversation action.');
     } catch (error) {
+      dismissMenus();
       return { ok: false, error: error.message };
     }
   })()`;

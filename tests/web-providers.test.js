@@ -18,14 +18,54 @@ test('web providers use separate persistent sessions and official entry pages', 
   assert.match(PROVIDERS.deepseek.partition, /^persist:/);
   assert.match(PROVIDERS.kimi.partition, /^persist:/);
   assert.match(PROVIDERS.doubao.partition, /^persist:/);
-  assert.equal(new Set([PROVIDERS.deepseek.partition, PROVIDERS.kimi.partition, PROVIDERS.doubao.partition]).size, 3);
-  for (const provider of [PROVIDERS.deepseek, PROVIDERS.kimi, PROVIDERS.doubao]) {
+  assert.equal(new Set([PROVIDERS.deepseek.partition, PROVIDERS.kimi.partition,
+    PROVIDERS.doubao.partition, PROVIDERS.qwen.partition, PROVIDERS.yuanbao.partition]).size, 5);
+  for (const provider of [PROVIDERS.deepseek, PROVIDERS.kimi, PROVIDERS.doubao,
+    PROVIDERS.qwen, PROVIDERS.yuanbao]) {
     assert.ok(provider.layout.readySelectors.length > 0);
     assert.ok(provider.history.anchorSelector.length > 0);
   }
   assert.equal(PROVIDERS.deepseek.webRTCIPHandlingPolicy, undefined);
   assert.equal(PROVIDERS.kimi.webRTCIPHandlingPolicy, 'disable_non_proxied_udp');
   assert.equal(providerFor('unknown'), null);
+});
+
+test('Qwen and Yuanbao use their official conversation URLs', () => {
+  const qwen = PROVIDERS.qwen;
+  assert.equal(qwen.startUrl, 'https://www.qianwen.com/');
+  assert.equal(activeSessionId(qwen, 'https://chat.qwen.ai/c/4fbc7f0d9f2a4b3c8d5e6f708192a3b4'), '4fbc7f0d9f2a4b3c8d5e6f708192a3b4');
+  assert.equal(activeSessionId(qwen, 'https://www.qianwen.com/chat/4fbc7f0d9f2a4b3c8d5e6f708192a3b4'), '4fbc7f0d9f2a4b3c8d5e6f708192a3b4');
+  assert.equal(navigationAllowed(qwen, 'https://www.qianwen.com/chat/abc'), true);
+  assert.equal(navigationAllowed(qwen, 'https://login.taobao.com/member/login.jhtml'), true);
+  assert.equal(navigationAllowed(qwen, 'https://passport.aliyun.com/login'), true);
+  assert.equal(navigationAllowed(qwen, 'https://www.qianwen.com.evil.example/chat/abc'), false);
+
+  const yuanbao = PROVIDERS.yuanbao;
+  assert.equal(yuanbao.startUrl, 'https://yuanbao.tencent.com/');
+  const id = 'naQivTmsDa/b1118732-15ca-42cc-bc9a-e40090ccfb8c';
+  assert.equal(activeSessionId(yuanbao, `https://yuanbao.tencent.com/chat/${id}`), id);
+  assert.equal(navigationAllowed(yuanbao, 'https://yuanbao.tencent.com/chat/agent/conversation'), true);
+  assert.equal(navigationAllowed(yuanbao, 'https://yuanbao.tencent.com.evil.example/chat/agent/conversation'), false);
+});
+
+test('Qwen and Yuanbao history extraction recognizes their native row shapes', () => {
+  const qwen = normalizeSessions(PROVIDERS.qwen, [
+    { url: 'https://chat.qwen.ai/c/abc123?from=history', title: 'Qwen chat' },
+    { url: 'https://chat.qwen.ai/c/abc123', title: 'Duplicate' },
+    { url: 'https://chat.qwen.ai/', title: 'Home' },
+  ]);
+  assert.deepEqual(qwen, [
+    { id: 'abc123', title: 'Qwen chat', url: 'https://chat.qwen.ai/c/abc123' },
+  ]);
+
+  const yuanbao = normalizeSessions(PROVIDERS.yuanbao, [
+    { url: 'https://yuanbao.tencent.com/chat/agent-a/conversation-1', title: 'Yuanbao chat' },
+    { url: 'https://yuanbao.tencent.com/chat/agent-a/conversation-1?x=1', title: 'Duplicate' },
+    { url: 'https://yuanbao.tencent.com/chat/', title: 'Home' },
+  ]);
+  assert.deepEqual(yuanbao, [
+    { id: 'agent-a/conversation-1', title: 'Yuanbao chat', url: 'https://yuanbao.tencent.com/chat/agent-a/conversation-1' },
+  ]);
 });
 
 test('navigation stays on each provider and its authentication domains', () => {
@@ -100,6 +140,19 @@ test('Doubao hides its outer navigation column before the nav marker mounts', ()
   const boot = fs.readFileSync(path.join(__dirname, '../src/main/web-view-preload.js'), 'utf8');
   assert.match(boot, /#chat-route-main > div:first-child/);
   assert.match(boot, /html:not\(\[data-camellia-web-site-sidebar-visible\]\)[\s\S]*#chat-route-main > div:first-child/);
+});
+
+test('provider preloads silence the app badge in pages and service workers', () => {
+  const page = fs.readFileSync(path.join(__dirname, '../src/main/web-view-preload.js'), 'utf8');
+  const worker = fs.readFileSync(path.join(__dirname, '../src/main/web-service-worker-preload.js'), 'utf8');
+  for (const source of [page, worker]) {
+    assert.match(source, /setAppBadge/);
+    assert.match(source, /clearAppBadge/);
+    assert.match(source, /executeInMainWorld/);
+  }
+  const manager = fs.readFileSync(path.join(__dirname, '../src/main/web-surface.js'), 'utf8');
+  assert.match(manager, /registerPreloadScript\?\.\(\{ type: 'service-worker'/);
+  assert.match(manager, /getPreloadScripts\?\.\(\)/);
 });
 
 test('web layout profiles reject executable or network-loading CSS', () => {

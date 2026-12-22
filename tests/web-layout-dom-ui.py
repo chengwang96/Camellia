@@ -119,12 +119,11 @@ with sync_playwright() as p:
     expect(page.locator('#lateSidebar')).to_be_hidden()
     page.evaluate(config['script'])
     page.evaluate(config['script'])
-    expect(page.locator('html')).not_to_have_attribute('data-camellia-web-hide-site-sidebar', '')
-    expect(page.locator('html')).to_have_attribute('data-camellia-web-site-sidebar-visible', '')
-    expect(page.locator('#lateSidebar')).to_be_visible()
+    expect(page.locator('html')).to_have_attribute('data-camellia-web-hide-site-sidebar', '')
+    expect(page.locator('#lateSidebar')).to_be_hidden()
 
     # With cached Camellia history, repeated empty probes must not resurface
-    # the provider sidebar and create a second hide cycle.
+    # the provider sidebar after the history transition empties it.
     page.close()
     page = browser.new_page(viewport={'width': 1200, 'height': 800})
     page.set_content(fixture)
@@ -136,6 +135,122 @@ with sync_playwright() as p:
     expect(page.locator('html')).to_have_attribute('data-camellia-web-hide-site-sidebar', '')
     expect(page.locator('html')).not_to_have_attribute('data-camellia-web-site-sidebar-visible', '')
     expect(page.locator('.sidebar-slot')).to_be_hidden()
+
+    # A fresh document that never rendered history still uses the short
+    # transient grace period before revealing its own navigation.
+    page.close()
+    transient_context = browser.new_context(viewport={'width': 1200, 'height': 800})
+    page = transient_context.new_page()
+    page.set_content(fixture)
+    page.add_style_tag(content=config['css'])
+    page.evaluate("document.querySelectorAll('.next-sidebar-history-item__link').forEach(node => node.remove())")
+    page.evaluate(config['script'])
+    page.evaluate(config['script'])
+    page.evaluate(config['script'])
+    expect(page.locator('html')).not_to_have_attribute('data-camellia-web-hide-site-sidebar', '')
+    expect(page.locator('html')).to_have_attribute('data-camellia-web-site-sidebar-visible', '')
+    transient_context.close()
+
+    # DeepSeek can remount its history container after the final delete. A
+    # history that was non-empty in the same document must not open its site
+    # sidebar just because all rows are now gone.
+    deepseek = json.loads(subprocess.check_output([
+        'node', '-e',
+        "const p=require('./src/shared/web-providers').PROVIDERS.deepseek;"
+        "const {extractionScript}=require('./src/shared/web-layout-runtime');"
+        "process.stdout.write(JSON.stringify({script:extractionScript(p,null,{expectedSessions:true}),"
+        "css:p.layout.css}));",
+    ], cwd=repo, text=True, encoding='utf-8'))
+    page.close()
+    page = browser.new_page(viewport={'width': 1200, 'height': 800})
+    page.set_content("""
+      <!doctype html><html><body>
+        <aside class="dc04ec1d" id="deepseekSidebar">
+          <a href="https://chat.deepseek.com/a/chat/s/one">First</a>
+          <a href="https://chat.deepseek.com/a/chat/s/two">Second</a>
+        </aside>
+        <main class="_9a2f8e4">Conversation</main>
+      </body></html>
+    """)
+    page.add_style_tag(content=deepseek['css'])
+    page.evaluate(deepseek['script'])
+    expect(page.locator('#deepseekSidebar')).to_be_hidden()
+    page.evaluate("document.querySelectorAll('#deepseekSidebar a').forEach(node => node.remove())")
+    emptied = page.evaluate(deepseek['script'])
+    assert emptied['layout']['historyCount'] == 0, emptied
+    expect(page.locator('html')).to_have_attribute('data-camellia-web-hide-site-sidebar', '')
+    expect(page.locator('#deepseekSidebar')).to_be_hidden()
+    page.evaluate("""() => {
+      document.querySelector('#deepseekSidebar').remove();
+      const sidebar = document.createElement('aside');
+      sidebar.className = 'dc04ec1d';
+      sidebar.id = 'deepseekSidebarReplacement';
+      sidebar.textContent = 'New empty history';
+      document.body.prepend(sidebar);
+    }""")
+    expect(page.locator('#deepseekSidebarReplacement')).to_be_hidden()
+    for _ in range(4):
+        page.evaluate(deepseek['script'])
+    expect(page.locator('#deepseekSidebarReplacement')).to_be_hidden()
+    # A fresh document with no history rows must still honor the persisted
+    # “last delete” state supplied by the main process.
+    page.evaluate("delete document.documentElement.dataset.camelliaWebHadHistory")
+    retained = page.evaluate(json.loads(subprocess.check_output([
+        'node', '-e',
+        "const p=require('./src/shared/web-providers').PROVIDERS.deepseek;"
+        "const {extractionScript}=require('./src/shared/web-layout-runtime');"
+        "process.stdout.write(JSON.stringify(extractionScript(p,null,{expectedSessions:true,"
+        "retainSidebarUntilManual:true})));",
+    ], cwd=repo, text=True, encoding='utf-8')))
+    assert retained['layout']['historyCount'] == 0, retained
+    expect(page.locator('#deepseekSidebarReplacement')).to_be_hidden()
+
+    for provider in ('kimi', 'doubao'):
+        provider_config = json.loads(subprocess.check_output([
+            'node', '-e',
+            f"const p=require('./src/shared/web-providers').PROVIDERS.{provider};"
+            "const {extractionScript}=require('./src/shared/web-layout-runtime');"
+            "process.stdout.write(JSON.stringify({script:extractionScript(p,null,{expectedSessions:true}),"
+            "css:p.layout.css}));",
+        ], cwd=repo, text=True, encoding='utf-8'))
+        page.close()
+        page = browser.new_page(viewport={'width': 1200, 'height': 800})
+        if provider == 'doubao':
+            page.set_content(f'''
+              <!doctype html><html><body>
+                <div id="chat-route-main">
+                  <div id="doubaoBulkSidebar">
+                    <nav data-testid="chat_route_layout_leftside_nav">
+                      <div data-testid="conversation-list-v2-item" data-conversation-id="38400000000000001">First</div>
+                      <div data-testid="conversation-list-v2-item" data-conversation-id="38400000000000002">Second</div>
+                    </nav>
+                  </div>
+                  <main id="flow-chat-guidance-page">Conversation</main>
+                </div>
+              </body></html>
+            ''')
+        else:
+            page.set_content(f'''
+              <!doctype html><html><body>
+                <aside class="sidebar-slot" id="kimiBulkSidebar">
+                  <a class="next-sidebar-history-item__link" href="https://www.kimi.com/chat/one">First</a>
+                  <a class="next-sidebar-history-item__link" href="https://www.kimi.com/chat/two">Second</a>
+                </aside>
+                <main class="chat-content-list">Conversation</main>
+              </body></html>
+            ''')
+        page.add_style_tag(content=provider_config['css'])
+        page.evaluate(provider_config['script'])
+        if provider == 'doubao':
+            expect(page.locator('#doubaoBulkSidebar')).to_be_hidden()
+            page.evaluate("document.querySelectorAll('[data-testid=\"conversation-list-v2-item\"]').forEach(node => node.remove())")
+        else:
+            expect(page.locator('#kimiBulkSidebar')).to_be_hidden()
+            page.evaluate("document.querySelectorAll('.next-sidebar-history-item__link').forEach(node => node.remove())")
+        emptied = page.evaluate(provider_config['script'])
+        assert emptied['layout']['historyCount'] == 0, emptied
+        expect(page.locator('html')).to_have_attribute('data-camellia-web-hide-site-sidebar', '')
+        expect(page.locator('#doubaoBulkSidebar' if provider == 'doubao' else '#kimiBulkSidebar')).to_be_hidden()
 
     # Explicit refresh uses an authoritative empty result instead of the grace
     # period used during automatic SPA navigation.

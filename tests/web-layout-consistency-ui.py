@@ -1,4 +1,4 @@
-"""DeepSeek and Kimi layout rules align with the Agent content column."""
+"""Qwen, Yuanbao, DeepSeek and Kimi layout rules align with the Agent content column."""
 import json
 import subprocess
 from pathlib import Path
@@ -8,7 +8,8 @@ repo = Path(__file__).resolve().parents[1]
 providers = json.loads(subprocess.check_output([
     'node', '-e',
     "const p=require('./src/shared/web-providers').PROVIDERS;"
-    "process.stdout.write(JSON.stringify({deepseek:p.deepseek.layout.css,kimi:p.kimi.layout.css}));",
+    "process.stdout.write(JSON.stringify({deepseek:p.deepseek.layout.css,kimi:p.kimi.layout.css,"
+    "qwen:p.qwen.layout.css,yuanbao:p.yuanbao.layout.css}));",
 ], cwd=repo, text=True, encoding='utf-8'))
 
 with sync_playwright() as p:
@@ -99,5 +100,25 @@ with sync_playwright() as p:
     assert page.evaluate("getComputedStyle(document.querySelector('#kimiInput')).backgroundColor") == 'rgb(255, 255, 255)'
     assert page.evaluate("getComputedStyle(document.querySelector('#kimiInput')).borderColor") == 'rgba(0, 0, 0, 0.1)'
 
+    page.close()
+    page = browser.new_page(viewport={'width': 1440, 'height': 900})
+    page.set_content("""
+      <aside id="qwenSidebar" class="bg-pc-sidebar">history</aside>
+      <div class="message-input-wrapper" id="qwenInput"><textarea class="message-input-textarea"></textarea></div>
+      <div class="agent-dialogue__content--common__input__content" id="yuanbaoInput">
+        <div class="ql-editor"></div>
+      </div>
+      <div class="yb-nav__content-wrapper" id="yuanbaoSidebar">history</div>
+    """)
+    page.add_style_tag(content=providers['qwen'])
+    page.evaluate("document.documentElement.style.setProperty('--camellia-chat-content-width', '768px')")
+    assert page.evaluate("document.querySelector('#qwenInput').getBoundingClientRect().width") == 768
+    page.evaluate("document.documentElement.setAttribute('data-camellia-web-hide-site-sidebar', '')")
+    expect(page.locator('#qwenSidebar')).to_be_hidden()
+    page.evaluate("document.documentElement.removeAttribute('data-camellia-web-hide-site-sidebar')")
+    page.add_style_tag(content=providers['yuanbao'])
+    assert page.evaluate("document.querySelector('#yuanbaoInput').getBoundingClientRect().width") == 768
+    page.evaluate("document.documentElement.setAttribute('data-camellia-web-hide-site-sidebar', '')")
+    expect(page.locator('#yuanbaoSidebar')).to_be_hidden()
     browser.close()
-print('PASS: DeepSeek and Kimi content columns and composer chrome match the Agent layout')
+print('PASS: Qwen, Yuanbao, DeepSeek and Kimi content columns and composer chrome match the Agent layout')

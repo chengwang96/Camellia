@@ -132,7 +132,7 @@ with sync_playwright() as playwright:
         assert page.evaluate('editingMessage.div.messageData.attachments[0].path') == 'D:/review/source.csv'
         expect(page.locator('#input')).to_have_value('Independent composer draft')
         expect(page.locator('#inputCard .attachment-ref-chip')).to_contain_text('notes.md')
-        editor.locator('.message-edit-buttons button[type="button"]').click()
+        editor.locator('.message-edit-buttons > button[type="button"]').click()
 
         # An uncommitted failed send and its attachment survive the same reload.
         page.evaluate('''() => {

@@ -63,7 +63,7 @@
   let multiSelectMode = false;
   let renamingWebSessionId = null;
   const selectedWebSessionIds = new Set();
-  const webListScroll = { deepseek: 0, kimi: 0, doubao: 0 };
+  const webListScroll = { deepseek: 0, kimi: 0, doubao: 0, qwen: 0, yuanbao: 0 };
   let renderedProvider = null;
 
   function command(action, payload = {}) {
@@ -75,6 +75,8 @@
       deepseek: { label: 'DeepSeek Web', shortLabel: 'DeepSeek' },
       kimi: { label: 'Kimi Web', shortLabel: 'Kimi' },
       doubao: { label: 'Doubao Web', shortLabel: 'Doubao' },
+      qwen: { label: 'Qwen Web', shortLabel: 'Qwen' },
+      yuanbao: { label: 'Yuanbao Web', shortLabel: 'Yuanbao' },
     }[id] || { label: id, shortLabel: id };
     return webState?.providers?.find(item => item.id === id) || { id, brand: id, ...fallback };
   }
@@ -87,7 +89,7 @@
 
   function setLogo(info) {
     if (!logoImage || !logoText || !logoBadge) return;
-    logoImage.src = '../../../assets/brands/' + info.brand + '.svg';
+    logoImage.src = '../../../assets/brands/' + (info.brand || info.id) + '.svg';
     logoImage.alt = '';
     if (logoMark) logoMark.dataset.engine = info.brand;
     const name = info.shortLabel || info.label;
@@ -132,6 +134,8 @@
       { id: 'deepseek', label: 'DeepSeek Web' },
       { id: 'kimi', label: 'Kimi Web' },
       { id: 'doubao', label: 'Doubao Web' },
+      { id: 'qwen', label: 'Qwen Web' },
+      { id: 'yuanbao', label: 'Yuanbao Web' },
     ];
     engineSwitch.replaceChildren(...providers.map(item => {
       const option = document.createElement('option');
@@ -485,15 +489,25 @@
     const message = t('Delete {0} selected web conversations from the official website?',
       'Delete {0} selected web conversations from the official website?').replace('{0}', String(ids.length));
     if (!window.confirm(message)) return;
-    const failures = [];
-    for (const id of ids) {
-      const result = await command('session-action', { sessionId: id, action: 'delete', autoConfirm: true });
-      if (!result.ok) failures.push(result.error || id);
+    const deleteButton = webList.querySelector('.web-session-bulk-delete');
+    if (deleteButton) deleteButton.disabled = true;
+    let result;
+    let failures = [];
+    try {
+      result = await command('delete-sessions', { sessionIds: ids });
+      failures = (result.results || []).filter(item => !item.ok).map(item => item.error || item.sessionId);
+      if (!result.ok && !failures.length) failures.push(result.error || t('The website action failed.', 'The website action failed.'));
+    } finally {
+      multiSelectMode = false;
+      selectedWebSessionIds.clear();
+      if (result?.state) webState = result.state;
+      else {
+        const refreshed = await command('refresh-sessions');
+        if (refreshed.state) webState = refreshed.state;
+      }
+      updateWebChrome();
+      renderWebSessions();
     }
-    multiSelectMode = false;
-    selectedWebSessionIds.clear();
-    await command('refresh-sessions');
-    renderWebSessions();
     if (failures.length) window.alert(failures.join('\n'));
   }
 

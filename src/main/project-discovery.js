@@ -1,11 +1,17 @@
 'use strict';
 
+const fs = require('node:fs');
 const http = require('node:http');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { execFile } = require('node:child_process');
+const { nodeCandidates, npmCandidates } = require('./runtime-paths');
+const { startBackgroundProcess } = require('../engines/background-process.cjs');
 
 const COMMON_PORTS = new Set([3000, 3001, 4173, 4200, 5000, 5173, 5174, 7000, 8000, 8001, 8080, 8081, 8888, 9000]);
 const DEV_EXECUTABLES = /^(?:node|nodejs|npm|npx|bun|deno|python|python3|pythonw|ruby|php|java|javaw|dotnet|go|cmd|powershell|pwsh)(?:\.exe)?$/i;
 const CAMELLIA_EXECUTABLES = /^(?:camellia(?:\s+dev)?|camellia-remote-guard|camellia-tailnet)(?:\.exe)?$/i;
+const RESTART_EXECUTABLES = /^(?:node|nodejs|bun|deno|python|python3|pythonw|ruby|php|java|javaw|dotnet)(?:\.exe)?$/i;
 const DEV_SERVER_COMMANDS = [
   /(?:^|[\\/\s])vite(?:\.js)?(?:\s|$)/i,
   /(?:^|[\\/\s])(?:next(?:-server|\.js)?|nuxt(?:\.js)?|astro|remix|react-scripts|vue-cli-service|webpack-dev-server|parcel|http-server|live-server|storybook)(?:\s|$)/i,
@@ -37,6 +43,64 @@ function executableName(value) {
   return String(value || '').split(/[\\/]/).pop();
 }
 
+function splitCommandLine(value) {
+  const args = [];
+  let token = '', quoted = false, active = false, slashes = 0;
+  const flushSlashes = () => { token += '\\'.repeat(slashes); slashes = 0; };
+  for (const char of String(value || '')) {
+    if (char === '\\') { slashes++; active = true; continue; }
+    if (char === '"') {
+      token += '\\'.repeat(Math.floor(slashes / 2));
+      if (slashes % 2) token += '"';
+      else quoted = !quoted;
+      slashes = 0; active = true; continue;
+    }
+    flushSlashes();
+    if (/\s/.test(char) && !quoted) {
+      if (active) args.push(token);
+      token = ''; active = false;
+    } else { token += char; active = true; }
+  }
+  flushSlashes();
+  if (active) args.push(token);
+  return args;
+}
+
+function processRestartSpec(row, platform = process.platform, projectRoot = '') {
+  const pathApi = platform === 'win32' ? path.win32 : path;
+  const argv = splitCommandLine(row.commandLine);
+  const file = row.executablePath || (pathApi.isAbsolute(argv[0] || '') ? argv[0] : '');
+  if (!pathApi.isAbsolute(file) || !RESTART_EXECUTABLES.test(executableName(file))) return null;
+  const args = argv.slice(1);
+  if (args.some(value => value.includes('\0'))) return null;
+  let cwd = pathApi.isAbsolute(projectRoot || '') ? projectRoot : '';
+  if (!cwd) {
+    for (const arg of args) {
+      if (!pathApi.isAbsolute(arg)) continue;
+      let stat;
+      try { stat = fs.statSync(arg); } catch { continue; }
+      const base = stat.isDirectory() ? arg : pathApi.dirname(arg);
+      const normalized = arg.replace(/\\/g, '/');
+      const marker = normalized.toLowerCase().lastIndexOf('/node_modules/');
+      if (marker > 0) {
+        const candidate = arg.slice(0, marker);
+        try { if (fs.statSync(candidate).isDirectory()) { cwd = candidate; break; } } catch {}
+      }
+      let current = base;
+      while (true) {
+        if (fs.existsSync(pathApi.join(current, 'package.json'))) { cwd = current; break; }
+        const parent = pathApi.dirname(current);
+        if (parent === current) break;
+        current = parent;
+      }
+      if (!cwd) cwd = base;
+      break;
+    }
+  }
+  if (!cwd) return null;
+  return { restartFile: file, restartArgs: args, restartCwd: cwd };
+}
+
 function isCamelliaProcess(row, context) {
   const executable = executableName(row.executablePath || row.name || '');
   if (CAMELLIA_EXECUTABLES.test(executable)) return true;
@@ -49,6 +113,33 @@ function isCamelliaProcess(row, context) {
     return context.platform === 'win32' ? text.toLowerCase() : text;
   };
   return normalize(row.executablePath) === normalize(context.selfExecutablePath);
+}
+
+function workspaceProjects(context) {
+  const projects = [], seen = new Set();
+  const normalize = value => {
+    const resolved = path.resolve(String(value || ''));
+    return context.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  const selfRoot = context.selfAppRoot ? normalize(context.selfAppRoot) : '';
+  for (const value of [context.workspacePath, context.cwd]) {
+    if (!value) continue;
+    const root = path.resolve(value), key = normalize(root);
+    if (seen.has(key) || key === selfRoot) continue;
+    seen.add(key);
+    let manifest;
+    try { manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')); } catch { continue; }
+    const script = ['dev', 'start'].find(name => typeof manifest.scripts?.[name] === 'string' && manifest.scripts[name].trim());
+    if (!script) continue;
+    const command = manifest.scripts[script];
+    const portMatch = /(?:--port(?:=|\s+)|\bPORT=)(\d{1,5})\b/i.exec(command);
+    projects.push({
+      root, script, command, running: false,
+      port: portMatch ? Number(portMatch[1]) : null,
+      name: String(manifest.productName || manifest.name || path.basename(root)).slice(0, 160),
+    });
+  }
+  return projects;
 }
 
 function pathContained(root, candidate, platform = process.platform) {
@@ -178,6 +269,7 @@ async function discoverLocalProjects({
   context = {}, inventory = null, probe = probeProject, maxCandidates = 12,
 } = {}) {
   const rows = inventory || await listListeningProcesses(context.platform);
+  const projects = workspaceProjects(context);
   const ports = new Map();
   for (const row of rows) {
     if (!Number.isInteger(row.port) || row.port < 1 || row.port > 65535 || ports.has(row.port) || isCamelliaProcess(row, context)) continue;
@@ -192,6 +284,7 @@ async function discoverLocalProjects({
     if (!mentioned && !workspaceMatch && !(devRuntime && recognizedDevServer)) continue;
     ports.set(row.port, {
       port: row.port, pid: row.pid, processName: row.name || executable,
+      executablePath: row.executablePath || '', commandLine: row.commandLine || '',
       command, devServer: devRuntime && recognizedDevServer, title: '', status: 0,
     });
   }
@@ -202,6 +295,9 @@ async function discoverLocalProjects({
     if (!result.ok || !result.html) continue;
     Object.assign(candidate, result);
     const scored = candidateScore(candidate, context);
+    const project = projects.find(item => !item.running
+      && (pathContained(item.root, candidate.command, context.platform) || (item.port && item.port === candidate.port)));
+    if (project) project.running = true;
     candidates.push({
       id: `${candidate.pid}:${candidate.port}`,
       url: `http://127.0.0.1:${candidate.port}/`,
@@ -210,10 +306,81 @@ async function discoverLocalProjects({
       pid: candidate.pid,
       processName: candidate.processName,
       status: candidate.status,
+      runtimeState: 'running',
+      ...(project ? { projectRoot: project.root, startCwd: project.root, startScript: project.script } : {}),
+      ...(processRestartSpec(candidate, context.platform, project?.root) || {}),
       ...scored,
     });
   }
-  return candidates.sort((a, b) => b.score - a.score || a.port - b.port).slice(0, maxCandidates);
+  for (const project of projects.filter(item => !item.running)) {
+    const id = createHash('sha256').update(project.root).digest('hex').slice(0, 16);
+    candidates.push({
+      id: 'workspace:' + id,
+      url: project.port ? `http://127.0.0.1:${project.port}/` : '',
+      title: project.name,
+      port: project.port,
+      pid: null,
+      processName: '',
+      status: 0,
+      runtimeState: 'stopped',
+      reason: 'Project in this workspace', relation: 'workspace', score: 45,
+      projectRoot: project.root, startCwd: project.root, startScript: project.script,
+    });
+  }
+  return candidates.sort((a, b) => b.score - a.score || (a.port || 0) - (b.port || 0)).slice(0, maxCandidates);
 }
 
-module.exports = { discoverLocalProjects, extractLocalUrls, candidateScore, pathContained, listListeningProcesses, probeProject };
+async function startWorkspaceProject({
+  candidate, logRoot, resourcesPath = process.resourcesPath, platform = process.platform,
+  env = process.env, start = startBackgroundProcess,
+}) {
+  if (!candidate || !path.isAbsolute(candidate.startCwd || '') || !['dev', 'start'].includes(candidate.startScript))
+    throw new Error('The project start action is not allowlisted');
+  const node = nodeCandidates({ resourcesPath, platform, env }).find(file => { try { return fs.statSync(file).isFile(); } catch { return false; } });
+  if (!node) throw new Error('Node.js is required to start this project');
+  const npm = npmCandidates(node, { resourcesPath, platform, env }).find(file => { try { return fs.statSync(file).isFile(); } catch { return false; } });
+  if (!npm) throw new Error('npm is required to start this project');
+  const logs = path.join(logRoot, 'logs');
+  fs.mkdirSync(logs, { recursive: true });
+  const id = createHash('sha256').update(path.resolve(candidate.startCwd)).digest('hex').slice(0, 16);
+  return start({
+    file: node,
+    cwd: path.resolve(candidate.startCwd),
+    args: [npm, 'run', candidate.startScript],
+    logFile: path.join(logs, id + '.log'),
+    waitForExit: false,
+  });
+}
+
+async function restartLocalProject({
+  candidate, logRoot, platform = process.platform, start = startBackgroundProcess,
+}) {
+  const pathApi = platform === 'win32' ? path.win32 : path;
+  if (candidate?.runtimeState !== 'starting' || !pathApi.isAbsolute(candidate.restartFile || '')
+      || !pathApi.isAbsolute(candidate.restartCwd || '') || !RESTART_EXECUTABLES.test(executableName(candidate.restartFile))
+      || !Array.isArray(candidate.restartArgs) || candidate.restartArgs.some(value => typeof value !== 'string' || value.includes('\0')))
+    throw new Error('The project restart action is not allowlisted');
+  const logs = path.join(logRoot, 'logs');
+  fs.mkdirSync(logs, { recursive: true });
+  const id = createHash('sha256').update(JSON.stringify([candidate.restartFile, candidate.restartCwd, candidate.restartArgs])).digest('hex').slice(0, 16);
+  return start({
+    file: candidate.restartFile,
+    cwd: candidate.restartCwd,
+    args: [...candidate.restartArgs],
+    logFile: path.join(logs, id + '.log'),
+    waitForExit: false,
+  });
+}
+
+async function stopLocalProject({ candidate, platform = process.platform, execute = execText,
+  kill = (pid, signal) => process.kill(pid, signal),
+} = {}) {
+  const pid = Number(candidate?.pid);
+  if (candidate?.runtimeState !== 'stopping' || !Number.isInteger(pid) || pid < 1)
+    throw new Error('The project stop action is not allowlisted');
+  if (platform === 'win32') await execute('taskkill.exe', ['/PID', String(pid), '/T', '/F'], 12000);
+  else kill(pid, 'SIGTERM');
+  return { ok: true, pid };
+}
+
+module.exports = { discoverLocalProjects, extractLocalUrls, candidateScore, pathContained, listListeningProcesses, probeProject, startWorkspaceProject, restartLocalProject, stopLocalProject, processRestartSpec, splitCommandLine };

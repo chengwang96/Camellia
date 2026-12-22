@@ -28,6 +28,14 @@ test('queue uses a separate collapsible card outside the composer', () => {
   assert.match(render, /messageQueueCollapsed = !messageQueueCollapsed/);
 });
 
+test('queued message hints show full text instead of attachment names', () => {
+  const render = source.slice(source.indexOf('  function renderMessageQueue()'), source.indexOf('  function applyRemoteQueue('));
+  assert.ok(render.includes('const content = message.displayText || message.text || attachments.map(item => item.name).join'));
+  assert.ok(render.includes('text.title = message.error || content;'));
+  assert.ok(render.includes('text.scrollWidth > text.clientWidth ? content :'));
+  assert.doesNotMatch(render, /text\.title = message\.error \|\| attachments/);
+});
+
 test('queued messages drain after result and shared activity completion', () => {
   assert.match(source, /setRunning\(false\);[\s\S]*currentRunId = null;[\s\S]*drainMessageQueue\(\)/);
   assert.match(source, /if \(!conversationActivity\) drainMessageQueue\(\)/);
@@ -229,9 +237,19 @@ test('queue editor saves the rebuilt prompt with the current attachment list', (
   assert.match(edit, /const files = next\.map\(\(file, index\) => \(\{ \.\.\.file, attachmentNumber: index \+ 1 \}\)\);/);
   assert.match(edit, /queueEditor\.remember\(\);\s*const files = next\.map[\s\S]*?queuedAttachments = files;/);
   assert.match(edit, /prompt, preparedPrompt: buildPrompt\(prompt, queuedAttachments\), editToken, attachments: queuedAttachments/);
-  assert.match(edit, /pickAttachments\(\)/);
+  assert.doesNotMatch(edit, /pickAttachments\(\)/);
   assert.match(edit, /clipboardFilePaths/);
   assert.match(edit, /savePastedText/);
+});
+
+test('deleting the last visible chip removes its file instead of restoring the tray', () => {
+  const editor = fs.readFileSync(path.join(__dirname, '../src/renderer/chat/attachment-editor.js'), 'utf8');
+  const changed = editor.slice(editor.indexOf('    function changed()'), editor.indexOf('    surface.addEventListener(\'compositionstart\''));
+  assert.match(changed, /const previous = rendered/);
+  assert.match(changed, /refs\.tokenize\(previous, files\(\)\)/);
+  assert.match(changed, /refs\.tokenize\(input\.value, files\(\)\)/);
+  assert.match(changed, /removed\.has\(item\.file\)/);
+  assert.match(changed, /removeMany\(missing\.map\(item => item\.number\), !input\.value\)/);
 });
 
 test('queue remains intact until a send is accepted, and drains in order once', async () => {
