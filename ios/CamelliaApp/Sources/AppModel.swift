@@ -3886,6 +3886,15 @@ final class AppModel: ObservableObject {
         ], outcome: { [weak self] in self?.report($0) })
     }
 
+    /// Rechecks the same completion claim without rerunning the work.
+    func controlGoalRetryVerification() {
+        guard canDrive, !commandBusy, !hasPendingDetailOperation,
+              let session, let id = openId else { return }
+        deliver(session: session, action: "goal-control", conversationId: id, payload: [
+            "instanceId": transcript.instanceId, "operation": "retry-verification",
+        ], outcome: { [weak self] in self?.report($0) })
+    }
+
     /// Pauses or resumes one scheduled task.
     func controlTask(_ taskId: String, pause: Bool) {
         controlTask(taskId, operation: pause ? "pause" : "resume")

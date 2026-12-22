@@ -119,7 +119,7 @@ contextBridge.exposeInMainWorld('dshDesktop', {
   onArchivedDeleteProgress: (callback) => subscribe('dsh:archived-delete-progress', callback),
   storageScan: () => ipcRenderer.invoke('dsh:storage-scan'),
   storageReferencesChanged: () => ipcRenderer.invoke('dsh:storage-references-changed'),
-  storageClean: (token) => ipcRenderer.invoke('dsh:storage-clean', { token }),
+  storageClean: (token, selectedGroups) => ipcRenderer.invoke('dsh:storage-clean', { token, selectedGroups }),
   dataDirectoryMigrate: () => ipcRenderer.invoke('dsh:data-directory-migrate'),
   pluginCacheMaintain: () => ipcRenderer.invoke('dsh:plugin-cache-maintain'),
   dataExport: (scope) => ipcRenderer.invoke('dsh:data-export', { scope }),

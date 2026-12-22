@@ -327,9 +327,10 @@ class RemoteCommands {
     }
     if (['goal-control', 'task-control'].includes(payload.action)) {
       const task = payload.action === 'task-control';
-      if (!(task ? ['pause', 'resume', 'cancel'] : ['pause', 'resume', 'clear']).includes(payload.operation)) fail(400, 'Unsupported control operation');
+      if (!(task ? ['pause', 'resume', 'cancel'] : ['pause', 'resume', 'clear', 'retry-verification']).includes(payload.operation)) fail(400, 'Unsupported control operation');
       if (task && typeof payload.taskId !== 'string') fail(400, 'Task ID required');
-      const result = await manager.command(conversation.currentEngine, `${task ? 'task' : 'goal'}-${payload.operation}`, { sessionId: id, ...(task ? { id: payload.taskId } : {}) });
+      const result = await manager.command(conversation.currentEngine, `${task ? 'task' : 'goal'}-${payload.operation}`,
+        { sessionId: id, ...(task ? { id: payload.taskId } : {}) });
       if (!result.ok) fail(409, result.error || 'Control operation failed');
       return { ok: true, state: 'accepted' };
     }

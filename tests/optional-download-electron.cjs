@@ -41,6 +41,7 @@ async function main() {
       require: id => id === 'electron' ? electron : packagedRequire(id), module: { exports: {} },
       __dirname: path.dirname(entry), __filename: entry, process: runtimeProcess,
       Buffer, URL, console, setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate,
+      structuredClone,
     }, { filename: entry });
     await app.whenReady();
     async function wait(check) {

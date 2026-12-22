@@ -20,6 +20,11 @@ final class RemoteWorkStatus {
     static String goal(JSONObject goal, boolean zh) {
         String phase = goal.optString("phase");
         boolean running = phase.equals("active") && goal.optBoolean("armed");
+        JSONObject verification = goal.optJSONObject("verification");
+        String check = verification == null ? "" : verification.optString("status");
+        if (check.equals("rejected")) return label(zh, "独立核查未通过", "Independent check did not pass");
+        if (check.equals("inconclusive") || check.equals("error")) return label(zh, "核查未完成", "Verification did not finish");
+        if (check.equals("running")) return label(zh, "正在独立核查", "Checking the completion claim");
         if (phase.equals("complete")) return label(zh, "目标已完成", "Goal complete");
         if (phase.equals("blocked")) return label(zh, "目标受阻", "Goal blocked");
         if (running && goal.optJSONObject("waiting") != null) return label(zh, "目标等待中", "Goal waiting");

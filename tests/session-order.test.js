@@ -30,7 +30,7 @@ test('workspace moves persist order without changing conversations or collapsed 
     assert.deepEqual((await command('list-sessions')).workspaces.map(entry => entry.id), expected);
   }
   const saved = shared.workspaces.sessionMeta();
-  assert.deepEqual(saved, { ...original, workspaces: [third, second, first] });
+  assert.deepEqual(JSON.parse(JSON.stringify(saved)), JSON.parse(JSON.stringify({ ...original, workspaces: [third, second, first] })));
   assert.equal(shared.get(conversation.id).workspaceId, first.id);
   const restarted = createHarness(harness.root);
   const listed = await restarted.call('conversation-command', { engine: 'codex', action: 'list-sessions' });
@@ -161,7 +161,7 @@ for (const groupType of ['workspace', 'recent', 'pinned']) test('sending immedia
   const other = shared.create('claude', groupType === 'recent' ? group.id : null, 'Other group');
   const before = shared.workspaces.sessionMeta();
   const preparedOrder = new Promise(resolve => {
-    shared.prepare = async () => resolve(shared.workspaces.sessionMeta().sessionOrder[groupKey].slice());
+    shared.prepare = async () => resolve([...shared.workspaces.sessionMeta().sessionOrder[groupKey]]);
   });
   const sent = await harness.call('conversation-command', { engine: 'claude', action: 'send', payload: { sessionId: first.id, prompt: 'Send now' } });
   assert.equal(sent.ok, true, sent.error);

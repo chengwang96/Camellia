@@ -15,14 +15,17 @@ const { jobRecordIdentity } = require('../engines/discussions/windows-job-journa
 const { backupInventory, MARKER } = require('./backup-retention');
 const { logFiles } = require('./rotating-log');
 const { inspectInWorker } = require('./storage-cleanup-worker');
+const { readConversationIndex, cleanupCandidates, removeCleanupTombstone,
+  tombstoneAssociations, MIRROR_ROOTS, collectTree } = require('./cleanup-ownership');
 
 const PROTECTION_MS = 24 * 60 * 60 * 1000;
 const READ_CHUNK_BYTES = 64 * 1024;
 const MAX_RECORD_BYTES = 32 * 1024 * 1024;
 const MAX_VISITED_ENTRIES = 1000000;
 const ATTACHMENT_CATEGORIES = new Set(['Unused remote attachments', 'Unused discussion attachments']);
+const DELETION_CATEGORIES = new Set(['Deleted conversation data', 'Unlinked legacy copies']);
 const SENSITIVE_CATEGORIES = new Set(['Handoffs and summaries', 'Unused pasted attachments', 'Unused Codex plugin caches',
-  'Old import backups', 'Legacy import backups', ...ATTACHMENT_CATEGORIES]);
+  'Old import backups', 'Legacy import backups', ...ATTACHMENT_CATEGORIES, ...DELETION_CATEGORIES]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FILE_IDS = /[a-f0-9]{64}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/gi;
 const normalize = value => {
@@ -32,8 +35,8 @@ const normalize = value => {
 
 class StorageCleanup {
   constructor({ dataDir, histories = [], conversations, references, liveOwners = () => [], isActive = () => false,
-    now = Date.now, maxVisited = MAX_VISITED_ENTRIES, signal, offload = false, revision = () => 0 }) {
-    Object.assign(this, { dataDir: path.resolve(dataDir), histories, conversations, references, liveOwners, isActive, now, maxVisited, signal, offload, revision });
+    now = Date.now, maxVisited = MAX_VISITED_ENTRIES, signal, offload = false, revision = () => 0, metadata = null }) {
+    Object.assign(this, { dataDir: path.resolve(dataDir), histories, conversations, references, liveOwners, isActive, now, maxVisited, signal, offload, revision, metadata });
     this.preview = null;
     this.running = false;
   }
@@ -67,6 +70,7 @@ class StorageCleanup {
     const listedDirectories = new Map();
     const owners = new Set([...this.conversations.items.keys(), ...this.liveOwners()]);
     const candidates = [];
+    const candidateIds = new Map();
     const read = (file, root = this.dataDir, json = false, lines = false) => {
       const stat = this.safeStat(file, root);
       if (!stat?.isFile()) throw new Error('A reference file is missing or unreadable; cleanup was stopped');
@@ -373,7 +377,7 @@ class StorageCleanup {
         await walk(file);
         if (!files.length && !directories.length && !links.length) return;
         const candidate = { path: path.relative(this.dataDir, file), category, bytes: files.reduce((sum, entry) => sum + entry.bytes, 0), count: files.length, files, directories, links };
-        candidates.push(candidate);
+        candidates.push(candidate); candidateIds.set(candidate, identity || candidate.path);
         guards.set(candidate, references.filter(Boolean));
       } catch { skipped += 1; }
     };
@@ -443,7 +447,26 @@ class StorageCleanup {
           count: 1, files: [entry], directories: [], links: [] });
       }
     }
+    const protectedGroups = new Map();
+    const deletionCandidates = cleanupCandidates({ dataDir: this.dataDir, conversations: readConversationIndex(this.dataDir),
+      now: this.now, protectionMs: PROTECTION_MS, config: this.metadata?.() || null, protectedGroups });
+    const selectedGroups = new Set(extraReferences?.cleanup?.selectedGroups || []);
+    const selectedNative = deletionCandidates.filter(candidate => selectedGroups.has(candidate.id));
+    const selectedPaths = new Set(selectedNative.flatMap(candidate => candidate.files.map(file => normalize(file.path))));
+    const selectedMetadata = new Set(selectedNative.flatMap(candidate => candidate.metadataIds || []));
+    const selectedToolOutput = new Set(selectedNative.flatMap(candidate => candidate.directories || []).map(normalize));
     const pending = new Set([...guards.values()].flat());
+    // The selected mirrors must not protect their own tool output or metadata
+    // merely by still existing on disk. Remove references originating from
+    // the exact approved deletion groups before the final reference match.
+    for (const candidate of selectedNative) {
+      for (const file of candidate.files) {
+        const stat = this.safeStat(file.path);
+        if (stat?.isFile() && stat.size === file.bytes && stat.mtimeMs === file.mtimeMs
+          && stat.ctimeMs === file.ctimeMs && stat.ino === file.ino) pending.add(normalize(path.basename(file.path, '.jsonl')));
+      }
+      for (const id of candidate.metadataIds || []) pending.add(normalize(id));
+    }
     if (attachmentsOnly && !pending.size) return { candidates: [], skipped, active, verification: [], nextSweepAt };
     const matcher = referenceMatcher(pending), found = matcher.found;
     let overlap = 0;
@@ -452,10 +475,16 @@ class StorageCleanup {
       const source = normalize(text);
       matcher.inspect(source);
     };
-    inspect(JSON.stringify(extraReferences));
-    for (const record of this.conversations.items.values()) inspect(JSON.stringify(record));
-    for (const backup of retained.backups) for (const entry of backup.files)
-      inspect(path.relative(backup.directory, entry.path).replace(/^(?:app|home)[\\/]/, ''));
+    inspect(JSON.stringify({ ...extraReferences, cleanup: null }));
+    for (const record of this.conversations.items.values()) {
+      if (selectedMetadata.has(record.id)) continue;
+      inspect(JSON.stringify(record));
+    }
+    for (const backup of retained.backups) {
+      if (selectedNative.length) continue;
+      for (const entry of backup.files)
+        inspect(path.relative(backup.directory, entry.path).replace(/^(?:app|home)[\\/]/, ''));
+    }
     const buffer = Buffer.alloc(READ_CHUNK_BYTES);
     const verifiedSources = [];
     let sharedReferences;
@@ -465,9 +494,11 @@ class StorageCleanup {
         this.verify([{ file, root, stat: original }]);
         const stat = this.safeStat(file, root);
         if (!stat?.isFile()) throw new Error('A reference file is missing or unreadable; cleanup was stopped');
+        if (selectedPaths.has(normalize(file))) continue;
         if (json) {
           inspect(JSON.stringify(readJson(file, root)));
         }
+        if ([...selectedToolOutput].some(directory => normalize(file).startsWith(directory + '/') || normalize(file) === directory)) continue;
         const sharedId = attachmentsOnly && lines && root === this.dataDir && path.dirname(file) === sharedDir
           ? path.basename(file, '.jsonl') : '';
         if (sharedId && owners.has(sharedId)) {
@@ -520,8 +551,23 @@ class StorageCleanup {
     } finally { sharedReferences?.close(); }
     const verification = [...verifiedSources, ...listedDirectories.values(), ...pluginLinkRecords, ...retained.verification];
     this.verify(verification);
-    return { candidates: candidates.filter(candidate => !guards.get(candidate)?.some(term => found.has(term)
-      || [...term.matchAll(FILE_IDS)].some(match => decodedIds.has(match[0].toLowerCase())))), skipped, active, verification, nextSweepAt, backups: retained.summary };
+    const nativeCandidatePaths = new Set(deletionCandidates.flatMap(candidate => candidate.files.map(file => normalize(file.path))));
+    const filtered = candidates.filter(candidate => {
+      if (candidate.files?.some(file => nativeCandidatePaths.has(normalize(file.path)))) return false;
+      return !guards.get(candidate)?.some(term => found.has(term)
+        || [...term.matchAll(FILE_IDS)].some(match => decodedIds.has(match[0].toLowerCase())));
+    });
+    // Existing non-native categories remain opt-in through the renderer's
+    // candidate list; deletion groups are the only grouped category here.
+    return { candidates: [...filtered, ...deletionCandidates],
+      skipped, active, verification, nextSweepAt, backups: retained.summary,
+      candidateIds: Object.fromEntries([...candidateIds].map(([candidate, id]) => [candidate.path, id])),
+      protectedGroups: [...protectedGroups.values()].map(value => ({ ...value,
+        reasons: [...value.reasons] })),
+      cleanupGroups: deletionCandidates.map(candidate => ({ id: candidate.id, group: candidate.group,
+        category: candidate.category, owned: candidate.owned, count: candidate.count, bytes: candidate.bytes,
+        defaultSelected: candidate.category === 'Deleted conversation data',
+        selectable: true, tombstone: Boolean(candidate.tombstone) })) };
   }
 
   verify(records) {
@@ -540,7 +586,7 @@ class StorageCleanup {
       return inspectInWorker({
         operation, references, options, dataDir: this.dataDir, histories: this.histories.map(({ root }) => ({ root })),
         conversations: [...this.conversations.items], liveOwners: this.liveOwners(), active: Boolean(this.isActive()),
-        now: this.now(), maxVisited: this.maxVisited,
+        now: this.now(), maxVisited: this.maxVisited, metadata: this.metadata?.() || null,
       }, this.signal, use);
     }
     const { verification, ...result } = operation === 'retention'
@@ -577,12 +623,15 @@ class StorageCleanup {
         this.preview = { ...inventory, token, createdAt: this.now() };
         this.previewTimer = setTimeout(() => { this.preview = null; }, 30 * 60 * 1000);
         this.previewTimer.unref?.();
-        return { token, skipped: inventory.skipped, active: inventory.active, backups: inventory.backups, candidates: inventory.candidates.map(({ files, directories, links, caches, ...entry }) => entry) };
+        return { token, skipped: inventory.skipped, active: inventory.active, backups: inventory.backups,
+          cleanupGroups: inventory.cleanupGroups || [], candidateIds: inventory.candidateIds || {},
+          protectedGroups: inventory.protectedGroups || [],
+          candidates: inventory.candidates.map(({ files, directories, links, caches, ...entry }) => entry) };
       });
     } finally { this.running = false; }
   }
 
-  async clean(token) {
+  async clean(token, selectedGroups = []) {
     if (this.running) throw new Error('Space cleanup is already running');
     const preview = this.preview;
     this.preview = null;
@@ -592,11 +641,102 @@ class StorageCleanup {
     try {
       const revision = this.revision(), references = await this.references();
       const referenceIdentity = JSON.stringify(references);
+      const selected = new Set(Array.isArray(selectedGroups) ? selectedGroups : []);
+      // Accept the legacy `group` alias during an upgraded renderer hand-off,
+      // but normalize it to the canonical group ID before approval.
+      for (const value of [...selected]) {
+        if (selected.has(value) && preview.cleanupGroups?.some(group => group.id === value)) continue;
+        const group = preview.cleanupGroups?.find(entry => entry.group === value);
+        if (!group) { selected.delete(value); continue; }
+        selected.delete(value); selected.add(group.id);
+      }
       return await this.inspect('inventory', references, {}, async (current, verify) => {
         await this.confirmReferences(referenceIdentity, revision, verify);
-        return this.removeCandidates(current.candidates, preview.candidates);
+        const grouped = new Set((preview.cleanupGroups || []).map(group => group.id));
+        const candidateIds = preview.candidateIds || {};
+        const approved = preview.candidates.filter(candidate => {
+          const id = grouped.has(candidate.id) ? candidate.id : candidateIds[candidate.path];
+          return !id || !grouped.has(id) || selected.has(id);
+        });
+        const removed = this.removeCandidates(current.candidates, approved);
+        const errors = new Map(removed.errors.map(entry => [entry.path, entry]));
+        // Metadata must follow the same receipt-level completion rule as
+        // retirement. Re-scanning only the eligible candidate would drop a
+        // binding while a recently modified or now-shared mirror still exists.
+        const tombstoneState = this.tombstoneState();
+        const receiptRemaining = new Map();
+        for (const group of preview.cleanupGroups || []) {
+          if (!group.tombstone || !selected.has(group.id)) continue;
+          const saved = tombstoneState.get(group.id);
+          if (saved) receiptRemaining.set(group.id, this.receiptRemaining(saved));
+        }
+        const metadataIds = new Set();
+        for (const candidate of approved) {
+          if (errors.has(candidate.path)) continue;
+          if (receiptRemaining.get(candidate.id)?.length) continue;
+          if (candidate.files.some(file => fs.existsSync(file.path))) continue;
+          for (const id of candidate.metadataIds || []) metadataIds.add(id);
+        }
+        const metadata = [];
+        for (const candidate of approved) {
+          if (errors.has(candidate.path) || !candidate.conversationId) continue;
+          if (receiptRemaining.get(candidate.id)?.length) continue;
+          if (candidate.files.some(file => fs.existsSync(file.path))) continue;
+          metadata.push({ engine: candidate.engine, conversationId: candidate.conversationId,
+            ids: candidate.metadataIds || [candidate.conversationId] });
+        }
+        // A receipt is complete only when every identity it names is absent:
+        // not merely absent from the rescan candidate. A mirror that became
+        // recent or shared between preview and confirmation is still a file
+        // under the receipt and must keep both its receipt and metadata.
+        const retired = [], retry = [], metadataOnly = [];
+        const currentTombstones = this.tombstoneState();
+        for (const group of preview.cleanupGroups || []) {
+          if (!group.tombstone || !selected.has(group.id)) continue;
+          const saved = currentTombstones.get(group.id);
+          if (!saved) continue;
+          const remaining = this.receiptRemaining(saved);
+          if (remaining.length) {
+            retry.push({ id: group.id, reason: remaining.length + ' receipt-owned files remain protected' });
+            continue;
+          }
+          removeCleanupTombstone(this.dataDir, group.id);
+          retired.push(group.id);
+          metadataOnly.push(group.id);
+        }
+        return { ...removed, metadataIds: [...metadataIds], metadata, retired, retry, metadataOnly };
       });
     } finally { this.running = false; }
+  }
+
+  tombstoneState() {
+    return tombstoneAssociations(this.dataDir);
+  }
+
+  receiptRemaining(saved) {
+    const remaining = [];
+    for (const [engine, root] of Object.entries(MIRROR_ROOTS)) {
+      for (const segment of Object.values(saved.segments || {})) {
+        if (segment?.engine !== engine || !validSessionId(segment?.nativeId)) continue;
+        const file = path.join(this.dataDir, root, segment.nativeId + '.jsonl');
+        if (fs.existsSync(file)) remaining.push(file);
+      }
+    }
+    for (const segment of Object.values(saved.segments || {})) {
+      if (!validSessionId(segment?.nativeId)) continue;
+      const tool = path.join(this.dataDir, 'codex-history', 'tool-output', segment.nativeId);
+      if (!fs.existsSync(tool)) continue;
+      const tree = collectTree(this.dataDir, tool);
+      if (tree.files.length || tree.links.length || tree.blocked) remaining.push(tool);
+    }
+    for (const relative of ['codex/api/conversations', 'kimi-code/conversations',
+      'dsh-chat/conversations', 'grok/api/conversations']) {
+      const directory = path.join(this.dataDir, relative, saved.id);
+      if (!fs.existsSync(directory)) continue;
+      const tree = collectTree(this.dataDir, directory);
+      if (tree.files.length || tree.links.length || tree.blocked) remaining.push(directory);
+    }
+    return [...new Set(remaining.map(normalize))];
   }
 
   async sweepAttachments() {

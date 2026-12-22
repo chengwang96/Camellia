@@ -2006,16 +2006,6 @@
   /* ===== Goal chip inside the composer ===== */
   .goal-chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
   .goal-chip-row[hidden] { display: none; }
-  .goal-blocked-detail {
-    display: grid; gap: 4px; width: 100%; box-sizing: border-box;
-    min-width: 0; max-width: 100%;
-    padding: 8px 11px; border: 1px solid var(--dsw-alias-state-error-primary);
-    border-radius: 10px; background: var(--dsw-alias-state-error-tertiary);
-    color: var(--dsw-alias-label-primary); font: var(--f-xxs-12); line-height: 1.5;
-    user-select: text;
-  }
-  .goal-blocked-detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-  .goal-blocked-detail-head strong { font: var(--f-xxs-12); color: var(--dsw-alias-state-error-primary); }
   .goal-blocked-code {
     padding: 0 5px; border-radius: 4px; font: var(--f-xxxs-11);
     background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary);
@@ -2029,6 +2019,33 @@
     text-decoration: underline; text-underline-offset: 2px;
   }
   .goal-blocked-copy:hover { color: var(--dsw-alias-label-primary); }
+  .goal-verification-status {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    width: 100%; max-width: 100%; min-width: 0; margin: 7px 0 2px;
+    padding-top: 7px; border-top: 1px solid var(--dsw-alias-border-l3);
+    color: var(--dsw-alias-label-secondary); font: var(--f-xxs-12); line-height: 1.5;
+  }
+  .goal-verification-status[data-state="passed"] { color: var(--dsw-alias-state-success-primary); }
+  .goal-verification-status[data-state="rejected"],
+  .goal-verification-status[data-state="inconclusive"] { color: var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-error-primary)); }
+  .goal-verification-icon {
+    flex: none; width: 7px; height: 7px; border-radius: 50%;
+    background: currentColor;
+  }
+  .goal-verification-label { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+  .goal-verification-open {
+    flex: none; min-height: 28px; padding: 2px 8px; border: 1px solid var(--dsw-alias-border-l2);
+    border-radius: 999px; background: transparent; color: var(--dsw-alias-label-secondary);
+    font: var(--f-xxxs-11); cursor: pointer;
+  }
+  .goal-verification-open:hover { color: var(--dsw-alias-label-primary); border-color: currentColor; }
+  .goal-verification-open:focus-visible { outline: 2px solid var(--dsw-static-deepseek-500); outline-offset: 2px; }
+  .goal-toggle.has-verification { position: relative; }
+  .goal-toggle.has-verification::after {
+    content: ""; position: absolute; top: 5px; right: 6px;
+    width: 6px; height: 6px; border-radius: 50%;
+    background: var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-error-primary));
+  }
   .goal-chip {
     display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
     padding: 4px 10px; border-radius: 999px; font: var(--f-xxs-12);

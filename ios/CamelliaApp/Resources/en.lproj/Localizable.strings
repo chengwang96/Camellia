@@ -1034,6 +1034,9 @@
 "目标、任务、日程与等待处理事项" = "Goals, tasks, schedules and waiting items";
 "目标受阻" = "Goal blocked";
 "目标已完成" = "Goal complete";
+"独立核查未通过" = "Independent check did not pass";
+"核查未完成" = "Verification did not finish";
+"仅重试核查" = "Retry verification only";
 "目标已暂停" = "Goal paused";
 "目标进行中" = "Goal running";
 "直连" = "Connect";

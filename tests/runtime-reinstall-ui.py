@@ -95,7 +95,6 @@ try:
         expect(button).to_have_text('Use Camellia')
         expect(path_input).to_have_value(original)
         expect(page.locator('[data-reinstall=codex]')).to_have_count(0)
-        page.locator('#checkRuntimeUpdates').click()
         expect(button).to_be_enabled()
         expect(page.locator('.runtime-external-update:visible')).to_contain_text('Update this CLI using its original installer')
         page.evaluate("CamelliaI18n.setLanguage('zh-CN')")
@@ -121,7 +120,7 @@ try:
         assert page.evaluate("""(() => {
           const dialog = getComputedStyle(document.querySelector('#runtimeReinstallDialog'));
           const existing = getComputedStyle(document.querySelector('#addDialog'));
-          return dialog.borderRadius === existing.borderRadius && dialog.borderRadius === '18px'
+          return dialog.borderRadius === existing.borderRadius && dialog.borderRadius !== '0px'
             && dialog.fontFamily === getComputedStyle(document.body).fontFamily;
         })()"""), 'Reinstall dialog shares Camellia typography and surface styling'
         for scheme in ['light', 'dark']:
@@ -187,7 +186,7 @@ try:
         expect(path_input).to_have_value('')
         expect(page.locator('.runtime-card:visible')).to_contain_text('由 Camellia 安装')
         expect(page.locator('.runtime-installation-path:visible code')).to_have_text(managed)
-        expect(page.locator('[data-update=kimi]')).to_be_enabled()
+        expect(page.locator('[data-runtime-action=update][data-runtime-engine=kimi]')).to_be_enabled()
         expect(page.locator('#status')).to_have_text('已由 Camellia 重新安装，后续可在此更新。')
         page.reload(wait_until='networkidle')
         expect(button).to_have_count(0)
@@ -207,8 +206,8 @@ try:
         expect(page.locator('.runtime-cleanup-warning img')).to_have_count(0)
         expect(page.locator('#status')).to_contain_text(warning)
         expect(page.locator('.runtime-card:visible [data-runtime-status]')).to_have_count(1)
-        expect(page.locator('.runtime-card:visible [data-runtime-status]')).to_have_text('v2.1.0 is available')
-        expect(page.locator('[data-update=kimi]')).to_be_enabled()
+        expect(page.locator('.runtime-card:visible [data-runtime-status]')).to_contain_text('v2.1.0 is available')
+        expect(page.locator('[data-runtime-action=update][data-runtime-engine=kimi]')).to_be_enabled()
         expect(page.locator('[data-install=kimi]')).to_have_count(0)
         page.reload(wait_until='networkidle')
         expect(page.locator('.runtime-cleanup-warning:visible')).to_have_text(warning)

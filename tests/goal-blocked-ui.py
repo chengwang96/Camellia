@@ -1,4 +1,4 @@
-"""Goal blocked reasons stay complete, copyable and readable at narrow widths."""
+"""A stopped goal stays out of the composer; its status lives under the reply."""
 import ast
 import json
 import re
@@ -28,16 +28,16 @@ def normalized(value):
 with sync_playwright() as p:
     browser = p.chromium.launch(headless=True)
     scenarios = [
-        ('storage', {'phase': 'blocked', 'armed': False,
-                     'storageError': 'Could not save goal state: disk full'},
-         'Could not save goal state: disk full', None),
-        ('engine', {'phase': 'blocked', 'armed': False,
-                    'blockedReason': {'code': 'repeated-errors', 'message': long_reason}},
-         long_reason, 'repeated-errors'),
         ('verify', {'phase': 'blocked', 'armed': False,
-                    'blockedReason': {'code': 'verification-failed',
-                                      'message': 'The verifier could not find the required test evidence. ' + 'x' * 400}},
-         'The verifier could not find the required test evidence.', 'verification-failed'),
+                    'verification': {'claimId': 'claim-1', 'status': 'rejected', 'attempt': 3, 'assistantSeq': 2,
+                                     'reason': 'Shared files can still be deleted.',
+                                     'detail': 'Shared files can still be deleted.\n- Test 148 still fails.\n- ' + 'x' * 400}},
+         'Shared files can still be deleted.', 'verification-failed'),
+        ('inconclusive', {'phase': 'blocked', 'armed': False,
+                          'verification': {'claimId': 'claim-2', 'status': 'inconclusive', 'attempt': 3, 'assistantSeq': 2,
+                                           'reason': 'The output token limit was reached.',
+                                           'detail': 'The output token limit was reached.\n' + 'y' * 400}},
+         'The output token limit was reached.', 'verification-inconclusive'),
     ]
     for width, height in [(360, 800), (1200, 850)]:
         for theme in ['light', 'dark']:
@@ -51,44 +51,45 @@ with sync_playwright() as p:
             page.context.grant_permissions(['clipboard-read', 'clipboard-write'])
             for name, patch, reason, code in scenarios:
                 page.evaluate('''patch => {
-                  currentGoal = {id:'goal-blocked-' + patch.code, sessionId:context.sessionId,
-                    objective:'Verify the completed work', phase:'active', armed:true,
-                    elapsedMs:125000, roundsStarted:3, ...patch};
-                  deliverGoal({sessionId:context.sessionId, goal:currentGoal});
+                   currentGoal = {id:'goal-blocked-' + patch.code, sessionId:context.sessionId,
+                     objective:'Verify the completed work', phase:'active', armed:true,
+                     elapsedMs:125000, roundsStarted:3, ...patch};
+                   const lastTurn = document.querySelector('.turn:last-of-type');
+                   if (lastTurn) lastTurn.dataset.seq = '2';
+                   deliverGoal({sessionId:context.sessionId, goal:currentGoal});
                 }''', {'code': code or 'storage', **patch})
-                chip = page.locator('#goalChipRow .goal-chip').first
-                expect(chip).to_contain_text('Goal blocked')
-                assert re.search('Why blocked|为什么受阻', chip.get_attribute('title')) is not None
-                detail = page.locator('#goalChipRow .goal-blocked-detail')
-                expect(detail).to_be_visible()
-                if code:
-                    expect(detail.locator('.goal-blocked-code')).to_have_text(code)
-                else:
-                    expect(detail.locator('.goal-blocked-code')).to_have_count(0)
-                shown = detail.inner_text()
-                printable = detail.locator('.goal-blocked-reason').inner_text() if detail.locator('.goal-blocked-reason').count() else shown
-                expected = normalized(reason).split('\n')
-                assert all(normalized(line) in normalized(printable) for line in expected if line.strip()), (
-                    name, repr(normalized(printable)[:200]), repr(normalized(reason)[:120]))
-                assert detail.evaluate('(node) => node.scrollWidth <= node.clientWidth')
-                detail.locator('.goal-blocked-copy').click()
-                if code:
-                    assert code in page.evaluate('navigator.clipboard.readText()')
-
+                chip = page.locator('#goalToggle')
+                expect(chip).to_contain_text('Goal')
+                expect(chip).to_have_class(re.compile('has-verification'))
+                assert page.locator('#goalChipRow .goal-chip').count() == 0
+                assert page.locator('#goalChipRow .goal-blocked-detail').count() == 0
+                status = page.locator('.goal-verification-status')
+                expect(status).to_be_visible()
+                expect(status.locator('.goal-verification-label')).to_contain_text(
+                    'Independent check did not pass' if name == 'verify' else 'Verification did not finish')
+                assert normalized(status.get_attribute('title') or '') in normalized(patch['verification']['detail']), (
+                    name, repr(reason), repr(status.get_attribute('title')))
+                assert status.evaluate('(node) => node.scrollWidth <= node.clientWidth')
                 chip.click()
                 menu = page.locator('.dsh-pop')
-                if code:
-                    expect(menu.locator('[data-goal-blocked="code"]')).to_contain_text(code)
-                else:
-                    expect(menu.locator('[data-goal-blocked="code"]')).to_have_count(0)
-                assert menu.locator('[data-goal-blocked="reason"]').evaluate(
-                    '(node) => node.scrollWidth <= node.clientWidth && node.scrollHeight > 0')
+                expect(menu).to_contain_text('Retry verification only')
+                if name == 'verify':
+                    expect(menu).to_contain_text('Continue fixing')
                 assert menu.evaluate('(node) => node.scrollWidth <= node.clientWidth')
+                page.keyboard.press('Escape')
+                page.locator('.goal-verification-open').click()
+                expect(menu).to_contain_text('Retry verification only')
+                page.keyboard.press('Escape')
+                page.locator('#input').fill('我们为什么受阻，需要解决吗？')
+                cardHeight = page.locator('#inputCard').bounding_box()['height']
+                page.locator('#goalChipRow').evaluate('(node) => { node.hidden = true; }')
+                emptyHeight = page.locator('#inputCard').bounding_box()['height']
+                assert cardHeight - emptyHeight < 60, (name, cardHeight, emptyHeight)
+                page.locator('#goalChipRow').evaluate('(node) => { node.hidden = false; }')
                 page.screenshot(path=str(preview / f'goal-blocked-{name}-{width}-{theme}.png'),
                                 animations='disabled')
-                page.keyboard.press('Escape')
             assert not errors, errors
             page.close()
     browser.close()
 
-print('PASS: blocked reasons show codes, full text, copy and narrow layouts')
+print('PASS: stopped goals keep the composer usable; status stays under the reply with retry')

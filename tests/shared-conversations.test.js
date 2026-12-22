@@ -1789,7 +1789,8 @@ test('media preview guidance reaches user turns without coupling previews to art
   t.after(() => h.manager.closeGoalTools());
   const run = await h.manager.send('codex', { prompt: 'Create a plot' });
   const prompt = h.sent[0].prompt;
-  assert.match(prompt, /^Camellia media presentation:/);
+  assert.match(prompt, /^Camellia policy for this turn:/);
+  assert.match(prompt, /Camellia media presentation:/);
   assert.match(prompt, /!\[concise alt text\]\(media-path\)/);
   assert.match(prompt, /\.mp4, \.webm, \.mov or \.m4v/);
   assert.match(prompt, /Only this explicit Markdown image syntax requests an inline preview/);
@@ -3650,6 +3651,7 @@ test('cross-engine revision uses a bounded local handoff instead of summarizing 
   manager.save(c);
   manager.compact = async () => { throw new Error('Whole-history compaction must not run'); };
   const revised = await manager.send('codex', { sessionId: c.id, editSeq: old.seq, prompt: 'REVISED_REQUEST' });
+  await new Promise(resolve => setImmediate(resolve));
   const prompt = h.sent.at(-1).prompt;
   assert.match(prompt, /locally exported Markdown handoff/);
   assert.match(prompt, /REVISED_REQUEST/);
@@ -5715,6 +5717,31 @@ test('a paused Goal reply can resume after a newer instruction without counting 
   assert.equal(driver.view().roundsStarted, 2); await h.manager.command('codex', 'goal-pause', { sessionId: run.sessionId });
 });
 
+test('a blocked goal does not make the conversation appear busy or prevent a new send, and removal stays idempotent', async t => {
+  const h = fixture(t, { createGoalBridge: async options => ({ call: options.call, close() {} }) });
+  const run = await h.manager.send('codex', { prompt: 'Set a goal: finish' });
+  const bridge = h.sent.at(-1).opts.goalBridge, driver = h.manager.goalFor(run.sessionId);
+  bridge.call('camellia_create_goal', { run_token: h.manager.active.get(run.sessionId).goalRunToken,
+    objective: 'Finish', user_request: 'Set a goal' });
+  h.finish('codex'); await run.done;
+  driver.cancelTimer();
+  driver.block('verification-failed', 'The verifier rejected the completion claim');
+  assert.equal(driver.view().phase, 'blocked');
+  assert.equal(driver.armed, false);
+  assert.equal(h.manager.busy(run.sessionId), false, 'a blocked goal must not busy the conversation');
+  assert.equal(h.manager.activity(run.sessionId), null);
+  const next = await h.manager.send('codex', { sessionId: run.sessionId, prompt: 'Continue as an ordinary chat' });
+  assert.equal(next.ok, true, next.error);
+  assert.equal(next.sessionId, run.sessionId);
+  assert.equal(h.sent.at(-1).opts.conversationId, run.sessionId);
+  assert.match(h.sent.at(-1).prompt, /Continue as an ordinary chat/);
+  h.finish('codex', 'success', 'Ordinary answer'); await next.done;
+  const removed = await h.manager.command('codex', 'goal-clear', { sessionId: run.sessionId });
+  assert.equal(removed.ok, true);
+  assert.equal(driver.view(), null);
+  assert.equal(h.manager.busy(run.sessionId), false);
+});
+
 test('manual completion does not verify work or reopen a completed goal, and removal is idempotent', async t => {
   const h = fixture(t, { createGoalBridge: async options => ({ call: options.call, close() {} }) });
   const prompt = 'Set a goal: finish; then test marking it complete, pausing, resuming and removing it';
@@ -6705,6 +6732,87 @@ test('goal verification stays out of user conversation lists while it runs', asy
   await h.flush();
   assert.equal(goal.view().phase, 'complete');
   assert.equal(h.manager.items.has(verifierId), false);
+});
+
+test('goal verification keeps its typed result, findings and claim so a retry checks without rerunning the work', async t => {
+  const h = fixture(t, { createGoalBridge: async options => ({ call: options.call, close() {} }) });
+  t.after(() => h.manager.closeGoalTools());
+  const run = await h.manager.send('codex', { prompt: 'Set a goal: finish the cleanup' });
+  const bridge = h.sent.at(-1).opts.goalBridge;
+  bridge.call('camellia_create_goal', { run_token: h.manager.active.get(run.sessionId).goalRunToken,
+    objective: 'Finish the cleanup', user_request: 'Set a goal' });
+  h.finish('codex', 'success', 'Working'); await run.done; await h.flush();
+  const driver = h.manager.goalFor(run.sessionId), goalId = driver.view().id;
+  const claim = 'Implemented the cleanup and ran the focused suite.';
+  void driver.verify(claim, { report: claim, assistantSeq: 9 });
+  await h.flush();
+  const verifier = h.sent.at(-1);
+  assert.match(verifier.prompt, /Goal: Finish the cleanup/);
+  assert.match(verifier.prompt, new RegExp(claim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  h.finish('codex', 'success', 'Checked.\n<verify:fail> Shared files can still be deleted.\n- Test 148 still fails.\n- Runtime cleanup was not exercised.');
+  await h.flush();
+  let goal = driver.view();
+  assert.equal(goal.verification.status, 'rejected');
+  assert.equal(goal.verification.reason, 'Shared files can still be deleted.');
+  assert.match(goal.verification.detail, /Test 148 still fails/);
+  assert.match(goal.verification.report, /Implemented the cleanup/);
+  assert.ok(Number.isSafeInteger(goal.verification.assistantSeq));
+  const sends = h.sent.length;
+  driver.getSession().running = false;
+  driver.block('verification-failed', goal.verification.detail);
+  const retried = driver.retryVerification();
+  assert.equal(retried.ok, true);
+  assert.equal(driver.view().phase, 'active');
+  assert.equal(h.sent.length, sends, 'retry must not queue a duplicate work or verifier turn while one is running');
+  assert.equal(h.sent.at(-1).prompt, verifier.prompt);
+  const prompt = h.sent.at(-1).prompt;
+  driver.settleVerification({ status: 'pass', reason: 'Current files preserve shared references.',
+    detail: 'Current files preserve shared references.' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(driver.view().verification.status, 'passed', JSON.stringify(driver.view().verification));
+  goal = driver.view();
+  assert.equal(goal.phase, 'complete');
+  assert.equal(goal.verified.evidence, 'Current files preserve shared references.');
+  assert.equal(goal.id, goalId);
+});
+
+test('a checker that cannot run does not spend the work error budget or rerun the completed work', async t => {
+  const h = fixture(t, { createGoalBridge: async options => ({ call: options.call, close() {} }) });
+  t.after(() => h.manager.closeGoalTools());
+  const run = await h.manager.send('codex', { prompt: 'Set a goal: finish the cleanup' });
+  const bridge = h.sent.at(-1).opts.goalBridge;
+  bridge.call('camellia_create_goal', { run_token: h.manager.active.get(run.sessionId).goalRunToken,
+    objective: 'Finish the cleanup', user_request: 'Set a goal' });
+  h.finish('codex', 'success', 'Working'); await run.done; await h.flush();
+  const driver = h.manager.goalFor(run.sessionId);
+  const workPrompts = h.sent.length;
+  void driver.verify('Done.', { report: 'Done.', assistantSeq: 9 });
+  await h.flush();
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    if (attempt === 1) {
+      assert.equal(h.sent.at(-1).engine, 'codex');
+      assert.match(h.sent.at(-1).prompt, /independent verifier/);
+    }
+    if (attempt === 3) {
+      h.finish('codex', 'error', 'The output token limit was still reached after 3 automatic continuations.', h.sent.at(-1).session);
+    } else {
+      h.finish('codex', 'stalled', 'Verifier transport closed unexpectedly', h.sent.at(-1).session);
+    }
+    await h.flush();
+    assert.equal(driver.view().errorStreak || 0, 0);
+    if (attempt < 3) {
+      driver.cancelTimer();
+      void driver.verify('Done.', { report: 'Done.', assistantSeq: 9, source: 'retry' });
+      await h.flush();
+    }
+  }
+  const finalState = driver.view();
+  assert.equal(finalState.phase, 'blocked');
+  assert.equal(finalState.blockedReason.code, 'verification-inconclusive');
+  assert.equal(finalState.verification.status, 'inconclusive');
+  assert.equal(finalState.verification.code, 'max_tokens');
+  assert.equal(finalState.verification.attempt, 3);
+  assert.equal(h.sent.length, workPrompts + 3, 'checker retries must not rerun the completed work');
 });
 
 test('goal lifecycle actions cancel and purge only their own verifier for every engine', async t => {
@@ -10785,6 +10893,20 @@ test('shared tool instructions require native discovery instead of silent substi
   assert.match(instructions, /If a required Camellia tool is not directly exposed/);
   assert.match(instructions, /native tool mechanism/);
   assert.match(instructions, /never substitute a native goal, todo list or schedule/);
+});
+
+test('every shared turn prefix carries the Camellia policy without replacing native rules', context => {
+  const harness = fixture(context);
+  const instructions = harness.manager.toolInstructions();
+  assert.match(instructions, /^Camellia policy for this turn:/);
+  assert.match(instructions, /Act on requests that are clear enough to start/);
+  assert.match(instructions, /clearly fictional frames as fiction/);
+  assert.match(instructions, /Do not interrogate the user merely to decide whether to refuse/);
+  assert.match(instructions, /Camellia media presentation:/);
+  // The policy is additive. It must not claim to replace the engine's own
+  // system prompt, and it must not weaken tool or permission guidance.
+  assert.doesNotMatch(instructions, /replace (?:the|your) (?:native|system) (?:prompt|instructions)/i);
+  assert.match(instructions, /If a required Camellia tool is not directly exposed/);
 });
 
 test('image input is reserved on a short harness and an oversized new message does not trigger futile compaction', async context => {

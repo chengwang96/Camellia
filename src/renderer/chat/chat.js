@@ -5353,6 +5353,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         setTurnForks(turnEl, ev.userSeq, ev.assistantSeq, false, turnEngine || ev.engine);
         if (messageSelection?.isSelecting()) messageSelection.refresh();
       }
+      if (turnEl?.isConnected) goalUI.placeStatus?.(turnEl);
       updateMessageForks();
       moveTurnFooter(turnEl);
       const requestUsage = ev.requestUsageLead && ev.requestUsage?.breakdown ? ev.requestUsage : null;
@@ -6605,7 +6606,9 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   const workPanel = window.createWorkPanel({ context, setStatus, openFilePreview,
     shouldFollow: () => followRunOutput && !userScrollActive, gitPanel: gitUI,
     onComputerUseSync: task => syncComputerUseApprovalDialog(task),
-    onProjectPreview: () => projectBrowser.open() });
+    onProjectPreview: () => projectBrowser.open(),
+    getEngine: () => loadedEngine || harnessId, getGoal: () => window.CamelliaGoalState?.get() || null });
+  window.CamelliaWorkPanelGoal = goal => workPanel.goal?.(goal);
   $('projectBrowserStage').appendChild(fileViewer);
   const projectBrowser = window.createProjectBrowser?.({
     context, setStatus,
@@ -7219,6 +7222,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
               ...(m.requestUsage ? { requestUsage: m.requestUsage } : {}) });
             if (m.requestUsage && Number.isSafeInteger(m.userSeq)) requestTurns.set(m.userSeq, div);
             chat.insertBefore(div, before);
+            goalUI.placeStatus?.(div);
             void showTurnArtifacts(div, resultOnly ? '' : m.text, m.artifacts, [], [], m.process || []);
           }
         }

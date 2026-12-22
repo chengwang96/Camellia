@@ -8,6 +8,78 @@ function createClaudeGoalUI({ $, context, setSessionId, watchConversation, canCh
   const t = value => window.CamelliaI18n.t(value);
   const shortcutBindings = window.CamelliaShortcuts?.watchBindings(window.dshDesktop);
   const active = () => Boolean(goalState?.phase === 'active' && goalState.armed);
+  const statusHost = document.getElementById('chat');
+  const publicState = { get: () => goalState };
+  window.CamelliaGoalState = publicState;
+
+  function verificationText() {
+    const verification = goalState?.verification;
+    if (!verification) return '';
+    return String(verification.detail || verification.reason || '').trim();
+  }
+
+  function transcriptStatus() {
+    if (!goalState) return null;
+    const verification = goalState.verification;
+    const phase = phaseOf();
+    const seq = verification?.assistantSeq;
+    const turn = Number.isSafeInteger(seq)
+      ? [...statusHost.querySelectorAll('.turn')].find(node => Number(node.dataset.seq) === seq) : null;
+    if (!turn) return null;
+    const existing = turn.querySelector('.goal-verification-status');
+    if (existing?.dataset.statusKey === verificationKey()) return existing;
+    const row = document.createElement('div');
+    row.className = 'goal-verification-status';
+    row.dataset.statusKey = verificationKey();
+    row.dataset.claimId = verification?.claimId || '';
+    row.setAttribute('role', 'status');
+    const icon = document.createElement('span');
+    icon.className = 'goal-verification-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    const label = document.createElement('span');
+    label.className = 'goal-verification-label';
+    let title = 'Goal';
+    let detail = 'Goal';
+    if (verification?.status === 'passed') {
+      row.dataset.state = 'passed'; title = t('Independent check passed');
+      label.textContent = title;
+    } else if (verification?.status === 'rejected') {
+      row.dataset.state = 'rejected';
+      title = t(phase === 'blocked' ? 'Independent check did not pass' : 'Independent check did not pass; fixing the gaps');
+      detail = verificationText() || title;
+      label.textContent = title;
+    } else if (['inconclusive', 'error', 'cancelled'].includes(verification?.status)) {
+      row.dataset.state = 'inconclusive';
+      title = t(verification.status === 'cancelled' ? 'Verification was cancelled' : 'Verification did not finish');
+      detail = verificationText() || title;
+      label.textContent = title;
+    } else if (verification?.status === 'running' || goalState.verifying) {
+      row.dataset.state = 'running'; title = t('Checking the completion claim');
+      label.textContent = title;
+    } else return null;
+    row.title = detail;
+    row.append(icon, label);
+    if (phase === 'blocked' && ['rejected', 'inconclusive'].includes(row.dataset.state)) {
+      const open = document.createElement('button');
+      open.type = 'button'; open.className = 'goal-verification-open';
+      open.textContent = t('View details');
+      open.onclick = () => openGoalMenu(open);
+      row.append(open);
+    }
+    turn.append(row);
+    return row;
+  }
+  function placeGoalStatus(turn) {
+    if (!goalState || !turn?.isConnected) return;
+    const seq = goalState.verification?.assistantSeq;
+    if (Number.isSafeInteger(seq) && Number(turn.dataset.seq) !== seq) return;
+    transcriptStatus();
+  }
+
+  function verificationKey() {
+    const v = goalState?.verification;
+    return [goalState?.phase, v?.claimId, v?.status, v?.attempt, v?.assistantSeq, v?.reason, v?.detail].join('\u0000');
+  }
 
   const TARGET_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>';
 
@@ -55,53 +127,6 @@ function createClaudeGoalUI({ $, context, setSessionId, watchConversation, canCh
     return code ? t(BLOCKED_LABELS[code] || 'The goal stopped because the engine reported a blocker.') : '';
   }
 
-  function blockedDetail() {
-    const code = blockedReasonCode();
-    const reason = blockedReasonText();
-    const label = blockedReasonLabel();
-    if (!code && !reason && !label) return null;
-    const section = document.createElement('section');
-    section.className = 'goal-blocked-detail';
-    section.setAttribute('role', 'alert');
-    const head = document.createElement('div');
-    head.className = 'goal-blocked-detail-head';
-    const title = document.createElement('strong');
-    title.textContent = t('Why blocked');
-    head.append(title);
-    if (code) {
-      const badge = document.createElement('code');
-      badge.className = 'goal-blocked-code';
-      badge.textContent = code;
-      head.append(badge);
-    }
-    section.append(head);
-    const actions = document.createElement('div');
-    actions.className = 'goal-blocked-actions';
-    const copy = document.createElement('button');
-    copy.type = 'button';
-    copy.className = 'goal-blocked-copy';
-    copy.textContent = t('Copy blocked details');
-    copy.onclick = event => {
-      event.stopPropagation();
-      void copyBlockedDiagnostic();
-    };
-    actions.append(copy);
-    if (label || reason || code) section.append(actions);
-    if (label && label !== reason) {
-      const summary = document.createElement('p');
-      summary.className = 'goal-blocked-label';
-      summary.textContent = label;
-      section.append(summary);
-    }
-    if (reason) {
-      const detail = document.createElement('p');
-      detail.className = 'goal-blocked-reason';
-      detail.textContent = reason;
-      section.append(detail);
-    }
-    return section;
-  }
-
   function blockedDiagnostic() {
     const code = blockedReasonCode();
     const label = blockedReasonLabel();
@@ -125,7 +150,8 @@ function createClaudeGoalUI({ $, context, setSessionId, watchConversation, canCh
     const phase = phaseOf();
     return goalState.verifying && phase === 'active' ? 'Verifying…'
       : goalState.waiting && phase === 'active' ? 'Goal waiting · ' + elapsed()
-      : { active: 'Goal · ' + elapsed(), paused: 'Goal paused', blocked: 'Goal blocked', complete: goalState.verified ? 'Goal verified' : 'Goal completed' }[phase] || 'Goal';
+      : { active: 'Goal · ' + elapsed(), paused: 'Goal paused', blocked: 'Goal blocked',
+        complete: goalState.verified ? 'Goal verified' : goalState.manualComplete ? 'Manual completion · not independently verified' : 'Goal completed' }[phase] || 'Goal';
   }
 
   function refreshGoalChip() {
@@ -141,9 +167,13 @@ function createClaudeGoalUI({ $, context, setSessionId, watchConversation, canCh
     onChange();
     const row = $('goalChipRow');
     row.replaceChildren();
+    statusHost.querySelectorAll('.goal-verification-status').forEach(node => node.remove());
     const toggle = $('goalToggle');
     toggle.hidden = !draft && !goalState;
+    // Keep the stopped goal reachable from the toolbar without restoring a
+    // second live status above the composer.
     toggle.setAttribute('aria-pressed', String(draft || Boolean(goalState)));
+    toggle.classList.toggle('has-verification', Boolean(goalState?.verification && ['rejected', 'inconclusive', 'error'].includes(goalState.verification.status)));
     if (goalState) {
       const phase = phaseOf();
       const blockerDetail = phase === 'blocked' ? blockedReasonText() : '';
@@ -153,10 +183,9 @@ function createClaudeGoalUI({ $, context, setSessionId, watchConversation, canCh
           : '',
         phase === 'blocked' && blockedReasonCode() ? t('Error code: {0}').replace('{0}', blockedReasonCode()) : ''
       ].filter(Boolean).join('\n\n');
-      row.appendChild(chip(statusText(), { className: phase, title, onClick: (e) => openGoalMenu(e.currentTarget) }));
-      const detail = phase === 'blocked' ? blockedDetail() : null;
-      if (detail) row.appendChild(detail);
+      transcriptStatus();
       row.hidden = false;
+      if (phase !== 'blocked') row.appendChild(chip(statusText(), { className: phase, title, onClick: (e) => openGoalMenu(e.currentTarget) }));
       if (active()) ticker = setInterval(refreshGoalChip, 1000);
     } else if (draft) {
       row.appendChild(chip('Goal', { className: 'draft', title: 'Goal mode', onRemove: () => setDraft(false), ariaLabel: 'Goal mode' }));
@@ -209,50 +238,86 @@ function createClaudeGoalUI({ $, context, setSessionId, watchConversation, canCh
   }
 
   function openGoalMenu(anchor) {
+    transcriptStatus();
     const phase = phaseOf();
+    const verification = goalState.verification;
+    const isVerificationStop = verification && ['rejected', 'inconclusive', 'error'].includes(verification.status);
     const items = [
       { label: goalState.objective, localize: false, disabled: true },
     ];
     if (goalState.criterion) items.push({ label: 'Criterion: ' + goalState.criterion, localize: false, disabled: true });
     if (goalState.storageError) items.push({ label: goalState.storageError, localize: false, disabled: true });
+    if (verification) {
+      const attempt = Number.isSafeInteger(verification.attempt) && verification.attempt > 0
+        ? ' · ' + t('Attempt {0}').replace('{0}', verification.attempt) : '';
+      const status = { passed: 'Independent check passed', rejected: 'Independent check did not pass',
+        inconclusive: 'Verification did not finish', error: 'Verification could not run',
+        running: 'Checking the completion claim', pending: 'Waiting to check the completion claim' }[verification.status];
+      if (status) items.push({ label: t(status) + attempt, localize: false, disabled: true,
+        dataset: { goalVerification: verification.status } });
+    }
     if (goalState.waiting && phase === 'active') {
       items.push({ label: goalState.waiting.reason, localize: false, disabled: true });
       items.push({ label: window.CamelliaI18n.t('Next check') + ': ' + new Date(goalState.waiting.until).toLocaleString(window.CamelliaI18n.locale), localize: false, disabled: true });
     }
-    if (goalState.lastVerify && phase === 'active') items.push({ label: 'Verifier: ' + goalState.lastVerify, localize: false, disabled: true });
+    if (verification?.status === 'rejected' && verification.reason)
+      items.push({ label: t('Independent check did not pass'), localize: false, disabled: true, heading: true });
+    if (verification?.detail || verification?.reason) {
+      items.push({ label: String(verification.detail || verification.reason), localize: false,
+        disabled: true, multiline: true, dataset: { goalBlocked: 'reason' } });
+    }
     if (phase === 'blocked') {
       const code = blockedReasonCode();
       const label = blockedReasonLabel();
       const reason = blockedReasonText();
-      items.push({ label: t('Why blocked'), localize: false, disabled: true, heading: true,
+      if (!verification?.detail && !verification?.reason)
+        items.push({ label: t('Why blocked'), localize: false, disabled: true, heading: true,
         dataset: { goalBlocked: 'heading' } });
-      if (label || reason || code) items.push({ label: t('Copy blocked details'), localize: false, run: copyBlockedDiagnostic });
-      if (label) items.push({ label, localize: false, disabled: true, multiline: true,
+      if (!isVerificationStop && (label || reason || code))
+        items.push({ label: t('Copy blocked details'), localize: false, run: copyBlockedDiagnostic });
+      if (!isVerificationStop && label) items.push({ label, localize: false, disabled: true, multiline: true,
         dataset: { goalBlocked: 'label' } });
-      if (reason && reason !== label) items.push({ label: reason, localize: false, disabled: true,
-        multiline: true, dataset: { goalBlocked: 'reason' }, title: reason });
-      if (code) items.push({ label: t('Error code: {0}').replace('{0}', code), localize: false, disabled: true,
+      if (!isVerificationStop && reason && reason !== label && reason !== verification?.detail && reason !== verification?.reason)
+        items.push({ label: reason, localize: false, disabled: true, multiline: true,
+          dataset: { goalBlocked: 'reason' }, title: reason });
+      if (!isVerificationStop && code) items.push({ label: t('Error code: {0}').replace('{0}', code), localize: false, disabled: true,
         dataset: { goalBlocked: 'code' } });
     }
     if (goalState.verified) items.push({ label: 'Verified: ' + goalState.verified.evidence, localize: false, disabled: true });
+    else if (goalState.manualComplete) items.push({ label: 'Manual completion · not independently verified', localize: true, disabled: true });
     if (active()) items.push({ label: 'Pause goal', run: () => updateGoal(() => chatApi.goalPause({ sessionId: context.sessionId }), 'Goal paused. Stopping the current response…') });
-    if (['paused', 'blocked'].includes(phase)) items.push({ label: 'Resume goal', run: resumeGoal });
-    if (phase !== 'complete') items.push({ label: 'Mark complete', run: () => updateGoal(() => chatApi.goalComplete({ sessionId: context.sessionId }), 'Goal marked complete.') });
+    if (phase === 'blocked' && verification?.status === 'rejected')
+      items.push({ label: 'Continue fixing', run: () => resumeGoal(true) });
+    if (phase === 'blocked' && ['rejected', 'inconclusive', 'error'].includes(verification?.status))
+      items.push({ label: 'Retry verification only', run: retryVerification });
+    if (['paused'].includes(phase) || phase === 'blocked') items.push({ label: 'Resume goal', run: resumeGoal });
+    if (phase !== 'complete') items.push({ label: 'Mark complete', run: () => updateGoal(() => chatApi.goalComplete({ sessionId: context.sessionId }), 'Goal marked complete without an independent check.') });
     items.push({ label: 'Remove goal', run: () => updateGoal(() => chatApi.goalClear({ sessionId: context.sessionId }), 'Goal removed. The conversation will continue.') });
     openActionMenu(anchor, items);
   }
 
-  async function resumeGoal() {
+  async function resumeGoal(carryFindings = false) {
     if (pending || !goalState || !canChangeContext()) return;
     if (goalState.sessionId && !await openHistorySession(goalState.sessionId)) return;
     if (!goalState.sessionId) context.workspaceId = goalState.workspaceId || null;
     acceptEvents();
-    await updateGoal(() => chatApi.goalResume({ sessionId: context.sessionId }), 'Goal resumed. Continuing automatically…');
+    await updateGoal(() => chatApi.goalResume({ sessionId: context.sessionId, carryFindings }), 'Goal resumed. Continuing automatically…');
+  }
+
+  async function retryVerification() {
+    if (pending || !goalState || !canChangeContext()) return;
+    await updateGoal(() => chatApi.goalRetryVerification({ sessionId: context.sessionId }), 'Retrying the independent check without rerunning the work.');
   }
 
   function receiveGoal(goal) {
     goalState = goal;
+    window.CamelliaGoalState = publicState;
+    workPanelGoal(goal);
     render();
+  }
+
+  function workPanelGoal(goal) {
+    if (window.CamelliaWorkPanelGoal) window.CamelliaWorkPanelGoal(goal);
   }
 
   // The chip belongs to the conversation it was loaded for, and this composer is
@@ -314,7 +379,10 @@ function createClaudeGoalUI({ $, context, setSessionId, watchConversation, canCh
   });
   chatApi.onGoal(event => {
     if (event?.sessionId !== context.sessionId) return;
-    receiveGoal(Object.prototype.hasOwnProperty.call(event, 'goal') ? event.goal : event);
+    const next = Object.prototype.hasOwnProperty.call(event, 'goal') ? event.goal : event;
+    // A status-only replay must not erase the saved verification record.
+    if (next && goalState?.verification && !next.verification && goalState.id === next.id) next.verification = goalState.verification;
+    receiveGoal(next);
     if (event.error) setStatus(event.error);
   });
 
@@ -326,5 +394,5 @@ function createClaudeGoalUI({ $, context, setSessionId, watchConversation, canCh
   });
   window.addEventListener('beforeunload', () => clearInterval(ticker));
   return { refresh: refreshGoal, reset, isActive: active, waitingId: () => active() && goalState?.waiting ? goalState.id : null, isDraft: () => draft, startFromComposer,
-    reveal: () => { if (goalState) openGoalMenu($('goalToggle')); else setDraft(true); } };
+    reveal: () => { if (goalState) openGoalMenu($('goalToggle')); else setDraft(true); }, placeStatus: placeGoalStatus };
 }

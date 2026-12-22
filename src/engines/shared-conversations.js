@@ -28,6 +28,7 @@ const { subscriptionFailure, subscriptionRecoveryMessage, availableAccount } = r
 const { SUBSCRIPTION_PROMPT_BYTES, assertSubscriptionPromptFits } = require('./antigravity/prompt-limit.cjs');
 const { memoryInstructions } = require('./global-memory');
 const { windowsExecutionInstructions } = require('./windows-execution');
+const { POLICY: camelliaPolicy } = require('./camellia-policy');
 const { ConversationHistory, FLAGS: HISTORY_FLAGS, contextRow: historyContextRow } = require('./conversation-history');
 const { ComposerRun } = require('./composer-run');
 const composerUsage = require('../shared/composer-usage');
@@ -648,7 +649,7 @@ class SharedConversations {
   }
 
   toolInstructions(c = null) {
-    return presentationInstructions + windowsExecutionInstructions()
+    return camelliaPolicy + '\n\n' + presentationInstructions + windowsExecutionInstructions()
       + 'If a required Camellia tool is not directly exposed, load or discover it through this engine\'s native tool mechanism.'
       + ' Do not assume it is unavailable, and never substitute a native goal, todo list or schedule for a failed Camellia operation.\n'
       + goalToolInstructions + this.dynamicGoalInstructions(c)
@@ -741,8 +742,17 @@ class SharedConversations {
   }
 
   recordGoalReport(active, args) {
-    if (active.goalReport && (active.goalReport.status !== args.status || active.goalReport.reason !== args.reason
-      || active.goalReport.wait_seconds !== args.wait_seconds)) throw new Error('This turn already reported a goal outcome');
+    if (active.goalReport) {
+      const same = active.goalReport.status === args.status && active.goalReport.reason === args.reason
+        && active.goalReport.wait_seconds === args.wait_seconds;
+      if (!same) {
+        // The first report is already bound to this turn. A conflicting second
+        // report is a submission conflict, not a replacement claim.
+        return { ok: false, conflict: true, error: 'This turn already reported a goal outcome' };
+      }
+      return { ok: true, pending: true, duplicate: true, status: { complete: 'verification_pending',
+        blocked: 'blocker_reported', waiting: 'waiting_reported' }[args.status] };
+    }
     active.goalReport = { status: args.status, reason: args.reason, ...(args.wait_seconds !== undefined ? { wait_seconds: args.wait_seconds } : {}) };
     return { ok: true, pending: true, status: { complete: 'verification_pending', blocked: 'blocker_reported', waiting: 'waiting_reported' }[args.status] };
   }
@@ -969,7 +979,7 @@ class SharedConversations {
 
   // Independent completion check: a throwaway session with no shared history
   // inspects the workspace against the goal and criterion, then is purged.
-  async verifyCompletion(id, { objective, criterion, report }, { signal } = {}) {
+  async verifyCompletion(id, { objective, criterion, report }, { signal, claimId, attempt } = {}) {
     signal?.throwIfAborted();
     const c = this.get(id);
     const engine = this.goals.get(id)?.goal?.engine || c.currentEngine;
@@ -985,10 +995,29 @@ class SharedConversations {
       if (!res.ok) throw new Error(res.error || 'Verification could not start');
       const outcome = await res.done;
       signal?.throwIfAborted();
-      if (outcome.is_error) throw new Error(outcome.result || 'Verification turn failed');
+      const terminal = outcome.subtype || (outcome.is_error ? 'error' : 'success');
+      if (outcome.is_error || terminal !== 'success') {
+        const limit = ['max_tokens', 'error_max_tokens', 'output_limit'].includes(terminal)
+          || /output token limit|max_tokens/i.test(String(outcome.result || ''));
+        return { status: 'inconclusive', reason: String(outcome.result || 'Verification turn failed').slice(0, 2000),
+          detail: String(outcome.result || '').slice(0, 12000), code: limit ? 'max_tokens' : terminal,
+          diagnostic: { terminal, attempt: Number.isInteger(attempt) ? attempt : 1 } };
+      }
       const verdict = verifySignal(outcome.result);
-      if (!verdict) throw new Error('The verifier did not return a verdict');
-      return { pass: verdict.type === 'pass', reason: verdict.reason };
+      if (!verdict) return { status: 'inconclusive', reason: 'The verifier did not return a valid verdict',
+        detail: String(outcome.result || '').slice(0, 12000), code: 'missing-verdict',
+        diagnostic: { terminal, attempt: Number.isInteger(attempt) ? attempt : 1 } };
+      const lines = verdict.reason.split('\n');
+      const first = lines[0] || '';
+      const detail = verdict.reason;
+      if (verdict.type === 'pass') {
+        if (!first.trim()) return { status: 'inconclusive', reason: 'The verifier did not include pass evidence',
+          detail, code: 'missing-evidence', diagnostic: { terminal } };
+        return { status: 'pass', reason: first, detail };
+      }
+      if (!first.trim() && !detail.trim()) return { status: 'inconclusive', reason: 'The verifier rejected the claim without a finding',
+        detail, code: 'missing-finding', diagnostic: { terminal } };
+      return { status: 'reject', reason: first || 'The verifier rejected the completion claim', detail, diagnostic: { terminal } };
     } finally {
       signal?.removeEventListener('abort', cancel);
       try { await this.deleteConversation(v.id); } catch (error) { this.log(`goal: verifier cleanup failed: ${error.message}`); }
@@ -3338,6 +3367,7 @@ class SharedConversations {
         turnMetrics, internal: a.internal, artifacts: event.artifacts, ...(a.nativeBackground ? { background: true } : {}),
         ...(event.usage ? { usage: event.usage } : {}), ...(lastCallUsage ? { lastCallUsage } : {}) }) : null;
       if (assistant && !a.internal) out.assistantSeq = assistant.seq;
+      if (assistant && !a.internal) this.goals.get(c.id)?.setOwnerAssistantSeq(assistant.seq);
       const requestUsage = this.recordRunUsage(c, a, event.usage, assistant?.seq);
       if (requestUsage) { out.requestUsage = requestUsage; out.requestUsageLead = requestUsage.leadSeq === assistant?.seq; }
       if (!a.internal && !a.ephemeral) out.composerMetrics = this.composerMetricsView(c);
@@ -3385,7 +3415,9 @@ class SharedConversations {
         void this.titleFromFirstMessage(c, { engine, settings: a.contextSettings });
       }
       for (const abort of a.webCalls || []) abort.abort();
-      if (!a.internal) this.goals.get(c.id)?.handleResult({ ...event, result: event.result || text, goalReport: a.goalReport, ignoreGoalMarkers: a.goalRevised });
+      if (assistant && !a.internal) this.goals.get(c.id)?.rememberAssistantSeq(assistant.seq);
+      if (!a.internal) this.goals.get(c.id)?.handleResult({ ...event, result: event.result || text, assistantSeq: assistant?.seq,
+        goalReport: a.goalReport, ignoreGoalMarkers: a.goalRevised });
       const finalText = a.internal && Array.isArray(event.outputBlocks)
         ? event.outputBlocks.filter(block => block.phase === 'final_answer').map(block => block.text).join('\n\n') : text;
       a.resolve({ ...event, result: event.is_error ? String(event.result || text) : finalText });
@@ -5207,7 +5239,11 @@ class SharedConversations {
         }
         return { ok: true, task: this.tasks.action(payload.id, conversation.id, action.slice(5), payload) };
       }
-      case 'goal-get': return { ok: true, goal: payload?.sessionId ? this.goalFor(payload.sessionId).view() : null };
+      case 'goal-get': {
+        const driver = payload?.sessionId ? this.goalFor(payload.sessionId) : null;
+        const goal = driver?.view() || null;
+        return { ok: true, goal, ...(goal?.verification ? { verification: goal.verification } : {}) };
+      }
       case 'goal-start': {
         let id = payload.sessionId;
         if (id && this.busy(id)) throw new Error('Wait for this conversation to finish or stop it first.');
@@ -5230,10 +5266,13 @@ class SharedConversations {
         if (this.get(goal.sessionId).currentEngine !== engine) await this.switchEngine(goal.sessionId, engine);
         if (driver.goal !== goal) return { ok: false, error: 'The goal was removed during the handoff' };
         goal.engine = engine;
-        return driver.resume();
+        return driver.resume({ carryFindings: payload.carryFindings === true });
+      }
+      case 'goal-retry-verification': {
+        return this.goalFor(payload.sessionId).retryVerification();
       }
       case 'goal-complete': {
-        const result = this.goalFor(payload.sessionId).setPhase('complete');
+        const result = this.goalFor(payload.sessionId).setPhase('complete', { manual: true });
         if (this.stopping.has(payload.sessionId)) await this.stopping.get(payload.sessionId);
         return result;
       }

@@ -3,7 +3,9 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { createHarness } = require('./main-process-harness.cjs');
+const { StorageCleanup, PROTECTION_MS } = require('../src/main/storage-cleanup');
 
 function setup(t) { const h = createHarness(); h.configureApi(); t.after(() => h.cleanup()); return h; }
 
@@ -191,6 +193,72 @@ test('the sidebar delete path is also wired through the shared conversation comm
   assert.equal((await archivedList(h)).length, 0);
 });
 
+test('a real shared delete commits engine-scoped native identities and parked aliases', async (t) => {
+  const h = setup(t);
+  const shared = h.api.sharedConversations;
+  const c = shared.create('claude', null, 'Multi-engine delete');
+  const codex = randomUUID(), parked = randomUUID();
+  c.segments.codex = { engine: 'codex', nativeId: codex, cursor: 1 };
+  c.modelSessions = { ['codex-parked']: { engine: 'codex', nativeId: parked,
+    bindingKey: JSON.stringify(['codex', 'api', 'test-model', null]) } };
+  shared.save(c);
+  shared.workspaces.archiveSession(c.id, true);
+  const deleted = await h.call('archived-session-action', { source: 'shared', id: c.id, action: 'delete' });
+  assert.equal(deleted.ok, true, deleted.error);
+  const receipt = JSON.parse(fs.readFileSync(path.join(h.userData, 'conversations', 'cleanup-tombstones', c.id + '.json'), 'utf8'));
+  assert.equal(receipt.version, 2);
+  assert.ok(receipt.ids.includes(c.id));
+  assert.ok(receipt.ids.includes(codex), 'the active native segment must be in the receipt');
+  assert.ok(receipt.ids.includes(parked), 'the parked native segment must be in the receipt');
+  const saved = Object.values(receipt.segments);
+  assert.ok(saved.some(segment => segment.nativeId === codex), 'active native segment captured');
+  assert.ok(saved.some(segment => segment.nativeId === parked), 'parked native segment captured');
+  for (const segment of Object.values(receipt.segments)) {
+    assert.ok(['claude', 'codex', 'antigravity', 'kimi', 'dsh', 'grok'].includes(segment.engine));
+    assert.equal(typeof segment.nativeId, 'string');
+  }
+});
+
+test('a real shared delete is discovered and removed by Space cleanup, then a second scan is empty', async (t) => {
+  const h = setup(t);
+  const shared = h.api.sharedConversations;
+  const c = shared.create('codex', null, 'Delete then clean');
+  const native = randomUUID();
+  c.segments.codex = { engine: 'codex', nativeId: native, cursor: 1 };
+  shared.save(c);
+  const mirror = path.join(h.userData, 'codex-history', 'sessions', native + '.jsonl');
+  const runtime = path.join(h.userData, 'codex', 'api', 'conversations', c.id, 'state.json');
+  fs.mkdirSync(path.dirname(mirror), { recursive: true });
+  fs.mkdirSync(path.dirname(runtime), { recursive: true });
+  fs.writeFileSync(mirror, JSON.stringify({ type: 'assistant', text: 'old mirror' }) + '\n');
+  fs.writeFileSync(runtime, '{}');
+  const old = new Date(Date.now() - PROTECTION_MS * 2);
+  fs.utimesSync(mirror, old, old);
+  fs.utimesSync(runtime, old, old);
+  shared.workspaces.archiveSession(c.id, true);
+  const deleted = await h.call('archived-session-action', { source: 'shared', id: c.id, action: 'delete' });
+  assert.equal(deleted.ok, true, deleted.error);
+  const receipt = path.join(h.userData, 'conversations', 'cleanup-tombstones', c.id + '.json');
+  assert.equal(fs.existsSync(receipt), true);
+
+  const cleaner = new StorageCleanup({ dataDir: h.userData, conversations: shared,
+    histories: [{ root: path.join(h.userData, 'codex-history') }],
+    references: async () => ({ references: [], active: false }), liveOwners: () => [],
+    isActive: () => false, metadata: () => null });
+  const preview = await cleaner.scan();
+  const group = preview.cleanupGroups.find(entry => entry.id === c.id);
+  assert.ok(group, 'the committed deletion receipt must be discoverable by the real scanner');
+  const cleaned = await cleaner.clean(preview.token, [group.id]);
+  assert.equal(fs.existsSync(mirror), false);
+  assert.equal(fs.existsSync(runtime), false);
+  assert.equal(fs.existsSync(path.dirname(runtime)), true,
+    'cleanup removes the runtime state but preserves the shared engine parent');
+  assert.equal(fs.existsSync(receipt), false, 'a fully verified receipt is retired');
+  const second = await cleaner.scan();
+  assert.equal(second.cleanupGroups.some(entry => entry.id === c.id), false);
+  assert.deepEqual(second.candidates.filter(entry => entry.id === c.id), []);
+});
+
 test('codex, antigravity and kimi sidebar deletes remove their own engine histories', async (t) => {
   const h = setup(t);
   const seed = (engine, id) => {
@@ -222,6 +290,51 @@ test('codex, antigravity and kimi sidebar deletes remove their own engine histor
     assert.equal(h.events.some(e => e.channel === 'dsh:archived-changed' && e.data.id === id && e.data.action === 'delete'), true);
   }
   assert.equal((await h.call('codex-delete-session', { id: '__proto__' })).ok, false);
+});
+
+test('an archived engine delete preserves a native mirror still owned by a surviving shared conversation', async (t) => {
+  const h = setup(t);
+  const engineHistory = path.join(h.userData, 'codex-history', 'proj');
+  fs.mkdirSync(engineHistory, { recursive: true });
+  const native = randomUUID();
+  const nativeFile = path.join(engineHistory, native + '.jsonl');
+  fs.writeFileSync(nativeFile, JSON.stringify({ type: 'user', cwd: engineHistory, message: { role: 'user', content: 'shared archive' } }) + '\n');
+  const shared = h.api.sharedConversations;
+  const survivor = shared.create('codex', null, 'Surviving shared');
+  survivor.segments.codex = { engine: 'codex', nativeId: native, cursor: 1 };
+  shared.save(survivor);
+  h.call('codex-meta-op', { op: 'toggle-pin', sessionId: native });
+  const listed = await h.call('codex-list-sessions');
+  assert.equal(listed.sessions.some(session => session.id === native), true, 'the native transcript is listed before deletion');
+  const deleted = await h.call('archived-session-action', { source: 'codex', id: native, action: 'delete' });
+  assert.equal(deleted.ok, true, deleted.error);
+  assert.equal(fs.existsSync(nativeFile), true, 'the surviving shared mirror remains available');
+});
+
+test('an archived engine delete writes its receipt before unlinking the transcript', async (t) => {
+  const h = setup(t);
+  const engineHistory = path.join(h.userData, 'codex-history', 'proj');
+  fs.mkdirSync(engineHistory, { recursive: true });
+  const native = randomUUID(), file = path.join(engineHistory, native + '.jsonl');
+  fs.writeFileSync(file, JSON.stringify({ type: 'user', cwd: engineHistory, message: { role: 'user', content: 'archived' } }) + '\n');
+  h.call('codex-meta-op', { op: 'toggle-pin', sessionId: native });
+  h.call('codex-archive-session', { id: native });
+  const receipt = path.join(h.userData, 'conversations', 'cleanup-tombstones', native + '.json');
+  // Fail the receipt write at the atomic replacement step. The transcript must
+  // remain present because the durable record did not commit.
+  const rename = fs.renameSync;
+  let receiptAttempted = false, deletedBeforeReceipt = false;
+  const mock = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === receipt) { receiptAttempted = true; deletedBeforeReceipt = !fs.existsSync(file); throw Object.assign(new Error('receipt unavailable'), { code: 'EACCES' }); }
+    return rename(from, to);
+  });
+  const result = await h.call('archived-session-action', { source: 'codex', id: native, action: 'delete' });
+  mock.mock.restore();
+  assert.equal(receiptAttempted, true);
+  assert.equal(deletedBeforeReceipt, false, 'receipt must be attempted before the transcript is unlinked');
+  assert.equal(result.ok, false);
+  assert.equal(fs.existsSync(file), true);
+  assert.equal(fs.existsSync(receipt), false);
 });
 
 test('delete-all removes every archived session across sources', async (t) => {

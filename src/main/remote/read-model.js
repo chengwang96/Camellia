@@ -178,9 +178,28 @@ function mobileGoal(goal, rows, info) {
   const waiting = goal.phase === 'active' && goal.armed === true && goal.waiting
     && Number.isSafeInteger(goal.waiting.until) && goal.waiting.until > 0
     ? { reason: typeof goal.waiting.reason === 'string' ? goal.waiting.reason.slice(0, 2000) : '', until: goal.waiting.until } : null;
+  const verification = goal.verification && typeof goal.verification === 'object' ? goal.verification : null;
+  const claim = verification ? {
+    ...(verification.claimId ? { claimId: String(verification.claimId).slice(0, 100) } : {}),
+    status: String(verification.status || 'pending').slice(0, 40),
+    ...(Number.isSafeInteger(verification.attempt) ? { attempt: verification.attempt } : {}),
+    ...(Number.isSafeInteger(verification.assistantSeq) ? { assistantSeq: verification.assistantSeq } : {}),
+    ...(verification.reason ? { reason: String(verification.reason).slice(0, 2000) } : {}),
+    ...(verification.code ? { code: String(verification.code).slice(0, 100) } : {}),
+    ...(Number.isSafeInteger(verification.at) ? { at: verification.at } : {}),
+    ...(Number.isSafeInteger(verification.completedAt) ? { completedAt: verification.completedAt } : {}),
+    canRetry: Boolean(verification.report),
+  } : null;
   return { ...(goal.id ? { id: String(goal.id).slice(0, 100) } : {}),
     objective: String(goal.objective || '').slice(0, 2000), phase: goal.phase, roundsStarted: goal.roundsStarted, armed: goal.armed,
     ...(waiting ? { waiting } : {}),
+    ...(goal.blockedReason?.code || goal.blockedReason?.message ? { blockedReason: {
+      ...(goal.blockedReason.code ? { code: String(goal.blockedReason.code).slice(0, 100) } : {}),
+      ...(goal.blockedReason.message ? { message: String(goal.blockedReason.message).slice(0, 12000) } : {}) } } : {}),
+    ...(claim ? { verification: claim } : {}),
+    ...(goal.lastVerify ? { lastVerify: String(goal.lastVerify).slice(0, 12000) } : {}),
+    ...(goal.manualComplete === true ? { manualComplete: true } : {}),
+    ...(Number.isSafeInteger(goal.revision) ? { revision: goal.revision } : {}),
     ...(datedCompletion ? { completedAt } : {}) };
 }
 

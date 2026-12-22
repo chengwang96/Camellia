@@ -300,6 +300,14 @@ function createGrokChat({ dataDir, loadConfig, saveConfig, getRoute, getModels, 
     } finally { if (!session.dead) await session.shutdown(); }
   }
   return { home, history, settings, saveSettings, ensure, forkNative, sessions, nativeAutoCompaction: true, titleDuringTurn: true,
+    workspaces: { removeSession: async id => {
+      const file = history.find ? history.find(id) : null;
+      const snapshot = file ? { ...history.head(file) } : null;
+      const result = { ok: true, removed: Boolean(history.remove?.(id)) };
+      Object.defineProperty(result, 'snapshot', { value: snapshot, enumerable: false });
+      Object.defineProperty(result, 'file', { value: file, enumerable: false });
+      return result;
+    } },
     generateTitle: ({ conversation, prompt }) => {
       const session = sessions.get({ conversationId: conversation.id });
       return session && !session.dead ? session.generateTitle(prompt) : '';

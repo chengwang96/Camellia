@@ -121,6 +121,8 @@ function harness({
             deletedSessions.add('previous');
             deletedSessions.add('38400000000000001');
             deletedSessions.add('38400000000000002');
+            deletedSessions.add('agent/current');
+            deletedSessions.add('agent/previous');
           } else deletedSessions.add(sessionId);
         }
         if (action === 'delete' && this.destroyContextAfterDelete) {
@@ -164,7 +166,8 @@ function harness({
             { id: 'previous', url: 'https://chat.deepseek.com/a/chat/s/previous', title: 'Previous' },
           ];
       const candidateSessions = transient || fallback ? [] : rows;
-      const visibleSessions = candidateSessions.filter(row => !deletedSessions.has(row.url.split('/').pop().split('?')[0]));
+      const visibleSessions = candidateSessions.filter(row => !deletedSessions.has(
+        row.id || row.url.split('/').pop().split('?')[0]));
       const pageUrl = this.preservePageUrl ? this.url
         : configuredUrl ? configuredUrl
         : fakeProvider === 'kimi' ? 'https://www.kimi.com/chat/current'
@@ -468,6 +471,40 @@ test('bulk delete resynchronizes between provider re-renders instead of reportin
     removeTree(fixture.root);
   }
 });
+
+for (const provider of ['qwen', 'yuanbao']) {
+  test(`${provider} consecutive bulk deletion uses fresh history for every row`, async () => {
+    const fixture = harness({ fakeProvider: provider });
+    try {
+      await fixture.manager.command('show', {
+        provider,
+        bounds: { x: 260, y: 64, width: 900, height: 700 },
+      });
+      await until(() => fixture.manager.publicState().sessions.length === 2, 800);
+      const view = fixture.window.contentView.children[0];
+      const scripts = [];
+      const execute = view.webContents.executeJavaScript.bind(view.webContents);
+      view.webContents.executeJavaScript = async source => {
+        scripts.push(source);
+        return execute(source);
+      };
+      const first = provider === 'yuanbao' ? 'agent/current' : 'current';
+      const second = provider === 'yuanbao' ? 'agent/previous' : 'previous';
+      const result = await fixture.manager.command('delete-sessions', {
+        sessionIds: [first, second],
+      });
+      assert.equal(result.ok, true);
+      assert.deepEqual(result.results.map(item => [item.sessionId, item.ok]), [[first, true], [second, true]]);
+      assert.equal(result.state.sessions.length, 0);
+      const extractionCalls = scripts.filter(source => source.includes('const cfg =')).length;
+      assert.ok(extractionCalls >= 4, 'history is extracted before and after each deletion');
+      assert.equal(scripts.filter(source => source.includes('cfg.moreSelector')).length, 2);
+    } finally {
+      fixture.manager.dispose();
+      removeTree(fixture.root);
+    }
+  });
+}
 
 
 test('a provider view reveals after layout without waiting for history', async () => {

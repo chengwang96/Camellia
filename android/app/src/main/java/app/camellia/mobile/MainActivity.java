@@ -10070,6 +10070,8 @@ public final class MainActivity extends Activity {
     private View automationCard(JSONObject goal, boolean expanded) {
         String phase = goal.optString("phase", "");
         boolean armed = goal.optBoolean("armed");
+        JSONObject verification = goal.optJSONObject("verification");
+        JSONObject blocked = goal.optJSONObject("blockedReason");
         boolean running = phase.equals("active") && armed;
         JSONObject waiting = running ? goal.optJSONObject("waiting") : null;
         String label = RemoteWorkStatus.goal(goal, chinese);
@@ -10118,6 +10120,39 @@ public final class MainActivity extends Activity {
             header.addView(goalToggle(goal, running, false), toggleParams);
         }
         body.addView(header);
+        String verificationText = verification == null ? ""
+            : verification.optString("detail", verification.optString("reason", ""));
+        if (!verificationText.trim().isEmpty()) {
+            TextView findings = text(verificationText, Palette.TEXT_SMALL, muted);
+            findings.setTag("remoteGoalVerification");
+            findings.setPadding(dp(2), dp(8), dp(2), 0);
+            body.addView(findings);
+        } else if (blocked != null) {
+            String message = blocked.optString("message", "");
+            if (!message.trim().isEmpty()) {
+                TextView reason = text(message, Palette.TEXT_SMALL, muted);
+                reason.setTag("remoteGoalVerification");
+                reason.setPadding(dp(2), dp(8), dp(2), 0);
+                body.addView(reason);
+            }
+        }
+        if (verification != null && controlAllowed && connected && archivedConversation == null) {
+            String verificationStatus = verification.optString("status", "");
+            if (verificationStatus.equals("rejected") || verificationStatus.equals("inconclusive") || verificationStatus.equals("error")) {
+                TextView retry = text(tr("仅重试核查", "Retry verification only"), Palette.TEXT_SMALL, statusColor);
+                retry.setPadding(dp(2), dp(8), dp(2), dp(8));
+                retry.setMinHeight(dp(44));
+                retry.setGravity(Gravity.CENTER_VERTICAL);
+                retry.setClickable(true);
+                retry.setFocusable(true);
+                retry.setOnClickListener(v -> {
+                    if (!automationEnabled()) return;
+                    try { submitCommand(command("goal-control").put("instanceId", instance).put("operation", "retry-verification")); }
+                    catch (Exception error) { reportError("无法保存操作。", "Could not save operation.", error); }
+                });
+                body.addView(retry);
+            }
+        }
 
         int objectiveColor = ink;
         TextView objective = text(goal.optString("objective", ""), Palette.TEXT_BODY, ink);

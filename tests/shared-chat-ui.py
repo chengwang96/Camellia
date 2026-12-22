@@ -38,7 +38,7 @@ bridge = r"""(() => {
         return {ok:true,replyReadAt:at};
       }
       if(action==='get-settings') return settings;
-      if(action==='goal-get') return {ok:true,goal:window.currentGoal};
+      if(action==='goal-get') return {ok:true,goal:window.currentGoal,verification:window.currentGoal?.verification||null};
       if(action==='goal-start') {
         window.goalPayload=payload;
         window.currentGoal={id:'goal-fixture',objective:payload.objective,criterion:payload.criterion||null,sessionId:payload.sessionId,phase:'active',armed:true,elapsedMs:0,activeSince:Date.now(),roundsStarted:0};
@@ -49,6 +49,7 @@ bridge = r"""(() => {
         return {ok:true,goal:window.currentGoal};
       }
       if(action==='goal-resume') {Object.assign(window.currentGoal,{phase:'active',armed:true,activeSince:Date.now(),blockedReason:null});return {ok:true,goal:window.currentGoal};}
+      if(action==='goal-retry-verification') {window.retriedVerification=(window.retriedVerification||0)+1;return {ok:true,goal:window.currentGoal};}
       if(action==='goal-clear') {window.currentGoal=null;return {ok:true,goal:null};}
       return {ok:true};
     },
@@ -148,9 +149,8 @@ with sync_playwright() as p:
             page.locator('.dsh-pop .pop-row',has_text='Resume goal').click()
             expect(page.locator('#goalChipRow .goal-chip').first).to_contain_text('Goal ·')
             page.evaluate('deliverGoal({...currentGoal,phase:"blocked",armed:false,activeSince:null,blockedReason:{message:"The required dataset is unavailable."}})')
-            expect(page.locator('#goalChipRow .goal-chip').first).to_contain_text('Goal blocked')
-            expect(page.locator('#goalChipRow .goal-chip').first).to_contain_text('dataset is unavailable')
-            page.locator('#goalChipRow .goal-chip').first.click()
+            expect(page.locator('#goalChipRow .goal-chip')).to_have_count(0)
+            page.locator('#goalToggle').click()
             expect(page.locator('.dsh-pop')).to_contain_text('dataset is unavailable')
             page.locator('.dsh-pop .pop-row',has_text='Resume goal').click()
             expect(page.locator('#goalChipRow .goal-chip').first).to_contain_text('Goal ·')

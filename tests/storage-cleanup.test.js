@@ -19,7 +19,9 @@ function setup(context) {
   let now = Date.now(), references = [], liveOwners = [];
   const conversations = { items: new Map() };
   const histories = [{ root: path.join(root, 'native-history') }];
-  const cleaner = new StorageCleanup({ dataDir, histories, conversations, references: async () => references, liveOwners: () => liveOwners, now: () => now });
+  let metadata = null;
+  const cleaner = new StorageCleanup({ dataDir, histories, conversations, references: async () => references,
+    liveOwners: () => liveOwners, now: () => now, metadata: () => metadata });
   const maxVisited = cleaner.maxVisited;
   context.after(() => {
     const resolved = path.resolve(root);
@@ -41,6 +43,7 @@ function setup(context) {
   }
   return { root, dataDir, cleaner, histories, conversations, write, attachment, conversation,
     refs: value => { references = value; }, owners: value => { liveOwners = value; }, advance: value => { now += value; },
+    metadata: value => { metadata = value; },
     budget: value => { cleaner.maxVisited = value; }, restoreBudget: () => { cleaner.maxVisited = maxVisited; } };
 }
 
@@ -61,6 +64,202 @@ test('space preview includes only owned remote and group attachments and shows r
   assert.equal(result.files, 3); assert.equal(result.bytes, 35); assert.deepEqual(result.errors, []);
   for (const file of [remote, legacy, grouped]) assert.equal(fs.existsSync(file), false);
   for (const file of [unknown, unknownGroup]) assert.ok(fs.existsSync(file));
+});
+
+test('deleted conversation copies and unlinked legacy copies are separate selectable groups', async t => {
+  const h = setup(t);
+  const conversation = randomUUID(), legacy = randomUUID();
+  h.write(`migration-backups/old/original/${legacy}.json`, JSON.stringify({ id: legacy, origin: 'codex',
+    currentEngine: 'codex', segments: { codex: { nativeId: legacy } } }));
+  h.write(`codex-history/sessions/${legacy}.jsonl`, JSON.stringify({ type: 'assistant' }) + '\n');
+  h.write(`codex-history/sessions/${conversation}.jsonl`, JSON.stringify({ type: 'assistant' }) + '\n');
+  const preview = await h.cleaner.scan();
+  const groups = preview.cleanupGroups;
+  assert.equal(groups.length, 2);
+  const known = groups.find(group => group.category === 'Deleted conversation data');
+  const unlinked = groups.find(group => group.category === 'Unlinked legacy copies');
+  assert.ok(known?.defaultSelected);
+  assert.equal(unlinked?.defaultSelected, false);
+  const cleaned = await h.cleaner.clean(preview.token, groups.filter(group => !group.defaultSelected).map(group => group.id));
+  assert.equal(cleaned.files, 1);
+  assert.equal(fs.existsSync(path.join(h.dataDir, `codex-history/sessions/${conversation}.jsonl`)), false);
+  assert.equal(fs.existsSync(path.join(h.dataDir, `codex-history/sessions/${legacy}.jsonl`)), true);
+});
+
+test('selection by either grouped identity cannot remove an unselected legacy copy', async t => {
+  const h = setup(t);
+  const known = randomUUID(), legacy = randomUUID();
+  h.write(`conversations/cleanup-tombstones/${known}.json`, JSON.stringify({ version: 1, id: known,
+    segments: { codex: { engine: 'codex', nativeId: known } }, reason: 'delete', at: Date.now() }));
+  const knownFile = h.write(`codex-history/sessions/${known}.jsonl`, JSON.stringify({ type: 'assistant' }) + '\n');
+  const legacyFile = h.write(`codex-history/sessions/${legacy}.jsonl`, JSON.stringify({ type: 'assistant' }) + '\n');
+  for (const key of ['group', 'id']) {
+    // The first pass retires the tombstone after removing the known mirror.
+    // Recreate the receipt so the second pass still has a separate known group.
+    h.write(`conversations/cleanup-tombstones/${known}.json`, JSON.stringify({ version: 2, id: known,
+      segments: { 'saved-0': { engine: 'codex', nativeId: known } }, reason: 'delete', at: Date.now() }));
+    fs.writeFileSync(knownFile, JSON.stringify({ type: 'assistant' }) + '\n');
+    fs.utimesSync(knownFile, new Date(Date.now() - PROTECTION_MS * 2), new Date(Date.now() - PROTECTION_MS * 2));
+    const preview = await h.cleaner.scan();
+    const selected = preview.cleanupGroups.find(group => group.category === 'Deleted conversation data');
+    const unlinked = preview.cleanupGroups.find(group => group.category === 'Unlinked legacy copies');
+    assert.ok(selected && unlinked);
+    const result = await h.cleaner.clean(preview.token, [selected[key]]);
+    assert.equal(result.files, 1);
+    assert.equal(fs.existsSync(knownFile), false);
+    assert.equal(fs.existsSync(legacyFile), true);
+    fs.writeFileSync(knownFile, JSON.stringify({ type: 'assistant' }) + '\n');
+    fs.utimesSync(knownFile, new Date(Date.now() - PROTECTION_MS * 2), new Date(Date.now() - PROTECTION_MS * 2));
+  }
+});
+
+test('a confirmed cleanup followed by a second scan has no eligible item from that set', async t => {
+  const h = setup(t);
+  const id = randomUUID(), native = randomUUID();
+  h.write(`conversations/cleanup-tombstones/${id}.json`, JSON.stringify({ version: 1, id, segments: {
+    codex: { engine: 'codex', nativeId: native } }, reason: 'delete', at: Date.now() }));
+  const mirror = h.write(`codex-history/sessions/${native}.jsonl`, JSON.stringify({ type: 'assistant' }) + '\n');
+  h.write(`codex-history/tool-output/${native}/complete.jsonl`, '{}');
+  h.write(`codex/api/conversations/${id}/state.txt`, 'runtime');
+  h.advance(PROTECTION_MS * 2);
+  const preview = await h.cleaner.scan();
+  const group = preview.cleanupGroups.find(entry => entry.id === id);
+  assert.ok(group);
+  await h.cleaner.clean(preview.token, [group.id]);
+  assert.equal(fs.existsSync(mirror), false);
+  const second = await h.cleaner.scan();
+  assert.equal(second.cleanupGroups.some(entry => entry.id === id), false);
+  assert.equal(second.candidates.some(entry => entry.id === id), false);
+});
+
+test('a surviving conversation reference keeps the shared native copy and reports it as protected', async t => {
+  const h = setup(t);
+  const native = randomUUID(), source = randomUUID(), survivor = randomUUID();
+  h.write(`conversations/${source}.json`, JSON.stringify({ id: source, origin: 'codex', currentEngine: 'codex',
+    segments: { codex: { nativeId: native } } }));
+  h.write(`conversations/${source}.jsonl`, JSON.stringify({ role: 'assistant', text: 'source' }) + '\n');
+  h.conversation(survivor, {}, [{ role: 'assistant', text: 'survivor' }]);
+  h.write(`codex-history/sessions/${native}.jsonl`, JSON.stringify({ type: 'assistant', text: 'native' }) + '\n');
+  const preview = await h.cleaner.scan();
+  assert.equal(preview.cleanupGroups.some(entry => entry.group === source), false);
+  assert.equal(fs.existsSync(path.join(h.dataDir, `codex-history/sessions/${native}.jsonl`)), true);
+});
+
+test('a confirmed group removes only its metadata after files disappear and preserves another engine id', async t => {
+  const h = setup(t);
+  const id = randomUUID(), native = randomUUID();
+  h.write(`migration-backups/old/original/${id}.json`, JSON.stringify({ id, origin: 'codex', currentEngine: 'codex',
+    segments: { codex: { nativeId: native } } }));
+  h.write(`codex-history/sessions/${native}.jsonl`, JSON.stringify({ type: 'assistant', text: `attachment: ${path.join(h.dataDir, 'clipboard-attachments', 'shared.txt')}` }) + '\n');
+  h.write('clipboard-attachments/shared.txt', 'shared');
+  h.write(`kimi-history/sessions/${native}.jsonl`, JSON.stringify({ type: 'assistant' }) + '\n');
+  const preview = await h.cleaner.scan();
+  const group = preview.cleanupGroups.find(entry => entry.group === id);
+  assert.ok(group);
+  await h.cleaner.clean(preview.token, [group.id]);
+  assert.equal(fs.existsSync(path.join(h.dataDir, `codex-history/sessions/${native}.jsonl`)), false);
+  assert.equal(fs.existsSync(path.join(h.dataDir, `kimi-history/sessions/${native}.jsonl`)), true);
+});
+
+test('a deletion tombstone selects only its recorded mirrors, tool output and runtime home', async t => {
+  const h = setup(t);
+  const id = randomUUID(), native = randomUUID(), other = randomUUID();
+  h.write(`conversations/cleanup-tombstones/${id}.json`, JSON.stringify({ version: 1, id, ids: [id, native],
+    segments: { codex: { engine: 'codex', nativeId: native } }, reason: 'delete', at: Date.now() }));
+  h.write(`codex-history/sessions/${native}.jsonl`, JSON.stringify({ type: 'assistant' }) + '\n');
+  h.advance(PROTECTION_MS * 2);
+  h.write(`codex-history/sessions/${other}.jsonl`, JSON.stringify({ type: 'assistant' }) + '\n');
+  h.write(`codex-history/tool-output/${native}/complete.jsonl`, '{}');
+  h.write(`codex/api/conversations/${id}/state.txt`, 'runtime');
+  const preview = await h.cleaner.scan();
+  const group = preview.cleanupGroups.find(entry => entry.id === id);
+  assert.ok(group);
+  assert.equal(group.defaultSelected, true);
+  await h.cleaner.clean(preview.token, [id]);
+  assert.equal(fs.existsSync(path.join(h.dataDir, `codex-history/sessions/${native}.jsonl`)), false);
+  assert.equal(fs.existsSync(path.join(h.dataDir, `codex-history/sessions/${other}.jsonl`)), true);
+});
+
+test('a tombstone does not claim a native mirror still owned by a live conversation segment', async t => {
+  const h = setup(t);
+  const deleted = randomUUID(), native = randomUUID(), survivor = randomUUID();
+  h.write(`conversations/cleanup-tombstones/${deleted}.json`, JSON.stringify({ version: 1, id: deleted,
+    ids: [deleted, native], segments: { codex: { engine: 'codex', nativeId: native } }, reason: 'delete', at: Date.now() }));
+  h.write(`codex-history/sessions/${native}.jsonl`, JSON.stringify({ type: 'assistant' }) + '\n');
+  h.conversation(survivor, { currentEngine: 'codex', segments: { codex: { nativeId: native } } });
+  h.advance(PROTECTION_MS * 2);
+  const preview = await h.cleaner.scan();
+  assert.equal(preview.cleanupGroups.some(group => group.id === deleted), false);
+  assert.ok(fs.existsSync(path.join(h.dataDir, `codex-history/sessions/${native}.jsonl`)));
+});
+
+test('a receipt remains committed when its mirror becomes recent after preview', async t => {
+  const h = setup(t);
+  const id = randomUUID(), native = randomUUID();
+  h.write(`conversations/cleanup-tombstones/${id}.json`, JSON.stringify({ version: 2, id,
+    segments: { 'saved-0': { engine: 'codex', nativeId: native } }, reason: 'delete', at: Date.now() }));
+  const mirror = h.write(`codex-history/sessions/${native}.jsonl`, JSON.stringify({ type: 'assistant' }) + '\n');
+  h.write(`codex/api/conversations/${id}/state.txt`, 'runtime');
+  h.advance(PROTECTION_MS * 2);
+  const preview = await h.cleaner.scan();
+  const group = preview.cleanupGroups.find(entry => entry.id === id);
+  assert.ok(group);
+  // Make the mirror recent after the preview. It is no longer eligible, but it
+  // remains an identity owned by the committed receipt.
+  fs.utimesSync(mirror, new Date(), new Date());
+  const result = await h.cleaner.clean(preview.token, [group.id]);
+  assert.equal(fs.existsSync(mirror), true);
+  assert.equal(fs.existsSync(path.join(h.dataDir, 'conversations', 'cleanup-tombstones', id + '.json')), true);
+  assert.ok(result.retry.some(entry => entry.id === id));
+});
+
+test('an incomplete receipt keeps its metadata and tool output when only runtime state is eligible', async t => {
+  const h = setup(t);
+  const id = randomUUID(), native = randomUUID();
+  h.write(`conversations/cleanup-tombstones/${id}.json`, JSON.stringify({ version: 2, id,
+    segments: { 'saved-0': { engine: 'codex', nativeId: native } }, reason: 'delete', at: Date.now() }));
+  h.write(`codex/api/conversations/${id}/state.txt`, 'runtime');
+  const mirror = h.write(`codex-history/sessions/${native}.jsonl`, JSON.stringify({ type: 'assistant' }) + '\n');
+  h.write(`codex-history/tool-output/${native}/complete.jsonl`, '{}');
+  h.advance(PROTECTION_MS * 2);
+  const preview = await h.cleaner.scan();
+  const group = preview.cleanupGroups.find(entry => entry.id === id);
+  assert.ok(group);
+  fs.utimesSync(mirror, new Date(), new Date());
+  const result = await h.cleaner.clean(preview.token, [group.id]);
+  assert.equal(fs.existsSync(mirror), true);
+  assert.deepEqual(result.metadata, []);
+  assert.equal(result.retired.includes(id), false);
+  assert.equal(fs.existsSync(path.join(h.dataDir, 'conversations', 'cleanup-tombstones', id + '.json')), true);
+});
+
+test('a pending tombstone is promoted only when no completed tombstone exists', async t => {
+  const h = setup(t);
+  const id = randomUUID(), native = randomUUID();
+  const saved = { version: 1, id, ids: [id, native], segments: { codex: { engine: 'codex', nativeId: native } },
+    reason: 'delete', at: Date.now() };
+  h.write(`conversations/cleanup-tombstones/${id}.pending.json`, JSON.stringify({ ...saved, pending: true }));
+  h.write(`codex-history/sessions/${native}.jsonl`, JSON.stringify({ type: 'assistant' }) + '\n');
+  h.advance(PROTECTION_MS * 2);
+  const preview = await h.cleaner.scan();
+  assert.equal(preview.cleanupGroups.filter(group => group.id === id).length, 1);
+  h.write(`conversations/cleanup-tombstones/${id}.json`, JSON.stringify(saved));
+  const complete = await h.cleaner.scan();
+  assert.equal(complete.cleanupGroups.filter(group => group.id === id).length, 1);
+});
+
+test('an ownership map protects a runtime home even when its shared index is gone', async t => {
+  const h = setup(t);
+  const id = randomUUID();
+  h.write(`codex/api/conversations/${id}/state.txt`, 'runtime');
+  h.advance(PROTECTION_MS * 2);
+  h.write(`migration-backups/old/original/${id}.json`, JSON.stringify({ id, origin: 'codex', currentEngine: 'codex',
+    segments: {}, retiredSegments: [] }));
+  const unprotected = await h.cleaner.scan();
+  assert.ok(unprotected.cleanupGroups.some(group => group.id === id));
+  h.metadata({ codexMeta: { sessionCwd: { [id]: h.root } } });
+  const protectedPreview = await h.cleaner.scan();
+  assert.equal(protectedPreview.cleanupGroups.some(group => group.id === id), false);
 });
 
 test('remote attachments retain paused and failed disk queues, archive, fork, native and draft references', async t => {
