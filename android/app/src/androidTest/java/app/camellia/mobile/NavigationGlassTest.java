@@ -115,6 +115,9 @@ public class NavigationGlassTest extends InstrumentationTestCase {
                 assertTrue(selected.isSelected());
                 assertEquals(1f, selected.getAlpha(), 0f);
                 assertEquals(1f, navigation.getAlpha(), 0f);
+                assertEquals(0f, navigation.getElevation(), 0f);
+                assertEquals(Color.TRANSPARENT, backgroundColor(navigation));
+                assertEquals(Color.TRANSPARENT, backgroundColor(glass));
             });
         }
     }
@@ -133,6 +136,7 @@ public class NavigationGlassTest extends InstrumentationTestCase {
                 assertNull(field(glass, "snapshot"));
                 assertNull(field(glass, "sourceObserver"));
                 assertTrue(previous.isRecycled());
+                assertEquals(Palette.of(glass.getContext()).card, backgroundColor(glass));
             });
             powerSave(false); awaitColor(Color.RED);
             ui(() -> {
@@ -146,6 +150,67 @@ public class NavigationGlassTest extends InstrumentationTestCase {
             powerSave(false);
             shell("dumpsys battery reset");
         }
+    }
+
+    public void testProductionCascadeTracksScrollAndStopsWhenIdle() throws Exception {
+        mount(false);
+        ui(() -> {
+            FrameLayout stage = (FrameLayout) scroll.getParent();
+            stage.removeView(navigation);
+            stage.removeView(scroll);
+            NavigationDockLayout dock = new NavigationDockLayout(stage.getContext(), scroll);
+            stage.addView(dock, new FrameLayout.LayoutParams(-1, -1));
+            navigation = new WorkbenchNavigation(stage.getContext(), "sessions", () -> {}, () -> {}, () -> {}, () -> {});
+            dock.setNavigation(navigation);
+            glass = (PopupSurface) navigation.getChildAt(0);
+            scroll.scrollTo(0, 0);
+        });
+        int[] initial = {0};
+        awaitGlassDifference(initial, 0);
+        ui(() -> scroll.scrollTo(0, bands.stripeHeight));
+        awaitGlassDifference(initial, 40);
+        ui(() -> scroll.scrollTo(0, 0));
+        awaitGlassDifference(initial, 0);
+        SystemClock.sleep(1200);
+        long[] idle = {0, 0};
+        int[] draws = {0};
+        ui(() -> {
+            View veil = ((View) navigation.getParent()).findViewWithTag("navigationVeil");
+            idle[0] = (long) field(glass, "backdropVersion");
+            idle[1] = (long) field(veil, "backdropVersion");
+            draws[0] = bands.draws;
+            System.out.println("GLASS idle start glass=" + idle[0] + " veil=" + idle[1]
+                + " scrollDirty=" + scroll.isDirty() + " veilDirty=" + veil.isDirty());
+        });
+        SystemClock.sleep(350);
+        ui(() -> {
+            View veil = ((View) navigation.getParent()).findViewWithTag("navigationVeil");
+            long glassVersion = (long) field(glass, "backdropVersion"), veilVersion = (long) field(veil, "backdropVersion");
+            System.out.println("GLASS idle end glass=" + glassVersion + " veil=" + veilVersion
+                + " scrollDirty=" + scroll.isDirty() + " veilDirty=" + veil.isDirty()
+                + " pageDraws=" + (bands.draws - draws[0]));
+            assertEquals("Idle cascade must stop sampling", idle[0], glassVersion);
+            assertTrue("Idle cascade must not redraw the page", bands.draws - draws[0] <= 1);
+        });
+        screenshot("navigation-live-cascade");
+    }
+
+    private void awaitGlassDifference(int[] initial, int minimum) throws Exception {
+        int[] actual = {0};
+        for (int attempt = 0; attempt < 60; attempt++) {
+            ui(() -> {
+                Bitmap snapshot = (Bitmap) field(glass, "snapshot");
+                if (snapshot != null) actual[0] = snapshot.getPixel(snapshot.getWidth() / 2, snapshot.getHeight() / 2);
+            });
+            if (initial[0] == 0) {
+                initial[0] = actual[0];
+                if (actual[0] != 0) return;
+            } else if (minimum == 0 && actual[0] == initial[0]) return;
+            else if (minimum > 0 && distance(initial[0], actual[0]) >= minimum) return;
+            SystemClock.sleep(25);
+        }
+        fail("Production glass did not follow the current scrolled backdrop: initial="
+            + Integer.toHexString(initial[0]) + " actual=" + Integer.toHexString(actual[0]));
     }
 
     public void testAllSelectedButtonsKeepTheirToneOverLightAndDarkPageContent() throws Exception {
@@ -191,6 +256,10 @@ public class NavigationGlassTest extends InstrumentationTestCase {
             assertTrue("The pane must be translucent rather than opaque or fully clear: " + transmission,
                 transmission >= 70 && transmission <= 190);
         }
+    }
+
+    private int backgroundColor(View view) {
+        return ((android.graphics.drawable.GradientDrawable) view.getBackground()).getColor().getDefaultColor();
     }
 
     private void samplePoint(View item, int[] point) {

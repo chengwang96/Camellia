@@ -61,6 +61,7 @@ const settingsWindowSizes = createSettingsWindowSizeCache({
 });
 const { saveClipboardImage, saveClipboardFile, savePastedText } = require('./clipboard-attachments');
 const { StorageCleanup } = require('./storage-cleanup');
+const { StorageScanJob } = require('./storage-scan-job');
 const { createDataPackage, importDataPackage, inspectDataPackage, recoverDataImports, resolveKinds: normalizeMigrationScope } = require('./data-migration');
 const { configureDataDirectory, migrationStatus: dataDirectoryStatus, hasPendingDirectoryMigration, requestDirectoryMigration, cancelDirectoryMigration, readDirectoryMigrationResult } = require('./data-directory');
 const { migrateDataDirectory } = require('./data-directory-progress');
@@ -373,7 +374,10 @@ function cacheConfig(config, strict) {
   const view = {}, copies = new Map();
   for (const key of Object.keys(cached)) Object.defineProperty(view, key, { enumerable: true,
     get() {
-      if (!copies.has(key)) copies.set(key, structuredClone(cached[key]));
+      if (!copies.has(key)) {
+        const value = cached[key];
+        copies.set(key, value !== null && typeof value === 'object' ? structuredClone(value) : value);
+      }
       return copies.get(key);
     },
     set(value) { copies.set(key, value); },
@@ -512,6 +516,7 @@ function runtimes() {
       downloadOptions: chooseDownloadConnection,
       runtimeMode: engine => engine === 'antigravity' ? antigravity.settings().connection : 'api',
       onChange: state => {
+        settingsRuntimeCache = null;
         for (const window of [mainWindow, settingsWindow]) if (window && !window.isDestroyed()) {
           window.webContents.send('dsh:runtime-state', runtimeUpdatesService?.state(state) || state);
           window.webContents.send('dsh:runtime-python-state', runtimeManager.pythonState());
@@ -1791,6 +1796,18 @@ function detectRuntime() {
   log(`detected node=${nodeExe || '(none)'} dshBin=${dshBin || '(none)'}`);
   return { nodeExe, dshBin };
 }
+let settingsRuntimeCache = null;
+function detectSettingsRuntime() {
+  const file = configReadCache?.file, signature = configReadCache?.signature;
+  const path = process.env.PATH || '', resourcesPath = PACKAGED ? process.resourcesPath : '';
+  if (settingsRuntimeCache?.file === file && settingsRuntimeCache.signature === signature
+    && settingsRuntimeCache.path === path && settingsRuntimeCache.resourcesPath === resourcesPath) {
+    return { ...settingsRuntimeCache.value };
+  }
+  const value = detectRuntime();
+  settingsRuntimeCache = { file, signature, path, resourcesPath, value };
+  return { ...value };
+}
 
 // ---------------------------------------------------------------------------
 // Backend lifecycle
@@ -2576,11 +2593,11 @@ if (!gotSingleInstanceLock) {
 
   ipcMain.handle('dsh:get-settings', () => {
     const config = loadConfig();
-    const detected = detectRuntime();
+    const detected = detectSettingsRuntime();
     return {
       config,
       detected,
-      dshHome: loadConfig().dshHome || DSH_HOME,
+      dshHome: config.dshHome || DSH_HOME,
     };
   });
 
@@ -3427,7 +3444,8 @@ if (!gotSingleInstanceLock) {
   const storageCleanup = new StorageCleanup({
     dataDir: app.getPath('userData'), conversations: sharedConversations,
     metadata: () => loadConfig(),
-    offload: true, revision: () => storageConfigRevision + (remoteDesktop?.attachmentRevision() ?? 0),
+    offload: true,
+    revision: () => storageConfigRevision + (remoteDesktop?.attachmentRevision() ?? 0),
     isActive: storageActivity,
     histories: [claudeHistory, kimiHistory, codex.history, antigravity.history, dshChat.history, grokChat.history],
     liveOwners: () => sessionPools()
@@ -3478,28 +3496,45 @@ if (!gotSingleInstanceLock) {
       return { references: [references, remote?.references || []], active: active || Boolean(remote?.active) };
     },
   });
+  const storageScanJob = new StorageScanJob({ cleanup: storageCleanup,
+    onChange: status => {
+      for (const window of [settingsWindow, mainWindow]) {
+        if (window && !window.isDestroyed()) window.webContents.send('dsh:storage-scan-progress', status);
+      }
+    } });
   remoteDesktop?.maintainAttachments(storageCleanup, log);
   ipcMain.handle('dsh:storage-references-changed', () => { remoteDesktop?.attachmentsChanged(); });
   ipcMain.handle('dsh:storage-scan', async () => {
-    try { return { ok: true, ...await storageCleanup.scan() }; }
+    if (migrationBusy) return { ok: false, error: uiText('Wait for the current data transfer or maintenance to finish before cleaning storage') };
+    try { return await storageScanJob.startAndWait(); }
+    catch (error) { return { ok: false, error: error.message }; }
+  });
+  ipcMain.handle('dsh:storage-scan-start', () => {
+    if (migrationBusy) return { ok: false, error: uiText('Wait for the current data transfer or maintenance to finish before cleaning storage') };
+    try { return { ok: true, result: storageScanJob.start() }; }
+    catch (error) { return { ok: false, error: error.message }; }
+  });
+  ipcMain.handle('dsh:storage-scan-status', () => ({ ok: true, result: storageScanJob.status() }));
+  ipcMain.handle('dsh:storage-scan-result', () => storageScanJob.result());
+  ipcMain.handle('dsh:storage-scan-cancel', () => {
+    try { return { ok: true, result: storageScanJob.cancel() }; }
     catch (error) { return { ok: false, error: error.message }; }
   });
   ipcMain.handle('dsh:storage-clean', async (_event, payload) => {
+    if (migrationBusy) return { ok: false, error: uiText('Wait for the current data transfer or maintenance to finish before cleaning storage') };
     try {
-      const result = await storageCleanup.clean(payload?.token, payload?.selectedGroups);
+      const result = await storageScanJob.clean(payload);
       if (result.metadata?.length) {
-        const current = loadConfig(), keys = ['codexMeta', 'kimiMeta', 'antigravityMeta', 'sharedMeta',
-          'codexSessionConnections', 'kimiSessionConnections', 'grokSessionConnections',
-          'codexSessionAccounts', 'kimiSessionAccounts', 'antigravitySessionAccounts', 'grokSessionAccounts'];
+        const current = loadConfig();
         const patch = {};
         for (const group of result.metadata) {
           const engineKeys = { codex: ['codexMeta', 'codexSessionConnections', 'codexSessionAccounts'],
             kimi: ['kimiMeta', 'kimiSessionConnections', 'kimiSessionAccounts'],
             antigravity: ['antigravityMeta', 'antigravitySessionAccounts'],
             grok: ['grokSessionConnections', 'grokSessionAccounts'],
-            shared: ['sharedMeta', 'sharedChat'] }[group.engine] || keys;
+            dsh: ['sharedMeta', 'sharedChat'] }[group.engine] || [];
           for (const key of engineKeys) {
-            const value = current[key];
+            const value = patch[key] || current[key];
             if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
             const next = { ...value };
             let changed = false;
@@ -3513,11 +3548,14 @@ if (!gotSingleInstanceLock) {
             if (changed) patch[key] = next;
           }
         }
-        if (Object.keys(patch).length) saveConfig(patch);
+        if (Object.keys(patch).length) {
+          try { saveConfig(patch); }
+          catch (error) { result.errors.push({ path: 'desktop-config.json', error: error.message }); }
+        }
       }
       remoteDesktop?.attachmentsChanged();
-      return { ok: true, ...result };
-    } catch (error) { return { ok: false, error: error.message }; }
+      return { ok: true, ...result, jobId: storageScanJob.current.id };
+    } catch (error) { return { ok: false, error: error.message, retryable: Boolean(error.retryable) }; }
   });
   // File transfers check the selected data, while whole-directory maintenance
   // still needs the complete profile to be idle before restarting.
@@ -3535,6 +3573,8 @@ if (!gotSingleInstanceLock) {
     for (const window of [settingsWindow, mainWindow]) if (window && !window.isDestroyed()) window.webContents.send('dsh:data-migration-progress', state);
   };
   const assertMigrationIdle = () => {
+    if (storageCleanup.running || ['running', 'cleaning'].includes(storageScanJob.current?.state))
+      throw new Error('Wait for the storage scan or cleanup to finish before restarting');
     if (cleanupActivity()) throw new Error('Stop the current response or goal before moving your data');
     if (discussionService?.active) throw new Error('Stop the discussion before moving your data');
     if (runtimeManager?.busy || anyRuntimeUpdating() || appUpdatesService?.state().installing || remoteDesktop?.updatingTailnet()) {
@@ -3708,7 +3748,7 @@ if (!gotSingleInstanceLock) {
     const segment = validSessionId(nativeId) ? { engine: record.engine, nativeId } : null;
     // Archived engine conversations are one native identity. The logical
     // metadata ID is the archived runtime ID, not the transcript filename.
-    return { id: record.id, origin: record.engine, currentEngine: record.engine,
+    return { id: record.id, origin: record.engine, currentEngine: record.engine, title: record.title,
       segments: segment ? { [record.engine]: segment } : {},
       retiredSegments: [], modelSessions: {}, metaKey: record.metaKey,
       titles: meta.titles?.[record.id] };

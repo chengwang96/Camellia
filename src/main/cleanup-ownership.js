@@ -50,6 +50,12 @@ function nativeIds(record, engine) {
     .map(segment => segment.nativeId));
 }
 
+function* ownedNativeIds(records) {
+  for (const record of records) for (const segment of segments(record)) {
+    if (validSessionId(segment.nativeId)) yield segment.nativeId;
+  }
+}
+
 function settingsShape(record) {
   return object(record) && validSessionId(record.id) && object(record.segments)
     && record.currentEngine !== undefined;
@@ -110,11 +116,13 @@ function historicalConversations(dataDir) {
 
 function nativeAssociation(dataDir, conversations = readConversationIndex(dataDir)) {
   const result = new Map();
-  for (const [id, record] of conversations) for (const engine of Object.keys(MIRROR_ROOTS)) {
-    const ids = nativeIds(record, engine);
+  for (const engine of Object.keys(MIRROR_ROOTS)) {
+    const ids = new Map();
+    for (const [id, record] of conversations) for (const native of nativeIds(record, engine)) ids.set(normalize(native), id);
     if (!ids.size) continue;
-    for (const entry of listMirrors(dataDir, engine)) if (ids.has(entry.id)) {
-      result.set(normalize(entry.file), { conversationId: id, engine, nativeId: entry.id });
+    for (const entry of listMirrors(dataDir, engine)) {
+      const conversationId = ids.get(normalize(entry.id));
+      if (conversationId) result.set(normalize(entry.file), { conversationId, engine, nativeId: entry.id });
     }
   }
   return result;
@@ -122,6 +130,11 @@ function nativeAssociation(dataDir, conversations = readConversationIndex(dataDi
 
 function tombstoneAssociations(dataDir) {
   const root = path.join(dataDir, 'conversations', 'cleanup-tombstones'), result = new Map();
+  for (const directory of [dataDir, path.dirname(root), root]) {
+    const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
+    if (!stat) return result;
+    if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('Linked paths are excluded from space cleanup');
+  }
   let names;
   try { names = fs.readdirSync(root).sort((a, b) => Number(a.endsWith('.pending.json')) - Number(b.endsWith('.pending.json'))); }
   catch (error) { if (error.code === 'ENOENT') return result; throw error; }
@@ -129,7 +142,9 @@ function tombstoneAssociations(dataDir) {
     const pending = name.endsWith('.pending.json');
     const id = pending ? name.slice(0, -'.pending.json'.length) : name.slice(0, -'.json'.length);
     let saved;
-    try { saved = JSON.parse(fs.readFileSync(path.join(root, name), 'utf8')); }
+    const file = path.join(root, name), stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.nlink !== 1) continue;
+    try { saved = JSON.parse(fs.readFileSync(file, 'utf8')); }
     catch { continue; }
     if (![1, 2].includes(saved?.version) || !validSessionId(saved.id) || id !== saved.id
       || !object(saved.segments)) continue;
@@ -140,7 +155,8 @@ function tombstoneAssociations(dataDir) {
     // delete. The scanner never treats a pending marker as a second owner; it
     // only promotes its exact identity when there is no completed record.
     if (pending && result.has(saved.id)) continue;
-    result.set(saved.id, { ...saved, version: 2, segments });
+    result.set(saved.id, { ...saved, version: 2, segments,
+      title: typeof saved.title === 'string' && saved.title.trim() ? saved.title.trim().slice(0, 500) : null });
   }
   return result;
 }
@@ -162,7 +178,9 @@ function cleanupTombstone(dataDir, record, reason) {
     ['saved-' + index, segment]));
   const ids = [...new Set([record.id, ...[...nativeSegments.values()].map(segment => segment.nativeId)])];
   return { version: 2, id: record.id, ids, segments: segmentsById, origin: record.origin || null,
-    currentEngine: record.currentEngine || null, reason, state: 'committed', at: Date.now() };
+    currentEngine: record.currentEngine || null,
+    title: typeof record.title === 'string' ? record.title.slice(0, 500) : null,
+    reason, state: 'committed', at: Date.now() };
 }
 
 function removeCleanupTombstone(dataDir, id) {
@@ -192,211 +210,179 @@ function managedLink(root, file) {
     || /^dsh-chat\/conversations\/[a-zA-Z0-9_-]+\/profiles\/node_modules(?:\/[^/]+(?:\/[^/]+)?)?$/.test(relative);
 }
 
-function collectTree(dataDir, root) {
+function collectTree(dataDir, root, cutoff = Infinity) {
   const files = [], directories = [], links = [];
   let blocked = false;
+  const relative = path.relative(dataDir, root);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Unsafe cleanup path');
+  let parent = dataDir;
+  for (const segment of relative.split(path.sep)) {
+    parent = path.join(parent, segment);
+    const stat = fs.lstatSync(parent, { throwIfNoEntry: false });
+    if (!stat) return { files, directories, links, blocked };
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return { files, directories, links, blocked: true };
+  }
   const walk = directory => {
     let entries;
     try { entries = fs.readdirSync(directory, { withFileTypes: true }); }
     catch (error) { if (error.code === 'ENOENT') return; throw error; }
     for (const entry of entries) {
       const file = path.join(directory, entry.name), stat = fs.lstatSync(file);
+      if (stat.mtimeMs > cutoff && !stat.isDirectory()) { blocked = true; continue; }
       if (stat.isSymbolicLink()) {
         if (!managedLink(dataDir, file)) { blocked = true; continue; }
         links.push({ path: file, target: fs.readlinkSync(file), mtimeMs: stat.mtimeMs,
           ctimeMs: stat.ctimeMs, ino: stat.ino });
         continue;
       }
-      if (stat.isDirectory()) { walk(file); directories.push(file); }
+      if (stat.isDirectory()) {
+        if (entry.name === '.tmp' && managedLink(dataDir, file)) { blocked = true; continue; }
+        walk(file); directories.push(file);
+      }
       else if (stat.isFile() && stat.nlink === 1) files.push({ path: file, bytes: stat.size,
         mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, ino: stat.ino });
+      else blocked = true;
     }
   };
   walk(root);
   return { files, directories, links, blocked };
 }
 
-function group({ id, category, files, directories = [], links = [], metadataIds = [], known = false, generation, engine = null, conversationId = null, tombstone = false }) {
+function group({ id, category, files, directories = [], links = [], metadataIds = [], known = false, generation,
+  engine = null, conversationId = null, tombstone = false, title = null, origin = null, deletedAt = null }) {
   return { id, group: id, known, generation: generation || `${files.length}:${files.reduce((sum, file) => sum + file.bytes, 0)}`,
     owned: true, category, files, count: files.length, directories, links,
     path: files[0] ? path.dirname(files[0].path) : '', bytes: files.reduce((sum, file) => sum + file.bytes, 0),
-    metadataIds: [...new Set(metadataIds.filter(Boolean))], engine, conversationId, tombstone, protected: false };
+    metadataIds: [...new Set(metadataIds.filter(Boolean))], engine, conversationId, tombstone, title, origin, deletedAt,
+    protected: false };
 }
 
 function cleanupCandidates({ dataDir, conversations = readConversationIndex(dataDir),
   historical = historicalConversations(dataDir), now = Date.now, protectionMs = 24 * 60 * 60 * 1000,
-  config = null, protectedGroups = new Map() }) {
-  const activeIds = new Set(conversations.keys()), associations = nativeAssociation(dataDir, conversations);
-  const tombstones = tombstoneAssociations(dataDir);
-  const historicalByEngine = historicalAssociations(new Map([...historical].filter(([id]) =>
-    !tombstones.has(id))), activeIds);
-  const liveNativeIds = new Set(), liveNativeOwners = new Map(), groups = new Map();
-  for (const record of conversations.values()) for (const engine of Object.keys(MIRROR_ROOTS)) {
-    for (const nativeId of nativeIds(record, engine)) {
-      liveNativeIds.add(normalize(nativeId));
-      liveNativeOwners.set(normalize(nativeId), { engine, conversationId: record.id });
+  config = null, protectedGroups = new Map(), owners = [], reservedHomes = new Set() }) {
+  const cutoff = now() - protectionMs;
+  const active = new Set([...owners, ...conversations.keys()].map(normalize));
+  for (const id of ownedNativeIds(conversations.values())) active.add(normalize(id));
+  const tombstones = tombstoneAssociations(dataDir), groups = new Map();
+  const protect = (id, reason) => {
+    const row = protectedGroups.get(id) || { id, conversationId: id, reasons: new Set(), protected: true };
+    row.reasons.add(reason);
+    protectedGroups.set(id, row);
+  };
+  // Resolve claims before walking the mirrors. A receipt takes precedence over
+  // an import index, but two receipts for one mirror cannot both authorize it.
+  const claims = historicalAssociations(new Map([...historical].filter(([id]) =>
+    !tombstones.has(id) && !active.has(normalize(id)))), active);
+  const receiptClaims = new Map();
+  for (const [id, saved] of tombstones) {
+    if (active.has(normalize(id))) protect(id, 'A conversation with this saved ID is active again');
+    for (const { engine, nativeId } of Object.values(saved.segments)) {
+      if (!Object.hasOwn(MIRROR_ROOTS, engine)) continue;
+      const key = engine + ':' + normalize(nativeId);
+      if (receiptClaims.has(key) && receiptClaims.get(key) !== id) {
+        const previous = receiptClaims.get(key);
+        if (previous) protect(previous, 'Multiple deletion receipts claim this copy');
+        protect(id, 'Multiple deletion receipts claim this copy');
+        receiptClaims.set(key, null);
+      } else receiptClaims.set(key, id);
+      claims[engine].set(normalize(nativeId), receiptClaims.get(key));
     }
   }
-  for (const engine of Object.keys(MIRROR_ROOTS)) for (const entry of listMirrors(dataDir, engine)) {
-    let stat;
-    try { stat = fs.lstatSync(entry.file); }
-    catch (error) { if (error.code === 'ENOENT') continue; throw error; }
-    if (!stat.isFile() || stat.nlink !== 1 || stat.isSymbolicLink() || stat.mtimeMs > now() - protectionMs) continue;
-    const association = associations.get(normalize(entry.file));
-    const liveConversation = association?.conversationId;
-    const liveOwner = liveNativeOwners.get(normalize(entry.id));
-    if (liveConversation && activeIds.has(liveConversation) || liveOwner) continue;
-    const historicalConversation = historicalByEngine[engine].get(normalize(entry.id));
-    const known = Boolean(liveConversation || historicalConversation);
-    const conversationId = historicalConversation || liveConversation || null;
-    const id = conversationId ? conversationId : 'native:' + engine + ':' + entry.id.toLowerCase();
-    if (!groups.has(id)) groups.set(id, { id, known, engine, conversationId, files: [], metadataIds: new Set() });
-    const value = groups.get(id);
-    value.files.push({ path: entry.file, bytes: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, ino: stat.ino });
-    value.metadataIds.add(entry.id);
+  const ensure = (id, engine, known) => {
+    if (!groups.has(id)) {
+      const saved = tombstones.get(id);
+      const record = saved || historical.get(id);
+      groups.set(id, { id, known, engine, conversationId: known ? id : null, files: [], directories: [], links: [],
+        metadataIds: new Set(known ? [id] : []), metadataByEngine: new Map(),
+        tombstone: Boolean(saved), title: record?.title || null, origin: record?.origin || engine,
+        deletedAt: Number.isFinite(saved?.at) ? saved.at : null });
+    }
+    return groups.get(id);
+  };
+  const addMetadata = (value, engine, nativeId) => {
+    if (!value.metadataByEngine.has(engine)) value.metadataByEngine.set(engine, new Set([value.id]));
+    value.metadataByEngine.get(engine).add(nativeId);
+    value.metadataIds.add(nativeId);
+  };
+  const appendTree = (value, tree) => {
+    value.files.push(...tree.files);
+    value.directories.push(...tree.directories);
+    value.links.push(...tree.links);
+  };
+  for (const [engine, relative] of Object.entries(MIRROR_ROOTS)) {
+    const mirrors = new Map(listMirrors(dataDir, engine).map(entry => [normalize(entry.id), entry]));
+    // A previous partial removal may have removed the mirror but left its
+    // complete tool records. Only an explicit receipt can recover that case.
+    for (const [id, saved] of tombstones) for (const segment of Object.values(saved.segments)) {
+      if (segment.engine !== engine) continue;
+      const key = normalize(segment.nativeId);
+      if (!mirrors.has(key) && claims[engine].get(key) === id)
+        mirrors.set(key, { id: segment.nativeId, file: null });
+    }
+    for (const [native, entry] of mirrors) {
+      const claim = claims[engine].get(native);
+      if (claim === null || (claim && active.has(normalize(claim)))) continue;
+      if (active.has(native)) {
+        if (claim) protect(claim, 'A surviving conversation still owns this native session');
+        continue;
+      }
+      const id = claim || 'native:' + engine + ':' + native;
+      const stat = entry.file && fs.lstatSync(entry.file, { throwIfNoEntry: false });
+      if (entry.file && (!stat?.isFile() || stat.nlink !== 1 || stat.mtimeMs > cutoff)) {
+        if (claim) protect(id, 'Recent, linked or unavailable files are protected');
+        continue;
+      }
+      const directory = path.join(dataDir, path.dirname(relative), 'tool-output', entry.id);
+      const tree = fs.existsSync(directory) ? collectTree(dataDir, directory, cutoff) : null;
+      if (tree?.blocked) { protect(id, 'Recent, linked or unavailable files are protected'); continue; }
+      if (!stat && !tree?.files.length) continue;
+      const value = ensure(id, engine, Boolean(claim));
+      if (stat) value.files.push({ path: entry.file, bytes: stat.size, mtimeMs: stat.mtimeMs,
+        ctimeMs: stat.ctimeMs, ino: stat.ino });
+      if (tree) appendTree(value, tree);
+      addMetadata(value, engine, entry.id);
+    }
   }
-  // Historical conversations also own their dedicated runtime home. The live
-  // shared list remains authoritative, while per-engine ownership maps keep
-  // their exact legacy runtime homes tied to the same conversation ID.
+  // Do not let a protected home fall through into the generic directory row.
+  const ownershipMaps = {
+    codex: ['codexMeta', 'codexSessionConnections', 'codexSessionAccounts'],
+    kimi: ['kimiMeta', 'kimiSessionConnections', 'kimiSessionAccounts'],
+    dsh: ['sharedMeta', 'sharedChat'],
+    grok: ['grokSessionConnections', 'grokSessionAccounts'],
+  };
   for (const [engine, relative] of Object.entries(RUNTIME_ROOTS)) {
     const root = path.join(dataDir, relative);
     let entries;
     try { entries = fs.readdirSync(root, { withFileTypes: true }); }
     catch (error) { if (error.code === 'ENOENT') continue; throw error; }
-    for (const entry of entries.filter(entry => entry.isDirectory() && validSessionId(entry.name))) {
+    for (const entry of entries) {
       const id = entry.name;
-      if (activeIds.has(id) || liveNativeIds.has(normalize(id)) || !historical.has(id)) continue;
-      const ownershipMaps = {
-        codex: ['codexMeta', 'codexSessionConnections', 'codexSessionAccounts'],
-        kimi: ['kimiMeta', 'kimiSessionConnections', 'kimiSessionAccounts'],
-        dsh: ['sharedMeta', 'sharedChat'],
-        grok: ['grokSessionConnections', 'grokSessionAccounts'],
-      }[engine] || [];
-      const bound = config && ownershipMaps.some(key => {
-        const value = config[key];
-        if (!object(value)) return false;
-        if (Object.prototype.hasOwnProperty.call(value, id)) return true;
-        return Object.values(value).some(row => object(row) && Object.prototype.hasOwnProperty.call(row, id));
-      });
-      if (bound) continue;
-      if (!groups.has(id)) groups.set(id, { id, known: true, engine, conversationId: id,
-        files: [], metadataIds: new Set([id]) });
-      const value = groups.get(id), tree = collectTree(dataDir, path.join(root, id));
-      if (tree.blocked) continue;
-      value.files.push(...tree.files);
-      value.directories = (value.directories || []).concat(tree.directories);
-      value.links = (value.links || []).concat(tree.links);
-      value.metadataIds.add(id);
+      if (!entry.isDirectory() || !validSessionId(id)) continue;
+      const directory = path.join(root, id);
+      const known = tombstones.has(id) || historical.has(id);
+      if (active.has(normalize(id))) { reservedHomes.add(directory); continue; }
+      if (!known) continue;
+      reservedHomes.add(directory);
+      if (!tombstones.has(id) && ownershipMaps[engine].some(key => {
+        const value = config?.[key];
+        return object(value) && (Object.hasOwn(value, id)
+          || Object.values(value).some(row => object(row) && Object.hasOwn(row, id)));
+      })) { protect(id, 'An engine binding still owns this directory'); continue; }
+      const tree = collectTree(dataDir, directory, cutoff);
+      if (tree.blocked) { protect(id, 'Recent, linked or unavailable files are protected'); continue; }
+      if (!tree.files.length) continue;
+      const value = ensure(id, engine, true);
+      appendTree(value, tree);
+      addMetadata(value, engine, id);
     }
   }
-  // Complete tool records belong to the native mirror with the same ID. Only
-  // include them when no live conversation still claims that native identity.
-  const toolRoot = path.join(dataDir, 'codex-history', 'tool-output');
-  for (const value of groups.values()) {
-    const natives = value.files.filter(file => file.path.endsWith('.jsonl')).map(file => path.basename(file.path, '.jsonl'));
-    for (const nativeId of natives) {
-      if (liveNativeIds.has(normalize(nativeId))) continue;
-      const directory = path.join(toolRoot, nativeId);
-      if (!fs.existsSync(directory)) continue;
-      const tree = collectTree(dataDir, directory);
-      if (tree.blocked) continue;
-      value.files.push(...tree.files);
-      value.directories = (value.directories || []).concat(tree.directories);
-      value.links = (value.links || []).concat(tree.links);
-    }
-  }
-  const runtimeRoots = Object.values(RUNTIME_ROOTS);
-  const selectedNative = new Set();
-  const protect = group => {
-    if (!protectedGroups) return;
-    const key = group.id || group.conversationId || group.engine + ':' + group.nativeId;
-    const previous = protectedGroups.get(key) || { id: key, group: key, category: 'Protected',
-      engine: group.engine || null, conversationId: group.conversationId || null, count: 0, bytes: 0,
-      reasons: new Set(), protected: true };
-    for (const reason of [].concat(group.reasons || [group.reason]).filter(Boolean)) previous.reasons.add(reason);
-    previous.count += Number(group.count) || 1;
-    previous.bytes += Number(group.bytes) || 0;
-    protectedGroups.set(key, previous);
-  };
-  for (const [conversationId, saved] of tombstones) {
-    if (activeIds.has(conversationId)) { protect({ id: conversationId, conversationId,
-      reason: 'A conversation with this saved ID is active again' }); continue; }
-    const owned = groups.get(conversationId) || { id: conversationId, known: true, engine: saved.currentEngine || 'codex',
-      conversationId, files: [], directories: [], metadataIds: new Set([conversationId]) };
-    for (const engine of Object.keys(MIRROR_ROOTS)) {
-      for (const nativeId of Object.values(saved.segments || {}).filter(segment =>
-        segment?.engine === engine).map(segment => segment.nativeId)) {
-        if (!validSessionId(nativeId)) { protect({ id: conversationId, engine, nativeId,
-          reason: 'The saved native ID is invalid' }); continue; }
-        if (liveNativeIds.has(normalize(nativeId))) { protect({ id: conversationId, engine, conversationId,
-          reason: 'A surviving conversation still owns this native session' }); continue; }
-        selectedNative.add(engine + ':' + normalize(nativeId));
-        const file = path.join(dataDir, MIRROR_ROOTS[engine], nativeId + '.jsonl');
-        if (owned.files.some(row => normalize(row.path) === normalize(file))) {
-          owned.metadataIds.add(nativeId);
-          continue;
-        }
-        let stat;
-        try { stat = fs.lstatSync(file); }
-        catch (error) { if (error.code === 'ENOENT') stat = null; else throw error; }
-        if (stat && (!stat.isFile() || stat.nlink !== 1 || stat.isSymbolicLink()
-          || stat.mtimeMs > now() - protectionMs)) {
-          protect({ id: conversationId, engine, count: 1, bytes: stat.size,
-            reason: stat.isSymbolicLink() ? 'A linked path is never removed'
-              : stat.nlink !== 1 ? 'A hard-linked file remains protected'
-                : 'Changed within the 24-hour protection window' });
-          continue;
-        }
-        if (!stat) continue;
-        if (!owned.files.some(row => normalize(row.path) === normalize(file))) owned.files.push({ path: file,
-          bytes: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, ino: stat.ino });
-        owned.metadataIds.add(nativeId);
-      }
-    }
-    for (const relative of runtimeRoots) {
-      const directory = path.join(dataDir, relative, conversationId);
-      if (!fs.existsSync(directory)) continue;
-      const tree = collectTree(dataDir, directory);
-      if (tree.blocked) {
-        protect({ id: conversationId, engine: saved.currentEngine || null,
-          reason: 'The runtime home contains a link Camellia cannot verify' });
-        continue;
-      }
-      owned.files.push(...tree.files);
-      owned.directories = (owned.directories || []).concat(tree.directories);
-      owned.links = (owned.links || []).concat(tree.links);
-    }
-    if (!owned.files.length) {
-      protect({ id: conversationId, conversationId, reason: 'No approved native file remains; metadata can be reviewed' });
-      continue;
-    }
-    // The tombstone owns runtime homes and tool output, but only a mirror in
-    // one of its engine-scoped segments is a selected native identity. A
-    // same-named mirror under another engine remains a separate legacy copy.
-    const mirrorRoots = new Set(Object.values(MIRROR_ROOTS).map(root => normalize(path.join(dataDir, root))));
-    owned.files = owned.files.filter(file => {
-      if (liveNativeIds.has(normalize(path.basename(file.path, '.jsonl')))) return false;
-      const directory = normalize(path.dirname(file.path));
-      return !mirrorRoots.has(directory) || selectedNative.has(owned.engine + ':' + normalize(path.basename(file.path, '.jsonl')));
-    });
-    if (!owned.files.length) continue;
-    for (const value of groups.values()) if (value !== owned) {
-      value.files = value.files.filter(file => !owned.files.some(row => normalize(row.path) === normalize(file.path)));
-    }
-    groups.set(conversationId, owned);
-  }
-  return [...groups.values()].filter(value => value.files.length).map(value => group({ id: value.id,
-    category: value.known ? 'Deleted conversation data' : 'Unlinked legacy copies',
-    files: value.files, directories: value.directories || [], links: value.links || [],
-    metadataIds: [...value.metadataIds], known: value.known,
-    // The same receipt ID may already own a group assembled from its mirror,
-    // so retirement must follow the combined group rather than only a newly
-    // created tombstone object.
-    engine: value.engine, conversationId: value.conversationId,
-    tombstone: tombstones.has(value.id) }) )
-    .filter(value => value.files.length);
+  return [...groups.values()].map(value => ({
+    ...group({ ...value, category: value.known ? 'Deleted conversation data' : 'Unlinked legacy copies',
+      metadataIds: [...value.metadataIds] }),
+    metadataByEngine: [...value.metadataByEngine].map(([engine, ids]) => ({ engine, ids: [...ids] })),
+    path: path.relative(dataDir, value.files[0].path),
+  }));
 }
-
 // A resource survives when it is reachable from an unselected group. This
 // handles shared attachments and cyclic records without counting one file
 // twice or letting a selected mirror protect its own descendants.
@@ -415,7 +401,7 @@ function retainedResources({ nodes, edges, selected, protectedIds = new Set() })
 }
 
 module.exports = {
-  MIRROR_ROOTS, nativeIds, readConversationIndex, listMirrors, nativeAssociation,
+  MIRROR_ROOTS, nativeIds, ownedNativeIds, readConversationIndex, listMirrors, nativeAssociation,
   historicalConversations, cleanupCandidates, retainedResources, collectTree,
   tombstoneAssociations, cleanupTombstone, removeCleanupTombstone,
 };

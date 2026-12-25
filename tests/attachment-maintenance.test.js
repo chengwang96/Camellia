@@ -38,6 +38,21 @@ test('active work defers the pass and one later idle pass ends the retry timer',
   await h.advance(300); assert.equal(h.calls(), 2);
 });
 
+test('active work prevents a background history walk before it starts', async t => {
+  let active = true;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 1000, calls = 0;
+  const cleanup = { async sweepAttachments() { calls++; return { files: 0, bytes: 0 }; } };
+  const maintenance = new AttachmentMaintenance({ cleanup, delayMs: 30, now: () => now, isActive: () => active });
+  t.after(() => maintenance.close());
+  const advance = async ms => { now += ms; t.mock.timers.tick(ms); await tick(); };
+  await advance(30);
+  assert.equal(calls, 0);
+  active = false;
+  await advance(30);
+  assert.equal(calls, 1);
+});
+
 test('young files receive one age wake, and a new change brings the wake forward', async t => {
   const h = setup(t, async () => h.calls() < 3 ? { nextSweepAt: 1100 } : { files: 1, bytes: 10 });
   await h.advance(30); assert.equal(h.calls(), 1);

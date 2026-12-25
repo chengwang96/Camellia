@@ -126,7 +126,7 @@ def audit_disclosures(page, view, label, seen):
             summary.click()
 
 try:
-    rpc("fixtures")
+    fixtures = rpc("fixtures")
     rpc("configureTestApi")
     seen_disclosures = set()
     with sync_playwright() as playwright:
@@ -142,6 +142,7 @@ try:
             return payload => testRpc(method, payload);
           }});
         """)
+        page.evaluate("() => { location.hash = ''; }")
         page.goto((repo / "src/renderer/settings/api-settings.html").as_uri() + "?page=general",
                   wait_until="networkidle")
         views = [
@@ -169,7 +170,7 @@ try:
         assert audited > 100, audited
         expected_disclosures = {
             'providerRoutingHelp', 'conversationHandoffHelp', 'storageCleanupHelp', 'storageDetails',
-            'modelAdvanced', 'connectionAdvanced', 'providers:advanced section',
+            'modelAdvanced', 'connectionAdvanced',
             'nativeDocuments', 'googleQuotaErrorDetails',
             'mobile:mobile-help device-help', 'mobile:device-section device-card advanced-settings',
         }

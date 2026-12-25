@@ -694,13 +694,15 @@ function createRemoteService({ dataDir, manager, networkFactory, apiRoutes = nul
       const { AttachmentMaintenance } = require('../attachment-maintenance');
       // An independent cleaner preserves a user's manual preview while an idle
       // pass checks the same reference sources and active upload leases.
-      const backgroundCleanup = new StorageCleanup({ ...cleanup,
-        isActive: () => closed || busy || isBlocked() || cleanup.isActive() || attachmentReferences().active,
+      const maintenanceBlocked = () => closed || busy || isBlocked() || cleanup.running || cleanup.isActive() || attachmentReferences().active;
+      const backgroundCleanup = new StorageCleanup({ ...cleanup, onProgress: null,
+        isActive: maintenanceBlocked,
         references: async () => {
           const saved = await cleanup.references(), remote = attachmentReferences();
           return { references: [saved, remote.references], active: Boolean(saved?.active || remote.active) };
         } });
-      attachmentMaintenance = new AttachmentMaintenance({ log, cleanup: backgroundCleanup, sweep: () => backgroundCleanup.sweepRetention() });
+      attachmentMaintenance = new AttachmentMaintenance({ log, cleanup: backgroundCleanup, sweep: () => backgroundCleanup.sweepRetention(),
+        isActive: maintenanceBlocked });
     },
     publish(update) {
       reader.observeCompaction(update); publishAll(update);

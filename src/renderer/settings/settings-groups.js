@@ -49,13 +49,16 @@
       const title = heading.querySelector('[data-settings-group-title]');
       const description = heading.querySelector('[data-settings-group-description]');
       if (title) {
-        const next = window.CamelliaI18n?.t ? window.CamelliaI18n.t(title.dataset.settingsGroupTitle) : title.dataset.settingsGroupTitle;
-        if (title.textContent !== next) title.textContent = next;
+        const original = title.dataset.settingsGroupTitle;
+        title.textContent = title.dataset.settingsGroupTitle;
+        title.dataset.i18nSource = original;
+        title.dataset.i18n = '';
       }
       if (description) {
-        const next = window.CamelliaI18n?.t ? window.CamelliaI18n.t(description.dataset.settingsGroupDescription) : description.dataset.settingsGroupDescription;
-        if (description.textContent !== next) description.textContent = next;
-        if (description.hidden === Boolean(next)) description.hidden = !next;
+        description.textContent = description.dataset.settingsGroupDescription;
+        description.dataset.i18nSource = description.dataset.settingsGroupDescription;
+        description.dataset.i18n = '';
+        description.hidden = !description.dataset.settingsGroupDescription;
       }
     });
   }
@@ -67,8 +70,14 @@
       heading = document.createElement('header');
       heading.className = 'settings-group-heading';
       heading.innerHTML = '<h2 data-settings-group-title></h2><p class="hint" data-settings-group-description></p>';
-      heading.querySelector('[data-settings-group-title]').dataset.settingsGroupTitle = copy[0];
-      heading.querySelector('[data-settings-group-description]').dataset.settingsGroupDescription = copy[1];
+      const title = heading.querySelector('[data-settings-group-title]');
+      const description = heading.querySelector('[data-settings-group-description]');
+      title.dataset.settingsGroupTitle = copy[0];
+      title.dataset.i18nSource = copy[0];
+      description.dataset.settingsGroupDescription = copy[1];
+      description.dataset.i18nSource = copy[1];
+      title.textContent = '';
+      description.textContent = '';
       section.prepend(heading);
     }
     translateGroupHeadings(section);

@@ -180,6 +180,21 @@ test('a deletion tombstone selects only its recorded mirrors, tool output and ru
   assert.equal(fs.existsSync(path.join(h.dataDir, `codex-history/sessions/${other}.jsonl`)), true);
 });
 
+test('cleanup groups expose the deleted conversation title and deletion time', async t => {
+  const h = setup(t);
+  const id = randomUUID(), native = randomUUID();
+  h.write(`conversations/cleanup-tombstones/${id}.json`, JSON.stringify({ version: 2, id,
+    segments: { 'saved-0': { engine: 'codex', nativeId: native } }, origin: 'codex',
+    title: 'Why the scan keeps changing', reason: 'delete', at: Date.now() }));
+  h.write(`codex-history/sessions/${native}.jsonl`, JSON.stringify({ type: 'assistant' }) + '\n');
+  h.advance(PROTECTION_MS * 2);
+  const group = (await h.cleaner.scan()).cleanupGroups.find(entry => entry.id === id);
+  assert.equal(group.title, 'Why the scan keeps changing');
+  assert.equal(group.origin, 'codex');
+  assert.equal(typeof group.deletedAt, 'number');
+  assert.equal(group.files, undefined);
+});
+
 test('a tombstone does not claim a native mirror still owned by a live conversation segment', async t => {
   const h = setup(t);
   const deleted = randomUUID(), native = randomUUID(), survivor = randomUUID();
@@ -191,6 +206,16 @@ test('a tombstone does not claim a native mirror still owned by a live conversat
   const preview = await h.cleaner.scan();
   assert.equal(preview.cleanupGroups.some(group => group.id === deleted), false);
   assert.ok(fs.existsSync(path.join(h.dataDir, `codex-history/sessions/${native}.jsonl`)));
+});
+
+test('a pending model switch retains both the saved segment and the parked in-memory segment', async t => {
+  const h = setup(t);
+  const id = randomUUID(), saved = randomUUID(), parked = randomUUID(), other = randomUUID();
+  h.conversation(id, { segments: { codex: { nativeId: saved } } });
+  h.conversations.items.set(id, { id, modelSessions: { pending: { engine: 'codex', nativeId: parked } } });
+  for (const native of [saved, parked, other]) h.write(`codex-history/sessions/${native}.jsonl`, '{}');
+  const preview = await h.cleaner.scan();
+  assert.deepEqual(preview.cleanupGroups.map(group => group.id), ['native:codex:' + other]);
 });
 
 test('a receipt remains committed when its mirror becomes recent after preview', async t => {
@@ -295,8 +320,9 @@ test('automatic cleanup retains references found by incremental shared-history i
   assert.equal(second.files, 1);
   assert.equal(fs.existsSync(later), true);
   assert.equal(fs.existsSync(nextOrphan), false);
-  const saved = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'conversations/.history-index/live.idx.refs.json'), 'utf8'));
-  assert.equal(saved.count, 2);
+  // Space cleanup is read-only: it may consume the index tail but must not
+  // create or refresh a .refs.json file while it walks the directory.
+  assert.equal(fs.existsSync(path.join(h.dataDir, 'conversations/.history-index/live.idx.refs.json')), false);
 });
 
 test('automatic cleanup only removes attachment copies and leaves other eligible storage for manual review', async t => {
@@ -307,6 +333,113 @@ test('automatic cleanup only removes attachment copies and leaves other eligible
   assert.equal(fs.existsSync(remote), false);
   assert.ok(fs.existsSync(clipboard)); assert.ok(fs.existsSync(history));
   assert.equal((await h.cleaner.clean(token)).files, 2);
+});
+
+test('an idle sweep with old attachments never includes manual conversation groups', async t => {
+  const h = setup(t), orphan = remoteAttachment(h), id = randomUUID();
+  const receipt = h.write('conversations/cleanup-tombstones/' + id + '.json', JSON.stringify({ version: 2, id,
+    segments: { saved: { engine: 'codex', nativeId: id } } }));
+  const mirror = h.write('codex-history/sessions/' + id + '.jsonl', '{}');
+  const unlinked = h.write('codex-history/sessions/legacy.jsonl', '{}');
+  h.cleaner.offload = true;
+  const result = await h.cleaner.sweepRetention();
+  assert.equal(result.files, 1);
+  assert.ok(!fs.existsSync(orphan));
+  for (const file of [receipt, mirror, unlinked]) assert.ok(fs.existsSync(file));
+});
+
+test('multi-engine receipts keep tool records with the right mirror and leave unselected copies for the next click', async t => {
+  const h = setup(t), id = randomUUID();
+  const receipt = h.write('conversations/cleanup-tombstones/' + id + '.json', JSON.stringify({ version: 2, id,
+    currentEngine: 'codex', segments: { a: { engine: 'codex', nativeId: 'first' }, b: { engine: 'kimi', nativeId: 'second' } } }));
+  const first = h.write('codex-history/sessions/first.jsonl', '{}'), second = h.write('kimi-history/sessions/second.jsonl', '{}');
+  const tool = h.write('kimi-history/tool-output/second/complete.jsonl', '{}');
+  const legacy = h.write('codex-history/sessions/second.jsonl', '{}');
+  const other = h.write('codex-history/tool-output/second/complete.jsonl', '{}');
+  const preview = await h.cleaner.scan();
+  const result = await h.cleaner.clean(preview.token, [id], null, []);
+  assert.equal(result.files, 3);
+  assert.deepEqual(result.metadata.map(row => row.engine).sort(), ['codex', 'kimi']);
+  for (const file of [receipt, first, second, tool]) assert.ok(!fs.existsSync(file));
+  for (const file of [legacy, other]) assert.ok(fs.existsSync(file));
+  assert.notEqual(result.nextPreview.token, preview.token);
+  await assert.rejects(h.cleaner.clean(preview.token, [id]), /Scan again/);
+  const next = result.nextPreview;
+  assert.equal(next.cleanupGroups.length, 1);
+  assert.equal((await h.cleaner.clean(next.token, [next.cleanupGroups[0].id])).files, 2);
+});
+
+test('an unselected history, live owner or recent tool file protects an otherwise eligible group', async t => {
+  const h = setup(t);
+  const target = h.write('codex-history/sessions/keep.jsonl', '{}');
+  const owned = h.write('codex-history/sessions/owned.jsonl', '{}');
+  const recent = h.write('codex-history/sessions/recent.jsonl', '{}');
+  const tool = h.write('codex-history/tool-output/recent/complete.jsonl', '{}');
+  fs.utimesSync(tool, new Date(), new Date());
+  h.owners(['owned']);
+  h.conversation('survivor', {}, [{ text: target }]);
+  const preview = await h.cleaner.scan();
+  assert.deepEqual(preview.cleanupGroups, []);
+  const kept = preview.protectedGroups.find(group => group.id === 'native:codex:keep');
+  assert.equal(kept.bytes, fs.statSync(target).size);
+  assert.match(kept.reasons.join(' '), /another record/);
+  for (const file of [target, owned, recent, tool]) assert.ok(fs.existsSync(file));
+});
+
+test('parallel inventory keeps per-source references across rechecks and reads new or changed sources', async t => {
+  const h = setup(t), keep = h.attachment(), changed = h.attachment(), created = h.attachment(), remove = h.attachment();
+  h.conversation('live', {}, [{ text: 'first'.repeat(2000), file: keep }]);
+  h.conversation('other', {}, [{ text: 'x'.repeat(9000) }]);
+  h.cleaner.offload = true;
+  const events = [];
+  h.cleaner.onProgress = update => events.push(update);
+  const preview = await h.cleaner.scan();
+  assert.equal(preview.candidates.length, 3);
+  const file = path.join(h.dataDir, 'conversations', 'other.jsonl');
+  fs.appendFileSync(file, '\n' + JSON.stringify({ file: changed }));
+  h.conversation('new', {}, [{ file: created }]);
+  const result = await h.cleaner.clean(preview.token);
+  assert.equal(result.files, 1);
+  assert.equal(result.skipped, 2);
+  assert.ok(!fs.existsSync(remove));
+  for (const reference of [keep, changed, created]) assert.ok(fs.existsSync(reference));
+  assert.ok(events.some(event => event.reusedBytes >= 10000 && event.reusedBytes < event.totalBytes));
+});
+
+test('new terms require a fresh read of unchanged files and removed sources release their references', async t => {
+  const h = setup(t);
+  const old = h.attachment(), name = 'pasted-text-123-' + randomUUID() + '.txt';
+  h.conversation('live', {}, [{ text: 'x'.repeat(10000), old, name }]);
+  assert.equal((await h.cleaner.scan()).candidates.length, 0);
+  h.write('clipboard-attachments/' + name);
+  assert.equal((await h.cleaner.scan()).candidates.length, 0);
+  h.conversation('live', {}, [{ text: 'x'.repeat(10000) }]);
+  assert.equal((await h.cleaner.scan()).candidates.length, 2);
+});
+
+test('new tool output during a preview is checked again before confirmation', async t => {
+  const h = setup(t), attachment = h.attachment(), verify = h.cleaner.verifyAppends.bind(h.cleaner);
+  const tool = 'conversations/tool-output/live/' + 'a'.repeat(64) + '.jsonl';
+  h.write('conversations/tool-output/live/' + 'b'.repeat(64) + '.jsonl', '{}');
+  h.cleaner.verifyAppends = records => { h.write(tool, JSON.stringify({ attachment })); verify(records); };
+  const preview = await h.cleaner.scan();
+  assert.equal(preview.candidates.length, 1);
+  assert.equal((await h.cleaner.clean(preview.token)).files, 0);
+  assert.ok(fs.existsSync(attachment));
+});
+
+test('restart cannot authorize a same-size replacement with the original timestamp', async t => {
+  const h = setup(t), attachment = h.attachment('1234');
+  const preview = await h.cleaner.scan(), before = fs.statSync(attachment);
+  fs.renameSync(attachment, path.join(h.root, 'old'));
+  fs.writeFileSync(attachment, '4321');
+  fs.utimesSync(attachment, before.atime, before.mtime);
+  const restarted = new StorageCleanup({dataDir: h.dataDir, histories: h.histories,
+    conversations: h.conversations, references: async () => []});
+  const result = await restarted.clean(preview.token, [], JSON.parse(JSON.stringify(preview)));
+  assert.equal(result.files, 0);
+  assert.equal(result.skipped, 1);
+  assert.equal(fs.readFileSync(attachment, 'utf8'), '4321');
 });
 
 test('complete tool records retain attachments referenced only outside their bounded previews', async t => {
@@ -377,7 +510,7 @@ test('queue changes during verification stop an automatic sweep before deleting 
   assert.ok(fs.existsSync(remote));
 });
 
-test('worker cleanup verifies the latest files and stops if main-process references changed', async t => {
+test('worker cleanup verifies the latest files and stops if reference content changed', async t => {
   const h = setup(t), kept = remoteAttachment(h), orphan = remoteAttachment(h);
   const queue = h.write('remote/message-queue.json', '[]');
   h.cleaner.offload = true;
@@ -410,22 +543,96 @@ test('worker cleanup verifies the latest files and stops if main-process referen
     revision++;
     return checked;
   }));
-  await assert.rejects(h.cleaner.sweepAttachments(), /Reference files changed/);
-  assert.ok(fs.existsSync(orphan));
+  assert.equal((await h.cleaner.sweepAttachments()).files, 1);
+  assert.equal(fs.existsSync(orphan), false);
 
+  const replacement = remoteAttachment(h);
   h.cleaner.references = async () => [];
   h.cleaner.inspect = (operation, references, options, use) => inspect(operation, references, options, (result, verify) => use(result, () => {
     const checked = verify();
-    h.cleaner.references = async () => [{ draft: orphan }];
+    h.cleaner.references = async () => [{ draft: replacement }];
     return checked;
   }));
   await assert.rejects(h.cleaner.sweepAttachments(), /Reference files changed/);
-  assert.ok(fs.existsSync(orphan));
+  assert.ok(fs.existsSync(replacement));
 
   h.cleaner.references = async () => [];
   h.cleaner.inspect = inspect;
   assert.equal((await h.cleaner.sweepRetention()).files, 1);
   assert.ok(fs.existsSync(kept));
+  assert.equal(fs.existsSync(orphan), false);
+});
+
+test('offloaded cleanup forwards verification progress with totals and elapsed time', async t => {
+  const h = setup(t), orphan = remoteAttachment(h);
+  h.write('remote/message-queue.json', '[]');
+  h.cleaner.offload = true;
+  const updates = [];
+  h.cleaner.onProgress = update => updates.push(update);
+  const preview = await h.cleaner.scan();
+  assert.ok(preview.candidates.length > 0);
+  const verify = updates.filter(update => update.phase === 'verify');
+  assert.ok(verify.length > 0, 'worker progress should reach the main thread');
+  assert.ok(verify.some(update => update.totalFiles >= 1 && update.totalBytes >= 0));
+  const last = verify.at(-1);
+  assert.ok(last.scannedFiles <= last.totalFiles);
+  assert.ok(last.elapsedMs >= 0);
+  assert.ok(fs.existsSync(orphan));
+});
+
+test('a saved scan result can clean after an app restart while identities still match', async t => {
+  const h = setup(t), orphan = remoteAttachment(h);
+  const preview = await h.cleaner.scan();
+  const restarted = new StorageCleanup({ dataDir: h.dataDir, histories: h.histories,
+    conversations: h.conversations, references: async () => [], now: () => Date.now(), metadata: () => null });
+  await assert.rejects(restarted.clean(preview.token), /Scan again/);
+  const restored = { ...preview, createdAt: Date.now() };
+  await assert.rejects(restarted.clean(preview.token, [], { ...restored, createdAt: Date.now() - 31 * 60 * 1000 }), /Scan again/);
+  const result = await restarted.clean(preview.token, [], restored);
+  assert.equal(result.files, 1);
+  assert.equal(fs.existsSync(orphan), false);
+});
+
+test('cleanup removes only the selected aggregate categories', async t => {
+  const h = setup(t), pasted = h.attachment(), handoff = h.write(`conversations/handoffs/${randomUUID()}.md`, 'summary');
+  const preview = await h.cleaner.scan();
+  const result = await h.cleaner.clean(preview.token, [], null, ['Handoffs and summaries']);
+  assert.equal(result.files, 1);
+  assert.equal(fs.existsSync(handoff), false);
+  assert.ok(fs.existsSync(pasted));
+});
+
+test('a saved grouped scan result keeps group selection after restart', async t => {
+  const h = setup(t), conversation = randomUUID(), legacy = randomUUID();
+  h.write(`migration-backups/old/original/${legacy}.json`, JSON.stringify({ id: legacy, origin: 'codex',
+    currentEngine: 'codex', segments: { codex: { nativeId: legacy } } }));
+  h.write(`codex-history/sessions/${legacy}.jsonl`, JSON.stringify({ type: 'assistant' }) + '\n');
+  h.write(`codex-history/sessions/${conversation}.jsonl`, JSON.stringify({ type: 'assistant' }) + '\n');
+  const preview = await h.cleaner.scan();
+  const known = preview.cleanupGroups.find(group => group.category === 'Deleted conversation data');
+  const unlinked = preview.cleanupGroups.find(group => group.category === 'Unlinked legacy copies');
+  assert.ok(known && unlinked);
+  const restarted = new StorageCleanup({ dataDir: h.dataDir, histories: h.histories,
+    conversations: h.conversations, references: async () => [], now: () => Date.now(), metadata: () => null });
+  const restored = { ...preview, createdAt: Date.now() };
+  const cleaned = await restarted.clean(preview.token, [known.id], restored);
+  assert.equal(cleaned.files, 1);
+  assert.equal(fs.existsSync(path.join(h.dataDir, `codex-history/sessions/${legacy}.jsonl`)), false);
+  assert.equal(fs.existsSync(path.join(h.dataDir, `codex-history/sessions/${conversation}.jsonl`)), true);
+});
+
+test('equivalent renderer references with a different object key order do not invalidate a sweep', async t => {
+  const h = setup(t), orphan = remoteAttachment(h);
+  h.advance(PROTECTION_MS * 2);
+  h.cleaner.offload = true;
+  const snapshots = [
+    { draft: { text: 'keep this draft', attachments: [{ id: 'first' }, { id: 'second' }] } },
+    { draft: { attachments: [{ id: 'first' }, { id: 'second' }], text: 'keep this draft' } },
+  ];
+  let reads = 0;
+  h.cleaner.references = async () => snapshots[Math.min(reads++, snapshots.length - 1)];
+  const result = await h.cleaner.sweepAttachments();
+  assert.equal(result.files, 1);
   assert.equal(fs.existsSync(orphan), false);
 });
 
@@ -574,17 +781,36 @@ test('protects archived and fork references, compaction summaries, saved drafts 
 test('conversation handoff pairs stay together while referenced and clean up when unused', async context => {
   const harness = setup(context);
   const keptStem = `conversation-${randomUUID()}`, orphanStem = `conversation-${randomUUID()}`;
-  const keptFull = harness.write(`conversations/handoffs/${keptStem}.jsonl`, 'full saved history');
+  const keptAttachment = harness.attachment('kept only in the full transcript');
+  const orphanAttachment = harness.attachment('orphan transcript attachment');
+  const keptFull = harness.write(`conversations/handoffs/${keptStem}.jsonl`, JSON.stringify({ attachments: [{ path: keptAttachment }] }) + '\n');
   const keptOverview = harness.write(`conversations/handoffs/${keptStem}.md`, `Full transcript: ${keptFull}`);
-  const orphanFull = harness.write(`conversations/handoffs/${orphanStem}.jsonl`, 'unused full history');
+  const orphanFull = harness.write(`conversations/handoffs/${orphanStem}.jsonl`, JSON.stringify({ attachments: [{ path: orphanAttachment }] }) + '\n');
   const orphanOverview = harness.write(`conversations/handoffs/${orphanStem}.md`, `Full transcript: ${orphanFull}`);
-  harness.conversation('live', {}, [{ role: 'user', attachments: [{ path: keptOverview, fullPath: keptFull }] }]);
+  harness.conversation('live', {}, [{ role: 'user', attachments: [{ path: keptOverview }] }]);
   const preview = await harness.cleaner.scan();
-  assert.deepEqual(preview.candidates.map(entry => entry.path).sort(),
-    [orphanOverview, orphanFull].map(file => path.relative(harness.dataDir, file)).sort());
+  assert.deepEqual(preview.candidates.map(entry => entry.path), [path.relative(harness.dataDir, orphanOverview)]);
+  assert.equal(preview.candidates[0].count, 2);
   assert.equal((await harness.cleaner.clean(preview.token)).files, 2);
-  for (const file of [keptOverview, keptFull]) assert.equal(fs.existsSync(file), true);
+  for (const file of [keptOverview, keptFull, keptAttachment]) assert.equal(fs.existsSync(file), true);
   for (const file of [orphanOverview, orphanFull]) assert.equal(fs.existsSync(file), false);
+  assert.equal(fs.existsSync(orphanAttachment), true);
+  assert.equal((await harness.cleaner.scan()).candidates[0].path, path.relative(harness.dataDir, orphanAttachment));
+});
+
+test('a candidate cannot protect itself, while a reference from another record still can', async context => {
+  const harness = setup(context);
+  const file = harness.write('codex/api/conversations/deleted/state.json', JSON.stringify({ text: 'codex/api/conversations/deleted/state.json' }));
+  const external = harness.write('conversations/orphan.jsonl', JSON.stringify({ text: 'codex/api/conversations/external/state.json' }) + '\n');
+  const protectedFile = harness.write('codex/api/conversations/external/state.json', '{}');
+  harness.advance(PROTECTION_MS * 2);
+  const preview = await harness.cleaner.scan();
+  assert.ok(preview.candidates.some(entry => entry.path === path.relative(harness.dataDir, path.dirname(file))), JSON.stringify(preview.candidates));
+  assert.equal(preview.candidates.some(entry => entry.path === path.relative(harness.dataDir, protectedFile)), false);
+  await harness.cleaner.clean(preview.token, [], null, ['Unused engine directories']);
+  assert.equal(fs.existsSync(file), false);
+  assert.equal(fs.existsSync(protectedFile), true);
+  assert.equal(fs.existsSync(external), true);
 });
 
 test('protects references in native history and nested referenced handoffs without deleting native history', async context => {
@@ -958,8 +1184,11 @@ test('unknown links fail closed while DSH dependency junctions are not traversed
   fs.mkdirSync(modules, { recursive: true });
   fs.symlinkSync(external, path.join(modules, 'package'), process.platform === 'win32' ? 'junction' : 'dir');
   harness.owners(['live']);
-  assert.equal((await harness.cleaner.scan()).candidates.length, 1);
+  harness.cleaner.offload = true;
+  const preview = await harness.cleaner.scan();
+  assert.equal(preview.candidates.length, 1);
   fs.symlinkSync(external, path.join(harness.dataDir, 'dsh-chat/conversations/live/history-link'), process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(harness.cleaner.clean(preview.token), /Linked paths/);
   assert.equal((await harness.cleaner.scan()).candidates.length, 0);
   assert.ok(fs.existsSync(attachment));
 });
@@ -974,6 +1203,27 @@ test('scan yields to the event loop and supports cancellation without retaining 
   assert.equal(harness.cleaner.preview, null);
 });
 
+test('a live scan tolerates append-only transcript growth but still rejects replacement and truncation', async context => {
+  const h = setup(context), file = h.attachment();
+  h.conversation('live', {}, [{ role: 'user', text: 'first' }]);
+  const transcript = path.join(h.dataDir, 'conversations/live.jsonl');
+  h.refs([{ active: true }]);
+  const append = () => fs.appendFileSync(transcript, '\n' + JSON.stringify({ role: 'assistant', text: 'next' }) + '\n');
+  const verifyAppends = h.cleaner.verifyAppends.bind(h.cleaner);
+  h.cleaner.verifyAppends = records => {
+    if (records.some(record => record.file === transcript)) append();
+    return verifyAppends(records);
+  };
+  assert.equal((await h.cleaner.scan({ tolerateAppends: true })).candidates.length, 1);
+
+  h.cleaner.verifyAppends = records => {
+    if (records.some(record => record.file === transcript)) fs.writeFileSync(transcript, '{}\n');
+    return verifyAppends(records);
+  };
+  await assert.rejects(h.cleaner.scan({ tolerateAppends: true }), /changed/);
+  assert.ok(fs.existsSync(file));
+});
+
 test('confirmation rejects new reference files created while collecting the final draft snapshot', async context => {
   const harness = setup(context);
   const attachment = harness.attachment();
@@ -986,6 +1236,21 @@ test('confirmation rejects new reference files created while collecting the fina
   };
   await assert.rejects(harness.cleaner.clean(preview.token), /Reference files changed/);
   assert.ok(fs.existsSync(attachment));
+});
+
+test('an idle scan tolerates append-only native journals while confirmation remains strict', async context => {
+  const harness = setup(context);
+  const attachment = harness.attachment();
+  harness.conversation('live');
+  const journal = harness.write('codex/api/conversations/live/thread-history.sqlite-wal', 'journal');
+  const append = () => fs.appendFileSync(journal, '\n' + 'later');
+  const verifyAppends = harness.cleaner.verifyAppends.bind(harness.cleaner);
+  harness.cleaner.verifyAppends = records => {
+    if (records.some(record => record.file === journal)) append();
+    return verifyAppends(records);
+  };
+  const preview = await harness.cleaner.scan();
+  assert.ok(preview.candidates.some(candidate => candidate.path.endsWith(attachment.split(path.sep).pop())));
 });
 
 test('expired previews release their retained inventory without requiring another click', async context => {

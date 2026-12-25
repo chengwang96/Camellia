@@ -286,6 +286,7 @@ test('data navigation preserves older storage links and General targets', () => 
     document: { querySelectorAll: () => [] },
     engineUI: { setVisible() {}, pythonPage() {} },
     window: { mobileAccessUI: { setVisible() {} } },
+    resumeStorageScan: () => {},
     requestAnimationFrame: callback => callback(),
   });
   vm.runInContext(navigation, context);

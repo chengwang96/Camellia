@@ -43,9 +43,23 @@ window.dshDesktop = new Proxy({}, {get: (_target, name) => {
     storageCalls.push({type:'scan'});
     return {ok:true,token:'reviewed-data-scan',candidates:[{path:'conversations/unused.jsonl',category:'Unused conversation files',bytes:1200,count:1}]};
   };
-  if (name === 'storageClean') return async token => {
+  if (name === 'storageScanStart') return async () => {
+    storageCalls.push({type:'scan'});
+    window.storageStarted = true;
+    return {ok:true,result:{state:'complete',hasResult:true}};
+  };
+  if (name === 'storageScanStatus') return async () => ({ok:true,result:{state:window.storageStarted ? 'complete' : 'idle',hasResult:window.storageStarted === true}});
+  if (name === 'storageScanResult') return async () => window.storageScanResults
+    ? window.storageScanResults[Math.min(window.storageScanIndex || 0, window.storageScanResults.length - 1)]
+    : {ok:true,token:'reviewed-data-scan',candidates:[
+      {id:'reviewed-candidate',path:'conversations/unused.jsonl',category:'Unused conversation files',bytes:1200,count:1}]};
+  if (name === 'storageClean') return async (token, selectedGroups, selectedCategories) => {
     storageCalls.push({type:'clean',token});
-    return {ok:true,files:1,bytes:1200,skipped:0,errors:[]};
+    window.lastCleanCategories = selectedCategories;
+    window.lastCleanGroups = selectedGroups;
+    if (window.holdStorageClean) await new Promise(resolve => { window.finishStorageClean = resolve; });
+    if (window.afterStorageClean) window.afterStorageClean();
+    return window.nextStorageCleanResult || {ok:true,files:1,bytes:1200,skipped:0,errors:[]};
   };
   if (name === 'archivedSessionsList') return async () => ({ok:true,sessions:[]});
   return async () => ({...empty});
@@ -351,9 +365,15 @@ with sync_playwright() as playwright:
     page.evaluate("navigateSettings({page:'storage'})")
     expect(page.locator("#dataPage")).to_be_visible()
     expect(page.locator("#archivedPage")).to_be_hidden()
+    page.evaluate("storageSelected.clear()")
     expect(page.locator("#cleanStorage")).to_be_disabled()
     assert page.evaluate("storageCalls.length") == 0
     page.locator("#scanStorage").click()
+    expect(page.locator("#cleanStorage")).to_be_enabled()
+    expect(page.locator("[data-storage-candidate-category='Unused conversation files']")).to_be_checked()
+    page.locator("[data-storage-candidate-category='Unused conversation files']").uncheck()
+    expect(page.locator("#cleanStorage")).to_be_disabled()
+    page.locator("[data-storage-candidate-category='Unused conversation files']").check()
     expect(page.locator("#cleanStorage")).to_be_enabled()
     page.locator("#storageDetails summary").click()
     expect(page.locator("#storageFiles")).to_contain_text("conversations/unused.jsonl")
@@ -365,6 +385,117 @@ with sync_playwright() as playwright:
     page.locator("#confirmCleanStorage").click()
     expect(page.locator("#storageStatus")).to_contain_text("Removed 1 files")
     assert page.evaluate("storageCalls.at(-1)") == {"type": "clean", "token": "reviewed-data-scan"}
+    assert page.evaluate("window.lastCleanCategories") == ["Unused conversation files"]
+    # A partial cleanup rotates the token without starting another scan.
+    page.evaluate("""() => {
+      window.storageScanResults = [
+        {ok:true, token:'partial-token-1', cleanupGroups:[
+          {id:'partial-deleted', category:'Deleted conversation data', defaultSelected:true, selectable:true, count:1, bytes:1200},
+          {id:'partial-legacy', category:'Unlinked legacy copies', defaultSelected:false, selectable:true, count:1, bytes:2400}],
+         candidates:[
+          {id:'partial-deleted', path:'conversations/deleted-a.jsonl', category:'Deleted conversation data', count:1, bytes:1200},
+          {id:'partial-legacy', path:'conversations/legacy-b.jsonl', category:'Unlinked legacy copies', count:1, bytes:2400}]},
+        {ok:true, token:'partial-token-2', cleanupGroups:[
+          {id:'partial-legacy', category:'Unlinked legacy copies', defaultSelected:false, selectable:true, count:1, bytes:2400}],
+         candidates:[{id:'partial-legacy', path:'conversations/legacy-b.jsonl', category:'Unlinked legacy copies', count:1, bytes:2400}]}
+      ];
+      window.storageScanIndex = 0;
+      window.storageStarted = false;
+      window.nextStorageCleanResult = {ok:true,files:1,bytes:1200,skipped:0,errors:[],
+        nextPreview:{...window.storageScanResults[1], remaining:true}};
+    }""")
+    page.locator("#scanStorage").click()
+    expect(page.locator("#cleanStorage")).to_be_enabled()
+    expect(page.locator("#storageCleanNotice")).to_be_hidden()
+    page.locator("#cleanStorage").click()
+    page.locator("#confirmCleanStorage").click()
+    expect(page.locator("#storageCleanNotice")).to_be_visible()
+    expect(page.locator("#storageCleanNotice")).to_contain_text("Removed 1 files")
+    assert page.evaluate("storageCalls.map(row => row.type)") == ["scan", "clean", "scan", "clean"]
+    expect(page.locator("#scanStorage")).to_be_enabled()
+    expect(page.locator("#storageSummary")).to_contain_text("Unlinked legacy copies")
+    expect(page.locator("#storageSummary")).not_to_contain_text("Deleted conversation data")
+    expect(page.locator("[data-storage-category='Unlinked legacy copies']")).not_to_be_checked()
+    expect(page.locator("#cleanStorage")).to_be_disabled()
+    page.locator("[data-storage-category='Unlinked legacy copies']").check()
+    expect(page.locator("#cleanStorage")).to_be_enabled()
+    page.evaluate("window.afterStorageClean = null")
+    # The review remains visible, accurate and frozen throughout a slow cleanup.
+    page.evaluate("""() => {
+      window.holdStorageClean = true;
+      window.nextStorageCleanResult = {ok:false,retryable:true,error:'Reference files changed; scan again'};
+      window.storageScanIndex = 0;
+      const groups = Array.from({length:3848}, (_,i) => ({
+        id:'native:codex:group-'+i, origin:'codex', title:'Test '+i, count:2, bytes:124300,
+        category:i < 109 ? 'Deleted conversation data' : 'Unlinked legacy copies', defaultSelected:i < 109
+      }));
+      window.storageScanResults = [{ok:true,token:'large',cleanupGroups:groups,
+        protectedGroups:[{id:'protected-copy',title:'Protected copy',bytes:3145728,
+          reasons:['A path in this group appears in another record or draft']}],
+        candidates:groups.map(g => ({...g, path:g.id+'.jsonl'})).concat([
+          {category:'Unused pasted attachments',count:75,bytes:27000000,path:'clipboard-attachments/pasted.txt'}])}];
+    }""")
+    page.locator("#scanStorage").click()
+    expect(page.locator("#cleanStorage")).to_be_enabled()
+    expect(page.locator(".storage-category-selection").first).to_have_text("109 of 109 selected")
+    expect(page.locator(".storage-category-selection").last).to_have_text("0 of 3,739 selected")
+    expect(page.locator(".storage-protected-title")).to_contain_text("Protected · 1")
+    page.locator(".storage-protected-title").click()
+    expect(page.locator(".storage-protected-row")).to_contain_text("another record or draft")
+    expect(page.locator(".storage-protected-row")).to_contain_text("MiB")
+    expect(page.locator(".storage-protected-row input")).to_have_count(0)
+    expect(page.locator("#storageFiles")).not_to_contain_text("group-3847")
+    page.locator("[data-storage-expand='Unlinked legacy copies']").click()
+    expect(page.locator("[data-storage-group]")).to_have_count(40)
+    page.locator(".storage-search").fill("Test 3847")
+    expect(page.locator("[data-storage-group]")).to_have_count(1)
+    page.locator("[data-storage-group]").check()
+    expect(page.locator("#storageFiles")).to_contain_text("group-3847")
+    page.locator("[data-storage-expand='Unlinked legacy copies']").click()
+    page.locator("#cleanStorage").click()
+    page.locator("#confirmCleanStorage").click()
+    expect(page.locator(".storage-category-selection").first).to_have_text("109 of 109 selected")
+    expect(page.locator(".storage-category-selection").last).to_have_text("1 of 3,739 selected")
+    expect(page.locator("[data-storage-category]").first).to_be_disabled()
+    expect(page.locator("[data-storage-candidate-category]")).to_be_disabled()
+    assert page.evaluate("lastCleanGroups.length") == 110
+    page.evaluate("holdStorageClean = false; finishStorageClean()")
+    expect(page.locator("#storageStatus")).to_contain_text("Your selection is saved")
+    expect(page.locator("#cleanStorage")).to_be_enabled()
+    expect(page.locator(".storage-category-selection").last).to_have_text("1 of 3,739 selected")
+    page.evaluate("""window.nextStorageCleanResult = {ok:true,files:1,bytes:1200,skipped:2,
+      errors:[{path:'locked.txt',error:'Access denied'}]}""")
+    page.locator("#cleanStorage").click()
+    page.locator("#confirmCleanStorage").click()
+    expect(page.locator("#storageCleanNotice")).to_be_visible()
+    page.locator("#storageCleanNotice summary").click()
+    expect(page.locator("#storageCleanNotice")).to_contain_text("locked.txt")
+    assert page.evaluate("storageCalls.slice(-3).map(row=>row.type)") == ["scan","clean","clean"]
+    # Scanning exposes a determinate bar, file counts, and an ETA once verification has totals.
+    page.evaluate("""renderStorageProgress({ id: 'progress-test', state: 'running', phase: 'verify',
+      scannedFiles: 25, files: 25, totalFiles: 100, scannedBytes: 4096, elapsedMs: 3000, startedAt: Date.now() })""")
+    expect(page.locator("#storageScanProgress")).to_be_visible()
+    assert page.evaluate("document.querySelector('#storageProgress').value") == 25
+    expect(page.locator("#storageProgressDetail")).to_contain_text("25 of 100 files checked")
+    expect(page.locator("#storageEta")).to_contain_text("About")
+    expect(page.locator("#storageEta")).to_contain_text("left")
+    for phase in ["finalizing", "confirming", "cleaning"]:
+        page.evaluate("""phase => renderStorageProgress({ id:'progress-test',
+          state:phase === 'finalizing' ? 'running' : 'cleaning', phase,
+          scannedFiles:75, totalFiles:100, elapsedMs:3000 })""", phase)
+        expect(page.locator("#storageProgressDetail")).to_contain_text("75 of 100 items processed")
+        assert page.evaluate("document.querySelector('#storageProgress').value") == 75
+    page.evaluate("""renderStorageProgress({ id: 'progress-test', state: 'running', phase: 'references' })""")
+    assert page.evaluate("document.querySelector('#storageProgress').matches(':indeterminate')")
+    expect(page.locator("#storageEta")).to_have_text("Estimating time remaining…")
+    expect(page.locator("#storageScanProgress")).to_be_visible()
+    page.evaluate("""renderStorageProgress({ state: 'running', phase: 'references' });
+      renderDataDirectory({legacy:true,canMigrate:true})""")
+    expect(page.locator("#maintainPluginCaches")).to_be_disabled()
+    expect(page.locator("#migrateDataDirectory")).to_be_disabled()
+    page.evaluate("renderStorageProgress({ state: 'idle' })")
+    expect(page.locator("#storageScanProgress")).to_be_hidden()
+    expect(page.locator("#maintainPluginCaches")).to_be_enabled()
     page.evaluate("navigateSettings({page:'general',focus:'exportData'})")
     expect(page.locator("#dataPage")).to_be_visible()
 

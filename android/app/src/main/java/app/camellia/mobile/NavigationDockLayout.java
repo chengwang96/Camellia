@@ -14,7 +14,7 @@ import android.widget.ScrollView;
 @android.annotation.SuppressLint("ViewConstructor")
 final class NavigationDockLayout extends FrameLayout {
     static final int FADE_HEIGHT_DP = 64;
-    static final int BOTTOM_GAP_DP = 8 + WorkbenchNavigation.SHADOW_GAP_DP;
+    static final int BOTTOM_GAP_DP = 8 + WorkbenchNavigation.EDGE_CLEARANCE_DP;
     private final ScrollView scroll;
     private final PopupSurface veil;
     private WorkbenchNavigation navigation;

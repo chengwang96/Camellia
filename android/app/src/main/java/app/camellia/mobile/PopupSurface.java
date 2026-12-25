@@ -53,7 +53,9 @@ final class PopupSurface extends FrameLayout {
     private final boolean navigation;
     private final boolean navigationVeil;
     private final Paint veilMask = new Paint();
+    private final GradientDrawable base;
     private boolean captured;
+    private long backdropVersion, capturedSourceVersion;
     private int capturedScrollX, capturedScrollY, capturedSourceLeft, capturedSourceTop;
     private final int[] sourceOrigin = new int[2], panelOrigin = new int[2];
 
@@ -79,8 +81,8 @@ final class PopupSurface extends FrameLayout {
         this.navigation = navigation;
         this.navigationVeil = navigationVeil;
         int radius = navigationVeil ? 0 : dp(navigation ? Palette.RADIUS_NAVIGATION : Palette.RADIUS_GROUP);
-        GradientDrawable shape = new GradientDrawable(); shape.setColor(this.color);
-        shape.setCornerRadius(radius); setBackground(shape); setClipToOutline(true);
+        base = new GradientDrawable(); base.setColor(navigation ? Color.TRANSPARENT : this.color);
+        base.setCornerRadius(radius); setBackground(base); setClipToOutline(true);
         GradientDrawable edge = new GradientDrawable(); edge.setColor(Color.TRANSPARENT);
         edge.setCornerRadius(radius);
         edge.setStroke(dp(1), navigation ? (Color.red(color) < 128 ? 0x30ffffff : 0xccffffff)
@@ -242,7 +244,9 @@ final class PopupSurface extends FrameLayout {
     }
 
     private void updatePowerMode() {
-        if (isPowerSaveMode(getContext())) {
+        boolean powerSave = isPowerSaveMode(getContext());
+        base.setColor(navigation && !powerSave ? Color.TRANSPARENT : color);
+        if (powerSave) {
             // Power saver uses the opaque base, with no page capture or CPU/GPU blur.
             clearBackdrop();
             if (Build.VERSION.SDK_INT >= 31) setRenderEffect(null);
@@ -296,9 +300,12 @@ final class PopupSurface extends FrameLayout {
         } else {
             panelOrigin[0] = sampleLeft; panelOrigin[1] = sampleTop;
         }
-        // A persistent navigation bar must go idle with its page. Scrolls,
-        // content invalidations and geometry changes still refresh the frost.
-        if (navigation && captured && !source.isDirty()
+        // A nested glass source can lose its dirty flag to another capture;
+        // its snapshot version still proves that the visible material changed.
+        long sourceVersion = source instanceof PopupSurface popup ? popup.backdropVersion : 0;
+        boolean unchanged = sourceVersion == capturedSourceVersion
+            && (source instanceof PopupSurface || !source.isDirty());
+        if (navigation && captured && unchanged
             && source.getScrollX() == capturedScrollX && source.getScrollY() == capturedScrollY
             && sourceOrigin[0] == capturedSourceLeft && sourceOrigin[1] == capturedSourceTop
             && panelOrigin[0] == sampleLeft && panelOrigin[1] == sampleTop) return;
@@ -312,6 +319,8 @@ final class PopupSurface extends FrameLayout {
         // would subtract the scroll offset. Mirror that transform for sampling.
         canvas.translate(-source.getScrollX(), -source.getScrollY());
         source.draw(canvas);
+        capturedSourceVersion = source instanceof PopupSurface popup ? popup.backdropVersion : 0;
+        backdropVersion++;
         if (!hardwareBlur) soften();
         backdrop.invalidate();
     }
@@ -363,7 +372,7 @@ final class PopupSurface extends FrameLayout {
     private void clearBackdrop() {
         if (sourceObserver != null && sourceObserver.isAlive()) sourceObserver.removeOnPreDrawListener(refresh);
         sourceObserver = null; refresh = null;
-        captured = false;
+        captured = false; capturedSourceVersion = 0; backdropVersion++;
         if (backdrop != null) { backdrop.setImageDrawable(null); removeView(backdrop); backdrop = null; }
         if (tint != null) { removeView(tint); tint = null; }
         if (snapshot != null) { snapshot.recycle(); snapshot = null; }

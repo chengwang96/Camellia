@@ -219,28 +219,61 @@ async function main() {
   assert.equal(busyClean.files, 1);
   assert.equal(fs.existsSync(busyOrphan), false);
   for (const file of [queuedAttachment, draftAttachment, orphanAttachment]) assert.ok(fs.existsSync(file));
-  await run("document.querySelector('#scanStorage').click()");
-  await wait(() => run("!document.querySelector('#scanStorage').disabled"), 'scan during sending');
-  assert.match(await run("document.querySelector('#storageSummary').textContent"), /对话正在运行/);
   await homeWindow.webContents.executeJavaScript('sending = false');
   const idleScan = await run('window.dshDesktop.storageScan()');
   assert.equal(idleScan.ok, true);
   assert.equal(idleScan.active, false);
   assert.deepEqual(idleScan.candidates.map(entry => entry.path), [path.relative(userData, orphanAttachment)]);
+  await wait(() => run("!document.querySelector('#scanStorage').disabled && !!document.querySelector('#storageFiles .storage-file')"), 'idle IPC preview loaded in settings');
+  await homeWindow.webContents.executeJavaScript('sending = true');
+  await run("document.querySelector('#scanStorage').click()");
+  await wait(() => run("!document.querySelector('#scanStorage').disabled"), 'scan during sending');
+  assert.match(await run("document.querySelector('#storageSummary').textContent"), /对话正在运行/);
+  await homeWindow.webContents.executeJavaScript('sending = true');
+  const detachedJob = await run('window.dshDesktop.storageScanStart()');
+  assert.equal(detachedJob.ok, true);
+  assert.equal(detachedJob.result.state, 'running');
+  await run("window.dshDesktop.closeSettingsWindow()");
+  await wait(() => settings.isDestroyed(), 'settings closes during scan');
+  await homeWindow.webContents.executeJavaScript('sending = false');
+  // Closing Settings must not cancel the application-owned scan.
+  const resumed = await homeWindow.webContents.executeJavaScript(`(async () => {
+    const deadline = Date.now() + 60000;
+    while (Date.now() < deadline) {
+      const status = await window.dshDesktop.storageScanStatus();
+      if (status.ok && status.result.state === 'complete') {
+        const result = await window.dshDesktop.storageScanResult();
+        return { ok: result.ok, candidates: result.candidates.map(entry => entry.path), active: result.active };
+      }
+      if (status.ok && ['cancelled', 'error', 'stopped'].includes(status.result.state)) return status;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    return { ok: false, timeout: true };
+  })()`);
+  assert.equal(resumed.ok, true);
+  assert.equal(resumed.active, true);
+  assert.equal(resumed.candidates.length, 0);
+  await homeWindow.webContents.executeJavaScript('sending = false');
 
-  await run("document.querySelector('[data-view=mobile]').click()");
-  await wait(() => run("!document.querySelector('#mobile-toggle').disabled"), 'embedded mobile access state');
-  const mobileState = await run("window.dshDesktop.remoteControl('state')");
+  await homeWindow.webContents.executeJavaScript("window.dshDesktop.openSettingsWindow({ page: 'mobile' })");
+  const settings2 = await wait(async () => {
+    for (const window of BrowserWindow.getAllWindows()) if (!window.webContents.isLoading() && await window.webContents.executeJavaScript("!!document.querySelector('#mobilePage')")) return window;
+  }, 'reopened settings window');
+  const runSettings2 = js => settings2.webContents.executeJavaScript(js);
+  await wait(() => runSettings2("!document.querySelector('#mobile-toggle').disabled"), 'embedded mobile access state');
+  await runSettings2("window.CamelliaI18n.setLanguage('zh-CN')");
+  await wait(() => runSettings2("document.querySelector('#mobile-status').textContent === '已关闭'"), 'Chinese mobile state');
+  const mobileState = await runSettings2("window.dshDesktop.remoteControl('state')");
   assert.equal(mobileState.ok, true);
   assert.equal(mobileState.result.running, false);
   assert.equal(mobileState.result.address, null);
-  assert.equal(await run("document.querySelector('#mobile-status').textContent"), '已关闭');
-  assert.equal(await run("document.querySelector('#mobile-error').textContent"), '');
-  assert.equal(await run("document.querySelector('#mobile-toggle').textContent"), '开启手机访问');
-  assert.equal(await run("document.querySelector('#mobile-invite').disabled"), true);
-  assert.equal(await run("document.querySelectorAll('#mobilePage input[type=checkbox]:not([role=switch])').length"), 0);
-  assert.equal(await run("document.querySelector('#mobile-relayUse').getAttribute('role')"), 'switch');
-  assert.equal(await run("document.querySelector('#mobile-openPanel').hidden"), true);
+  assert.equal(await runSettings2("document.querySelector('#mobile-status').textContent"), '已关闭');
+  assert.equal(await runSettings2("document.querySelector('#mobile-error').textContent"), '');
+  assert.equal(await runSettings2("document.querySelector('#mobile-toggle').textContent"), '开启手机访问');
+  assert.equal(await runSettings2("document.querySelector('#mobile-invite').disabled"), true);
+  assert.equal(await runSettings2("document.querySelectorAll('#mobilePage input[type=checkbox]:not([role=switch])').length"), 0);
+  assert.equal(await runSettings2("document.querySelector('#mobile-relayUse').getAttribute('role')"), 'switch');
+  assert.equal(await runSettings2("document.querySelector('#mobile-openPanel').hidden"), true);
   assert.equal(BrowserWindow.getAllWindows().some(window => window.webContents.getURL().endsWith('/remote/remote.html')), false);
 
   assert.deepEqual(errors, []);

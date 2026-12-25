@@ -18,6 +18,7 @@ function createHarness(existingRoot, { respondToInterrupts = false, clearGoogleC
   const handlers = new Map();
   const processes = [];
   const events = [];
+  let storageScanJob, storageCleanup;
   const timers = new Map();
   let timerId = 0;
   const dialogBehavior = {
@@ -85,6 +86,18 @@ function createHarness(existingRoot, { respondToInterrupts = false, clearGoogleC
         const catalog = require('../src/api/subscription-price-catalog');
         return { ...catalog, createPriceRefresh: options => catalog.createPriceRefresh({ ...options, fetcher: priceFetcher }) };
       }
+      if (name === './storage-scan-job') {
+        const actual = require('../src/main/storage-scan-job');
+        return { ...actual, StorageScanJob: class extends actual.StorageScanJob {
+          constructor(options) { super(options); storageScanJob = this; }
+        } };
+      }
+      if (name === './storage-cleanup') {
+        const actual = require('../src/main/storage-cleanup');
+        return { ...actual, StorageCleanup: class extends actual.StorageCleanup {
+          constructor(options) { super(options); storageCleanup = this; }
+        } };
+      }
       if (name === '../engines/antigravity' || name === '../engines/antigravity.js') {
         const antigravity = require('../src/engines/antigravity.js');
         return { ...antigravity, createAntigravity: options => antigravity.createAntigravity({ ...options, clearCredentials: clearGoogleCredentials }) };
@@ -101,6 +114,8 @@ function createHarness(existingRoot, { respondToInterrupts = false, clearGoogleC
   const source = fs.readFileSync(path.join(__dirname, '..', 'src/main/main.js'), 'utf8');
   vm.runInNewContext(source + '\nmodule.exports = { subscriptionUsage, claudeSessionMeta, resolveClaudeSessionContext, claudeGoalDrive: () => goalDriver.drive(), syncOllamaBaseUrl, retirePendingEngines, resolveClaudeRoute, claudeSpawnSpec, stopRouter: stopOllamaProxyHandle, getSession: () => claudeSessions.legacy, sharedConversations, log, getLogWriter, claudeSessions, kimiSessions, codex, antigravity, dshChat, migrationServices: () => ({ runtimes: runtimes(), updates: runtimeUpdates(), appUpdates: appUpdates() }), setWindow: (w) => { mainWindow = w; }, setSettingsWindow: (w) => { settingsWindow = w; }, setRemoteDesktop: value => { remoteDesktop = value; } };', sandbox, { filename: 'src/main/main.js' });
   const api = sandbox.module.exports;
+  api.storageScanJob = () => storageScanJob;
+  api.storageCleanup = () => storageCleanup;
   api.setWindow({ isDestroyed: () => false, setTitle() {}, webContents: {
     getURL: () => require('node:url').pathToFileURL(path.join(__dirname, '..', 'src/renderer/chat/workbench.html')).href,
     send: (channel, data) => events.push({ channel, data }),

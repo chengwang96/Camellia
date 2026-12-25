@@ -17,7 +17,7 @@ import android.widget.TextView;
 final class WorkbenchNavigation extends FrameLayout {
     static final int HEIGHT_DP = 64;
     static final int CONTENT_GAP_DP = 8;
-    static final int SHADOW_GAP_DP = 4;
+    static final int EDGE_CLEARANCE_DP = 4;
     private final PopupSurface glass;
     private View backdropSource;
     private int capturedWidth, capturedHeight;
@@ -34,15 +34,11 @@ final class WorkbenchNavigation extends FrameLayout {
         setMinimumHeight(rail ? 0 : dp(HEIGHT_DP));
         setTag(rail ? "tabletNavigation" : "workbenchNav");
         GradientDrawable face = new GradientDrawable();
-        face.setColor(palette.card);
+        face.setColor(Color.TRANSPARENT);
         face.setCornerRadius(dp(Palette.RADIUS_NAVIGATION));
         setBackground(face);
         setClipToOutline(true);
-        setElevation(rail ? 0 : dp(6));
-        if (android.os.Build.VERSION.SDK_INT >= 28) {
-            setOutlineAmbientShadowColor(0x40000000);
-            setOutlineSpotShadowColor(0x30000000);
-        }
+        setElevation(0f);
         glass = rail ? null : PopupSurface.navigation(context, palette.card);
         if (glass != null) {
             glass.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
