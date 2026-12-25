@@ -87,6 +87,35 @@ test('command, navigation and preview copy is localized in both languages', () =
   }
 });
 
+test('space scan controls and progress phases are localized', () => {
+  const copy = {
+    'Cancel scan': '取消扫描',
+    'Collecting reference files…': '正在收集引用文件…',
+    'Checking conversation history…': '正在检查会话历史…',
+    'Checking engine sessions…': '正在检查引擎会话…',
+    'Checking cleanup candidates…': '正在检查可清理项目…',
+    'Verifying references…': '正在核对引用…',
+    'References changed; retrying…': '引用文件有变化，正在重试…',
+    'Cancelling the scan…': '正在取消扫描…',
+    'Scan cancelled. Files were not changed.': '扫描已取消，未更改任何文件。',
+    'The space scan failed.': '空间扫描失败。',
+    '{0} files checked': '已检查 {0} 个文件',
+    '{0} of {1} files checked': '已检查 {0} / {1} 个文件',
+    'Estimating time remaining…': '正在估算剩余时间…',
+    'About {0} left': '预计剩余 {0}',
+    'Finishing up…': '即将完成…',
+    'Cleaning files…': '正在清理文件…',
+    '{0} of {1} items processed': '已处理 {0} / {1} 项',
+    '{0} items processed': '已处理 {0} 项',
+    'Checking the scan for changes…': '正在核对扫描期间的变动…',
+    'Removed {0} files ({1}). Skipped {2} candidates; {3} errors.': '已删除 {0} 个文件（{1}），跳过 {2} 项，发生 {3} 个错误。',
+  };
+  for (const [source, translated] of Object.entries(copy)) {
+    assert.equal(translate(source, 'zh-CN'), translated);
+    assert.equal(translate(source, 'en'), source);
+  }
+});
+
 test('language preference persists, broadcasts, and preserves other settings', () => {
   const first = createHarness();
   try {

@@ -4288,14 +4288,23 @@ class SharedConversations {
             : !recovery && boundary > segment.cursor ? 'unsynchronized-history' : 'native-eligible';
     if (routeReason === 'unsynchronized-history') diagnostics.nativeCompaction = { ...diagnostics.nativeCompaction,
       eligible: false, reason: 'unsynchronized-history', boundary };
-    const switching = { target: engine, cancelled: false, scheduledTaskId,
-      subscriptionAttempts: (targetEngine === engine && destination?.subscriptionAttempts) || recovery?.subscriptionAttempts || [] };
+    // A direct switch to another harness leaves c.currentEngine on the harness
+    // being left until this send commits. Try the source summary first, but
+    // fall back to the destination engine/model if that route fails (for
+    // example its API quota is exhausted), so the old route's error never
+    // blocks the selected target model.
+    let summaryEngine = engine;
+    const switching = { target: targetEngine, cancelled: false, scheduledTaskId, subscriptionAttempts: [] };
+    const selectSummarySubscription = (selectedEngine, selectedSettings) => {
+      if (selectedSettings.connection !== 'subscription' || !this.drivers[selectedEngine].subscriptionAccounts) return;
+      const state = this.drivers[selectedEngine].subscriptionAccounts();
+      switching.subscriptionAttempts = (destination && destination.engine === selectedEngine && destination.subscriptionAttempts)
+        || recovery?.subscriptionAttempts || [];
+      switching.subscriptionSelection = (destination && destination.engine === selectedEngine && destination.subscriptionSelection)
+        || recovery?.subscriptionSelection || { activeId: state.activeId, selectionRevision: state.selectionRevision };
+    };
     const compactionSettings = pinnedSettings || this.settings(engine, id);
-    if (compactionSettings.connection === 'subscription' && this.drivers[engine].subscriptionAccounts) {
-      const state = this.drivers[engine].subscriptionAccounts();
-      switching.subscriptionSelection = (targetEngine === engine && destination?.subscriptionSelection) || recovery?.subscriptionSelection
-        || { activeId: state.activeId, selectionRevision: state.selectionRevision };
-    }
+    selectSummarySubscription(engine, compactionSettings);
     let rejectStop, stopped = false;
     const stopPromise = new Promise((_, reject) => { rejectStop = reject; });
     void stopPromise.catch(() => {});
@@ -4338,13 +4347,13 @@ class SharedConversations {
       if (!accountId || !selection) return;
       // Carry the summary's account into the pending user turn without changing
       // its model or reasoning settings. Publish only after saving the summary.
-      if (targetEngine === engine && targetSettings.connection === 'subscription') {
+      if (targetEngine === summaryEngine && targetSettings.connection === 'subscription') {
         targetSettings.subscriptionId = accountId;
         if (recovery) recovery.subscriptionOverride = accountId;
       }
-      if (accountId === selection.activeId || accountId === selection.boundId || !this.drivers[engine].syncSubscriptionAccount) return;
+      if (accountId === selection.activeId || accountId === selection.boundId || !this.drivers[summaryEngine].syncSubscriptionAccount) return;
       try {
-        const state = this.drivers[engine].syncSubscriptionAccount({ id: accountId, expected: selection });
+        const state = this.drivers[summaryEngine].syncSubscriptionAccount({ id: accountId, expected: selection });
         if (state) Object.assign(selection, { activeId: state.activeId, selectionRevision: state.selectionRevision });
       } catch (error) { this.log('Subscription account selection update failed: ' + error.message); }
     };
@@ -4566,9 +4575,9 @@ class SharedConversations {
       const previousSettings = segment?.contextSettings;
       if (destination && previousSettings?.model && previousSettings.connection === settings.connection
           && this.contextCap(engine, previousSettings) > this.contextCap(engine, settings)) Object.assign(settings, previousSettings);
-      let cap = this.summaryTransportCap(c, engine, settings);
-      const fragmentBudget = () => Math.min(Math.floor(cap * 1.8), inputCharLimit(engine) || Infinity,
-        subscriptionByteLimited(engine, settings) ? SUBSCRIPTION_PROMPT_BYTES : Infinity);
+      let cap = this.summaryTransportCap(c, summaryEngine, settings);
+      const fragmentBudget = () => Math.min(Math.floor(cap * 1.8), inputCharLimit(summaryEngine) || Infinity,
+        subscriptionByteLimited(summaryEngine, settings) ? SUBSCRIPTION_PROMPT_BYTES : Infinity);
       let budget = Math.min(fragmentBudget(), destination ? Math.floor(cap * 0.6) : Infinity);
       const targetCap = this.contextPressure(c, targetEngine, targetSettings).cap;
       const targetTokens = Math.floor(targetCap * 0.65) - (destination?.pendingTokens || 0)
@@ -4624,10 +4633,10 @@ class SharedConversations {
         const routed = settings.connection !== 'subscription' && summarizer && typeof summarizer.run === 'function'
           && (!summarizer.available || summarizer.available(settings.model));
         diagnostics.transport = routed ? 'router' : 'engine';
-        const args = { c, engine, id, settings, units: originalUnits, budget, boundary, diagnostics, switching, recovery, status, maxSummaryChars };
+        const args = { c, engine: summaryEngine, id, settings, units: originalUnits, budget, boundary, diagnostics, switching, recovery, status, maxSummaryChars };
         // Router summaries always use Chat Completions, even when the continuing
         // engine uses Messages. Never borrow the other protocol's evidence.
-        const summaryBudget = routed && this.routeContextBudget(engine, settings, 'openai');
+        const summaryBudget = routed && this.routeContextBudget(summaryEngine, settings, 'openai');
         if (summaryBudget) args.budget = Math.min(args.budget, Math.floor(summaryBudget.cap * 1.8));
         const maxOutputTokens = Math.min(destination ? Math.max(512, Math.floor(cap * 0.2)) : 8192,
           summaryBudget ? Math.max(512, Math.floor(summaryBudget.cap * 0.2)) : 8192);
@@ -4636,12 +4645,27 @@ class SharedConversations {
       };
       try { summary = await withLimit(summarize()); }
       catch (error) {
-        if (!destination || switching.cancelled || switching.timedOut || recovery?.cancelled || settings.model === selectedSettings.model) throw error;
-        settings = selectedSettings;
-        cap = this.summaryTransportCap(c, engine, settings);
-        budget = Math.min(Math.floor(cap * 0.6), fragmentBudget());
-        diagnostics.fallbackModel = settings.model;
-        summary = await withLimit(summarize());
+        if (!destination || switching.cancelled || switching.timedOut || recovery?.cancelled) throw error;
+        if (summaryEngine === engine && destination.engine !== engine) {
+          // The harness being left could not summarize. Hand off with the
+          // destination's own model instead of surfacing the old route error.
+          summaryEngine = destination.engine;
+          delete switching.subscriptionId;
+          selectSummarySubscription(summaryEngine, targetSettings);
+          settings = { ...targetSettings };
+          cap = this.summaryTransportCap(c, summaryEngine, settings);
+          budget = Math.min(Math.floor(cap * 0.6), fragmentBudget());
+          diagnostics.summaryEngine = summaryEngine;
+          diagnostics.fallbackReason = error.message;
+          diagnostics.fallbackModel = settings.model;
+          summary = await withLimit(summarize());
+        } else if (settings.model !== selectedSettings.model) {
+          settings = selectedSettings;
+          cap = this.summaryTransportCap(c, summaryEngine, settings);
+          budget = Math.min(Math.floor(cap * 0.6), fragmentBudget());
+          diagnostics.fallbackModel = settings.model;
+          summary = await withLimit(summarize());
+        } else throw error;
       }
       if (manualFallback && diagnostics.inputChars > 2 && !String(summary).trim())
         throw new Error('The summarizer returned an empty context.');
@@ -4656,8 +4680,8 @@ class SharedConversations {
     } catch (error) {
       if (switching.timedOut) error = switching.timedOut;
       const manualLocalFallback = manualFallback && diagnostics.route !== 'native' && routeReason !== 'native-eligible' && !storageFailure(error)
-        && !subscriptionFailure({ is_error: true, result: error.message, codexErrorInfo: error.codexErrorInfo }, engine) && !/\b403\b/.test(error.message);
-      const canFallback = (manualLocalFallback || automatic && portableAttempted && summaryFallbackAllowed(error, engine))
+        && !subscriptionFailure({ is_error: true, result: error.message, codexErrorInfo: error.codexErrorInfo }, summaryEngine) && !/\b403\b/.test(error.message);
+      const canFallback = (manualLocalFallback || automatic && portableAttempted && summaryFallbackAllowed(error, summaryEngine))
         && !switching.cancelled && !recovery?.cancelled;
       if (canFallback && (byteLimitedTarget || !history) && diagnostics.route !== 'markdown-handoff') {
         try { return byteLimitedTarget ? saveMarkdownFallback(error.message) : saveLocalFallback(error.message); }

@@ -47,7 +47,9 @@ with the remaining real directories.
 contents are checked, shared trees are read once per pass, and metadata is
 rechecked before a duplicate is replaced. Each switch has an atomic operation
 record: startup restores an unlinked original or finishes committed duplicate
-cleanup after an interruption. Different contents keep separate shared copies.
+cleanup after an interruption. Recovery rehashes the linked target before removing
+any staged duplicate, including when the interruption followed the committed-link
+record. Different contents keep separate shared copies.
 Git scratch folders, unfinished plugin clones and other unknown entries are
 reported and retained. Member sessions, SQLite files and credentials stay in
 their own native homes.
@@ -157,6 +159,14 @@ reparse points, or they will repeatedly count the same runtime files.
 
 Open **Settings → Data & backups → Space cleanup** to scan and review unused files before confirming deletion. Opening the page does not start a scan or cleanup.
 
+The application owns the scan and any confirmed cleanup. Reopen Settings to
+see the current phase and progress. **Cancel scan** stops the scan without
+deleting files. Restart maintenance waits for a scan or cleanup to finish;
+storage scans and deletion are rejected while a transfer or maintenance restart
+owns the profile. A completed review lasts for 30 minutes. The application
+saves its summary and candidate fingerprints in the local profile so you can
+reopen it after a restart. An interrupted scan or cleanup requires a new scan.
+
 Conversation deletion and upgrade cleanup share one ownership view. A permanent
 delete first writes a small tombstone under
 `conversations/cleanup-tombstones/` and then removes the logical record. The
@@ -166,38 +176,57 @@ those IDs to group the former mirror, complete tool records and its dedicated
 runtime home, so the cleanup remains discoverable even if the delete action is
 interrupted. The tombstone is not itself a second deletion command.
 
-The preview has two deletion rows. **Deleted conversation data** is selected by
-default when a tombstone or an older import index identifies the former logical
-conversation. **Unlinked legacy copies** is off by default and contains
-Camellia-owned mirrors whose current record no longer names them. A group is
-offered only after the scanner has checked current conversation segments, parked
-and retired segments, live processes, import backups, discussions, drafts and
-recent-file protection. A native ID owned by a surviving conversation is never
-claimed through a tombstone or through a same-named file in another engine.
+The preview groups conversation files into two categories.
 
-Selecting a group changes the reviewed total. Confirmation rechecks the preview,
-the selected identities and the surviving references before unlinking anything.
-Shared files remain reachable from an unselected group and count once. A group
-whose file changed, became busy or failed partway remains visible with an error;
-it is never silently promoted into the approved set. After a successful removal,
-only the affected metadata IDs are dropped. A tombstone is retired only after
-every file it names is verified absent; a partial failure keeps it for retry.
-The next scan is expected to report no remaining items
-in the approved groups.
+- **Deleted conversation data** starts selected when a deletion receipt or an
+  older import index identifies the former conversation.
+- **Unlinked legacy copies** starts unchecked. Select a copy only if you can
+  identify it and no longer need it.
 
-Reference matching uses shared prefixes rather than searching the entire input
-once per candidate path. Scans yield between directories/files and every 4 MiB
-of reads, keeping the main event loop responsive. SQLite/WAL and other unknown
-native files remain reference sources; performance is not obtained by silently
-dropping them. Known Codex cache roots and DSH dependency links are excluded;
-unexpected links fail closed. Legacy real cache directories require offline
-maintenance before their containing engine directory can be a cleanup candidate.
+Expand a category to review 40 groups at a time. Search larger categories by
+title, engine or ID. Filtering and collapsing a category preserve all checks.
+The total and the path list reflect the selection across all categories. The
+path for a group represents the entire group. You can also deselect individual
+categories of attachments, backups and other files.
 
-Confirmation rechecks references, directory snapshots, live owners and file
-identity. A concurrently modified database or transcript can still require a
-rescan; finish active turns before cleaning. Preview inventories expire after
-30 minutes and release their in-memory file lists. Automated diagnostics can
-pass an AbortSignal to StorageCleanup; cancellation does not authorize deletion.
+The scanner checks saved and live conversation segments, including parked and
+retired segments, live processes, backups, discussions, drafts and file age.
+A path mentioned in another record can protect an entire group, even when the
+mention is in old tool output. A candidate's own contents do not protect it.
+Conversation handoff overviews and their full JSONL transcripts form one review
+candidate. Both are reference sources, so an overview-only reference retains the
+transcript and attachments mentioned only in that transcript. Expand **Protected**
+to see the reasons and known sizes. Protected groups do not count toward the
+estimated savings.
+
+On confirmation, Camellia enumerates the files again and compares each selected
+candidate with the fingerprint from the review. It checks current drafts,
+directory contents, file identities and owners before deleting files. A new
+candidate cannot enter a confirmed selection. Finish any running conversations
+before cleaning conversation groups. If a check fails before deletion starts,
+retry with the same selection while the review is valid. After a partial
+cleanup, check the skipped items and errors and scan again for remaining files.
+Camellia keeps the receipt until it verifies that all associated files are
+gone. Unchecked candidates that passed verification stay available for another
+review without an automatic full scan.
+
+Large scans use up to four workers to read independent files. Each worker
+checks both raw text and decoded JSONL strings. The scanner also reads native
+databases and their WAL files. Known Codex cache roots and DSH dependency links
+are excluded. Unexpected links prevent cleanup. Legacy real cache directories
+require offline maintenance before the engine directory can be removed.
+
+Within one application session, a repeat scan or confirmation can reuse matches
+for a file when its identity, size and timestamps still match and the previous
+search covered all current terms. The cache stays in memory and expires with
+the preview. A restored review always requires a fresh reference scan. Normal
+journal appends or database checkpoints can occur during the read-only preview.
+The verification before deletion requires a stable inventory.
+
+The idle attachment pass can reuse a committed shared transcript index when
+its header, source identity, generation and record count match. It reads new
+records appended since the index was built. If the index is unavailable or
+changed, the scanner reads the transcript directly.
 
 Remote upload copies in `remote/device-attachments` and legacy `remote/mobile-images`,
 plus copied discussion assets in `discussions/assets/<group>/<asset>`, participate

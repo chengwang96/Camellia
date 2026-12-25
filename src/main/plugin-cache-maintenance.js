@@ -101,10 +101,9 @@ function recoverPluginCacheOperation(dataDir) {
   checked(root, path.dirname(local)); checked(root, target); checked(root, staging);
   if (linkedTo(local, target)) {
     if (!fs.existsSync(target)) throw new Error('Shared cache is missing; maintenance recovery is required');
-    if (operation.stage !== 'linked') {
-      if (snapshot(target).digest !== operation.digest || (fs.existsSync(staging) && snapshot(staging).digest !== operation.digest)) throw new Error('Cache changed before maintenance committed; retained');
-      writeJson(journal, { ...operation, stage: 'linked' });
-    }
+    if (snapshot(target).digest !== operation.digest || (operation.stage !== 'linked'
+      && fs.existsSync(staging) && snapshot(staging).digest !== operation.digest)) throw new Error('Cache changed before maintenance committed; retained');
+    if (operation.stage !== 'linked') writeJson(journal, { ...operation, stage: 'linked' });
     removeStaging(root, staging);
   } else if (fs.existsSync(staging)) {
     if (fs.existsSync(local)) throw new Error('Conversation cache was recreated; maintenance recovery requires inspection');

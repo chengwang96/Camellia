@@ -1009,12 +1009,6 @@ dialog > button { display: block; margin: 20px 0 0 auto; }
   .archived-delete-activity progress::-webkit-progress-value, .key-disclosure svg, .settings-help-toggle::before { transition: none; }
   .usage-details.is-targeted .usage-table-wrap { animation: none; border-color: var(--usage-accent); }
 }
-.storage-file code { overflow-wrap: anywhere; min-width: 0; }
-.storage-file span { flex-shrink: 0; }
-#storageDetails { margin: 20px 0; }
-#storageFiles { max-height: 360px; overflow: auto; }
-#storageSummary { white-space: pre-wrap; overflow-wrap: anywhere; }
-#cleanStorage { display: block; margin: 20px 0 0 auto; }
 .setting-row > div.archived-actions { flex: 0 0 auto; display: flex; gap: 8px; }
 .app-update { flex-wrap: wrap; }
 .app-update > div:first-child { flex: 1 1 240px; }

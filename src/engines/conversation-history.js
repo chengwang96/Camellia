@@ -72,6 +72,50 @@ class ConversationHistory {
     this.limit = cacheBytes; this.used = 0; this.cache = new Map(); this.temporary = new Set(); this.tempById = new Map(); this.onCacheError = onCacheError;
     this.metrics = { historyBytes: 0, indexBytes: 0, parsedRows: 0, rebuilds: 0, appends: 0 };
   }
+  // Space cleanup only needs a committed index whose header, size and source
+  // identity are valid. It must not build an index or parse a transcript merely
+  // to prove that no attachment reference exists.
+  cachedReferenceIds(id) {
+    const state = this.cachedReferenceState(id);
+    return state?.ids || null;
+  }
+  cachedReferenceState(id) {
+    let value;
+    try { value = this.readIndex(id); }
+    catch { return null; }
+    try { if (value.source !== signature(stat(this.file(id)))) return null; }
+    catch { return null; }
+    const file = value.index + '.refs.json';
+    let saved;
+    try { saved = JSON.parse(fs.readFileSync(file, 'utf8')); }
+    catch { return null; }
+    if (saved?.version !== 1 || saved.id !== id || saved.generation !== value.generation
+      || !Number.isSafeInteger(saved.count) || saved.count < 0 || saved.count > value.count
+      || !Array.isArray(saved.ids) || !saved.ids.every(entry => typeof entry === 'string')) return null;
+    const ids = new Set(saved.ids);
+    if (saved.count !== value.count) {
+      const sourceFd = openSync(this.file(id), 'r');
+      let indexFd;
+      try {
+        indexFd = openSync(value.index, 'r');
+        for (let index = saved.count; index < value.count; index++) {
+          const indexed = readAt(indexFd, RECORD, HEADER + index * RECORD);
+          if (checksum(indexed) !== indexed.readUInt32LE(60)) throw new Error('Invalid conversation index record');
+          const record = unpack(indexed), data = readAt(sourceFd, record.length, record.offset);
+          this.metrics.historyBytes += data.length; this.metrics.parsedRows++;
+          collectReferenceIds(JSON.parse(data.toString('utf8')), ids);
+        }
+      } finally {
+        if (indexFd !== undefined) fs.closeSync(indexFd);
+        fs.closeSync(sourceFd);
+      }
+    }
+    let current;
+    try { current = this.readIndex(id); }
+    catch { return null; }
+    if (current.generation !== value.generation || current.count !== value.count || current.source !== value.source) return null;
+    return { ids };
+  }
   file(id) {
     if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(id)) throw new Error('Invalid conversation ID');
     return path.join(this.dir, id + '.jsonl');

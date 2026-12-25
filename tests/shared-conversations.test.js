@@ -7017,6 +7017,63 @@ test('a confirmed switch on send applies direct or Markdown handoff before the p
   assert.deepEqual({ from: notice.handoff.from, to: notice.handoff.to, mode: notice.handoff.mode },
     { from: 'claude', to: 'codex', mode: 'markdown' });
 });
+test('a direct cross-harness switch falls back to the destination model when the source route is exhausted', async t => {
+  const h = subscriptionFixture(t, 'kimi'), manager = h.manager;
+  const routerCalls = [];
+  manager.summarize = { available: () => true, run: async options => {
+    routerCalls.push(options);
+    throw new Error('HTTP 503: Model "deepseek-flash-ollama" has no available routes. Ollama Cloud: Weekly quota exhausted');
+  } };
+  const first = await manager.send('codex', { prompt: 'Original task' });
+  h.finish('codex', 'success', 'Original answer'); await first.done;
+  const c = manager.get(first.sessionId);
+  c.apiModel = 'deepseek-flash-ollama';
+  c.engineSettings = { ...(c.engineSettings || {}),
+    kimi: { connection: 'subscription', subscriptionModel: 'kimi-code/k3.1-pro', contextWindow: 2000, thinkingBudget: 'max' } };
+  manager.append(c, { role: 'tool', text: 'OLD_HISTORY ' + 'x'.repeat(6000) });
+  manager.save(c);
+  const switching = manager.command('kimi', 'send', { sessionId: c.id, prompt: 'Continue in Kimi',
+    switchMode: 'direct', switchFrom: 'codex' });
+  let outcome;
+  switching.then(value => { outcome = { value }; }, error => { outcome = { error }; });
+  const summaries = [];
+  for (let guard = 0; guard < 40 && !outcome; guard++) {
+    await h.flush();
+    for (const item of h.sent.filter(item => item.session.running && item.engine === 'kimi'
+        && /History fragment|Summaries to merge/.test(item.prompt))) {
+      summaries.push(item);
+      h.finish('kimi', 'success', 'COMPACTED_KIMI_CONTEXT', item.session);
+    }
+  }
+  assert.ok(outcome, 'direct switch send settled');
+  assert.equal(outcome.error, undefined);
+  assert.equal(outcome.value.ok, true);
+  assert.equal(routerCalls.length, 1, 'the source route is tried once before falling back');
+  assert.equal(routerCalls[0].model, 'deepseek-flash-ollama');
+  assert.ok(summaries.length >= 1, 'the destination engine summarizes the history');
+  assert.equal(summaries[0].opts.settings.connection, 'subscription');
+  assert.equal(summaries[0].opts.settings.model, 'kimi-code/k3.1-pro');
+  assert.equal(summaries[0].opts.settings.subscriptionId, 'a');
+  assert.equal(summaries[0].opts.settings.thinkingBudget, 'low');
+  await h.flush();
+  const final = h.sent.find(item => item.engine === 'kimi' && item.session.running && /Continue in Kimi/.test(item.prompt));
+  assert.ok(final, 'the user turn continues on Kimi');
+  assert.match(final.prompt, /COMPACTED_KIMI_CONTEXT/);
+  assert.equal(final.opts.settings.model, 'kimi-code/k3.1-pro');
+  assert.equal(final.opts.settings.thinkingBudget, 'max');
+  h.finish('kimi', 'success', 'Kimi answer', final.session);
+  await h.flush();
+  assert.equal(manager.get(c.id).currentEngine, 'kimi');
+  assert.equal(c.lastCompaction.outcome, 'completed');
+  assert.equal(c.lastCompaction.engine, 'codex');
+  assert.equal(c.lastCompaction.summaryEngine, 'kimi');
+  assert.equal(c.lastCompaction.targetEngine, 'kimi');
+  assert.equal(c.lastCompaction.transport, 'engine');
+  assert.equal(c.lastCompaction.fallbackModel, 'kimi-code/k3.1-pro');
+  assert.match(c.lastCompaction.fallbackReason, /no available routes/);
+  assert.equal((c.handoffs || []).length, 0, 'no Markdown fallback is needed');
+  assert.equal(manager.busy(c.id), false);
+});
 test('Markdown handoff preserves every visible turn and deduplicates tool snapshots', async t => {
   const f = fixture(t), c = f.manager.create('kimi');
   for (let turn = 0; turn < 6; turn++) {

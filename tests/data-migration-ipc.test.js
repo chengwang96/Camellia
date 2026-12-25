@@ -39,6 +39,38 @@ test('a failed relaunch clears the cache request rather than triggering unexpect
   } finally { h.cleanup(); }
 });
 
+test('storage scans and restart maintenance are mutually exclusive through real IPC', async () => {
+  const h = createHarness(), job = h.api.storageScanJob(), cleanup = h.api.storageCleanup();
+  let release, relaunches = 0;
+  h.app.relaunch = () => relaunches++; h.app.quit = () => {};
+  cleanup.references = () => new Promise(resolve => { release = () => resolve([]); });
+  try {
+    const started = await h.call('storage-scan-start');
+    assert.equal(started.ok, true);
+    const blocked = await h.call('plugin-cache-maintain');
+    assert.equal(blocked.ok, false);
+    assert.match(blocked.error, /Wait for the storage scan or cleanup/);
+    assert.equal(relaunches, 0);
+    assert.equal((await h.call('workbench-settings')).pluginCacheMaintenance.pending, false);
+    while (!release) await new Promise(resolve => setImmediate(resolve));
+    release();
+    await job.wait();
+
+    assert.equal((await h.call('plugin-cache-maintain')).ok, true);
+    assert.equal(relaunches, 1);
+    for (const channel of ['storage-scan', 'storage-scan-start']) {
+      const result = await h.call(channel);
+      assert.equal(result.ok, false);
+      assert.match(result.error, /current data transfer or maintenance/);
+    }
+    assert.match((await h.call('storage-clean', { token: 'not-reviewed' })).error, /current data transfer or maintenance/);
+  } finally {
+    release?.();
+    await job.wait();
+    h.cleanup();
+  }
+});
+
 test('the settings handlers export and re-import the selected profile categories', async t => {
   const source = createHarness();
   const target = createHarness();

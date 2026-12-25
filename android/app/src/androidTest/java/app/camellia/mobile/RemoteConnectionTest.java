@@ -247,9 +247,9 @@ public class RemoteConnectionTest extends InstrumentationTestCase {
                     assertNotNull(panel.findViewWithTag("conversationAction:folder"));
                     assertNotNull(panel.findViewWithTag("conversationAction:edit"));
                     assertNotNull(panel.findViewWithTag("conversationAction:switch-computer"));
-                    assertNotNull("The work entry carries a short explanation",
+                    assertNull("The work entry has no secondary explanation",
                         panel.findViewWithTag("conversationActionNote:target"));
-                    assertNotNull("The files entry explains what it contains",
+                    assertNull("The files entry has no secondary explanation",
                         panel.findViewWithTag("conversationActionNote:folder"));
                 } catch (Exception error) { throw new AssertionError(error); }
             });

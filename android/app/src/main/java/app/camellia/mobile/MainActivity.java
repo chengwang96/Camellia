@@ -3553,12 +3553,6 @@ public final class MainActivity extends Activity {
             tr("切换电脑", "Switch computer")
         };
         String[] icons = {"target", "folder", "edit", "pin", "branch", "archive", "delete", "switch-computer"};
-        String[] notes = {
-            work ? tr("目标、任务、日程与等待处理事项", "Goals, tasks, schedules and waiting items")
-                : tr("当前没有需要处理的工作", "Nothing needs attention right now"),
-            tr("查看并下载本轮与历史产物", "Review and download files"),
-            "", "", "", "", "", ""
-        };
         boolean[] enabled = {
             true, true, manage && !busy, manage && !busy, fork && !busy, archive && !busy, manage && !busy, connectedComputer
         };
@@ -3575,7 +3569,7 @@ public final class MainActivity extends Activity {
             () -> { if (conversation != null) confirmConversationDelete(java.util.Set.of(conversation.optString("id"))); },
             this::requestComputerPickerFromMenuAnchor
         };
-        ConversationMenu menu = new ConversationMenu(anchor, chatStyle, chinese, true, names, icons, enabled, actions, notes);
+        ConversationMenu menu = new ConversationMenu(anchor, chatStyle, chinese, true, names, icons, enabled, actions);
         menu.afterDismiss(() -> {
             if (screen.equals("detail") && menu.isComputerPickerAction()) requestComputerPickerFromMenuAnchor();
         });

@@ -6,7 +6,7 @@ window.CamelliaI18n = (() => {
   const { normalizeLanguage, translate } = window.CamelliaLocale;
   let language = 'en';
   const textSources = new WeakMap(), attributeSources = new WeakMap();
-  const selector = '[data-i18n], [data-i18n-attrs]';
+  const selector = '[data-i18n], [data-i18n-attrs], [data-i18n-source]';
   const roots = new Set([document]);
   function translated(source, previous) {
     const original = previous && previous.rendered === source ? previous.original : source;
@@ -14,10 +14,15 @@ window.CamelliaI18n = (() => {
   }
   function apply(element) {
     if (element.closest('[translate="no"]')) return;
-    if (element.hasAttribute('data-i18n') && !element.matches('textarea, input, script, style')) {
+    // Dynamic copy can name its source explicitly, even after a translation
+    // pass. Those elements never infer the source from rendered text.
+    const named = element.dataset.i18nSource;
+    if ((element.hasAttribute('data-i18n') || named !== undefined)
+      && !element.matches('textarea, input, script, style')) {
       for (const node of element.childNodes) {
         if (node.nodeType !== Node.TEXT_NODE) continue;
-        const record = translated(node.textContent, textSources.get(node));
+        const record = named !== undefined ? { original: named, rendered: translate(named, language) }
+          : translated(node.textContent, textSources.get(node));
         textSources.set(node, record);
         if (node.textContent !== record.rendered) node.textContent = record.rendered;
       }
@@ -27,7 +32,9 @@ window.CamelliaI18n = (() => {
       const sources = attributeSources.get(element) || {};
       for (const name of attributes.split(' ')) {
         if (!element.hasAttribute(name)) continue;
-        const record = translated(element.getAttribute(name), sources[name]);
+        const named = name === 'title' ? element.dataset.i18nAttrSourceTitle : undefined;
+        const record = named !== undefined ? { original: named, rendered: translate(named, language) }
+          : translated(element.getAttribute(name), sources[name]);
         sources[name] = record;
         if (element.getAttribute(name) !== record.rendered) element.setAttribute(name, record.rendered);
       }
@@ -55,7 +62,7 @@ window.CamelliaI18n = (() => {
   function observe(root) {
     roots.add(root);
     observer.observe(root === document ? document.documentElement : root, { subtree: true, childList: true, characterData: true, attributes: true,
-      attributeFilter: ['title', 'placeholder', 'aria-label', 'data-i18n', 'data-i18n-attrs'] });
+      attributeFilter: ['title', 'placeholder', 'aria-label', 'alt', 'data-i18n', 'data-i18n-attrs', 'data-i18n-source'] });
     scan(root);
   }
   try { observe(document); }

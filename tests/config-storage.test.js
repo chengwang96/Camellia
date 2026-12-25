@@ -96,6 +96,9 @@ test('warm desktop configuration reads meet the 50-run latency regression target
   // Warm the process cache once; the measured path is the repeated settings
   // read performed during navigation and sidebar refreshes.
   h.call('get-settings');
+  const existsSync = fs.existsSync;
+  let runtimeProbes = 0;
+  t.mock.method(fs, 'existsSync', (target, ...args) => { runtimeProbes++; return existsSync(target, ...args); });
   const samples = [];
   for (let index = 0; index < 50; index++) {
     const started = performance.now();
@@ -103,6 +106,7 @@ test('warm desktop configuration reads meet the 50-run latency regression target
     samples.push(performance.now() - started);
     assert.equal(result.config.codexMeta.titles['conversation-1999'].model, 'fixture');
   }
+  assert.equal(runtimeProbes, 0, 'warm settings reads reuse the detected runtime paths');
   samples.sort((a, b) => a - b);
   const p95 = samples[Math.floor(samples.length * 0.95) - 1];
   // The documented target is a short cached navigation under 150 ms. Keep

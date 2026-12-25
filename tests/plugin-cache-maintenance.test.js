@@ -154,6 +154,19 @@ test('duplicate-cache cleanup after an abrupt link is recovered without followin
   assert.equal(fs.realpathSync(h.cache('one')), fs.realpathSync(h.cache('two')));
 });
 
+test('recovery rechecks a linked target before deleting the recoverable duplicate', context => {
+  const h = fixture(context);
+  h.seed('one'); maintainPluginCaches(h.root, { apply: true }); h.seed('two');
+  const child = spawnSync(process.execPath, [path.join(__dirname, 'plugin-cache-crash-fixture.cjs'), h.root, 'committed'], { encoding: 'utf8', windowsHide: true });
+  assert.equal(child.status, 73, child.stderr);
+  const staging = h.cache('two') + '-maintenance';
+  const target = fs.realpathSync(h.cache('one'));
+  fs.writeFileSync(path.join(target, 'plugins/manifest.json'), 'changed after the interruption');
+  assert.throws(() => recoverPluginCacheOperation(h.root), /Cache changed before maintenance committed/);
+  assert.equal(fs.readFileSync(path.join(staging, 'plugins/manifest.json'), 'utf8'), 'same');
+  assert.equal(fs.existsSync(path.join(h.root, 'codex', OPERATION)), true);
+});
+
 test('unknown scratch entries and nested links are reported without being deleted', context => {
   const h = fixture(context);
   h.seed('git'); fs.mkdirSync(path.join(h.cache('git'), 'git-worktree'));

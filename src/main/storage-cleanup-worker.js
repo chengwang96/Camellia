@@ -4,7 +4,7 @@ const { Worker, isMainThread, parentPort, workerData } = require('node:worker_th
 
 // Keep the file identities in the worker between the scan and the final
 // check. The main process still owns draft snapshots and authorizes removal.
-async function inspectInWorker(input, signal, use) {
+async function inspectInWorker(input, signal, use, onProgress = null) {
   signal?.throwIfAborted();
   const worker = new Worker(__filename, { workerData: input, execArgv: [] });
   let pending, failure;
@@ -16,7 +16,12 @@ async function inspectInWorker(input, signal, use) {
   const abort = () => { fail(signal.reason); };
   worker.on('error', fail);
   worker.on('exit', code => fail(new Error('Storage worker exited early (' + code + ')')));
-  worker.on('message', ({ result, error }) => {
+  worker.on('message', message => {
+    if (message?.progress) {
+      try { onProgress?.(message.progress); } catch { /* Progress is best-effort. */ }
+      return;
+    }
+    const { result, error } = message || {};
     if (error) fail(error);
     else {
       pending?.resolve(result);
@@ -45,12 +50,16 @@ if (!isMainThread && require.main === module) {
     const { StorageCleanup } = require('./storage-cleanup');
     const { operation, references, options, dataDir, histories, conversations, liveOwners, active, now, maxVisited, metadata } = workerData;
     const cleanup = new StorageCleanup({ dataDir, histories, conversations: { items: new Map(conversations) },
-      liveOwners: () => liveOwners, isActive: () => active, now: () => now, maxVisited, metadata: () => metadata });
-    const { verification, ...result } = operation === 'retention'
+      liveOwners: () => liveOwners, isActive: () => active, now: () => now, maxVisited, metadata: () => metadata,
+      onProgress: update => parentPort.postMessage({ progress: update }) });
+    const { verification = [], ...result } = operation === 'retention'
       ? await cleanup.retentionInventory() : await cleanup.inventory(references, options);
+    let confirmation;
     parentPort.on('message', () => {
       try {
-        cleanup.verify(verification || []);
+        if (options?.reviewed) confirmation ||= { started: performance.now(), offset: 0, total: 2 * verification.length };
+        cleanup.verify(verification, false, confirmation);
+        if (confirmation) confirmation.offset += verification.length;
         parentPort.postMessage({ result: true });
       } catch (error) { parentPort.postMessage({ error }); }
     });

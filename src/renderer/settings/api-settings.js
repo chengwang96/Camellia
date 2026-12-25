@@ -380,20 +380,28 @@ function setView(next, engine, focus) {
   if (next === 'data' && focus) requestAnimationFrame(() => {
     if (view === 'data' && $(focus)?.closest('#dataPage')) $(focus).scrollIntoView({ block: 'center' });
   });
+  if (next === 'data') void resumeStorageScan();
 }
 function renderPageHeader() {
   const t = text => window.CamelliaI18n?.t ? window.CamelliaI18n.t(text) : text;
-  const subtitles = {
+  const pageSubtitles = {
     providers: "Manage provider keys, model availability, and the local shared route.",
     general: "Language, appearance, conversations, tools, and shared resources.",
     data: "Inspect local storage, move or back up data, and manage diagnostics.",
     engines: "Install runtimes and configure how each engine behaves.",
     archived: "Review, restore, or permanently delete archived conversations.",
   };
-  $('pageTitle').textContent = t(titles[view] || titles.general);
-  const subtitle = subtitles[view] || '';
-  $('pageSubtitle').hidden = !subtitle;
-  $('pageSubtitle').textContent = subtitle ? t(subtitle) : '';
+  const title = titles[view] || titles.general;
+  const titleNode = $('pageTitle');
+  if (titleNode.dataset) titleNode.dataset.i18nSource = title;
+  titleNode.textContent = t(title);
+  const subtitle = pageSubtitles[view] || '';
+  const subtitleNode = $('pageSubtitle');
+  subtitleNode.hidden = !subtitle;
+  if (subtitle) {
+    if (subtitleNode.dataset) subtitleNode.dataset.i18nSource = subtitle;
+  } else subtitleNode.removeAttribute?.('data-i18n-source');
+  subtitleNode.textContent = subtitle ? t(subtitle) : '';
 }
 function navigateSettings(target = {}) {
   if (target.subscriptionId) balanceKey = target.subscriptionId;
@@ -1528,8 +1536,8 @@ const migrationIdle = () => window.CamelliaI18n.t('Transfer API configuration, s
 function dataMigrationControls() {
   $('exportData').disabled = dataMigrationBusy;
   $('importData').disabled = dataMigrationBusy;
-  $('migrateDataDirectory').disabled = dataMigrationBusy || !dataDirectory?.canMigrate;
-  $('maintainPluginCaches').disabled = dataMigrationBusy || !api.pluginCacheMaintain;
+  $('migrateDataDirectory').disabled = dataMigrationBusy || storageOperationBusy() || !dataDirectory?.canMigrate;
+  $('maintainPluginCaches').disabled = dataMigrationBusy || storageOperationBusy() || !api.pluginCacheMaintain;
 }
 function renderDataDirectory(state) {
   dataDirectory = state;
@@ -1720,6 +1728,15 @@ api.onDataMigrationProgress(state => {
   $('dataMigrationStatus').textContent = (state.phase === 'snapshot' ? window.CamelliaI18n.t('Preparing the data package…')
     : ['import', 'rewrite', 'apply'].includes(state.phase) ? window.CamelliaI18n.t('Importing data…')
       : window.CamelliaI18n.t('Exporting data…')) + ' ' + bar.value + '%';
+});
+api.onStorageScanProgress?.(state => {
+  if (view !== 'data') return;
+  if (storageBusy) {
+    if (storageCleaning && state.state === 'cleaning') renderStorageCleaningProgress(state);
+    return;
+  }
+  renderStorageProgress(state);
+  if (storageAwaitingResult) void resumeStorageScan();
 });
 
 // Quick-switch targets are app preferences, independent of CLI defaults. Each
@@ -2089,7 +2106,7 @@ $('chooseMemoryDirectory').onclick = async () => {
 const VSCODE_CUSTOM = '__custom__';
 let vscodePreferences = { path: '', installations: [] }, vscodeSaveQueue = Promise.resolve();
 function renderVSCodeSettings() {
-  const t = window.CamelliaI18n.t, select = $('vscodeChoice');
+  const select = $('vscodeChoice');
   select.replaceChildren();
   const automatic = document.createElement('option');
   automatic.value = ''; automatic.dataset.i18n = ''; automatic.textContent = 'Auto-detect'; select.appendChild(automatic);
@@ -2105,7 +2122,14 @@ function renderVSCodeSettings() {
   $('vscodeCustomPath').hidden = select.value !== VSCODE_CUSTOM;
   if (select.value === VSCODE_CUSTOM) $('vscodePath').value = vscodePreferences.path;
   const detected = selected || (!vscodePreferences.path ? vscodePreferences.installations[0] : null);
-  select.title = detected?.name || (vscodePreferences.path ? '' : t('No VS Code installation detected.'));
+  if (detected) {
+    select.title = detected.name;
+    select.removeAttribute('data-i18n-attr-source-title');
+  } else {
+    select.removeAttribute('title');
+    if (vscodePreferences.path) select.removeAttribute('data-i18n-attr-source-title');
+    else select.dataset.i18nAttrSourceTitle = 'No VS Code installation detected.';
+  }
 }
 async function refreshVSCodeSettings(savedPath) {
   try {
@@ -2164,7 +2188,10 @@ function applyAdvancedAnimations(enabled) {
   document.documentElement.dataset.advancedAnimations = enabled ? 'on' : 'off';
 }
 window.addEventListener('camellia:language', () => {
-  if (currentPreferences?.computerUse) renderComputerUseRuntime(currentPreferences.computerUse.runtime);
+  if (currentPreferences?.computerUse) {
+    $('computerUseEnabled').checked = currentPreferences.computerUse.enabled === true;
+    renderComputerUseRuntime(currentPreferences.computerUse.runtime);
+  }
 });
 let computerUseProfile = { busy: false, loginOpen: false, exists: false };
 let computerUseLoginPoll = null;
@@ -2767,8 +2794,12 @@ async function refresh(initial = false) {
   } catch (e) { status(e.message, true); }
   await preferences;
 }
-let storagePreview = null, storageBusy = false;
+let storagePreview = null, storageBusy = false, storageScanStatus = null, storagePoll = null;
+let storageAwaitingResult = false, storageResultLoading = false, storageCleaning = false;
+let storageEtaKey = '', storageEtaMs = null, storageEtaPhase = '', storagePreviewId = null, storageGeneration = 0;
+const storageExpandedCategories = new Set();
 const storageSelected = new Set();
+const storageSelectedCategories = new Set();
 let pluginCacheState = null;
 function renderPluginCacheMaintenance(state) {
   pluginCacheState = state;
@@ -2780,7 +2811,7 @@ function renderPluginCacheMaintenance(state) {
     : t('Share duplicate plugin caches after restarting. Keeps conversations and accounts.');
 }
 $('maintainPluginCaches').onclick = async () => {
-  if (dataMigrationBusy || storageBusy) return;
+  if (dataMigrationBusy || storageOperationBusy()) return;
   dataMigrationBusy = true; dataMigrationControls(); storageControls();
   try {
     await assertClean();
@@ -2795,18 +2826,30 @@ $('maintainPluginCaches').onclick = async () => {
   }
 };
 const storageBytes = bytes => bytes < 1024 ? fmt(bytes) + ' B' : bytes < 1024 ** 2 ? fmt(bytes / 1024) + ' KiB' : bytes < 1024 ** 3 ? fmt(bytes / 1024 ** 2) + ' MiB' : fmt(bytes / 1024 ** 3) + ' GiB';
-function storageControls() {
-  $('scanStorage').disabled = storageBusy || dataMigrationBusy;
-  const groups = new Set((storagePreview?.cleanupGroups || []).map(group => group.id));
-  $('cleanStorage').disabled = storageBusy || dataMigrationBusy || !storagePreview?.candidates.some(entry =>
-    !groups.has(entry.id) || storageSelected.has(entry.id));
-  $('maintainPluginCaches').disabled = storageBusy || dataMigrationBusy || !api.pluginCacheMaintain;
+function storageOperationBusy() {
+  return storageBusy || storageAwaitingResult || ['running', 'cleaning'].includes(storageScanStatus?.state);
 }
+function storageControls() {
+  const scanning = storageScanStatus?.state === 'running';
+  const locked = storageOperationBusy() || dataMigrationBusy;
+  $('scanStorage').disabled = locked;
+  $('cancelStorageScan').hidden = !scanning;
+  $('cancelStorageScan').disabled = !scanning || storageScanStatus.phase === 'cancelling';
+  const summary = $('storageSummary');
+  if (summary.inert !== locked) {
+    summary.inert = locked;
+    for (const input of summary.querySelectorAll('input,button')) input.disabled = locked;
+  }
+  $('cleanStorage').disabled = locked || !storagePreview?.candidates.some(storageChecked);
+  $('maintainPluginCaches').disabled = locked || !api.pluginCacheMaintain;
+}
+function storageChecked(entry) {
+  return entry.id != null && storageGroupIds.has(entry.id) ? storageSelected.has(entry.id)
+    : storageSelectedCategories.has(entry.category);
+}
+const storageGroupIds = new Set();
 function storageEstimate(preview) {
-  const groups = preview.cleanupGroups || [];
-  const groupIds = new Set(groups.map(group => group.id));
-  const selected = new Set(groups.filter(group => storageSelected.has(group.id)).map(group => group.id));
-  const candidates = preview.candidates.filter(entry => !groupIds.has(entry.id) || selected.has(entry.id));
+  const candidates = preview.candidates.filter(storageChecked);
   const count = candidates.reduce((total, entry) => total + entry.count, 0);
   const bytes = candidates.reduce((total, entry) => total + entry.bytes, 0);
   return window.CamelliaI18n.t('{0} files · {1} eligible for cleanup').replace('{0}', () => fmt(count)).replace('{1}', () => storageBytes(bytes));
@@ -2815,15 +2858,29 @@ function storageCategoryGroups(category) {
   return (storagePreview?.cleanupGroups || []).filter(group => group.category === category);
 }
 function storageRefreshGroupControls() {
-  for (const input of $('storageSummary').querySelectorAll('[data-storage-category]')) {
-    const groups = storageCategoryGroups(input.dataset.storageCategory);
-    const selected = groups.filter(group => storageSelected.has(group.id)).length;
-    input.checked = groups.length > 0 && selected === groups.length;
-    input.indeterminate = selected > 0 && selected < groups.length;
-  }
   for (const input of $('storageSummary').querySelectorAll('[data-storage-group]'))
     input.checked = storageSelected.has(input.dataset.storageGroup);
-  if (storagePreview) $('storageStatus').textContent = storageEstimate(storagePreview);
+  for (const block of $('storageSummary').querySelectorAll('[data-storage-category-block]')) {
+    const category = block.dataset.storageCategoryBlock;
+    const input = block.querySelector('[data-storage-category]');
+    const groups = storageCategoryGroups(category);
+    const selectedGroups = groups.filter(group => storageSelected.has(group.id)).length;
+    if (input) {
+      input.checked = groups.length > 0 && selectedGroups === groups.length;
+      input.indeterminate = selectedGroups > 0 && selectedGroups < groups.length;
+    }
+    const label = block.querySelector('.storage-category-selection');
+    if (label) label.textContent = window.CamelliaI18n.t('{0} of {1} selected').replace('{0}', () => fmt(selectedGroups))
+      .replace('{1}', () => fmt(groups.length));
+    block.dataset.selection = selectedGroups === 0 ? 'none' : selectedGroups === groups.length ? 'all' : 'some';
+  }
+  if (storagePreview) {
+    $('storageStatus').textContent = storageEstimate(storagePreview);
+    const count = $('storageSummary').querySelector('.storage-selection-total');
+    if (count) count.textContent = window.CamelliaI18n.t('{0} of {1} selected')
+      .replace('{0}', () => fmt(storageSelected.size)).replace('{1}', () => fmt(storageGroupIds.size));
+    renderStoragePaths();
+  }
   storageControls();
 }
 function storageToggleCategory(category, checked) {
@@ -2832,127 +2889,509 @@ function storageToggleCategory(category, checked) {
   }
   storageRefreshGroupControls();
 }
-$('scanStorage').onclick = async () => {
-  if (storageBusy) return;
-  storageBusy = true; storagePreview = null; storageSelected.clear(); storageControls();
+function storageCategoryLabel(category) {
+  return window.CamelliaI18n.t(category);
+}
+function storageCategoryHint(category) {
+  if (storagePreview?.remaining && category === 'Deleted conversation data')
+    return window.CamelliaI18n.t('Kept from the previous selection.');
+  return category === 'Deleted conversation data'
+    ? window.CamelliaI18n.t('Has a deletion receipt; selected by default.')
+    : window.CamelliaI18n.t('No reliable deletion receipt; opt in only if you do not need this copy.');
+}
+function storageGroupTitle(group) {
+  const title = String(group.title || '').trim();
+  if (title) return title;
+  return window.CamelliaI18n.t(group.category === 'Deleted conversation data' ? 'Deleted conversation' : 'Legacy conversation copy');
+}
+function storageGroupMeta(group) {
+  const names = { claude: 'Claude Code', codex: 'Codex CLI', dsh: 'DeepSeek Harness', kimi: 'Kimi Code',
+    antigravity: 'Antigravity', grok: 'Grok Build' };
+  const engine = names[group.origin || group.engine] || group.origin || group.engine || '';
+  const parts = [esc(engine)];
+  if (group.deletedAt) parts.push(window.CamelliaI18n.t('Deleted {0}').replace('{0}', () => when(group.deletedAt)));
+  parts.push('<code>' + esc(String(group.conversationId || group.id).split(':').pop().slice(0, 8)) + '</code>');
+  return parts.filter(Boolean).join(' · ');
+}
+function storageGroupRow(group) {
+  return `<label class="storage-group-row" title="${esc(group.conversationId || group.id)}"><input type="checkbox" data-storage-group="${esc(group.id)}" ${storageSelected.has(group.id) ? 'checked' : ''}><span class="storage-group-text"><span class="storage-group-title">${esc(storageGroupTitle(group))}</span><small class="storage-group-meta">${storageGroupMeta(group)}</small></span><span class="storage-group-size"><strong>${esc(fmt(group.count))}</strong> · ${esc(storageBytes(group.bytes))}</span></label>`;
+}
+function storageRenderGroups() {
+  const summary = $('storageSummary');
+  const container = summary.querySelector('.storage-category-list') || summary;
+  const cleanupGroups = storagePreview?.cleanupGroups || [];
+  const categoryOrder = [...new Set(cleanupGroups.map(group => group.category))]
+    .sort((a, b) => Number(b === 'Deleted conversation data') - Number(a === 'Deleted conversation data'));
+  container.querySelectorAll(':scope > [data-storage-category-block]').forEach(node => node.remove());
+  const blocks = categoryOrder.map(category => {
+    const values = storageCategoryGroups(category);
+    const count = values.reduce((total, group) => total + group.count, 0);
+    const bytes = values.reduce((total, group) => total + group.bytes, 0);
+    const total = values.length;
+    const selected = values.filter(group => storageSelected.has(group.id)).length;
+    const selection = selected === 0 ? 'none' : selected === total ? 'all' : 'some';
+    const expanded = storageExpandedCategories.has(category);
+    const search = window.CamelliaI18n.t('Search by title, engine or ID');
+    return `<section class="storage-category-block" data-storage-category-block="${esc(category)}" data-selection="${selection}">
+      <div class="storage-category-row">
+        <input type="checkbox" data-storage-category="${esc(category)}" ${selected === total ? 'checked' : ''} ${selected > 0 && selected < total ? 'data-mixed' : ''} aria-label="${esc(storageCategoryLabel(category))}">
+        <div class="storage-category-main">
+          <button type="button" class="storage-category-disclosure" data-storage-expand="${esc(category)}" aria-expanded="${expanded}"><span>${esc(storageCategoryLabel(category))}</span></button>
+          <div class="storage-category-meta"><span class="storage-category-selection">${esc(window.CamelliaI18n.t('{0} of {1} selected').replace('{0}', () => fmt(selected)).replace('{1}', () => fmt(total)))}</span><span class="storage-category-why">${esc(storageCategoryHint(category))}</span></div>
+        </div>
+        <div class="storage-category-size"><strong>${esc(fmt(count))}</strong><span>· ${esc(storageBytes(bytes))}</span></div>
+      </div>${expanded ? `<div class="storage-group-list">
+        ${total > 40 ? `<input type="search" class="storage-search" placeholder="${esc(search)}" aria-label="${esc(search)}">` : ''}
+        <div class="storage-group-results"></div></div>` : ''}
+    </section>`;
+  }).join('');
+  container.insertAdjacentHTML('afterbegin', blocks);
+  for (const input of container.querySelectorAll('[data-storage-category]')) {
+    input.onchange = () => storageToggleCategory(input.dataset.storageCategory, input.checked);
+  }
+  for (const button of container.querySelectorAll('[data-storage-expand]')) button.onclick = () => {
+    const category = button.dataset.storageExpand;
+    if (storageExpandedCategories.has(category)) storageExpandedCategories.delete(category);
+    else storageExpandedCategories.add(category);
+    storageRenderGroups();
+  };
+  for (const list of container.querySelectorAll('.storage-group-list')) {
+    const rows = list.querySelector('.storage-group-results'), search = list.querySelector('input[type=search]');
+    const values = storageCategoryGroups(list.closest('section').dataset.storageCategoryBlock);
+    const filter = () => {
+      const query = search?.value.trim().toLowerCase();
+      const matches = query ? values.filter(group => [group.id, group.title, group.origin, group.engine]
+        .some(value => value?.toLowerCase().includes(query))) : values;
+      let shown = 0;
+      rows.replaceChildren();
+      if (!matches.length) rows.textContent = window.CamelliaI18n.t('No matching groups');
+      const more = () => {
+        rows.querySelector('button')?.remove();
+        rows.insertAdjacentHTML('beforeend', matches.slice(shown, shown + 40).map(storageGroupRow).join(''));
+        shown += 40;
+        if (shown < matches.length) {
+          const button = document.createElement('button');
+          button.className = 'storage-show-more';
+          button.textContent = window.CamelliaI18n.t('Show more groups');
+          button.onclick = more;
+          rows.append(button);
+        }
+      };
+      more();
+    };
+    if (search) search.oninput = filter;
+    rows.onchange = event => {
+      const input = event.target;
+      if (input.checked) storageSelected.add(input.dataset.storageGroup);
+      else storageSelected.delete(input.dataset.storageGroup);
+      storageRefreshGroupControls();
+    };
+    filter();
+  }
+  storageRefreshGroupControls();
+}
+
+function storagePhaseLabel(phase) {
+  return window.CamelliaI18n.t({
+    references: 'Collecting reference files…',
+    history: 'Checking conversation history…',
+    sessions: 'Checking engine sessions…',
+    candidates: 'Checking cleanup candidates…',
+    verify: 'Verifying references…',
+    finalizing: 'Checking the scan for changes…',
+    confirming: 'Checking for changes before deletion…',
+    cleaning: 'Cleaning files…',
+    retrying: 'References changed; retrying…',
+    cancelling: 'Cancelling the scan…',
+  }[phase] || 'Checking file ownership…');
+}
+
+function storageProgressDetailLabel(value) {
+  const label = String(value || '').trim();
+  return ['references', 'history', 'sessions', 'candidates', 'verify'].includes(label) ? '' : label;
+}
+
+function storageProgressText(state) {
+  const detail = [];
+  const items = ['cleaning', 'finalizing', 'confirming'].includes(state.phase);
+  const scannedFiles = Math.max(Number(state.scannedFiles) || 0, Number(state.files) || 0);
+  const totalFiles = Number(state.totalFiles) || 0;
+  if (scannedFiles && totalFiles)
+    detail.push(window.CamelliaI18n.t(items ? '{0} of {1} items processed' : '{0} of {1} files checked')
+      .replace('{0}', () => fmt(scannedFiles)).replace('{1}', () => fmt(totalFiles)));
+  else if (scannedFiles) detail.push(window.CamelliaI18n.t(items ? '{0} items processed' : '{0} files checked')
+    .replace('{0}', () => fmt(scannedFiles)));
+  if (Number(state.scannedBytes)) detail.push(storageBytes(state.scannedBytes));
+  if (Number(state.reusedBytes)) detail.push(window.CamelliaI18n.t('{0} verified from cache')
+    .replace('{0}', () => storageBytes(state.reusedBytes)));
+  const current = storageProgressDetailLabel(state.detail);
+  if (current) detail.push(current);
+  return detail.join(' · ');
+}
+
+function storageDuration(ms) {
+  const t = window.CamelliaI18n.t;
+  const seconds = Math.max(1, Math.ceil(ms / 1000));
+  if (seconds < 60) return t(seconds === 1 ? '{0} second' : '{0} seconds').replace('{0}', () => fmt(seconds));
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  return t(minutes === 1 ? '{0} minute' : '{0} minutes').replace('{0}', () => fmt(minutes));
+}
+
+function storageProgressSnapshot(state) {
+  const t = window.CamelliaI18n.t;
+  if (state.phase === 'cancelling') return { indeterminate: true, text: '' };
+  const totalFiles = Math.max(0, Number(state.totalFiles) || 0);
+  const scannedFiles = Math.min(totalFiles, Math.max(Number(state.scannedFiles) || 0, Number(state.files) || 0));
+  const measurable = ['verify', 'finalizing', 'confirming', 'cleaning'].includes(state.phase);
+  if (!measurable || totalFiles <= 0) {
+    storageEtaKey = ''; storageEtaMs = null;
+    return { indeterminate: true, text: t('Estimating time remaining…') };
+  }
+  if (storageEtaPhase !== state.phase) {
+    storageEtaPhase = state.phase;
+    storageEtaKey = ''; storageEtaMs = null;
+  }
+  const fileFraction = scannedFiles / totalFiles;
+  const totalBytes = Number(state.totalBytes) || 0;
+  const byteFraction = totalBytes > 0 ? Math.min(1, (Number(state.scannedBytes) || 0) / totalBytes) : 0;
+  const fraction = fileFraction >= 1 ? 1 : totalBytes && state.phase === 'verify'
+    ? 0.75 * byteFraction + 0.25 * fileFraction : fileFraction;
+  const percent = Math.min(99, Math.round(fraction * 100));
+  if (fraction >= 1) return { indeterminate: false, percent: 100, text: t('Finishing up…') };
+  const elapsed = Number(state.elapsedMs) > 0 ? Number(state.elapsedMs)
+    : Math.max(0, Date.now() - (Number(state.startedAt) || Date.now()));
+  if (elapsed < 600 || fraction < 0.005) {
+    storageEtaKey = ''; storageEtaMs = null;
+    return { indeterminate: false, percent, text: t('Estimating time remaining…') };
+  }
+  const key = [state.id || '', state.phase, Math.round(elapsed / 500), scannedFiles, totalFiles].join('|');
+  if (key !== storageEtaKey) {
+    storageEtaKey = key;
+    const raw = Math.max(0, elapsed * (1 - fraction) / fraction);
+    storageEtaMs = storageEtaMs == null ? raw : storageEtaMs * 0.6 + raw * 0.4;
+  }
+  return { indeterminate: false, percent, text: t('About {0} left').replace('{0}', () => storageDuration(storageEtaMs ?? 0)) };
+}
+
+function resetStoragePreview() {
+  storagePreview = null;
+  storagePreviewId = null;
+  storageSelected.clear();
+  storageGroupIds.clear();
+  storageSelectedCategories.clear();
+  $('storageSummary').replaceChildren();
+  $('storageDetails').hidden = true;
+  $('storageFiles').replaceChildren();
+}
+function renderStorageProgress(state) {
+  storageScanStatus = state || null;
+  const scanning = state?.state === 'running';
+  const cleaning = state?.state === 'cleaning';
+  if ((scanning || state?.state === 'complete') && storagePreview && state.id && storagePreviewId !== state.id) resetStoragePreview();
+  storageAwaitingResult = Boolean(state?.state === 'complete' && state.hasResult && !storagePreview);
+  if (scanning || cleaning) {
+    renderStorageCleaningProgress(state);
+  } else {
+    storageEtaKey = ''; storageEtaMs = null; storageEtaPhase = '';
+    $('storageScanProgress').hidden = true;
+    if (state?.state === 'cancelled') {
+      resetStoragePreview();
+      $('storageStatus').textContent = window.CamelliaI18n.t('Scan cancelled. Files were not changed.');
+    } else if (['error', 'stopped', 'expired'].includes(state?.state)) {
+      resetStoragePreview();
+      $('storageStatus').classList.add('error');
+      $('storageStatus').textContent = window.CamelliaI18n.t(state.error || 'The space scan failed.');
+    } else if (state?.outcome && !storageCleaning) {
+      if (!state.hasResult) resetStoragePreview();
+      renderCleanOutcome(state.outcome, state.hasResult);
+    }
+  }
+  storageControls();
+}
+function renderStorageCleaningProgress(state) {
+  if (!state) return;
+  $('storageStatus').classList.remove('error');
+  $('storageStatus').textContent = storagePhaseLabel(state.phase);
+  const snapshot = storageProgressSnapshot(state);
+  const progress = $('storageScanProgress');
+  progress.hidden = false;
+  if (snapshot.indeterminate) $('storageProgress').removeAttribute('value');
+  else $('storageProgress').value = snapshot.percent;
+  const detail = storageProgressText(state);
+  $('storageProgressDetail').hidden = !detail;
+  $('storageProgressDetail').textContent = detail;
+  $('storageProgressDetail').title = storageProgressDetailLabel(state.detail);
+  $('storageEta').hidden = !snapshot.text;
+  $('storageEta').textContent = snapshot.text;
+}
+
+function stopStoragePolling() {
+  clearTimeout(storagePoll);
+  storagePoll = null;
+}
+
+async function pollStorageScan() {
+  if (!api.storageScanStatus || storageBusy) return;
+  const generation = storageGeneration;
+  try {
+    const status = await api.storageScanStatus();
+    if (generation !== storageGeneration || storageBusy) return;
+    if (!status.ok) throw new Error(status.error);
+    renderStorageProgress(status.result);
+    if (storageAwaitingResult && !storageResultLoading) {
+      storageResultLoading = true;
+      try {
+        const result = await api.storageScanResult();
+        if (generation !== storageGeneration || storageBusy) return;
+        if (!result.ok) throw new Error(result.error);
+        if (!storagePreview) renderStoragePreview(result);
+      } finally { storageResultLoading = false; }
+    }
+    stopStoragePolling();
+    if (['running', 'cleaning'].includes(status.result?.state))
+      storagePoll = setTimeout(pollStorageScan, 1000);
+  } catch (error) {
+    if (generation !== storageGeneration) return;
+    stopStoragePolling();
+    storageAwaitingResult = false;
+    storageScanStatus = null;
+    $('storageScanProgress').hidden = true;
+    $('storageStatus').textContent = window.CamelliaI18n.t(error.message);
+    storageControls();
+  }
+}
+
+function resumeStorageScan() {
+  if (!api.storageScanStatus || storageBusy) return;
+  stopStoragePolling();
+  storagePoll = setTimeout(pollStorageScan, 0);
+}
+function renderStoragePreview(result) {
+  resetStoragePreview();
+  storagePreview = result;
+  storagePreviewId = storageScanStatus?.id;
+  storageAwaitingResult = false;
+  $('storageStatus').classList.remove('error');
+  if (storageScanStatus?.state === 'running') storageScanStatus.state = 'complete';
+  storageScanStatus = storageScanStatus || { state: 'complete' };
+  $('cancelStorageScan').hidden = true;
+  $('storageScanProgress').hidden = true;
+  const t = window.CamelliaI18n.t;
+  const cleanupGroups = result.cleanupGroups || [];
+  for (const group of cleanupGroups) {
+    storageGroupIds.add(group.id);
+    if (!result.remaining && group.defaultSelected) storageSelected.add(group.id);
+  }
+  storageExpandedCategories.clear();
+  $('storageProgressDetail').hidden = true;
+  const groups = new Map();
+  for (const entry of result.candidates) {
+    const group = groups.get(entry.category) || { count: 0, bytes: 0 };
+    group.count += entry.count; group.bytes += entry.bytes; groups.set(entry.category, group);
+  }
+  const aggregateCategories = [...groups.keys()].filter(category => !cleanupGroups.some(group => group.category === category));
+  if (!result.remaining) for (const category of aggregateCategories) storageSelectedCategories.add(category);
+  $('storageStatus').textContent = result.candidates.length ? storageEstimate(result) : t('No safely removable files found.');
+  const candidateRows = aggregateCategories.map(category => {
+    const group = groups.get(category);
+    return `<label class="storage-candidate-row"><input type="checkbox" data-storage-candidate-category="${esc(category)}" ${storageSelectedCategories.has(category) ? 'checked' : ''} aria-label="${esc(storageCategoryLabel(category))}"><h2 data-i18n>${esc(category)}</h2><span>${esc(fmt(group.count))} · ${esc(storageBytes(group.bytes))}</span></label>`;
+  });
+  if (result.backups) {
+    const backupsSummary = t('{0} backups · {1} stored · {2} reclaimable')
+      .replace('{0}', () => fmt(result.backups.count)).replace('{1}', () => storageBytes(result.backups.bytes))
+      .replace('{2}', () => storageBytes(result.backups.reclaimableBytes));
+    candidateRows.push(`<div class="storage-candidate-row storage-candidate-info"><h2 data-i18n>Import backups</h2><span>${esc(backupsSummary)}</span></div>`);
+  }
+  let html = '';
+  if (cleanupGroups.length) {
+    // The default selection is intentionally category-based: only groups with
+    // a committed deletion receipt start checked. Legacy copies without that
+    // proof remain opt-in even when they are larger or newer.
+    html += `<div class="storage-preview-notes"><p class="storage-preview-note"><strong class="storage-selection-total"></strong> · ${esc(t('Cleanup includes selected groups even when hidden.'))}</p></div><div class="storage-category-list"></div>`;
+  }
+  if (candidateRows.length) html += `<div class="storage-candidate-list">${candidateRows.join('')}</div>`;
+  const summary = $('storageSummary');
+  summary.innerHTML = html;
+  if (cleanupGroups.length) storageRenderGroups();
+  for (const input of summary.querySelectorAll('[data-storage-candidate-category]')) input.onchange = () => {
+    if (input.checked) storageSelectedCategories.add(input.dataset.storageCandidateCategory);
+    else storageSelectedCategories.delete(input.dataset.storageCandidateCategory);
+    storageRefreshGroupControls();
+  };
+  const notices = [];
+  if (result.protectedGroups?.length) {
+    const protectedBytes = result.protectedGroups.reduce((sum, group) => sum + (group.bytes || 0), 0);
+    notices.push(`<details class="storage-protected"><summary class="storage-protected-title">${esc(t('Protected'))} · ${fmt(result.protectedGroups.length)}${protectedBytes ? ' · ' + esc(storageBytes(protectedBytes)) : ''}</summary>`);
+    for (const group of result.protectedGroups) {
+      const title = group.title || group.conversationId || group.id;
+      notices.push(`<div class="storage-protected-row"><span title="${esc(group.id)}">${esc(title)}${group.bytes ? ' · ' + esc(storageBytes(group.bytes)) : ''}</span><span>${esc(group.reasons.map(reason => t(reason)).join(' · '))}</span></div>`);
+    }
+    notices.push('</details>');
+  }
+  if (result.retired?.length)
+    notices.push(`<p class="storage-notice">${esc(t('{0} completed conversation receipts were retired.').replace('{0}', () => fmt(result.retired.length)))}</p>`);
+  if (result.retry?.length)
+    notices.push(`<p class="storage-notice">${esc(t('{0} groups remain; scan again before retrying.').replace('{0}', () => fmt(result.retry.length)))}</p>`);
+  if (result.active)
+    notices.push(`<p class="storage-notice">${esc(t('Wait for running conversations to finish before cleaning conversation groups. Scan again when idle to include protected attachments, backups and summaries.'))}</p>`);
+  if (result.skipped)
+    notices.push(`<p class="storage-notice">${esc(t('{0} protected or unverifiable items skipped.').replace('{0}', () => fmt(result.skipped)))}</p>`);
+  if (notices.length) summary.insertAdjacentHTML('beforeend', `<div class="storage-review-notices">${notices.join('')}</div>`);
+  renderStoragePaths();
+  storageControls();
+}
+
+function renderStoragePaths() {
+  const candidates = storagePreview?.candidates.filter(storageChecked) || [];
+  $('storageDetails').hidden = !candidates.length;
+  $('storageFiles').replaceChildren();
+  let shown = 0;
+  const showMore = () => {
+    $('storageFiles').querySelector('button')?.remove();
+    const batch = candidates.slice(shown, shown + 200);
+    shown += batch.length;
+    $('storageFiles').insertAdjacentHTML('beforeend', batch.map(entry => `<div class="storage-file"><code>${esc(entry.path)}</code><span>${esc(fmt(entry.count))} · ${esc(storageBytes(entry.bytes))}</span></div>`).join(''));
+    if (shown < candidates.length) {
+      const button = document.createElement('button');
+      button.textContent = 'Show more paths'; button.setAttribute('data-i18n', '');
+      button.className = 'storage-show-more storage-show-more-paths';
+      button.onclick = showMore; $('storageFiles').append(button);
+    }
+  };
+  showMore();
+}
+
+async function startStorageScan() {
+  if ($('scanStorage').disabled) return;
+  storageGeneration++;
+  stopStoragePolling();
+  storageBusy = true;
+  resetStoragePreview();
+  storageControls();
+  storageAwaitingResult = false; storageEtaKey = ''; storageEtaMs = null; storageEtaPhase = '';
+  $('storageCleanNotice').hidden = true;
+  $('storageCleanNotice').textContent = '';
+  $('storageStatus').classList.remove('error');
   $('storageStatus').textContent = window.CamelliaI18n.t('Checking file ownership…');
+  $('storageScanProgress').hidden = false;
+  $('storageProgress').removeAttribute('value');
+  $('storageProgressDetail').hidden = true;
+  $('storageProgressDetail').textContent = '';
+  $('storageEta').hidden = false;
+  $('storageEta').textContent = window.CamelliaI18n.t('Estimating time remaining…');
   $('storageSummary').replaceChildren(); $('storageFiles').replaceChildren(); $('storageDetails').hidden = true;
   try {
-    const result = await api.storageScan();
-    if (!result.ok) throw new Error(result.error);
-    storagePreview = result;
-    for (const group of result.cleanupGroups || []) if (group.defaultSelected) storageSelected.add(group.id);
-    $('storageStatus').textContent = result.candidates.length ? storageEstimate(result) : window.CamelliaI18n.t('No safely removable files found.');
-    const groups = new Map();
-    for (const entry of result.candidates) {
-      const group = groups.get(entry.category) || { count: 0, bytes: 0 };
-      group.count += entry.count; group.bytes += entry.bytes; groups.set(entry.category, group);
+    const started = api.storageScanStart ? await api.storageScanStart()
+      : { ok: true, result: { state: 'running', phase: 'references' } };
+    if (!started.ok) throw new Error(started.error);
+    renderStorageProgress(started.result);
+    if (api.storageScanStart) {
+      stopStoragePolling();
+      storagePoll = setTimeout(pollStorageScan, 300);
+    } else {
+      const result = await api.storageScan();
+      if (!result.ok) throw new Error(result.error);
+      renderStoragePreview(result);
     }
-    $('storageSummary').innerHTML = [...groups].map(([category, group]) => `<div class="setting-row"><h2 data-i18n>${esc(category)}</h2><span>${esc(fmt(group.count))} · ${esc(storageBytes(group.bytes))}</span></div>`).join('');
-    if (result.cleanupGroups?.length) {
-      const categories = [...new Set(result.cleanupGroups.map(group => group.category))];
-      const categoryRows = categories.map(category => {
-        const values = result.cleanupGroups.filter(group => group.category === category);
-        const count = values.reduce((total, group) => total + group.count, 0);
-        const bytes = values.reduce((total, group) => total + group.bytes, 0);
-        const selected = values.filter(group => storageSelected.has(group.id)).length;
-        return `<label class="setting-row"><span><input type="checkbox" data-storage-category="${esc(category)}" ${selected === values.length ? 'checked' : ''}> <strong>${esc(window.CamelliaI18n.t(category))}</strong></span><span>${esc(fmt(count))} · ${esc(storageBytes(bytes))}</span></label>`;
-      }).join('');
-      $('storageSummary').insertAdjacentHTML('afterbegin', categoryRows);
-      for (const input of $('storageSummary').querySelectorAll('[data-storage-category]'))
-        input.onchange = () => storageToggleCategory(input.dataset.storageCategory, input.checked);
-      const visible = [...result.cleanupGroups].sort((a, b) => Number(b.defaultSelected) - Number(a.defaultSelected)).slice(0, 200);
-      const rows = visible.map(group => `<label class="setting-row"><span><input type="checkbox" data-storage-group="${esc(group.id)}" ${storageSelected.has(group.id) ? 'checked' : ''}> ${esc(window.CamelliaI18n.t(group.category))} <code>${esc(group.conversationId || group.id)}</code></span><span>${esc(fmt(group.count))} · ${esc(storageBytes(group.bytes))}</span></label>`).join('');
-      $('storageSummary').insertAdjacentHTML('beforeend', rows);
-      for (const input of $('storageSummary').querySelectorAll('[data-storage-group]')) input.onchange = () => {
-        if (input.checked) storageSelected.add(input.dataset.storageGroup); else storageSelected.delete(input.dataset.storageGroup);
-        storageRefreshGroupControls();
-      };
-      storageRefreshGroupControls();
-      if (result.cleanupGroups.length > visible.length) {
-        const more = document.createElement('p');
-        more.className = 'hint';
-        more.textContent = window.CamelliaI18n.t('More groups are available in the candidate list. The confirmed set still uses the full scan.');
-        $('storageSummary').append(more);
-      }
-    }
-    if (result.protectedGroups?.length) {
-      const heading = document.createElement('p');
-      heading.innerHTML = '<strong>' + esc(window.CamelliaI18n.t('Protected')) + '</strong>';
-      $('storageSummary').append(heading);
-      for (const group of result.protectedGroups.slice(0, 100)) {
-        const row = document.createElement('div');
-        row.className = 'setting-row';
-        row.innerHTML = '<span><strong>' + esc(window.CamelliaI18n.t('Retained')) + '</strong> <code>' +
-          esc(group.conversationId || group.id) + '</code></span><span>' +
-          esc(group.reasons.join('; ')) + '</span>';
-        $('storageSummary').append(row);
-      }
-    }
-    if (result.retired?.length) {
-      const notice = document.createElement('p');
-      notice.textContent = window.CamelliaI18n.t('{0} completed conversation receipts were retired.').replace('{0}', () => fmt(result.retired.length));
-      $('storageSummary').append(notice);
-    }
-    if (result.retry?.length) {
-      const notice = document.createElement('p');
-      notice.className = 'hint';
-      notice.textContent = window.CamelliaI18n.t('{0} groups remain; scan again before retrying.').replace('{0}', () => fmt(result.retry.length));
-      $('storageSummary').append(notice);
-    }
-    if (result.backups) {
-      const summary = window.CamelliaI18n.t('{0} backups · {1} stored · {2} reclaimable')
-        .replace('{0}', () => fmt(result.backups.count)).replace('{1}', () => storageBytes(result.backups.bytes))
-        .replace('{2}', () => storageBytes(result.backups.reclaimableBytes));
-      $('storageSummary').insertAdjacentHTML('afterbegin', `<div class="setting-row"><h2 data-i18n>Import backups</h2><span>${esc(summary)}</span></div>`);
-    }
-    if (result.active) {
-      const notice = document.createElement('p');
-      notice.textContent = window.CamelliaI18n.t('Conversations are running. Attachments, import backups and handoffs/summaries are protected; scan again when idle to include them.');
-      $('storageSummary').append(notice);
-    }
-    if (result.skipped) {
-      const notice = document.createElement('p');
-      notice.textContent = window.CamelliaI18n.t('{0} protected or unverifiable items skipped.').replace('{0}', () => fmt(result.skipped));
-      $('storageSummary').append(notice);
-    }
-    $('storageDetails').hidden = !result.candidates.length;
-    let shown = 0;
-    const showMore = () => {
-      $('storageFiles').querySelector('button')?.remove();
-      const batch = result.candidates.slice(shown, shown + 200);
-      shown += batch.length;
-      $('storageFiles').insertAdjacentHTML('beforeend', batch.map(entry => `<div class="setting-row storage-file"><code>${esc(entry.path)}</code><span>${esc(storageBytes(entry.bytes))}</span></div>`).join(''));
-      if (shown < result.candidates.length) {
-        const button = document.createElement('button');
-        button.textContent = 'Show more paths'; button.setAttribute('data-i18n', '');
-        button.onclick = showMore; $('storageFiles').append(button);
-      }
-    };
-    showMore();
-  } catch (error) { $('storageStatus').textContent = error.message; }
+  } catch (error) {
+    $('storageScanProgress').hidden = true;
+    $('storageStatus').textContent = error.message;
+  }
   finally { storageBusy = false; storageControls(); }
+}
+$('scanStorage').onclick = () => { void startStorageScan(); };
+$('cancelStorageScan').onclick = async () => {
+  if (!api.storageScanCancel || storageScanStatus?.state !== 'running') return;
+  $('cancelStorageScan').disabled = true;
+  try {
+    const result = await api.storageScanCancel();
+    if (!result.ok) throw new Error(result.error);
+    renderStorageProgress(result.result);
+  } catch (error) { $('storageStatus').textContent = error.message; }
 };
+function renderCleanOutcome(result, hasRemaining) {
+  const t = window.CamelliaI18n.t;
+  const errors = result.errors || [], retry = result.retry || [];
+  const partial = Boolean(errors.length || retry.length || result.skipped);
+  const summary = t('Removed {0} files ({1}). Skipped {2} candidates; {3} errors.')
+    .replace('{0}', () => fmt(result.files)).replace('{1}', () => storageBytes(result.bytes))
+    .replace('{2}', () => fmt(result.skipped)).replace('{3}', () => fmt(errors.length));
+  const notice = $('storageCleanNotice');
+  notice.classList.toggle('partial', partial);
+  if (!hasRemaining) {
+    $('storageStatus').classList.toggle('error', partial);
+    $('storageStatus').textContent = summary;
+  }
+  notice.hidden = !hasRemaining && !partial;
+  notice.textContent = hasRemaining ? summary : '';
+  if (partial) {
+    const explanation = document.createElement('span');
+    explanation.textContent = t('Changed or busy files were kept. Scan again to review them.');
+    notice.append(explanation);
+    if (retry.length || errors.length) {
+      const details = document.createElement('details'), label = document.createElement('summary');
+      label.textContent = t('Review skipped files and errors');
+      details.append(label);
+      for (const entry of [...errors, ...retry].slice(0, 100)) {
+        const row = document.createElement('div');
+        row.textContent = (entry.path || entry.id) + ' · ' + t(entry.error || entry.reason);
+        details.append(row);
+      }
+      notice.append(details);
+    }
+  }
+}
+
 $('cleanStorage').onclick = () => {
-  if (storageBusy || !storagePreview?.candidates.length) return;
-  $('cleanStorageEstimate').textContent = storageEstimate(storagePreview) + '. ' + window.CamelliaI18n.t('Selected groups: {0}').replace('{0}', () => String(storageSelected.size));
+  if ($('cleanStorage').disabled || !storagePreview) return;
+  const count = storageSelected.size;
+  $('cleanStorageEstimate').textContent = storageEstimate(storagePreview) + (count ? ' · '
+    + window.CamelliaI18n.t('Selected groups: {0}').replace('{0}', () => fmt(count)) : '');
   $('cleanStorageDialog').showModal();
 };
 $('confirmCleanStorage').onclick = async () => {
   $('cleanStorageDialog').close();
-  if (storageBusy || !storagePreview) return;
-  const token = storagePreview.token;
-  storagePreview = null; storageBusy = true; storageControls();
-  $('storageStatus').textContent = window.CamelliaI18n.t('Rechecking references and cleaning…');
+  if ($('cleanStorage').disabled || !storagePreview) return;
+  const { token } = storagePreview;
+  const t = window.CamelliaI18n.t;
+  storageGeneration++;
+  stopStoragePolling();
+  storageAwaitingResult = false; storageBusy = true; storageCleaning = true;
+  storageEtaKey = ''; storageEtaMs = null; storageEtaPhase = '';
+  storageControls();
+  $('storageCleanNotice').hidden = true;
+  $('storageCleanNotice').textContent = '';
+  $('storageStatus').classList.remove('error');
+  $('storageStatus').textContent = t('Rechecking references and cleaning…');
+  $('storageScanProgress').hidden = false;
+  $('storageProgress').removeAttribute('value');
+  $('storageProgressDetail').hidden = true;
+  $('storageEta').hidden = true;
   try {
-    const result = await api.storageClean(token, [...storageSelected]);
-    if (!result.ok) throw new Error(result.error);
-    $('storageStatus').textContent = window.CamelliaI18n.t('Removed {0} files ({1}). Skipped {2} candidates; {3} errors. Scan again to review remaining files.')
-      .replace('{0}', () => fmt(result.files)).replace('{1}', () => storageBytes(result.bytes)).replace('{2}', () => fmt(result.skipped)).replace('{3}', () => fmt(result.errors.length));
-    $('storageSummary').textContent = result.errors.map(entry => entry.path + ': ' + entry.error).join('\n');
-    await renderArchived();
-  } catch (error) { $('storageStatus').textContent = error.message; $('storageSummary').replaceChildren(); }
-  finally { $('storageDetails').hidden = true; $('storageFiles').replaceChildren(); storageBusy = false; storageControls(); }
+    const result = await api.storageClean(token, [...storageSelected], [...storageSelectedCategories]);
+    if (!result.ok) {
+      if (!result.retryable) resetStoragePreview();
+      const reason = result.retryable && /Reference files changed/.test(result.error)
+        ? 'References changed. Your selection is saved. Retry cleanup when activity stops.' : result.error;
+      throw new Error(reason);
+    }
+    if (result.nextPreview) {
+      storageScanStatus = { id: result.jobId, state: 'complete', hasResult: true };
+      renderStoragePreview(result.nextPreview);
+    }
+    else resetStoragePreview();
+    renderCleanOutcome(result, Boolean(result.nextPreview));
+    if (view === 'archived') void renderArchived();
+  } catch (error) {
+    $('storageStatus').classList.add('error');
+    $('storageStatus').textContent = t(error.message);
+  } finally {
+    storageCleaning = false;
+    storageBusy = false;
+    storageEtaKey = ''; storageEtaMs = null; storageEtaPhase = '';
+    $('storageScanProgress').hidden = true;
+    storageControls();
+  }
 };
 // ---------- Archived conversations ----------
 const engineNames = { claude: 'Claude Code', codex: 'Codex CLI', dsh: 'DeepSeek Harness', kimi: 'Kimi Code', antigravity: 'Antigravity', grok: 'Grok Build' };
@@ -3263,12 +3702,12 @@ window.flushApiSettings = async () => {
 // menu accelerators after an unfinished recording.
 window.addEventListener('beforeunload', () => {
   if (shortcutRecording) { shortcutRecording = null; setShortcutCapture(false); }
+  stopStoragePolling();
   if (isDirty()) void flushSave();
 });
 window.addEventListener('camellia:language', () => {
   // This status is rendered by script, not by data-i18n, so it needs an
   // explicit re-render to leave the previous language.
-  renderPageHeader();
   renderShortcuts();
   renderNetworkSettings();
   if ($('preset').options.length) renderPresetAccount();
