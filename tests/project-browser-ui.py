@@ -486,6 +486,8 @@ def check(browser, width, height):
     expect(page.locator('#projectAnnotationEditor')).to_be_hidden()
     expect(page.locator('.project-annotation-row')).to_have_count(1)
     expect(page.locator('.project-annotation-row strong')).to_have_text('Fix the mobile button overflow')
+    expect(page.locator('#projectBrowserNewTab')).to_be_in_viewport()
+    page.locator('#projectBrowserNewTab').click(trial=True)
     created = page.evaluate("projectCommands.find(row => row.action === 'annotation-create').payload")
     assert created['style']['after'] == {'fontSize': '14px', 'whiteSpace': 'normal'}, created
 
@@ -535,9 +537,57 @@ def check_last_local_tabs(browser):
     page.close()
 
 
+def check_windows_tab_strip(browser):
+    # Windows keeps its caption when the preview (not the entire app) expands.
+    page = browser.new_page(viewport={'width': 1600, 'height': 900}, reduced_motion='reduce')
+    page.add_init_script(bridge + """
+      window.camelliaWindowChrome = {
+        getState: async () => ({enabled:true, height:40, zoomFactor:1.2,
+          theme:'light', label:'Application menu', menus:[]}),
+        onState() {}, onFocus() {},
+      };
+    """)
+    page.goto((repo / 'src/renderer/chat/workbench.html').as_uri() + '?harness=codex&conversation=shared-fixture',
+              wait_until='networkidle')
+    page.wait_for_function('uiReady && !loadingSession && document.querySelector(".desktop-titlebar")')
+    for index in range(4):
+        page.evaluate("i => CamelliaProjectPreview.openFile('C:/fixture/example-report-' + i + '.txt')", index)
+
+    def check_strip():
+        page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+        result = page.evaluate("""() => {
+          const rect = selector => document.querySelector(selector).getBoundingClientRect();
+          const caption = rect('.desktop-titlebar'), row = rect('.project-browser-tabs');
+          const active = rect('.workspace-tab.is-active'), list = rect('#projectBrowserTabs');
+          const blocked = ['.workspace-tab.is-active .workspace-tab-label', '#projectBrowserNewTab',
+            '#projectBrowserFullscreen', '#projectBrowserClose'].filter(selector => {
+              const r = rect(selector);
+              return !document.querySelector(selector).contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+            });
+          return {overlap:caption.bottom - row.top, left:active.left - list.left, right:list.right - active.right,
+            overrun:rect('#fileViewer').bottom - rect('#projectBrowserStage').bottom, blocked};
+        }""")
+        assert result['overlap'] <= .5 and not result['blocked'], result
+        assert min(result['left'], result['right']) >= -1, result
+        assert abs(result['overrun']) <= 1, result
+
+    page.set_viewport_size({'width': 800, 'height': 567})
+    page.locator('#projectBrowserFullscreen').click()
+    check_strip()
+    page.locator('#projectBrowserFullscreen').click()
+    page.locator('#fileViewerResize').press('Home')
+    check_strip()
+    page.set_viewport_size({'width': 801, 'height': 600})
+    check_strip()
+    page.evaluate("() => { projectCommands.length = 0; return CamelliaProjectPreview.selectProjectTab(1); }")
+    page.wait_for_function("projectCommands.some(c => c.action === 'bounds' && c.payload.bounds)")
+    page.close()
+
+
 with sync_playwright() as p:
     browser = p.chromium.launch()
     try:
+        check_windows_tab_strip(browser)
         for width, height in [(1440, 900), (844, 390), (390, 844)]:
             check(browser, width, height)
         check_last_local_tabs(browser)

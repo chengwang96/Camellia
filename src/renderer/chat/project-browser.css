@@ -1,4 +1,5 @@
 .project-browser-panel {
+  --project-tabs-height: 57px;
   position: relative;
   z-index: 2;
   flex: none;
@@ -22,7 +23,7 @@ body.project-browser-open:has(.project-browser-panel.is-fullscreen) > .app > .ma
   padding: 8px 10px;
   border-bottom: 1px solid var(--dsw-alias-border-l2);
 }
-.project-browser-tabs { flex: none; min-height: 57px; gap: 3px; }
+.project-browser-tabs { flex: none; min-height: var(--project-tabs-height); gap: 3px; }
 .project-browser-agent { flex: none; max-width: 120px; color: var(--dsw-alias-label-secondary); font: var(--f-xxxs-11); }
 .project-browser-panel button, .project-browser-panel select, .project-browser-panel input, .project-browser-panel textarea {
   border: 1px solid var(--dsw-alias-border-l2);
@@ -40,7 +41,7 @@ body.project-browser-open:has(.project-browser-panel.is-fullscreen) > .app > .ma
 .project-browser-panel :focus-visible { outline: 2px solid var(--dsw-static-deepseek-500); outline-offset: 2px; }
 .project-browser-tab-list { display: flex; flex: 1; align-items: center; gap: 3px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .project-browser-tab-list::-webkit-scrollbar { display: none; }
-.workspace-tab { position: relative; display: inline-flex; align-items: center; flex: 0 0 auto; min-height: 38px; max-width: 240px; padding: 0 3px 0 2px; border-radius: 11px; color: var(--dsw-alias-label-secondary); }
+.workspace-tab { position: relative; display: inline-flex; align-items: center; flex: 0 0 auto; min-height: 38px; max-width: min(240px, 100%); padding: 0 3px 0 2px; border-radius: 11px; color: var(--dsw-alias-label-secondary); }
 .workspace-tab:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .workspace-tab.is-active, .workspace-tab.is-active:hover { background: var(--dsw-alias-bg-muted); color: var(--dsw-alias-label-primary); }
 .workspace-tab-icon { display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px; margin-left: 7px; }
@@ -60,7 +61,8 @@ body.project-browser-open:has(.project-browser-panel.is-fullscreen) > .app > .ma
 }
 .project-browser-new-tab, .project-browser-window-action { flex: none; display: inline-grid; place-items: center; width: 32px; min-width: 32px; border: 0 !important; background: transparent !important; }
 .project-browser-new-tab { font-size: 20px !important; }
-.project-browser-stage > .file-viewer { position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%; border-left: 0; box-shadow: none; animation: none; }
+/* The embedded viewer fills the stage below the tabs, including on Windows. */
+.project-browser-panel .project-browser-stage > .file-viewer { position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%; border-left: 0; box-shadow: none; animation: none; }
 .project-browser-stage > .file-viewer .file-viewer-kicker { display: none; }
 .project-browser-panel.is-file-preview .file-viewer[data-mode="preview"] #fileViewerClose { display: none; }
 .project-browser-panel > .file-viewer-resize { position: absolute; z-index: 8; inset: 0 auto 0 0; width: 7px; cursor: col-resize; touch-action: none; }
@@ -170,7 +172,7 @@ button.project-discovery-summary { cursor: pointer; }
 .project-annotation-row button { min-height: 28px; padding: 3px 7px; }
 .project-annotation-empty { padding: 8px 0; color: var(--dsw-alias-label-secondary); font: var(--f-xxs-12); }
 @media (max-height: 600px) {
-  .project-annotation-tray[open] { position: absolute; inset: 0; z-index: 5; max-height: none; overflow-y: auto; padding: 16px; }
+  .project-annotation-tray[open] { position: absolute; inset: var(--project-tabs-height) 0 0; z-index: 5; max-height: none; overflow-y: auto; padding: 16px; }
 }
 @media (max-width: 900px) {
   .project-browser-panel { width: var(--file-viewer-width, 100vw); min-width: 0; max-width: 100vw; }
@@ -178,7 +180,8 @@ button.project-discovery-summary { cursor: pointer; }
 @media (max-width: 800px) {
   .main-header .workbench-sidebar-toggle { position: relative; z-index: 40; }
   .project-browser-panel { position: fixed; z-index: 35; inset: var(--desktop-chrome-height, 0px) 0 0 auto; width: var(--file-viewer-width, 100vw); height: calc(100dvh - var(--desktop-chrome-height, 0px)); box-shadow: -16px 0 40px #0003; }
-  .project-browser-panel.is-fullscreen { inset: 0; width: 100vw; height: 100dvh; }
+  /* Expanding just the preview retains the app caption and its native controls. */
+  .project-browser-panel.is-fullscreen { width: 100vw; }
   .project-browser-nav #projectBrowserExternal { display: none; }
 }
 @media (max-width: 560px) {

@@ -267,6 +267,12 @@ window.createProjectBrowser = ({ context, onAnnotations, setStatus, openFilePrev
     return icon;
   }
 
+  function revealActiveTab() {
+    $('projectBrowserTabs').querySelector('.workspace-tab.is-active')?.scrollIntoView({
+      block: 'nearest', inline: 'nearest', container: 'nearest',
+    });
+  }
+
   function renderTabs() {
     syncTabOrder();
     const list = $('projectBrowserTabs');
@@ -326,7 +332,7 @@ window.createProjectBrowser = ({ context, onAnnotations, setStatus, openFilePrev
     const activeKey = activePreview.kind + ':' + (activePreview.id ?? activePreview.pageId);
     if (activeKey !== tabScrollKey) {
       tabScrollKey = activeKey;
-      list.querySelector('.workspace-tab.is-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      revealActiveTab();
     }
   }
 
@@ -559,7 +565,8 @@ window.createProjectBrowser = ({ context, onAnnotations, setStatus, openFilePrev
   }
 
   function annotationOverlayOpen() {
-    return !editor.hidden || ($('projectAnnotationTray').open && innerHeight < 600);
+    const tray = $('projectAnnotationTray');
+    return !editor.hidden || (!tray.hidden && tray.open && matchMedia('(max-height: 600px)').matches);
   }
 
   async function syncNativeAfterOverlay() {
@@ -869,6 +876,7 @@ window.createProjectBrowser = ({ context, onAnnotations, setStatus, openFilePrev
   $('projectAnnotationTray').addEventListener('toggle', () => void syncNativeAfterOverlay());
   window.addEventListener('camellia:language', () => { if (state) render(); });
   new ResizeObserver(pushBounds).observe(stage);
+  new ResizeObserver(revealActiveTab).observe($('projectBrowserTabs'));
   window.addEventListener('resize', () => { pushBounds(); void syncNativeAfterOverlay(); });
 
   const apiObject = {
