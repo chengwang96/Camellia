@@ -44,6 +44,17 @@ try:
         page.add_init_script(bridge)
         page.goto((repo / 'src/renderer/settings/api-settings.html').as_uri(), wait_until='networkidle')
         page.locator('[data-view=data]').click()
+        expect(page.locator('#storageCleanupRow h2')).to_have_text('清理未使用的文件')
+        expect(page.locator('#pluginCacheMaintenanceRow h2')).to_have_text('合并重复的插件缓存')
+        assert page.evaluate("""() => {
+          const section = document.getElementById('storageSection');
+          const review = section.querySelector('.storage-review');
+          const plugin = document.getElementById('pluginCacheMaintenanceRow');
+          return !section.querySelector('[data-settings-group]')
+            && section.closest('.settings-group').dataset.settingsGroup === 'storage'
+            && section.contains(document.getElementById('scanStorage'))
+            && !!(review.compareDocumentPosition(plugin) & Node.DOCUMENT_POSITION_FOLLOWING);
+        }""")
         button = page.locator('#maintainPluginCaches')
         expect(button).to_have_text('去重并重启')
         button.click()

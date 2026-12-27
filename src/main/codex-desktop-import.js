@@ -1,8 +1,8 @@
 'use strict';
 
-// Import sessions from the local Codex desktop app, read-only. The desktop app
-// indexes its threads in ~/.codex/state_5.sqlite; message content lives in the
-// shared rollout JSONL files under ~/.codex/sessions/. We never write there.
+// Discover and import local Codex desktop threads from isolated snapshots.
+// Message content lives in rollout JSONL files under ~/.codex/sessions/. Only
+// the guarded export/sync path writes to those files or updates their indexes.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -13,6 +13,10 @@ const { DatabaseSync } = require('node:sqlite');
 const { pipeline } = require('node:stream/promises');
 const { createZstdDecompress } = require('node:zlib');
 const { zstdFrameValidator } = require('../shared/zstd-frames');
+const {
+  CONFLICT_ERROR, messageHash, prefixHash, legacyExportThreadId, profileKey, linkedConversation, ensureLink,
+  buildTransferPlan, buildOverwritePlan, syncState, SyncPlanTokens, readOperation, writeOperation, clearOperation,
+} = require('./codex-session-sync');
 
 const MAX_LISTED_SESSIONS = 1000;
 const MAX_MESSAGE_BYTES = 64 * 1024 * 1024;
@@ -22,6 +26,30 @@ const exportInProgress = new WeakSet();
 
 const EXPORT_FORMAT = 'camellia-codex-sessions';
 const MAX_EXPORT_BYTES = 512 * 1024 * 1024;
+const EXPORT_MARKER = 'camellia_export';
+const CODEX_CONFLICT_ERROR = CONFLICT_ERROR;
+const CODEX_INCOMPLETE_ERROR = 'Codex history has an incomplete final record. Try again after Codex finishes writing.';
+const CAMELLIA_IMPORT_BLOCKED = 'Sessions exported from Camellia cannot be imported as Codex sessions.';
+const COMPRESSED_EXPORT_UNSUPPORTED = 'Compressed Codex history cannot be updated. Open the thread in Codex first.';
+let defaultAccountScopeReader = null;
+const accountScopeReaders = new Map();
+function setDesktopAccountScopeReader(reader, stateFile = null) {
+  const valid = typeof reader === 'function' ? reader : null;
+  if (!stateFile) { defaultAccountScopeReader = valid; return; }
+  const key = profileKey(stateFile);
+  if (valid) accountScopeReaders.set(key, valid); else accountScopeReaders.delete(key);
+}
+async function desktopAccountScope(stateFile) {
+  const reader = accountScopeReaders.get(profileKey(stateFile)) || defaultAccountScopeReader;
+  return reader ? reader(stateFile) : null;
+}
+
+async function withImportLocks(shared, threadIds, action) {
+  const ids = [...new Set(threadIds.filter(Boolean))].sort();
+  const run = index => index >= ids.length ? action()
+    : withImportLock(shared, ids[index], () => run(index + 1));
+  return run(0);
+}
 
 async function withImportLock(shared, threadId, action) {
   let pending = importsInProgress.get(shared);
@@ -31,14 +59,84 @@ async function withImportLock(shared, threadId, action) {
   try { return await action(); } finally { pending.delete(threadId); }
 }
 
-const messageHash = message => createHash('sha256').update(JSON.stringify([message.role, message.text])).digest('hex');
-const prefixHash = hashes => createHash('sha256').update(hashes.map(hash => hash + '\n').join('')).digest('hex');
-const checkpoint = (session, messageCount, hash) => ({ version: 1, messageCount, prefixHash: hash,
+const syncTokens = new SyncPlanTokens();
+const checkpoint = (session, messageCount, hash, localHashes) => ({ version: 1, messageCount, prefixHash: hash,
+  ...(localHashes ? { localMessageCount: localHashes.length, localPrefixHash: prefixHash(localHashes) } : {}),
   rolloutBytes: session.rolloutBytes, rolloutModifiedAt: session.rolloutModifiedAt,
   updatedAt: session.updatedAt, title: session.title });
 
-function importedConversation(shared, threadId) {
-  return [...shared.items.values()].find(conversation => conversation.importThreadId === threadId);
+// User/assistant text entries in Camellia order, including row provenance so
+// export can tell Codex-imported rows from locally added ones.
+function exportableEntries(shared, conversation) {
+  const entries = [];
+  for (const row of shared.historyRows(conversation)) {
+    if (row.internal || !['user', 'assistant'].includes(row.role) || typeof row.text !== 'string' || !row.text) continue;
+    entries.push({ role: row.role, text: row.text, at: Number(row.at) || Date.now(), seq: row.seq,
+      source: row.codexDesktopSource || null });
+  }
+  return entries;
+}
+
+function localEntries(shared, conversation, threadId) {
+  return exportableEntries(shared, conversation)
+    .filter(entry => entry.source?.threadId !== threadId);
+}
+
+function localMessageHashes(shared, conversation, threadId) {
+  return localEntries(shared, conversation, threadId).map(messageHash);
+}
+
+function importedConversation(shared, threadId, stateFile) {
+  return stateFile ? linkedConversation(shared, threadId, stateFile)
+    : [...shared.items.values()].find(conversation => conversation.importThreadId === threadId);
+}
+
+function isCamelliaRolloutMeta(meta) {
+  return Boolean(meta && (meta.originator === 'camellia' || meta.cli_version === '0.0.0'
+    || meta[EXPORT_MARKER]?.version));
+}
+
+// Thread rows are shared by Codex desktop, Codex CLI and older Camellia
+// exports. Classify provenance before showing import candidates so Camellia's
+// own writes never echo back as Codex conversations.
+function classifySessionOrigin({ source, originator, cliVersion } = {}) {
+  if (originator === 'camellia' || cliVersion === '0.0.0') return 'camellia-export';
+  if (source === 'vscode' || originator === 'Codex Desktop') return 'codex-desktop';
+  if (source === 'cli' || source === 'exec' || /^codex[_-]?cli/i.test(String(originator || ''))) return 'codex-cli';
+  return 'other';
+}
+
+function readPlainRolloutMeta(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const buffer = Buffer.alloc(64 * 1024);
+    const bytes = fs.readSync(fd, buffer, 0, buffer.length, 0);
+    const line = buffer.subarray(0, bytes).toString('utf8').split('\n')[0];
+    const row = JSON.parse(line);
+    return row?.type === 'session_meta' && row.payload && typeof row.payload === 'object' ? row.payload : null;
+  } catch { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
+}
+
+async function readRolloutMeta(file) {
+  const rolloutPath = rolloutInfo(file).rolloutPath;
+  if (!/\.zst$/i.test(rolloutPath)) return readPlainRolloutMeta(rolloutPath);
+  const source = fs.createReadStream(rolloutPath);
+  const decoder = createZstdDecompress();
+  let text = '';
+  try {
+    for await (const chunk of source.pipe(decoder)) {
+      text += chunk.toString('utf8');
+      const end = text.indexOf('\n');
+      if (end >= 0) {
+        const row = JSON.parse(text.slice(0, end));
+        return row?.type === 'session_meta' && row.payload && typeof row.payload === 'object' ? row.payload : null;
+      }
+      if (text.length > 1024 * 1024) return null;
+    }
+  } catch { return null; }
+  finally { source.destroy(); decoder.destroy(); }
+  return null;
 }
 
 function desktopStatePath(homeDir = os.homedir()) {
@@ -169,7 +267,11 @@ function listDesktopSessions(stateFile, { excludeIds = new Set(), maxSessions = 
       where.push(`t.id NOT IN (${[...excludeIds].map(() => '?').join(',')})`);
       parameters.push(...excludeIds);
     }
-    const rows = db.prepare(`SELECT t.id, ${titleColumns}, t.cwd, t.source, t.rollout_path,
+    const threadColumns = new Set(db.prepare('PRAGMA table_info(threads)').all().map(row => row.name));
+    const cliVersionColumn = threadColumns.has('cli_version') ? "t.cli_version" : "''";
+    const originatorColumn = threadColumns.has('originator') ? "t.originator" : "''";
+    const rows = db.prepare(`SELECT t.id, ${titleColumns}, t.cwd, t.source, ${cliVersionColumn} AS cliVersion,
+        ${originatorColumn} AS originator, t.rollout_path,
         COALESCE(t.created_at_ms, t.created_at * 1000) AS createdAt, COALESCE(t.updated_at_ms, t.updated_at * 1000) AS updatedAt,
         p.id AS projectId, p.name AS projectName, r.path AS projectPath
       FROM threads t LEFT JOIN projects p ON p.id = t.project_id
@@ -177,6 +279,7 @@ function listDesktopSessions(stateFile, { excludeIds = new Set(), maxSessions = 
       WHERE ${where.join(' AND ')} ORDER BY updatedAt DESC, createdAt DESC LIMIT ?`).all(...parameters, limit + 1);
     const truncated = rows.length > limit;
     if (truncated) rows.length = limit;
+    const hasCliVersion = threadColumns.has('cli_version');
     const projectRoots = db.prepare(`SELECT p.id, p.name, r.path, r.position FROM projects p
       JOIN project_roots r ON r.project_id = p.id ORDER BY r.position`).all();
     const projectsById = new Map();
@@ -190,10 +293,18 @@ function listDesktopSessions(stateFile, { excludeIds = new Set(), maxSessions = 
     const sessions = rows.filter(r => !isSubagentSource(r.source) && !excludeIds.has(r.id)).flatMap(r => {
       const title = sessionTitle(r);
       if (!title) return [];
+      const rollout = rolloutInfo(r.rollout_path);
+      let origin = classifySessionOrigin({ source: r.source, originator: r.originator, cliVersion: r.cliVersion });
+      // Older databases may lack cli_version/originator. Fall back to the
+      // rollout header marker for plain files so legacy test/import homes still
+      // hide Camellia's own exports.
+      if (origin !== 'camellia-export' && (!hasCliVersion || !r.cliVersion) && rollout.importable && !/\.zst$/i.test(rollout.rolloutPath)) {
+        if (isCamelliaRolloutMeta(readPlainRolloutMeta(rollout.rolloutPath))) origin = 'camellia-export';
+      }
       return [{
         id: r.id, title,
         cwd: cleanPath(r.cwd || ''), createdAt: r.createdAt, updatedAt: r.updatedAt,
-        source: r.source, ...rolloutInfo(r.rollout_path),
+        source: r.source, cliVersion: r.cliVersion || '', originator: r.originator || '', origin, ...rollout,
         project: projectForRow(r, projectsByPath, desktop),
       }];
     });
@@ -206,8 +317,13 @@ function listDesktopSessions(stateFile, { excludeIds = new Set(), maxSessions = 
 // no checkpoint, so offer one update to establish it without replacing history.
 function listDesktopImportCandidates(shared, stateFile) {
   const sessions = listDesktopSessions(stateFile);
+  let hiddenCamelliaExports = 0;
   const candidates = sessions.flatMap(session => {
-    const conversation = importedConversation(shared, session.id);
+    const conversation = importedConversation(shared, session.id, stateFile);
+    if (session.origin === 'camellia-export') {
+      hiddenCamelliaExports++;
+      return [];
+    }
     if (!conversation) return [{ ...session, action: 'import' }];
     const saved = conversation.codexDesktopSync;
     if (saved?.version === 1 && saved.rolloutBytes === session.rolloutBytes
@@ -216,18 +332,113 @@ function listDesktopImportCandidates(shared, stateFile) {
     return [{ ...session, action: 'update', conversationId: conversation.id }];
   });
   Object.defineProperty(candidates, 'truncated', { value: sessions.truncated, enumerable: false });
+  Object.defineProperty(candidates, 'hiddenCamelliaExports', { value: hiddenCamelliaExports, enumerable: false });
   return candidates;
+}
+
+function readDesktopCatalog(stateFile) {
+  const file = path.join(path.dirname(stateFile), 'sqlite', 'codex.db');
+  if (!fs.existsSync(file)) return null;
+  try {
+    return withSnapshot(file, db => {
+      if (!tableExists(db, 'local_thread_catalog')) return null;
+      const hosts = tableExists(db, 'local_thread_catalog_hosts');
+      const rows = db.prepare(`SELECT c.thread_id AS id, c.missing_candidate AS missing,
+          ${hosts ? 'h.host_kind' : "'local'"} AS hostKind
+        FROM local_thread_catalog c ${hosts ? 'LEFT JOIN local_thread_catalog_hosts h ON h.host_id = c.host_id' : ''}`).all();
+      return new Map(rows.map(row => [row.id, { hostKind: row.hostKind || 'local', missing: Boolean(row.missing) }]));
+    });
+  } catch { return null; }
+}
+
+async function listDesktopSessionsDetailed(stateFile, options = {}) {
+  const sessions = listDesktopSessions(stateFile, options);
+  const catalog = readDesktopCatalog(stateFile);
+  const account = await desktopAccountScope(stateFile);
+  for (const session of sessions) {
+    session.accountStatus = account?.status === 'ok'
+      ? account.visibleThreadIds.has(session.id) ? 'current' : 'other-account'
+      : account?.status === 'unavailable' ? 'unknown' : account ? account.status : null;
+    session.accountKey = session.accountStatus === 'current' ? account.accountKey : null;
+    const entry = catalog?.get(session.id);
+    session.catalogKnown = Boolean(catalog);
+    session.catalogVisible = entry?.hostKind === 'local' && !entry.missing;
+    if (!session.importable) continue;
+    const meta = await readRolloutMeta(session.rolloutPath);
+    session.metaConversationId = typeof meta?.[EXPORT_MARKER]?.conversationId === 'string'
+      ? meta[EXPORT_MARKER].conversationId : null;
+    if (isCamelliaRolloutMeta(meta)) session.origin = 'camellia-export';
+  }
+  return sessions;
+}
+
+async function listDesktopImportCandidatesDetailed(shared, stateFile, listed = null) {
+  const sessions = listed || await listDesktopSessionsDetailed(stateFile);
+  const account = await desktopAccountScope(stateFile);
+  const candidates = [], review = [];
+  let hiddenCamelliaExports = 0;
+  for (const session of sessions) {
+    let conversation;
+    try { conversation = linkedConversation(shared, session.id, stateFile); }
+    catch (error) {
+      review.push({ ...session, action: 'review', reason: error.message, importable: false });
+      continue;
+    }
+    if (conversation) {
+      hiddenCamelliaExports += session.origin === 'camellia-export' ? 1 : 0;
+      continue;
+    }
+    if (account && account.status !== 'unavailable' && session.accountStatus !== 'current') continue;
+    if (session.origin === 'camellia-export') {
+      const markerId = session.metaConversationId;
+      const suggested = [...shared.items.values()].find(item => item.id === markerId)
+        || [...shared.items.values()].find(item => legacyExportThreadId(item.id) === session.id);
+      review.push({ ...session, action: 'review', reason: 'This Codex session was exported by Camellia but has no active link.',
+        suggestedConversationId: suggested?.id || null,
+        reconnectable: Boolean(session.accountStatus !== 'unknown' && suggested && session.importable
+          && !suggested.importThreadId && !suggested.codexSyncLink) });
+      continue;
+    }
+    if (session.origin === 'codex-desktop' && session.catalogKnown && !session.catalogVisible) continue;
+    candidates.push({ ...session, action: 'import',
+      defaultSelected: session.origin === 'codex-desktop' && session.accountStatus !== 'unknown' });
+  }
+  Object.defineProperty(candidates, 'truncated', { value: sessions.truncated, enumerable: false });
+  Object.defineProperty(candidates, 'hiddenCamelliaExports', { value: hiddenCamelliaExports, enumerable: false });
+  Object.defineProperty(candidates, 'review', { value: review, enumerable: false });
+  return candidates;
+}
+
+function extractRolloutMessage(row) {
+  if (row?.type !== 'response_item') return null;
+  const payload = row.payload || {};
+  if (payload.type !== 'message') return null;
+  const role = payload.role === 'user' ? 'user' : payload.role === 'assistant' ? 'assistant' : null;
+  if (!role) return null;
+  const parts = Array.isArray(payload.content) ? payload.content : [];
+  let text = parts.filter(part => part && (part.type === 'input_text' || part.type === 'output_text') && typeof part.text === 'string').map(part => part.text).join('\n').trim();
+  if (!text) return null;
+  if (role === 'user') {
+    if (text.startsWith('<environment_context') || text.startsWith('# AGENTS.md')) return null;
+    const myRequest = text.indexOf('## My request:');
+    if (myRequest >= 0) text = text.slice(myRequest + '## My request:'.length).trim();
+    if (!text) return null;
+  }
+  return { role, text, at: Date.parse(row.timestamp) || Date.now() };
 }
 
 // Rollout JSONL keeps both response_item and event_msg copies of a turn; the
 // response_item message rows are canonical here. Tool calls and reasoning are
 // not imported.
-async function readRolloutMessages(rolloutPath, onMessage, { maxMessageBytes = MAX_MESSAGE_BYTES, maxMessageCount = MAX_MESSAGE_COUNT } = {}) {
+async function scanRollout(rolloutPath, { onMessage = null, maxMessageBytes = MAX_MESSAGE_BYTES,
+  maxMessageCount = MAX_MESSAGE_COUNT, allowIncomplete = true } = {}) {
   const file = rolloutInfo(rolloutPath).rolloutPath;
   const messages = [];
   let messageBytes = 0;
   let messageCount = 0;
   let previous = null;
+  let lastOrdinal = -1;
+  let lineIndex = -1;
   const source = fs.createReadStream(file);
   const input = /\.zst$/i.test(file) ? createZstdDecompress() : source;
   let endsWithNewline = false;
@@ -246,23 +457,13 @@ async function readRolloutMessages(rolloutPath, onMessage, { maxMessageBytes = M
       // A live writer may leave one incomplete final record. A malformed
       // complete record must reject the import instead of silently losing text.
       try { row = JSON.parse(line); } catch { incompleteRecord = true; continue; }
-      if (row?.type !== 'response_item') continue;
-      const payload = row.payload || {};
-      if (payload.type !== 'message') continue;
-      const role = payload.role === 'user' ? 'user' : payload.role === 'assistant' ? 'assistant' : null;
-      if (!role) continue;
-      const parts = Array.isArray(payload.content) ? payload.content : [];
-      let text = parts.filter(part => part && (part.type === 'input_text' || part.type === 'output_text') && typeof part.text === 'string').map(part => part.text).join('\n').trim();
-      if (!text) continue;
-      if (role === 'user') {
-        if (text.startsWith('<environment_context') || text.startsWith('# AGENTS.md')) continue;
-        const myRequest = text.indexOf('## My request:');
-        if (myRequest >= 0) text = text.slice(myRequest + '## My request:'.length).trim();
-        if (!text) continue;
-      }
-      const message = { role, text, at: Date.parse(row.timestamp) || Date.now() };
+      lineIndex++;
+      const ordinal = Number.isSafeInteger(row?.ordinal) ? row.ordinal : lineIndex;
+      if (ordinal > lastOrdinal) lastOrdinal = ordinal;
+      const message = extractRolloutMessage(row);
+      if (!message) continue;
       if (previous && message.role === previous.role && message.text === previous.text) continue;
-      messageBytes += Buffer.byteLength(text, 'utf8');
+      messageBytes += Buffer.byteLength(message.text, 'utf8');
       messageCount++;
       if (messageBytes > maxMessageBytes || messageCount > maxMessageCount) {
         throw new Error('Extracted conversation exceeds the safety limit (64 MiB of text or 100,000 messages); no partial history was imported');
@@ -274,13 +475,19 @@ async function readRolloutMessages(rolloutPath, onMessage, { maxMessageBytes = M
     const decodingError = await completed;
     if (decodingError) throw decodingError;
     if (incompleteRecord && endsWithNewline) throw corruptHistory();
+    if (incompleteRecord && !allowIncomplete) throw new Error(CODEX_INCOMPLETE_ERROR);
   } finally {
     lines.destroy();
     input.destroy();
     source.destroy();
     await completed;
   }
-  return messages;
+  return { messages, lastOrdinal, incomplete: incompleteRecord, endsWithNewline };
+}
+
+async function readRolloutMessages(rolloutPath, onMessage, options = {}) {
+  const result = await scanRollout(rolloutPath, { ...options, onMessage });
+  return result.messages;
 }
 
 
@@ -302,42 +509,60 @@ function resolveWorkspace(shared, project) {
   return result.ok ? result.workspace.id : null;
 }
 
-async function importDesktopSessions(shared, stateFile, ids, log = () => {}) {
+async function importDesktopSessions(shared, stateFile, ids, log = () => {}, { sessions: listed = null, allowExportCopy = false } = {}) {
   if (!Array.isArray(ids) || ids.length > MAX_LISTED_SESSIONS || ids.some(id => typeof id !== 'string' || !id))
     throw new Error('Select up to 1,000 Codex sessions to import or update.');
   const threadIds = [...new Set(ids)];
   // The list may change between opening the dialog and clicking Import.
   // Resolve selected IDs directly instead of silently dropping off-list rows.
-  const selected = listDesktopSessions(stateFile, { threadIds });
+  const selected = listed ? listed.filter(session => threadIds.includes(session.id))
+    : await listDesktopSessionsDetailed(stateFile, { threadIds });
   const imported = [], updated = [], skipped = [];
   const available = new Set(selected.map(session => session.id));
   for (const threadId of threadIds) if (!available.has(threadId))
     skipped.push({ threadId, error: 'The Codex session is no longer available for import. Refresh the import list.' });
   for (const session of selected) {
+    if (session.accountStatus && session.accountStatus !== 'current') {
+      skipped.push({ threadId: session.id, error: 'Only conversations visible to the current ChatGPT account can be imported.' });
+      continue;
+    }
+    if (session.origin === 'camellia-export' && !allowExportCopy) {
+      skipped.push({ threadId: session.id, error: CAMELLIA_IMPORT_BLOCKED });
+      continue;
+    }
     let conversation = null;
     try {
       await withImportLock(shared, session.id, async () => {
-        const existing = importedConversation(shared, session.id);
+        const existing = importedConversation(shared, session.id, stateFile);
         if (existing) {
-          updated.push({ ...await syncDesktopConversation(shared, stateFile, existing.id, session), threadId: session.id });
+          if (allowExportCopy) throw new Error('This Codex session is already linked. Use Sync instead of restoring another copy.');
+          const plan = await prepareDesktopSync(shared, stateFile, existing.id, session, false);
+          updated.push({ ...await applyPreparedDesktopSync(shared, stateFile, plan), threadId: session.id });
           return;
         }
         const workspaceId = resolveWorkspace(shared, session.project);
         const cwd = workspaceId ? undefined : session.cwd && fs.existsSync(session.cwd) ? session.cwd : undefined;
         conversation = shared.create('codex', workspaceId, session.title, cwd);
-        conversation.importedFrom = 'codex-desktop';
-        conversation.importThreadId = session.id;
+        conversation.importedFrom = allowExportCopy ? 'codex-copy' : 'codex-desktop';
+        if (!allowExportCopy) ensureLink(conversation, stateFile, session.id,
+          { createdBy: 'import', evidence: 'codex-thread-id', accountKey: session.accountKey });
+        else conversation.recoveredFromCodex = { threadId: session.id, at: Date.now() };
         conversation.createdAt = session.createdAt || Date.now();
         conversation.updatedAt = session.updatedAt || conversation.createdAt;
         let count = 0;
-        const hash = createHash('sha256');
+        const hash = createHash('sha256'), hashes = [];
         await readRolloutMessages(session.rolloutPath, message => {
           const fingerprint = messageHash(message);
-          hash.update(fingerprint + '\n');
+          hash.update(fingerprint + '\n'); hashes.push(fingerprint);
           shared.append(conversation, { role: message.role, engine: 'codex', text: message.text, displayText: message.text, attachments: [],
             codexDesktopSource: { threadId: session.id, index: count++, hash: fingerprint } });
         });
-        conversation.codexDesktopSync = checkpoint(session, count, hash.digest('hex'));
+        conversation.codexDesktopSync = checkpoint(session, count, hash.digest('hex'),
+          localMessageHashes(shared, conversation, session.id));
+        if (!allowExportCopy) {
+          conversation.codexSyncState = syncState(hashes, hashes);
+          recordActivity(conversation, 'import', count);
+        }
         shared.save(conversation);
         imported.push({ id: conversation.id, threadId: session.id, title: conversation.title, messages: count });
       });
@@ -351,75 +576,315 @@ async function importDesktopSessions(shared, stateFile, ids, log = () => {}) {
 }
 
 
-async function syncDesktopSession(shared, stateFile, conversationId) {
+async function prepareDesktopSync(shared, stateFile, conversationId, listedSession = null, issueToken = true, overwriteDirection = null) {
   const c = shared.get(conversationId);
-  if (!c?.importThreadId) throw new Error('This conversation was not imported from the Codex desktop app');
-  return withImportLock(shared, c.importThreadId, () => syncDesktopConversation(shared, stateFile, conversationId));
+  const threadId = c.codexSyncLink?.threadId || c.importThreadId;
+  if (!threadId || ['codex-copy'].includes(c.importedFrom))
+    throw new Error('This conversation is not linked to a Codex desktop session');
+  if (c.codexSyncLink?.profileKey && c.codexSyncLink.profileKey !== profileKey(stateFile))
+    return { id: c.id, threadId, title: c.title, action: 'review', direction: 'review', addedMessages: 0,
+      pushedMessages: 0, error: 'This Codex link belongs to a different local profile. Review it before syncing.' };
+  const owner = linkedConversation(shared, threadId, stateFile);
+  if (owner && owner.id !== c.id) throw new Error('Another Camellia conversation already owns this Codex link.');
+  const originalSequence = c.seq;
+  const session = listedSession || linkedSession(stateFile, threadId);
+  if (!session) return { id: c.id, threadId, title: c.title, action: 'review', direction: 'review',
+    addedMessages: 0, pushedMessages: 0, error: 'The session no longer exists in the Codex desktop app' };
+  const account = await desktopAccountScope(stateFile);
+  if (account) {
+    const linkedAccount = c.codexSyncLink?.accountKey;
+    let error = null;
+    if (account.status === 'ok' && linkedAccount && account.accountKey && linkedAccount !== account.accountKey)
+      error = 'This conversation is linked to a different ChatGPT account. Switch accounts in Codex before syncing.';
+    else if (account.status === 'ok' && !account.visibleThreadIds.has(threadId))
+      error = 'This Codex conversation is not visible to the current ChatGPT account. Sync is paused.';
+    else if (account.status === 'signed-out') error = 'Sign in to the current ChatGPT account in Codex before syncing.';
+    else if (account.status !== 'ok') error = 'Could not verify the current ChatGPT account. Automatic sync is paused.';
+    if (error) return { id: c.id, threadId, title: c.title, action: 'review', direction: 'review',
+      addedMessages: 0, pushedMessages: 0, error, accountStatus: account.status === 'ok' ? 'other-account' : account.status };
+  }
+  const accountStatus = account?.status === 'ok' ? 'current' : null;
+  if (shared.busy(c.id)) return { id: c.id, threadId, title: c.title, action: 'wait', direction: 'wait',
+    addedMessages: 0, pushedMessages: 0, session, accountStatus, error: 'Wait for this conversation to finish or stop it before syncing.' };
+  const scan = await scanRollout(session.rolloutPath);
+  if (shared.items.get(c.id) !== c || c.seq !== originalSequence || shared.busy(c.id))
+    throw new Error('Conversation changed while syncing. Try again when it is idle.');
+  if (scan.incomplete) return { id: c.id, threadId, title: c.title, action: 'wait', direction: 'wait',
+    addedMessages: 0, pushedMessages: 0, error: CODEX_INCOMPLETE_ERROR, session, accountStatus };
+  const localEntries = exportableEntries(shared, c);
+  let plan = buildTransferPlan({ conversation: c, localEntries,
+    codexMessages: scan.messages, session: { ...session, lastOrdinal: scan.lastOrdinal,
+      existingEndsWithNewline: scan.endsWithNewline }, stateFile });
+  plan.lastVerifiedAt = c.codexSyncLink?.lastVerifiedAt || null;
+  plan.accountStatus = accountStatus;
+  plan.accountKey = account?.status === 'ok' ? account.accountKey : null;
+  plan.session = { ...session, ...plan.session, lastOrdinal: scan.lastOrdinal, existingEndsWithNewline: scan.endsWithNewline };
+  if (overwriteDirection) plan = buildOverwritePlan({ plan, direction: overwriteDirection, localEntries, codexMessages: scan.messages });
+  const pending = readOperation(shared, c.id);
+  plan.recovery = Boolean(pending && pending.threadId === threadId);
+  if (pending?.finalSignature && plan.action !== 'conflict') {
+    const finalSignature = prefixHash([...plan.finalLocalHashes, ...plan.finalCodexHashes]);
+    plan.recovery = pending.finalSignature === finalSignature;
+  }
+  if (['push', 'overwrite-push'].includes(plan.action) && /\.zst$/i.test(session.rolloutPath)) {
+    plan.action = 'blocked'; plan.direction = 'blocked'; plan.pushedMessages = 0; plan.error = COMPRESSED_EXPORT_UNSUPPORTED;
+  }
+  if (issueToken && (['pull', 'push', 'conflict'].includes(plan.action) || plan.action === 'reconcile' && plan.recovery))
+    plan.token = syncTokens.issue(shared, plan);
+  return plan;
 }
 
-// Validate the last source prefix before appending. Source indexes on copied
-// rows also prevent duplicates if the history write succeeded but saving the
-// checkpoint failed. Native cursors and Camellia-only turns remain intact.
-async function syncDesktopConversation(shared, stateFile, conversationId, listedSession) {
+function publicSyncPlan(plan) {
+  const { pullMessages, pushMessages, replaceMessages, finalLocalHashes, finalCodexHashes, session, signature, baseSignature, accountKey, ...visible } = plan;
+  return { ...visible, rolloutPath: session?.rolloutPath || null, codexTitle: session?.title || null,
+    codexOrigin: session?.origin || null };
+}
+
+// Retain a small local log of actual actions. Previews never update the log or
+// move the conversation up the sidebar. Legacy links may lack codexSyncLink.
+function recordActivity(c, action, count = 0, error = null) {
+  const item = { at: Date.now(), action, count };
+  if (error) item.error = String(error).slice(0, 500);
+  const previous = c.codexSyncActivity || [];
+  if (item.error && previous[0]?.error === item.error) return false;
+  c.codexSyncActivity = [item, ...previous.slice(0, 4)];
+  return true;
+}
+
+async function setDesktopSyncPaused(shared, id, threadId, paused) {
+  return withImportLock(shared, threadId, () => {
+    const c = requireDesktopLink(shared, id, threadId);
+    if (Boolean(c.codexSyncPaused) !== paused) {
+      const previous = c.codexSyncActivity;
+      c.codexSyncPaused = paused;
+      recordActivity(c, paused ? 'pause' : 'resume');
+      try { shared.save(c); }
+      catch (error) { c.codexSyncPaused = !paused; c.codexSyncActivity = previous; throw error; }
+    }
+    return { id, threadId, paused };
+  });
+}
+
+function commitSyncPlan(shared, stateFile, plan) {
+  const c = shared.get(plan.id);
+  ensureLink(c, stateFile, plan.threadId, { createdBy: c.importedFrom === 'codex-desktop' ? 'import' : 'export',
+    accountKey: plan.accountKey });
+  c.codexSyncState = syncState(plan.finalLocalHashes, plan.finalCodexHashes);
+  const info = rolloutInfo(plan.session?.rolloutPath);
+  if (c.importedFrom === 'codex-desktop') {
+    const localHashes = localMessageHashes(shared, c, plan.threadId);
+    c.codexDesktopSync = { version: 1, messageCount: plan.finalCodexHashes.length,
+      prefixHash: prefixHash(plan.finalCodexHashes), localMessageCount: localHashes.length,
+      localPrefixHash: prefixHash(localHashes), rolloutBytes: info.rolloutBytes,
+      rolloutModifiedAt: info.rolloutModifiedAt, updatedAt: plan.session?.updatedAt || null, title: c.title };
+  } else {
+    c.importedFrom = 'camellia-export';
+    c.codexExportSync = { version: 1, threadId: plan.threadId,
+      localMessageCount: plan.finalLocalHashes.length, localPrefixHash: prefixHash(plan.finalLocalHashes),
+      codexMessageCount: plan.finalCodexHashes.length, codexPrefixHash: prefixHash(plan.finalCodexHashes) };
+    c.exportFormat = 'v3';
+  }
+  if (plan.addedMessages || plan.pushedMessages) c.updatedAt = shared.stamp();
+  shared.save(c);
+}
+
+async function applyPreparedDesktopSync(shared, stateFile, plan) {
+  if (['conflict', 'wait', 'review', 'blocked'].includes(plan.action)) throw new Error(plan.error || CODEX_CONFLICT_ERROR);
+  const c = shared.get(plan.id);
+  const pending = readOperation(shared, c.id);
+  const operationId = pending?.operationId || randomUUID();
+  writeOperation(shared, { operationId, conversationId: c.id, threadId: plan.threadId,
+    action: plan.action, signature: plan.signature, localSeq: c.seq,
+    finalSignature: prefixHash([...plan.finalLocalHashes, ...plan.finalCodexHashes]),
+    rolloutPath: plan.session?.rolloutPath, createdAt: pending?.createdAt || Date.now() });
+  try {
+    if (plan.action === 'overwrite-pull') {
+      shared.replaceHistoryFromSync(c, plan.replaceMessages.map((message, index) => ({
+        role: message.role, engine: 'codex', text: message.text, displayText: message.text, attachments: [], at: message.at,
+        codexDesktopSource: { threadId: plan.threadId, index, hash: messageHash(message) },
+      })));
+    } else if (plan.action === 'pull') {
+      for (const [offset, message] of plan.pullMessages.entries()) {
+        const index = plan.pullStart + offset;
+        shared.append(c, { role: message.role, engine: 'codex', text: message.text, displayText: message.text,
+          attachments: [], codexDesktopSource: { threadId: plan.threadId, index, hash: messageHash(message) } });
+      }
+    } else if (['push', 'overwrite-push'].includes(plan.action)) {
+      const result = await exportSessions(shared, stateFile, [c.id], () => {}, null, { pairLocked: true, syncPlan: plan });
+      if (!result.exported.length) throw new Error('Codex did not accept the synchronized messages.');
+    }
+    recordActivity(c, plan.action, plan.addedMessages || plan.pushedMessages);
+    commitSyncPlan(shared, stateFile, plan);
+    clearOperation(shared, c.id, operationId);
+    return { id: c.id, title: c.title, threadId: plan.threadId, messages: plan.finalCodexHashes.length,
+      addedMessages: plan.addedMessages, pushedMessages: plan.pushedMessages, replacedMessages: plan.replacedMessages || 0,
+      direction: plan.action === 'reconcile' ? 'sync' : plan.action, recovered: plan.recovery === true };
+  } catch (error) {
+    error.syncOperationId = operationId;
+    if (!error.persistence && shared.items.get(c.id) === c && recordActivity(c, 'error', 0, error.message))
+      shared.save(c);
+    throw error;
+  }
+}
+
+async function applyDesktopSync(shared, stateFile, conversationId, token, overwriteDirection = null) {
+  if (overwriteDirection && !['pull', 'push'].includes(overwriteDirection)) throw new Error('Choose Camellia or Codex as the overwrite source.');
+  const expected = syncTokens.take(shared, conversationId, token);
   const c = shared.get(conversationId);
-  if (shared.busy(c.id)) throw new Error('Wait for this conversation to finish or stop it before syncing.');
-  const rows = shared.rows(c);
-  const seq = c.seq;
-  const session = listedSession || listDesktopSessions(stateFile, { threadIds: [c.importThreadId] })[0]
+  const threadId = c.codexSyncLink?.threadId || c.importThreadId;
+  return withImportLock(shared, threadId, async () => {
+    const fresh = await prepareDesktopSync(shared, stateFile, conversationId, null, false, overwriteDirection);
+    const current = overwriteDirection
+      ? expected.action === 'conflict' && fresh.baseSignature === expected.signature
+      : fresh.signature === expected.signature && fresh.action === expected.action;
+    if (!current) throw new Error('This sync preview is stale because a conversation changed. Preview it again.');
+    return applyPreparedDesktopSync(shared, stateFile, fresh);
+  });
+}
+
+async function syncDesktopSession(shared, stateFile, conversationId, token) {
+  if (token) return applyDesktopSync(shared, stateFile, conversationId, token);
+  const c = shared.get(conversationId);
+  const threadId = c?.codexSyncLink?.threadId || c?.importThreadId;
+  if (!threadId) throw new Error('This conversation was not imported from the Codex desktop app');
+  return withImportLock(shared, threadId, async () => {
+    const plan = await prepareDesktopSync(shared, stateFile, conversationId, null, false);
+    return applyPreparedDesktopSync(shared, stateFile, plan);
+  });
+}
+
+async function listCodexSyncSessions(shared, stateFile, { includeCandidates = false } = {}) {
+  const sessions = await listDesktopSessionsDetailed(stateFile);
+  const byId = new Map(sessions.map(session => [session.id, session]));
+  const meta = shared.workspaces.sessionMeta();
+  const linked = [...shared.items.values()].filter(c => !c.internal && (c.codexSyncLink?.threadId || c.importThreadId));
+  const plans = [];
+  for (const conversation of linked) {
+    const threadId = conversation.codexSyncLink?.threadId || conversation.importThreadId;
+    let preview;
+    try {
+      const plan = await prepareDesktopSync(shared, stateFile, conversation.id, byId.get(threadId) || null);
+      preview = publicSyncPlan(plan);
+    } catch (error) {
+      preview = { id: conversation.id, threadId, action: 'review', direction: 'review',
+        addedMessages: 0, pushedMessages: 0, error: error.message };
+    }
+    if (shared.items.get(conversation.id) !== conversation ||
+        (conversation.codexSyncLink?.threadId || conversation.importThreadId) !== threadId) continue;
+    plans.push({ ...preview, title: conversationTitle(conversation, meta),
+      lastVerifiedAt: conversation.codexSyncLink?.lastVerifiedAt || null,
+      paused: conversation.codexSyncPaused === true, activity: conversation.codexSyncActivity || [] });
+  }
+  plans.sort((a, b) => (shared.items.get(b.id)?.updatedAt || 0) - (shared.items.get(a.id)?.updatedAt || 0));
+  const candidates = await listDesktopImportCandidatesDetailed(shared, stateFile, sessions);
+  return { sessions: plans, review: candidates.review, ...(includeCandidates ? { codex: [...candidates] } : {}) };
+}
+
+async function reconnectDesktopSession(shared, stateFile, threadId, conversationId) {
+  return withImportLock(shared, threadId, async () => {
+    const existing = linkedConversation(shared, threadId, stateFile);
+    if (existing && existing.id !== conversationId) throw new Error('Another Camellia conversation already owns this Codex link.');
+    const sessions = await listDesktopSessionsDetailed(stateFile, { threadIds: [threadId] });
+    const session = sessions[0];
+    if (!session?.importable) throw new Error('The Codex history is missing or unreadable.');
+    if (session.accountStatus && session.accountStatus !== 'current') throw new Error('Reconnect requires a conversation visible to the current ChatGPT account.');
+    const c = shared.get(conversationId);
+    const markerMatch = session.metaConversationId === c.id;
+    const legacyMatch = legacyExportThreadId(c.id) === session.id;
+    if (!markerMatch && !legacyMatch) throw new Error('The export record does not prove this conversation pairing.');
+    if (c.importThreadId && c.importThreadId !== threadId) throw new Error('This conversation is linked to a different Codex thread.');
+    const messages = await readRolloutMessages(session.rolloutPath, null, { allowIncomplete: false });
+    const plan = buildTransferPlan({ conversation: c, localEntries: exportableEntries(shared, c),
+      codexMessages: messages, session, stateFile });
+    if (plan.action === 'conflict' || !plan.localBase || plan.localBase !== plan.codexBase)
+      throw new Error('The two histories do not have a verified common prefix. Restore a separate copy instead.');
+    c.importedFrom = 'camellia-export';
+    ensureLink(c, stateFile, threadId, { createdBy: 'reconnect', evidence: markerMatch ? 'export-marker' : 'legacy-export-id',
+      accountKey: session.accountKey });
+    recordActivity(c, 'reconnect');
+    shared.save(c);
+    return { id: c.id, threadId };
+  });
+}
+
+async function restoreDesktopCopy(shared, stateFile, threadId) {
+  const sessions = await listDesktopSessionsDetailed(stateFile, { threadIds: [threadId] });
+  if (!sessions[0]) throw new Error('The Codex session is no longer available.');
+  if (sessions[0].accountStatus && sessions[0].accountStatus !== 'current')
+    throw new Error('Restore requires a conversation visible to the current ChatGPT account.');
+  const result = await importDesktopSessions(shared, stateFile, [threadId], () => {},
+    { sessions, allowExportCopy: true });
+  if (!result.imported.length) throw new Error(result.skipped[0]?.error || 'Could not restore the Codex copy.');
+  return result.imported[0];
+}
+
+function requireDesktopLink(shared, conversationId, threadId) {
+  const c = shared.get(conversationId);
+  if (!threadId || (c.codexSyncLink?.threadId || c.importThreadId) !== threadId)
+    throw new Error('The sync link changed. Refresh and try again.');
+  return c;
+}
+
+async function unlinkDesktopSession(shared, conversationId, expectedThreadId, deleteRemote = null) {
+  const c = shared.get(conversationId);
+  const threadId = expectedThreadId ?? (c.codexSyncLink?.threadId || c.importThreadId);
+  return withImportLock(shared, threadId, async () => {
+    requireDesktopLink(shared, conversationId, threadId);
+    if (deleteRemote) {
+      await deleteRemote();
+      if (shared.items.get(conversationId) !== c) return { id: conversationId };
+      requireDesktopLink(shared, conversationId, threadId);
+    }
+    for (const key of ['codexSyncLink', 'codexSyncState', 'codexDesktopSync', 'codexExportSync', 'codexPush',
+      'importThreadId', 'importedFrom', 'exportFormat', 'codexSyncActivity', 'codexSyncPaused']) delete c[key];
+    shared.rebuildCodexLinkIndex?.();
+    shared.save(c);
+    return { id: c.id };
+  });
+}
+
+async function codexThreadUrl(shared, stateFile, id, threadId, accountScope) {
+  if (typeof threadId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(threadId))
+    throw new Error('Invalid Codex thread ID.');
+  const scope = await accountScope?.read({ force: true });
+  const link = id ? requireDesktopLink(shared, id, threadId).codexSyncLink : null;
+  if (scope?.status !== 'ok' || !scope.visibleThreadIds.has(threadId)
+      || (link?.accountKey && link.accountKey !== scope.accountKey)
+      || (link?.profileKey && link.profileKey !== profileKey(stateFile)))
+    throw new Error('This Codex conversation is not visible to the current ChatGPT account. Sync is paused.');
+  return 'codex://threads/' + threadId;
+}
+
+async function branchDesktopSession(shared, stateFile, conversationId) {
+  const c = shared.get(conversationId);
+  const threadId = c.codexSyncLink?.threadId || c.importThreadId;
+  return withImportLock(shared, threadId, async () => {
+    const plan = await prepareDesktopSync(shared, stateFile, conversationId, null, false);
+    if (plan.action !== 'conflict') throw new Error('Create a branch only when the two histories have diverged.');
+    const session = linkedSession(stateFile, threadId);
+    const messages = await readRolloutMessages(session.rolloutPath, null, { allowIncomplete: false });
+    const branch = shared.create(c.currentEngine, c.workspaceId, 'Codex branch of ' + c.title, c.cwd);
+    for (const message of messages) shared.append(branch, { role: message.role, engine: 'codex', text: message.text,
+      displayText: message.text, attachments: [] });
+    branch.codexBranchOf = { conversationId: c.id, threadId, at: Date.now() };
+    shared.save(branch);
+    return { id: branch.id, threadId, messages: messages.length };
+  });
+}
+
+function linkedSession(stateFile, threadId) {
+  return listDesktopSessions(stateFile, { threadIds: [threadId] })[0]
     || withSnapshot(stateFile, db => {
       const r = db.prepare(`SELECT t.id, ${titleColumns}, t.cwd, t.source, t.rollout_path,
           COALESCE(t.updated_at_ms, t.updated_at * 1000) AS updatedAt,
           p.id AS projectId, p.name AS projectName, r.path AS projectPath FROM threads t
           LEFT JOIN projects p ON p.id = t.project_id LEFT JOIN project_roots r ON r.project_id = t.project_id AND r.position = 0
-          WHERE t.id = ?`).get(c.importThreadId);
+          WHERE t.id = ?`).get(threadId);
       return r ? { id: r.id, title: sessionTitle(r),
         updatedAt: r.updatedAt, ...rolloutInfo(r.rollout_path),
         project: r.projectId ? { id: r.projectId, name: r.projectName || '', path: cleanPath(r.projectPath || '') } : null,
       } : null;
     });
-  if (!session) throw new Error('The session no longer exists in the Codex desktop app');
-  const messages = await readRolloutMessages(session.rolloutPath);
-  if (shared.items.get(c.id) !== c || c.seq !== seq || shared.busy(c.id))
-    throw new Error('Conversation changed while syncing. Try again when it is idle.');
-  const hashes = messages.map(messageHash);
-  const saved = c.codexDesktopSync;
-  let count = 0;
-  if (saved) {
-    if (saved.version !== 1 || !Number.isSafeInteger(saved.messageCount) || saved.messageCount < 0
-        || saved.messageCount > messages.length || prefixHash(hashes.slice(0, saved.messageCount)) !== saved.prefixHash)
-      throw new Error('Codex history changed before the last import. Incremental sync stopped; Camellia history was kept.');
-    count = saved.messageCount;
-  } else {
-    // Legacy imports copied only role/text and had no source cursor. Their
-    // common leading messages establish the initial cursor; a local suffix is
-    // preserved, and all subsequent updates use the durable source checkpoint.
-    const history = rows.filter(row => !row.internal && ['user', 'assistant'].includes(row.role));
-    while (count < history.length && count < messages.length
-        && history[count].role === messages[count].role && history[count].text === messages[count].text) count++;
-    if (history.length && !count)
-      throw new Error('The original imported messages no longer match Codex. Incremental sync stopped; Camellia history was kept.');
-  }
-  const copied = new Map(rows.filter(row => row.codexDesktopSource?.threadId === c.importThreadId)
-    .map(row => [row.codexDesktopSource.index, row.codexDesktopSource.hash]));
-  while (copied.has(count)) {
-    if (copied.get(count) !== hashes[count])
-      throw new Error('Codex history changed during the last sync. Camellia history was kept.');
-    count++;
-  }
-  const addedMessages = messages.length - count;
-  for (let index = count; index < messages.length; index++) {
-    const message = messages[index];
-    shared.append(c, { role: message.role, engine: 'codex', text: message.text, displayText: message.text, attachments: [],
-      codexDesktopSource: { threadId: c.importThreadId, index, hash: hashes[index] } });
-  }
-  const titleChanged = Boolean(session.title && (!saved || saved.title !== session.title));
-  if (titleChanged) c.title = session.title.slice(0, 80);
-  const workspaceId = resolveWorkspace(shared, session.project);
-  if (workspaceId && c.workspaceId !== workspaceId) { c.workspaceId = workspaceId; shared.workspaces.recordContext(c.id, workspaceId, c.cwd); }
-  c.codexDesktopSync = checkpoint(session, messages.length, prefixHash(hashes));
-  if (addedMessages || titleChanged) c.updatedAt = shared.stamp();
-  shared.save(c);
-  return { id: c.id, title: c.title, messages: messages.length, addedMessages };
 }
 
 function textContent(role, text) {
@@ -429,22 +894,6 @@ function textContent(role, text) {
 function conversationTitle(conversation, meta) {
   return String(meta?.titles?.[conversation.id] || conversation.title || conversation.summary || 'Untitled conversation')
     .trim() || 'Untitled conversation';
-}
-
-function exportMessages(rows) {
-  return rows.filter(row => !row.internal && ['user', 'assistant'].includes(row.role) && typeof row.text === 'string' && row.text)
-    .map(row => ({ role: row.role, text: row.text, at: Number(row.at) || Date.now() }));
-}
-
-function exportRow(row) {
-  if (row.internal || !['user', 'assistant'].includes(row.role) || typeof row.text !== 'string' || !row.text) return null;
-  return { role: row.role, text: row.text, at: Number(row.at) || Date.now() };
-}
-
-function exportMessageCount(shared, conversation) {
-  let count = 0;
-  for (const row of shared.historyRows(conversation)) if (exportRow(row)) count++;
-  return count;
 }
 
 let exportOrdinal = 0;
@@ -461,7 +910,7 @@ const exportId = () => createHash('sha256').update([exportOrdinal, Math.random()
 // UserMessage item_completed record, then the canonical response items.
 const exportTurnId = () => randomUUID();
 
-function exportRolloutHeader(conversation, threadId, home, meta) {
+function exportRolloutHeader(conversation, threadId, home, meta, camelliaOrigin = true) {
   resetExportOrdinal();
   const title = conversationTitle(conversation, meta);
   const created = Number(conversation.createdAt) || Date.now();
@@ -471,100 +920,174 @@ function exportRolloutHeader(conversation, threadId, home, meta) {
     account_scoped: true, runtime_workspace_roots: [cwd], context_window: { window_id: threadId },
     originator: 'Codex Desktop', cli_version: '0.0.0', source: 'vscode',
     thread_source: 'user', model_provider: 'openai', history_mode: 'paginated',
+    ...(camelliaOrigin ? { [EXPORT_MARKER]: { version: 1, conversationId: conversation.id } } : {}),
   })];
   return { lines, createdAt: created, title, cwd };
 }
 
-async function writeRollout(plan, conversation, shared) {
+async function writeMessageRecords(output, plan, messages) {
   let bytes = 0, count = 0, firstUser = '', updated = plan.updatedAt || Date.now();
   const turns = [];
   let active = null;
+  let turnId = null;
+  let userItemId = null;
+  for (const message of messages) {
+    const at = Number.isFinite(message.at) ? message.at : Date.now();
+    if (message.role === 'user' || !turnId) {
+      turnId = exportTurnId();
+      userItemId = message.role === 'user' ? randomUUID() : null;
+      const startedAt = at;
+      const turnOrdinal = exportOrdinal;
+      output.write(exportRecord(new Date(at).toISOString(), 'event_msg', {
+        type: 'task_started', turn_attribution: { turn_id: turnId, turn_trigger: 'composer',
+          parent_turn_id: null, initiating_agent_path: null, root_turn_id: turnId },
+        turn_id: turnId, root_turn_id: turnId, started_at: Math.floor(at / 1000),
+        collaboration_mode_kind: 'default',
+      }));
+      output.write(exportRecord(new Date(at).toISOString(), 'turn_context', {
+        turn_id: turnId, root_turn_id: turnId, cwd: plan.cwd, approval_policy: 'on-request',
+        approvals_reviewer: 'user', sandbox_policy: 'workspace-write',
+        permission_profile: { type: 'disabled' }, active_permission_profile: { id: ':danger-full-access' },
+        model: plan.conversation.model || 'gpt-5', collaboration_mode: { mode: 'default',
+          settings: { model: plan.conversation.model || 'gpt-5', reasoning_effort: null, developer_instructions: null } },
+      }));
+      active = { turnId, startedAt, rolloutOrdinal: turnOrdinal, items: [] };
+      turns.push(active);
+    }
+    if (message.role === 'user' && !userItemId) userItemId = randomUUID();
+    const itemId = message.role === 'user' ? userItemId : 'msg_' + exportId();
+    const timestamp = new Date(at).toISOString();
+    const payload = message.role === 'user'
+      ? { type: 'message', id: itemId, role: 'user', content: textContent('user', message.text) }
+      : { type: 'message', status: 'completed', id: itemId, role: 'assistant',
+        content: [{ type: 'output_text', text: message.text, annotations: [], logprobs: [] }], phase: 'final_answer' };
+    payload.internal_chat_message_metadata_passthrough = { turn_id: turnId, create_time: at / 1000,
+      content_item_kinds: [message.role === 'user' ? 'user.text' : 'unknown'] };
+    const rolloutOrdinal = exportOrdinal++;
+    const line = JSON.stringify({ timestamp, ordinal: rolloutOrdinal, type: 'response_item', payload,
+      metadata: { retained_source: { id: { message_id: itemId, turn_id: turnId, role: message.role },
+        revision: 'retained_' + exportId(), complete: true }, client_authored: false,
+        user_input_order: message.role === 'user' ? 0 : 1 } }) + '\n';
+    if (!output.write(line)) await new Promise(done => output.once('drain', done));
+    if (message.role === 'user') {
+      output.write(exportRecord(timestamp, 'event_msg', { type: 'item_completed', thread_id: plan.threadId,
+        turn_id: turnId, item: { type: 'UserMessage', id: userItemId,
+          content: [{ type: 'text', text: message.text, text_elements: [] }] },
+        started_at_ms: at, completed_at_ms: at }));
+    }
+    if (message.role === 'assistant') {
+      output.write(exportRecord(timestamp, 'event_msg', { type: 'item_completed', thread_id: plan.threadId,
+        turn_id: turnId, item: { type: 'AgentMessage', id: itemId,
+          content: [{ type: 'Text', text: message.text }], phase: 'final_answer' },
+        started_at_ms: at, completed_at_ms: at }));
+      output.write(exportRecord(timestamp, 'event_msg', { type: 'task_complete', turn_id: turnId,
+        root_turn_id: turnId, last_agent_message: message.text,
+        started_at: Math.floor(active.startedAt / 1000), completed_at: Math.floor(at / 1000),
+        duration_ms: Math.max(0, at - active.startedAt) }));
+    }
+    if (active) active.items.push({
+      id: message.role === 'user' ? userItemId : itemId, role: message.role, text: message.text,
+      at, rolloutOrdinal,
+    });
+    bytes += Buffer.byteLength(line);
+    if (bytes > MAX_MESSAGE_BYTES) throw new Error('This conversation exceeds the 64 MiB Codex history limit');
+    if (!count && message.role === 'user') firstUser = message.text.slice(0, 200);
+    count++;
+    updated = at;
+  }
+  return { messageCount: count, firstUserMessage: firstUser, updatedAt: updated, turns, rolloutEndOrdinal: exportOrdinal };
+}
+
+function replacementRolloutPath(file, threadId) {
+  const started = Date.now();
+  for (let offset = 0; offset < 60; offset++) {
+    const filename = 'rollout-' + new Date(started + offset * 1000).toISOString()
+      .replace(/\.\d{3}Z$/, '').replace(/[:]/g, '-') + '-' + threadId + '.jsonl';
+    const candidate = path.join(path.dirname(file), filename);
+    if (!fs.existsSync(candidate)) return candidate;
+  }
+  throw new Error('Could not allocate a new Codex rollout while the current file is open.');
+}
+
+async function writeRollout(plan, conversation, shared) {
+  const messages = exportableEntries(shared, conversation);
   const temporary = plan.file + '.part';
   const output = fs.createWriteStream(temporary);
+  let result;
   try {
     await new Promise((resolve, reject) => {
       output.once('error', reject);
       output.once('finish', resolve);
       void (async () => {
         output.write(plan.lines.join(''));
-        let turnId = null;
-        let userItemId = null;
-        for (const row of shared.historyRows(conversation)) {
-          const message = exportRow(row);
-          if (!message) continue;
-          if (message.role === 'user' || !turnId) {
-            turnId = exportTurnId();
-            userItemId = message.role === 'user' ? randomUUID() : null;
-            const startedAt = message.at;
-            const turnOrdinal = exportOrdinal;
-            output.write(exportRecord(new Date(message.at).toISOString(), 'event_msg', {
-              type: 'task_started', turn_attribution: { turn_id: turnId, turn_trigger: 'composer',
-                parent_turn_id: null, initiating_agent_path: null, root_turn_id: turnId },
-              turn_id: turnId, root_turn_id: turnId, started_at: Math.floor(message.at / 1000),
-              collaboration_mode_kind: 'default',
-            }));
-            output.write(exportRecord(new Date(message.at).toISOString(), 'turn_context', {
-              turn_id: turnId, root_turn_id: turnId, cwd: plan.cwd, approval_policy: 'on-request',
-              approvals_reviewer: 'user', sandbox_policy: 'workspace-write',
-              permission_profile: { type: 'disabled' }, active_permission_profile: { id: ':danger-full-access' },
-              model: plan.conversation.model || 'gpt-5', collaboration_mode: { mode: 'default',
-                settings: { model: plan.conversation.model || 'gpt-5', reasoning_effort: null, developer_instructions: null } },
-            }));
-            active = { turnId, startedAt, rolloutOrdinal: turnOrdinal, items: [] };
-            turns.push(active);
-          }
-          if (message.role === 'user' && !userItemId) userItemId = randomUUID();
-          const itemId = message.role === 'user' ? userItemId : 'msg_' + exportId();
-          const timestamp = new Date(message.at).toISOString();
-          const payload = message.role === 'user'
-            ? { type: 'message', id: itemId, role: 'user', content: textContent('user', message.text) }
-            : { type: 'message', status: 'completed', id: itemId, role: 'assistant',
-              content: [{ type: 'output_text', text: message.text, annotations: [], logprobs: [] }], phase: 'final_answer' };
-          payload.internal_chat_message_metadata_passthrough = { turn_id: turnId, create_time: message.at / 1000,
-            content_item_kinds: [message.role === 'user' ? 'user.text' : 'unknown'] };
-          const rolloutOrdinal = exportOrdinal++;
-          const line = JSON.stringify({ timestamp, ordinal: rolloutOrdinal, type: 'response_item', payload,
-            metadata: { retained_source: { id: { message_id: itemId, turn_id: turnId, role: message.role },
-              revision: 'retained_' + exportId(), complete: true }, client_authored: false,
-              user_input_order: message.role === 'user' ? 0 : 1 } }) + '\n';
-          if (!output.write(line)) await new Promise(done => output.once('drain', done));
-          if (message.role === 'user') {
-            output.write(exportRecord(timestamp, 'event_msg', { type: 'item_completed', thread_id: plan.threadId,
-              turn_id: turnId, item: { type: 'UserMessage', id: userItemId,
-                content: [{ type: 'text', text: message.text, text_elements: [] }] },
-              started_at_ms: message.at, completed_at_ms: message.at }));
-          }
-          if (message.role === 'assistant') {
-            output.write(exportRecord(timestamp, 'event_msg', { type: 'item_completed', thread_id: plan.threadId,
-              turn_id: turnId, item: { type: 'AgentMessage', id: itemId,
-                content: [{ type: 'Text', text: message.text }], phase: 'final_answer' },
-              started_at_ms: message.at, completed_at_ms: message.at }));
-            output.write(exportRecord(timestamp, 'event_msg', { type: 'task_complete', turn_id: turnId,
-              root_turn_id: turnId, last_agent_message: message.text,
-              started_at: Math.floor(active.startedAt / 1000), completed_at: Math.floor(message.at / 1000),
-              duration_ms: Math.max(0, message.at - active.startedAt) }));
-          }
-          if (active) active.items.push({
-            id: message.role === 'user' ? userItemId : itemId, role: message.role, text: message.text,
-            at: message.at, rolloutOrdinal,
-          });
-          bytes += Buffer.byteLength(line);
-          if (bytes > MAX_MESSAGE_BYTES) throw new Error('This conversation exceeds the 64 MiB Codex history limit');
-          if (!count && message.role === 'user') firstUser = message.text.slice(0, 200);
-          count++;
-          updated = message.at;
-        }
-        if (!count) throw new Error('This conversation has no user or assistant text to export');
+        result = await writeMessageRecords(output, plan, messages);
+        if (!result.messageCount) throw new Error('This conversation has no user or assistant text to export');
         output.end();
       })().catch(reject);
     });
-    fs.renameSync(temporary, plan.file);
+    if (plan.backupFile) {
+      fs.mkdirSync(path.dirname(plan.backupFile), { recursive: true });
+      fs.copyFileSync(plan.file, plan.backupFile, fs.constants.COPYFILE_EXCL);
+    }
+    try { fs.renameSync(temporary, plan.file); }
+    catch (error) {
+      if (plan.mode !== 'overwrite' || !['EPERM', 'EBUSY'].includes(error.code)) throw error;
+      // Windows can permit reading and writing a rollout while denying its
+      // replacement. Keep that file intact and switch the thread to a new one.
+      const replacement = replacementRolloutPath(plan.file, plan.threadId);
+      fs.renameSync(temporary, replacement);
+      plan.previousRolloutPath = plan.file;
+      plan.file = replacement;
+    }
   } catch (error) {
     output.destroy();
     try { fs.rmSync(temporary, { force: true }); } catch {}
     throw error;
   }
-  return { messageCount: count, firstUserMessage: firstUser, updatedAt: updated, turns, rolloutEndOrdinal: exportOrdinal };
+  const info = fs.statSync(plan.file);
+  return { ...result, hashes: messages.map(messageHash), rolloutBytes: info.size, rolloutModifiedAt: info.mtimeMs };
+}
+
+async function writeAppendedRollout(plan, messages) {
+  if (!messages.length) throw new Error('No new messages to append');
+  resetExportOrdinal((Number.isSafeInteger(plan.lastOrdinal) ? plan.lastOrdinal : -1) + 1);
+  const temporary = plan.file + '.append.part';
+  const output = fs.createWriteStream(temporary);
+  let result;
+  try {
+    await new Promise((resolve, reject) => {
+      output.once('error', reject);
+      output.once('finish', resolve);
+      void (async () => {
+        if (!plan.existingEndsWithNewline) output.write('\n');
+        result = await writeMessageRecords(output, plan, messages);
+        output.end();
+      })().catch(reject);
+    });
+    const fd = fs.openSync(plan.file, 'r+');
+    const originalSize = fs.fstatSync(fd).size;
+    let position = originalSize;
+    try {
+      const readFd = fs.openSync(temporary, 'r');
+      try {
+        const buffer = Buffer.allocUnsafe(1024 * 1024);
+        let bytesRead;
+        while ((bytesRead = fs.readSync(readFd, buffer, 0, buffer.length, null)) > 0) {
+          fs.writeSync(fd, buffer, 0, bytesRead, position);
+          position += bytesRead;
+        }
+      } finally { fs.closeSync(readFd); }
+      if (typeof fs.fsyncSync === 'function') fs.fsyncSync(fd);
+    } catch (error) {
+      try { fs.ftruncateSync(fd, originalSize); } catch {}
+      throw error;
+    } finally { fs.closeSync(fd); }
+    const info = fs.statSync(plan.file);
+    return { ...result, hashes: messages.map(messageHash), rolloutBytes: info.size, rolloutModifiedAt: info.mtimeMs };
+  } finally {
+    output.destroy();
+    try { fs.rmSync(temporary, { force: true }); } catch {}
+  }
 }
 
 function exportPlan(shared, ids, home, meta = shared.workspaces.sessionMeta()) {
@@ -591,13 +1114,14 @@ function exportPlan(shared, ids, home, meta = shared.workspaces.sessionMeta()) {
     // Codex resolves rollouts by UUID. Earlier Camellia exports used a 32-hex
     // digest, which the desktop can list but cannot resume. Migrate those
     // exports to a UUID while keeping the Camellia conversation identity.
+    const camelliaOrigin = history.importedFrom !== 'codex-desktop';
     const legacyExportId = conversation.importedFrom === 'camellia-export'
       && /^[0-9a-f]{32}$/i.test(conversation.importThreadId || '');
     const threadId = legacyExportId ? randomUUID() : (conversation.importThreadId || randomUUID());
     if (occupied.has(threadId) && threadId !== conversation.importThreadId)
       throw new Error('Two selected conversations map to the same Codex thread. Import one before exporting the other.');
     occupied.add(threadId);
-    const rollout = exportRolloutHeader(conversation, threadId, home, meta);
+    const rollout = exportRolloutHeader(conversation, threadId, home, meta, camelliaOrigin);
     const dir = path.join(home, 'sessions', new Date(rollout.createdAt).toISOString().slice(0, 4),
       String(new Date(rollout.createdAt).getUTCMonth() + 1).padStart(2, '0'),
       String(new Date(rollout.createdAt).getUTCDate()).padStart(2, '0'));
@@ -615,7 +1139,7 @@ function exportPlan(shared, ids, home, meta = shared.workspaces.sessionMeta()) {
       desktopProjectPath: workspace?.path ? cleanPath(workspace.path) : null,
       appServerProjectId: desktopIds.appServerId || null,
       oldThreadId: legacyExportId ? history.importThreadId : null,
-      existing: Boolean(history.importThreadId), ...rollout,
+      existing: Boolean(history.importThreadId), camelliaOrigin, ...rollout,
       dir, file: path.join(dir, filename) });
   }
   return plans;
@@ -876,9 +1400,10 @@ function removeDesktopCatalogEntries(homeDir, legacyIds) {
   }
 }
 
-function listCamelliaExportSessions(shared) {
+function listCamelliaExportSessions(shared, { unlinkedOnly = false } = {}) {
   const meta = shared.workspaces.sessionMeta();
-  const conversations = [...shared.items.values()].filter(conversation => !meta.archived[conversation.id]);
+  const conversations = [...shared.items.values()].filter(conversation => !conversation.internal && !meta.archived[conversation.id]
+    && !(unlinkedOnly && (conversation.codexSyncLink?.threadId || conversation.importThreadId)));
   const candidates = conversations
     .map(conversation => {
       try {
@@ -889,6 +1414,7 @@ function listCamelliaExportSessions(shared) {
           || meta.workspaces.find(item => item.path && pathKey(item.path) === pathKey(conversation.cwd));
         return { id: conversation.id, title: conversationTitle(conversation, meta), engine: conversation.engine || 'shared',
           workspaceId: workspace?.id || workspaceId, cwd: workspace?.path || conversation.cwd || null, updatedAt: conversation.updatedAt || 0,
+          busy: Boolean(shared.busy?.(conversation.id)),
           imported: Boolean(conversation.importThreadId), preview: String(first).replace(/\s+/g, ' ').slice(0, 160) };
       } catch { return null; }
     }).filter(Boolean).sort((a, b) => b.updatedAt - a.updatedAt);
@@ -904,6 +1430,9 @@ function stateBackup(home, stateFile) {
   try {
     fs.mkdirSync(dir, { recursive: true });
     for (const suffix of ['', '-wal']) if (fs.existsSync(stateFile + suffix)) fs.copyFileSync(stateFile + suffix, base + suffix);
+    const historyFile = path.join(home, 'thread_history_1.sqlite');
+    for (const suffix of ['', '-wal']) if (fs.existsSync(historyFile + suffix))
+      fs.copyFileSync(historyFile + suffix, path.join(dir, 'thread_history_1.sqlite' + suffix));
     if (fs.existsSync(stateFile + '-shm')) {
       try { fs.copyFileSync(stateFile + '-shm', base + '-shm'); } catch {}
     }
@@ -946,6 +1475,20 @@ function threadDefaults(db, plan, existing) {
     recency_at: Math.floor(plan.updatedAt / 1000), recency_at_ms: plan.updatedAt, is_pinned: existing?.is_pinned ?? 0,
     model: plan.conversation.model || null,
   };
+  if (existing) {
+    // Refreshing a Codex-origin thread must keep its original provenance and
+    // statistics. Camellia-origin exports keep source/cli_version as the
+    // interactive desktop signature used by thread/list.
+    if (!plan.camelliaOrigin) {
+      for (const column of ['source', 'cli_version', 'thread_source', 'history_mode']) {
+        if (existing[column] !== undefined && existing[column] !== null && existing[column] !== '') values[column] = existing[column];
+      }
+    }
+    if (existing.tokens_used !== undefined && existing.tokens_used !== null) values.tokens_used = existing.tokens_used;
+    if (existing.first_user_message) values.first_user_message = existing.first_user_message;
+    if (existing.preview) values.preview = existing.preview;
+    if (existing.has_user_event && plan.mode === 'refresh') values.has_user_event = existing.has_user_event;
+  }
   // SQLite bindings accept only null, numbers, strings and buffers. Rows read
   // from node:sqlite are null-prototype objects; copying them wholesale can
   // also carry values that the driver cannot bind. Preserve only known scalar
@@ -1039,7 +1582,7 @@ function writeStateIndex(stateFile, plans, projects, home) {
   if (!fs.existsSync(stateFile)) throw new Error('The local Codex database is unavailable.');
   for (const plan of plans) {
     const existing = findThread(stateFile, plan.threadId);
-    if (existing && existing.rollout_path) plan.file = cleanPath(existing.rollout_path);
+    if (existing && existing.rollout_path && !plan.previousRolloutPath) plan.file = cleanPath(existing.rollout_path);
   }
   const backup = stateBackup(home, stateFile);
   const db = new DatabaseSync(stateFile);
@@ -1085,35 +1628,34 @@ function writeStateIndex(stateFile, plans, projects, home) {
   }
 }
 
+function historyProjectionReady(home) {
+  const file = path.join(home, 'thread_history_1.sqlite');
+  if (!fs.existsSync(file)) return false;
+  try {
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      return ['_sqlx_migrations', 'thread_turns', 'thread_items', 'thread_history_projection_state']
+        .every(table => tableExists(db, table));
+    } finally { db.close(); }
+  } catch { return false; }
+}
+
 function writeHistoryProjection(home, plans) {
   const file = path.join(home, 'thread_history_1.sqlite');
-  if (!fs.existsSync(file)) {
-    const db = new DatabaseSync(file);
-    try {
-      db.exec(`CREATE TABLE IF NOT EXISTS thread_turns (
-        thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, rollout_ordinal INTEGER NOT NULL,
-        status TEXT NOT NULL, error_json TEXT, started_at INTEGER, completed_at INTEGER,
-        duration_ms INTEGER, first_user_item_id TEXT, final_agent_item_id TEXT,
-        rollout_byte_offset INTEGER, rollout_end_ordinal INTEGER, rollout_end_byte_offset INTEGER,
-        root_turn_id TEXT, client_turn_id TEXT, PRIMARY KEY (thread_id, turn_id))`);
-      db.exec(`CREATE TABLE IF NOT EXISTS thread_items (
-        thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, item_id TEXT NOT NULL,
-        rollout_ordinal INTEGER NOT NULL, created_at_ms INTEGER NOT NULL, item_json TEXT NOT NULL,
-        item_type TEXT NOT NULL DEFAULT '', updated_at_ordinal INTEGER NOT NULL DEFAULT 0,
-        started_at_ms INTEGER, completed_at_ms INTEGER, PRIMARY KEY (thread_id, turn_id, item_id))`);
-      db.exec(`CREATE TABLE IF NOT EXISTS thread_history_projection_state (
-        thread_id TEXT PRIMARY KEY, next_rollout_byte_offset INTEGER NOT NULL,
-        next_rollout_ordinal INTEGER NOT NULL, items_revision TEXT, items_revision_byte_offset INTEGER)`);
-    } finally { db.close(); }
-  }
+  if (!fs.existsSync(file)) return { updated: false, reason: 'Codex has not initialized its history database for this profile.' };
   const db = new DatabaseSync(file);
   try {
     db.exec('PRAGMA busy_timeout = 5000');
     db.exec('BEGIN IMMEDIATE');
     try {
       for (const plan of plans) {
-        db.prepare('DELETE FROM thread_turns WHERE thread_id = ?').run(plan.threadId);
-        db.prepare('DELETE FROM thread_items WHERE thread_id = ?').run(plan.threadId);
+        if (!(plan.turns || []).length) continue;
+        // Incremental exports append turns to an existing rollout; never erase
+        // projected tool turns already owned by Codex.
+        if (plan.mode !== 'append') {
+          db.prepare('DELETE FROM thread_turns WHERE thread_id = ?').run(plan.threadId);
+          db.prepare('DELETE FROM thread_items WHERE thread_id = ?').run(plan.threadId);
+        }
         if (plan.oldThreadId) {
           db.prepare('DELETE FROM thread_turns WHERE thread_id = ?').run(plan.oldThreadId);
           db.prepare('DELETE FROM thread_items WHERE thread_id = ?').run(plan.oldThreadId);
@@ -1125,7 +1667,7 @@ function writeHistoryProjection(home, plans) {
           const assistantItem = [...turn.items].reverse().find(item => item.role === 'assistant');
           const completed = turn.items.length ? turn.items[turn.items.length - 1].at : turn.startedAt;
           const turnOrdinal = turn.rolloutOrdinal ?? ordinal++;
-          db.prepare(`INSERT INTO thread_turns (thread_id, turn_id, rollout_ordinal, status, started_at,
+          db.prepare(`INSERT OR REPLACE INTO thread_turns (thread_id, turn_id, rollout_ordinal, status, started_at,
               completed_at, duration_ms, first_user_item_id, final_agent_item_id, root_turn_id)
             VALUES (?, ?, ?, 'completed', ?, ?, ?, ?, ?, ?)`).run(plan.threadId, turn.turnId, turnOrdinal,
             Math.floor(turn.startedAt / 1000), Math.floor(completed / 1000), Math.max(0, Math.floor((completed - turn.startedAt) / 1000)),
@@ -1135,7 +1677,7 @@ function writeHistoryProjection(home, plans) {
             const itemJson = item.role === 'user'
               ? { type: 'userMessage', id: item.id, content: [{ type: 'text', text: item.text, text_elements: [] }] }
               : { type: 'agentMessage', id: item.id, text: item.text, phase: 'final_answer', memoryCitation: null, delivery: null, questions: null };
-            db.prepare(`INSERT INTO thread_items (thread_id, turn_id, item_id, rollout_ordinal, created_at_ms,
+            db.prepare(`INSERT OR REPLACE INTO thread_items (thread_id, turn_id, item_id, rollout_ordinal, created_at_ms,
                 item_json, item_type, updated_at_ordinal, started_at_ms, completed_at_ms)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(plan.threadId, turn.turnId, item.id, itemOrdinal,
               item.at, JSON.stringify(itemJson), item.role === 'user' ? 'userMessage' : 'agentMessage', itemOrdinal, item.at, item.at);
@@ -1143,7 +1685,9 @@ function writeHistoryProjection(home, plans) {
         }
         db.prepare('DELETE FROM thread_history_projection_state WHERE thread_id = ?').run(plan.threadId);
         db.prepare(`INSERT INTO thread_history_projection_state (thread_id, next_rollout_byte_offset, next_rollout_ordinal)
-          VALUES (?, ?, ?)`).run(plan.threadId, Math.floor(plan.createdAt / 1000), (plan.turns || []).length);
+          VALUES (?, ?, ?)`).run(plan.threadId,
+          plan.mode === 'append' ? (plan.rolloutBytes ?? Math.floor(plan.createdAt / 1000)) : Math.floor(plan.createdAt / 1000),
+          plan.mode === 'append' ? (plan.rolloutEndOrdinal ?? plan.turns.length) : (plan.turns || []).length);
       }
       db.exec('COMMIT');
       return { updated: true };
@@ -1154,8 +1698,59 @@ function writeHistoryProjection(home, plans) {
   } finally { db.close(); }
 }
 
-async function exportSessions(shared, stateFile, ids, log = () => {}, onProgress) {
+async function prepareExistingExportPlan(shared, plan, stateRow, syncPlan = null) {
+  const c = shared.get(plan.conversation.id);
+  const threadId = plan.threadId;
+  const resolvedRollout = rolloutInfo(plan.file).rolloutPath;
+  if (/\.zst$/i.test(resolvedRollout)) throw new Error(COMPRESSED_EXPORT_UNSUPPORTED);
+  plan.file = resolvedRollout;
+  plan.dir = path.dirname(plan.file);
+  const scan = await scanRollout(plan.file, { allowIncomplete: false });
+  const entries = exportableEntries(shared, c);
+  plan.existingRollout = true;
+  plan.originalBytes = fs.statSync(plan.file).size;
+  plan.lastOrdinal = scan.lastOrdinal;
+  plan.existingEndsWithNewline = scan.endsWithNewline;
+  plan.existingCount = scan.messages.length;
+  plan.mode = 'refresh';
+  plan.turns = [];
+  plan.messageCount = scan.messages.length;
+  plan.updatedAt = Number(stateRow.updated_at_ms ?? (stateRow.updated_at ? stateRow.updated_at * 1000 : 0)) || plan.updatedAt;
+  if (!plan.title) plan.title = plan.conversation.title;
+
+  const transfer = buildTransferPlan({ conversation: c, localEntries: entries, codexMessages: scan.messages,
+    session: { id: threadId, rolloutPath: plan.file, rolloutBytes: plan.originalBytes,
+      rolloutModifiedAt: fs.statSync(plan.file).mtimeMs } });
+  if (syncPlan?.action === 'overwrite-push') {
+    if (transfer.action !== 'conflict' || transfer.signature !== syncPlan.baseSignature)
+      throw new Error('This sync preview is stale because a conversation changed. Preview it again.');
+    plan.mode = 'overwrite';
+    plan.transfer = syncPlan;
+  } else {
+    if (transfer.action === 'conflict') throw new Error(CODEX_CONFLICT_ERROR);
+    if (transfer.action === 'pull') throw new Error('Codex has newer messages for this conversation. Import them before exporting again.');
+    plan.transfer = transfer;
+    if (transfer.action === 'push') {
+      plan.mode = 'append';
+      plan.appendMessages = transfer.pushMessages;
+      plan.pushedRows = transfer.pushMessages.map(entry => [entry.seq, messageHash(entry)]);
+    }
+  }
+  plan.transfer.accountKey = plan.accountKey || null;
+  plan.localHashes = plan.transfer.finalLocalHashes;
+  plan.finalHashes = plan.transfer.finalCodexHashes;
+  plan.syncSnapshot = { localMessageCount: plan.transfer.finalLocalHashes.length,
+    localPrefixHash: prefixHash(plan.transfer.finalLocalHashes), codexMessageCount: plan.transfer.finalCodexHashes.length,
+    codexPrefixHash: prefixHash(plan.transfer.finalCodexHashes) };
+}
+
+function assertExportIdle(shared, ids) {
+  if (ids.some(id => shared.busy?.(id))) throw new Error('Wait for each selected conversation to finish before exporting.');
+}
+
+async function exportSessionsUnlocked(shared, stateFile, ids, log = () => {}, onProgress, { syncPlan = null } = {}) {
   if (exportInProgress.has(shared)) throw new Error('A Codex session export is already running.');
+  assertExportIdle(shared, ids);
   exportInProgress.add(shared);
   try {
     if (!fs.existsSync(stateFile)) throw new Error('The local Codex database is unavailable.');
@@ -1177,20 +1772,31 @@ async function exportSessions(shared, stateFile, ids, log = () => {}, onProgress
       if (!ids.length) throw new Error('The selected conversations are archived in Camellia.');
       plans = exportPlan(shared, ids, home, meta);
       if (!plans.length) throw new Error('Select at least one Camellia conversation to export.');
-      rows = state.prepare(`SELECT id, rollout_path FROM threads WHERE id IN (${plans.map(() => '?').join(', ')})`)
+      rows = state.prepare(`SELECT * FROM threads WHERE id IN (${plans.map(() => '?').join(', ')})`)
         .all(...plans.map(plan => plan.threadId));
       const oldIds = plans.map(plan => plan.oldThreadId).filter(Boolean);
       if (oldIds.length) {
-        const oldRows = state.prepare(`SELECT id, rollout_path FROM threads WHERE id IN (${oldIds.map(() => '?').join(', ')})`)
+        const oldRows = state.prepare(`SELECT * FROM threads WHERE id IN (${oldIds.map(() => '?').join(', ')})`)
           .all(...oldIds);
         rows.push(...oldRows);
       }
     } finally { state.close(); }
+    const account = await desktopAccountScope(stateFile);
+    for (const plan of plans) {
+      if (plan.existing && account) {
+        const linkedAccount = plan.conversation.codexSyncLink?.accountKey;
+        if (account.status !== 'ok')
+          throw new Error('Could not verify the current ChatGPT account. Export is paused.');
+        if (linkedAccount && account.accountKey && linkedAccount !== account.accountKey || !account.visibleThreadIds.has(plan.threadId))
+          throw new Error('This Codex conversation is not visible to the current ChatGPT account. Export is paused.');
+      }
+      plan.accountKey = account?.status === 'ok' ? account.accountKey : null;
+    }
     const rowsById = new Map(rows.map(row => [row.id, row]));
     const sessionsRoot = normalizedPath(path.join(home, 'sessions'));
-    // Refresh must write back to the rollout path Codex already has on disk.
-    // Otherwise the index keeps pointing at the old file while a new file is
-    // written, and Codex resumes stale or missing history.
+    // Refresh normally writes back to the rollout path Codex already has on
+    // disk. A confirmed overwrite can switch to its completed replacement later
+    // when Windows denies replacement of the occupied original.
     for (const plan of plans) {
       const existingPath = rowsById.get(plan.threadId)?.rollout_path;
       if (!existingPath) continue;
@@ -1215,26 +1821,74 @@ async function exportSessions(shared, stateFile, ids, log = () => {}, onProgress
     // A legacy digest ID cannot be resolved by Codex, so it is safe to replace
     // without checking for messages the desktop appended to that unusable file.
     for (const plan of plans) if (plan.oldThreadId) rowsById.delete(plan.oldThreadId);
-    if (ids.some(id => shared.busy?.(id))) throw new Error('Wait for each selected conversation to finish before exporting.');
+    // The selected conversation can start another turn during the account check.
+    assertExportIdle(shared, ids);
     for (const plan of plans) {
-      const existing = findThread(stateFile, plan.threadId);
-      if (!existing?.rollout_path) continue;
-      const current = normalizedPath(existing.rollout_path);
-      if (!pathInside(sessionsRoot, current))
-        throw new Error('Codex has an existing thread with this ID outside its sessions directory. Export stopped.');
-      // Refreshing an existing imported or exported thread must never discard
-      // messages Codex appended after the last transfer.
-      let existingCount = 0;
-      await readRolloutMessages(existing.rollout_path, () => { existingCount++; });
-      if (existingCount > exportMessageCount(shared, plan.conversation))
-        throw new Error('Codex has newer messages for this conversation. Import them before exporting again.');
+      const row = rowsById.get(plan.threadId);
+      if (row?.rollout_path && !plan.oldThreadId) await prepareExistingExportPlan(shared, plan, row, syncPlan);
+      else plan.mode = 'create';
+      if (syncPlan?.action === 'push' && plan.threadId === syncPlan.threadId
+          && (plan.transfer?.signature !== syncPlan.signature || plan.transfer?.action !== 'push'))
+        throw new Error('This sync preview is stale because a conversation changed. Preview it again.');
     }
     const written = [];
     try {
       for (const [index, plan] of plans.entries()) {
         fs.mkdirSync(plan.dir, { recursive: true });
-        Object.assign(plan, await writeRollout(plan, plan.conversation, shared));
-        written.push(plan.file);
+        if (plan.mode === 'create' || plan.mode === 'overwrite') {
+          if (plan.mode === 'overwrite') {
+            if (!historyProjectionReady(home))
+              throw new Error('Codex has not initialized a compatible history database. Open the thread in Codex, then preview the sync again.');
+            const before = await scanRollout(plan.file, { allowIncomplete: false });
+            if (fs.statSync(plan.file).size !== plan.originalBytes
+                || prefixHash(before.messages.map(messageHash)) !== plan.transfer.sourceCodexPrefixHash)
+              throw new Error('Codex history changed after the sync preview. No messages were overwritten.');
+            plan.backupFile = path.join(backupPath(home), 'rollouts', randomUUID() + '.jsonl');
+          }
+          Object.assign(plan, await writeRollout(plan, plan.conversation, shared));
+          if (plan.previousRolloutPath) {
+            try {
+              const before = await scanRollout(plan.previousRolloutPath, { allowIncomplete: false });
+              if (fs.statSync(plan.previousRolloutPath).size !== plan.originalBytes
+                  || prefixHash(before.messages.map(messageHash)) !== plan.transfer.sourceCodexPrefixHash)
+                throw new Error('Codex history changed after the sync preview. No messages were overwritten.');
+            } catch (error) {
+              try { fs.rmSync(plan.file, { force: true }); } catch {}
+              throw error;
+            }
+          }
+          if (plan.mode === 'create') written.push(plan.file);
+          if (plan.camelliaOrigin) {
+            plan.finalHashes = plan.hashes;
+            plan.localHashes = plan.hashes;
+            plan.syncSnapshot = { localMessageCount: plan.hashes.length, localPrefixHash: prefixHash(plan.hashes),
+              codexMessageCount: plan.hashes.length, codexPrefixHash: prefixHash(plan.hashes) };
+          }
+          if (plan.mode === 'create') plan.transfer = { id: plan.conversation.id, threadId: plan.threadId,
+            action: 'reconcile', accountKey: plan.accountKey, addedMessages: 0, pushedMessages: 0,
+            finalLocalHashes: plan.hashes, finalCodexHashes: plan.hashes };
+        } else if (plan.mode === 'append') {
+          if (!historyProjectionReady(home))
+            throw new Error('Codex has not initialized a compatible history database. Open the thread in Codex, then preview the sync again.');
+          const before = await scanRollout(plan.file, { allowIncomplete: false });
+          if (fs.statSync(plan.file).size !== plan.originalBytes
+              || prefixHash(before.messages.map(messageHash)) !== plan.transfer.sourceCodexPrefixHash)
+            throw new Error('Codex history changed after the sync preview. No messages were appended.');
+          if (!syncPlan) {
+            plan.operationId = randomUUID();
+            writeOperation(shared, { operationId: plan.operationId, conversationId: plan.conversation.id,
+              threadId: plan.threadId, action: 'push', signature: plan.transfer.signature,
+              localSeq: plan.conversation.seq, rolloutPath: plan.file, createdAt: Date.now(),
+              finalSignature: prefixHash([...plan.transfer.finalLocalHashes, ...plan.transfer.finalCodexHashes]) });
+          }
+          Object.assign(plan, await writeAppendedRollout(plan, plan.appendMessages));
+          plan.messageCount = plan.finalHashes.length;
+        } else {
+          plan.rolloutBytes = plan.originalBytes;
+          try { plan.rolloutModifiedAt = fs.statSync(plan.file).mtimeMs; } catch {}
+          plan.rolloutEndOrdinal = plan.lastOrdinal;
+          plan.messageCount = plan.existingCount;
+        }
         // The old rollout is retained as a backup when a legacy digest ID is
         // migrated. The index row is replaced by the new UUID below.
         onProgress?.({ phase: 'codex-export', files: index + 1, totalFiles: plans.length, percent: Math.round((index + 1) / plans.length * 100) });
@@ -1249,27 +1903,56 @@ async function exportSessions(shared, stateFile, ids, log = () => {}, onProgress
       const index = writeStateIndex(stateFile, plans, selectedProjects, home);
       let history = { updated: false };
       try { history = writeHistoryProjection(home, plans); }
-      catch (error) { log('Could not update Codex history projection: ' + error.message); }
+      catch (error) { history = { updated: false, error: error.message }; log('Could not update Codex history projection: ' + error.message); }
       let desktopState = { updated: false };
       try {
         desktopState.global = updateDesktopGlobalState(home, plans);
       }
-      catch (error) { log('Could not update Codex desktop route state: ' + error.message); }
+      catch (error) { desktopState.global = { updated: false, error: error.message }; log('Could not update Codex desktop route state: ' + error.message); }
       try {
         desktopState.catalog = removeDesktopCatalogEntries(home,
           new Set(plans.map(plan => plan.oldThreadId).filter(Boolean)));
       }
-      catch (error) { log('Could not remove stale Codex catalog entries: ' + error.message); }
-      for (const plan of plans) if (!plan.conversation.importThreadId || plan.oldThreadId
-          || !plan.conversation.exportFormat) {
+      catch (error) { desktopState.catalog = { updated: false, error: error.message }; log('Could not remove stale Codex catalog entries: ' + error.message); }
+      for (const plan of plans) {
+        const verified = await scanRollout(plan.file, { allowIncomplete: false });
+        if (prefixHash(verified.messages.map(messageHash)) !== prefixHash(plan.finalHashes))
+          throw new Error('Codex history verification failed. The sync operation was retained for recovery.');
+      }
+      for (const plan of plans) {
         const current = shared.get(plan.conversation.id);
+        if (!current) continue;
         // An imported Codex thread keeps its source marker; only Camellia's
         // own exports use `camellia-export`.
-        if (!current.importThreadId || current.importedFrom === 'camellia-export') current.importedFrom = 'camellia-export';
+        if (current.importedFrom !== 'codex-desktop') current.importedFrom = 'camellia-export';
         current.importThreadId = plan.threadId;
-        current.exportFormat = 'v2';
+        current.exportFormat = 'v3';
         current.exportedAt = Date.now();
-        shared.save(current);
+        if (plan.camelliaOrigin && plan.syncSnapshot) {
+          current.codexExportSync = { version: 1, threadId: plan.threadId, ...plan.syncSnapshot };
+          delete current.codexDesktopSync;
+          delete current.codexPush;
+        } else if (!plan.camelliaOrigin) {
+          if (plan.pushedRows?.length) {
+            const prior = current.codexPush?.threadId === plan.threadId ? current.codexPush.rows || [] : [];
+            current.codexPush = { version: 1, threadId: plan.threadId, rows: [...prior, ...plan.pushedRows] };
+          }
+          if (plan.finalHashes && plan.localHashes) {
+            const info = rolloutInfo(plan.file);
+            current.codexDesktopSync = { version: 1, messageCount: plan.finalHashes.length,
+              prefixHash: prefixHash(plan.finalHashes),
+              localMessageCount: plan.localHashes.length, localPrefixHash: prefixHash(plan.localHashes),
+              rolloutBytes: info.rolloutBytes, rolloutModifiedAt: info.rolloutModifiedAt,
+              updatedAt: plan.updatedAt, title: plan.title || current.title };
+          }
+        }
+        if (!syncPlan && plan.transfer) recordActivity(current, plan.mode === 'create' ? 'export' : plan.transfer.action,
+          plan.mode === 'create' ? plan.messageCount : plan.transfer.pushedMessages);
+        if (plan.transfer) commitSyncPlan(shared, stateFile, { ...plan.transfer,
+          session: { rolloutPath: plan.file, rolloutBytes: plan.rolloutBytes,
+            rolloutModifiedAt: plan.rolloutModifiedAt, updatedAt: plan.updatedAt } });
+        else shared.save(current);
+        if (!syncPlan) clearOperation(shared, current.id, plan.operationId);
       }
       try { Object.assign(desktopState, updateDesktopProjects(home, plans, projects)); }
       catch (error) { log('Could not update Codex desktop project state: ' + error.message); }
@@ -1286,7 +1969,20 @@ async function exportSessions(shared, stateFile, ids, log = () => {}, onProgress
   } finally { exportInProgress.delete(shared); }
 }
 
-module.exports = { desktopStatePath, desktopHomePath, listDesktopSessions, listDesktopImportCandidates, listCamelliaExportSessions,
-  readRolloutMessages, importDesktopSessions, syncDesktopSession, resolveWorkspace, exportSessions,
+async function exportSessions(shared, stateFile, ids, log = () => {}, onProgress, { pairLocked = false, syncPlan = null } = {}) {
+  const run = () => exportSessionsUnlocked(shared, stateFile, ids, log, onProgress, { syncPlan });
+  if (pairLocked) return run();
+  const threadIds = ids.map(id => {
+    const conversation = shared.get(id);
+    return conversation.codexSyncLink?.threadId || conversation.importThreadId;
+  });
+  return withImportLocks(shared, threadIds, run);
+}
+
+module.exports = { desktopStatePath, desktopHomePath, setDesktopAccountScopeReader,
+  listDesktopSessions, listDesktopSessionsDetailed, listDesktopImportCandidates, listDesktopImportCandidatesDetailed,
+  listCodexSyncSessions, listCamelliaExportSessions, readRolloutMessages, importDesktopSessions, syncDesktopSession,
+  prepareDesktopSync, publicSyncPlan, applyDesktopSync, reconnectDesktopSession, restoreDesktopCopy,
+  unlinkDesktopSession, branchDesktopSession, setDesktopSyncPaused, codexThreadUrl, resolveWorkspace, exportSessions,
   MAX_LISTED_SESSIONS, MAX_MESSAGE_BYTES, MAX_MESSAGE_COUNT };
 

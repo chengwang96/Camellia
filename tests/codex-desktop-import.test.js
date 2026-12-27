@@ -2,14 +2,22 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { zstdCompressSync } = require('node:zlib');
 const { SharedConversations } = require('../src/engines/shared-conversations');
-const { listDesktopSessions, listDesktopImportCandidates, readRolloutMessages, importDesktopSessions, syncDesktopSession,
-  exportSessions, listCamelliaExportSessions, desktopStatePath } = require('../src/main/codex-desktop-import');
+const { listDesktopSessions, listDesktopSessionsDetailed, listDesktopImportCandidates, listDesktopImportCandidatesDetailed,
+  listCodexSyncSessions, readRolloutMessages, importDesktopSessions, syncDesktopSession, prepareDesktopSync, applyDesktopSync,
+  reconnectDesktopSession, restoreDesktopCopy, branchDesktopSession, exportSessions, listCamelliaExportSessions,
+  desktopStatePath, setDesktopAccountScopeReader, setDesktopSyncPaused, unlinkDesktopSession,
+  codexThreadUrl } = require('../src/main/codex-desktop-import');
+const { createDesktopAccountScope } = require('../src/main/codex-desktop-account');
+const { legacyExportThreadId, profileKey, prefixHash, writeOperation, readOperation } = require('../src/main/codex-session-sync');
+const { createCodexSyncAutomation } = require('../src/main/codex-sync-auto');
 
 function stateFixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-desktop-import-test-'));
@@ -74,6 +82,23 @@ function writeCompressedRollout(root, name, rows) {
   const file = path.join(root, name);
   fs.writeFileSync(file, zstdCompressSync(Buffer.from(rows.map(row => JSON.stringify(row)).join('\n') + '\n')));
   return file;
+}
+
+function initializeHistory(root) {
+  const db = new DatabaseSync(path.join(root, 'thread_history_1.sqlite'));
+  db.exec(`CREATE TABLE _sqlx_migrations (version INTEGER PRIMARY KEY, success INTEGER NOT NULL);
+    INSERT INTO _sqlx_migrations VALUES (1, 1);
+    CREATE TABLE thread_turns (thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, rollout_ordinal INTEGER NOT NULL,
+      status TEXT NOT NULL, error_json TEXT, started_at INTEGER, completed_at INTEGER, duration_ms INTEGER,
+      first_user_item_id TEXT, final_agent_item_id TEXT, rollout_byte_offset INTEGER, rollout_end_ordinal INTEGER,
+      rollout_end_byte_offset INTEGER, root_turn_id TEXT, client_turn_id TEXT, PRIMARY KEY (thread_id, turn_id));
+    CREATE TABLE thread_items (thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, item_id TEXT NOT NULL,
+      rollout_ordinal INTEGER NOT NULL, created_at_ms INTEGER NOT NULL, item_json TEXT NOT NULL,
+      item_type TEXT NOT NULL DEFAULT '', updated_at_ordinal INTEGER NOT NULL DEFAULT 0,
+      started_at_ms INTEGER, completed_at_ms INTEGER, PRIMARY KEY (thread_id, turn_id, item_id));
+    CREATE TABLE thread_history_projection_state (thread_id TEXT PRIMARY KEY, next_rollout_byte_offset INTEGER NOT NULL,
+      next_rollout_ordinal INTEGER NOT NULL, items_revision TEXT, items_revision_byte_offset INTEGER);`);
+  db.close();
 }
 
 function sharedFixture(root) {
@@ -366,14 +391,13 @@ test('workspace lookup matches by real path so symlinked project roots still reu
   assert.equal(shared.workspaces.sessionMeta().workspaces.length, 1);
 });
 
-test('manual sync appends new messages, preserves local turns and native cursors, and is idempotent', async t => {
+test('manual sync appends new messages, preserves native cursors, and is idempotent', async t => {
   const { root, file, db, close } = stateFixture(t);
   const rollout = writeRollout(root, 's.jsonl', [responseItem('user', 'old question'), responseItem('assistant', 'old answer')]);
   addThread(db, { id: 'sync-1', name: 'before rename', rollout });
   const shared = sharedFixture(root);
   const result = await importDesktopSessions(shared, file, ['sync-1']);
   const record = shared.get(result.imported[0].id);
-  shared.append(record, { role: 'user', engine: 'codex', text: 'local only turn', displayText: 'local only turn', attachments: [] });
   record.segments = { codex: { nativeId: 'abc', cursor: record.seq } };
   shared.save(record);
   writeRollout(root, 's.jsonl', [responseItem('user', 'old question'), responseItem('assistant', 'old answer'), responseItem('user', 'new question'), responseItem('assistant', 'new answer')]);
@@ -382,17 +406,193 @@ test('manual sync appends new messages, preserves local turns and native cursors
   const synced = await syncDesktopSession(shared, file, record.id);
   assert.equal(synced.messages, 4);
   assert.equal(synced.addedMessages, 2);
-  assert.equal(synced.title, 'after rename');
+  assert.equal(synced.title, 'before rename');
   const after = shared.get(record.id);
   assert.deepEqual(shared.messages(after).map(m => m.role + ':' + m.text),
-    ['user:old question', 'assistant:old answer', 'user:local only turn', 'user:new question', 'assistant:new answer']);
-  assert.deepEqual(after.segments, { codex: { nativeId: 'abc', cursor: 3 } });
+    ['user:old question', 'assistant:old answer', 'user:new question', 'assistant:new answer']);
+  assert.deepEqual(after.segments, { codex: { nativeId: 'abc', cursor: 2 } });
   assert.equal(after.retiredSegments, undefined);
   assert.equal(fs.existsSync(path.join(root, 'conversations', record.id + '.jsonl.pre-sync')), false);
   const updatedAt = after.updatedAt;
   assert.equal((await syncDesktopSession(shared, file, record.id)).addedMessages, 0);
   assert.equal(after.updatedAt, updatedAt);
-  assert.equal(after.seq, 5);
+  assert.equal(after.seq, 4);
+});
+
+test('manual sync stops when both Codex and Camellia have new messages', async t => {
+  const { root, file, db, close } = stateFixture(t);
+  const rollout = writeRollout(root, 'conflict.jsonl', [responseItem('user', 'old question'), responseItem('assistant', 'old answer')]);
+  addThread(db, { id: 'conflict', name: 'Conflict chat', rollout });
+  const shared = sharedFixture(root);
+  const result = await importDesktopSessions(shared, file, ['conflict']);
+  const record = shared.get(result.imported[0].id);
+  shared.append(record, { role: 'user', engine: 'codex', text: 'local only turn', displayText: 'local only turn', attachments: [] });
+  shared.save(record);
+  writeRollout(root, 'conflict.jsonl', [...[responseItem('user', 'old question'), responseItem('assistant', 'old answer')],
+    responseItem('user', 'new source question'), responseItem('assistant', 'new source answer')]);
+  close();
+  await assert.rejects(() => syncDesktopSession(shared, file, record.id), /Both Codex and Camellia have new messages/);
+  assert.deepEqual(shared.messages(record).map(m => m.text), ['old question', 'old answer', 'local only turn']);
+  assert.equal(record.codexDesktopSync.messageCount, 2);
+  // The unmatched local turn keeps the conflict visible until it is resolved.
+  await assert.rejects(() => syncDesktopSession(shared, file, record.id), /Both Codex and Camellia have new messages/);
+  assert.deepEqual(shared.messages(record).map(m => m.text), ['old question', 'old answer', 'local only turn']);
+});
+
+test('Codex conflict overwrite replaces Camellia atomically and retains a pre-sync backup', async t => {
+  const { root, file, db, close } = stateFixture(t);
+  const original = [responseItem('user', 'shared question'), responseItem('assistant', 'shared answer')];
+  const rollout = writeRollout(root, 'overwrite-local.jsonl', original);
+  addThread(db, { id: 'overwrite-local', name: 'Overwrite local', rollout });
+  const shared = sharedFixture(root);
+  const imported = await importDesktopSessions(shared, file, ['overwrite-local']);
+  const conversation = shared.get(imported.imported[0].id);
+  conversation.segments = { codex: { nativeId: 'old-native', cursor: 2 } };
+  conversation.modelSessions = { codex: { nativeId: 'old-model' } };
+  shared.append(conversation, { role: 'user', engine: 'codex', text: 'Camellia divergent', attachments: [] });
+  shared.save(conversation);
+  writeRollout(root, 'overwrite-local.jsonl', [...original,
+    responseItem('user', 'Codex question'), responseItem('assistant', 'Codex answer')]);
+  close();
+  const remoteBefore = fs.readFileSync(rollout);
+  const preview = await prepareDesktopSync(shared, file, conversation.id);
+  assert.equal(preview.action, 'conflict');
+  assert.ok(preview.token);
+  const result = await applyDesktopSync(shared, file, conversation.id, preview.token, 'pull');
+  assert.equal(result.direction, 'overwrite-pull');
+  assert.equal(result.replacedMessages, 1);
+  assert.deepEqual(shared.messages(conversation).map(row => row.text),
+    ['shared question', 'shared answer', 'Codex question', 'Codex answer']);
+  assert.equal(fs.readFileSync(rollout).equals(remoteBefore), true);
+  const backup = path.join(root, 'conversations', conversation.id + '.jsonl.pre-sync');
+  assert.equal(fs.existsSync(backup), true);
+  assert.match(fs.readFileSync(backup, 'utf8'), /Camellia divergent/);
+  assert.equal(conversation.modelSessions, undefined);
+  assert.deepEqual(conversation.segments, {});
+  assert.equal(conversation.retiredSegments.length, 2);
+  assert.deepEqual(conversation.codexSyncState.localPrefixHash, conversation.codexSyncState.codexPrefixHash);
+  assert.equal((await syncDesktopSession(shared, file, conversation.id)).addedMessages, 0);
+});
+
+test('Camellia conflict overwrite replaces Codex with verified history and a rollout backup', async t => {
+  const { root, file, close } = currentStateFixture(t);
+  close();
+  const shared = sharedFixture(root);
+  const conversation = shared.create('codex', null, 'Overwrite Codex', root);
+  shared.append(conversation, { role: 'user', text: 'shared', engine: 'codex', attachments: [] });
+  shared.save(conversation);
+  const exported = await exportSessions(shared, file, [conversation.id]);
+  const rollout = exported.exported[0].file;
+  initializeHistory(root);
+  shared.append(conversation, { role: 'assistant', text: 'Camellia divergent', engine: 'codex', attachments: [] });
+  shared.save(conversation);
+  fs.appendFileSync(rollout, JSON.stringify(responseItem('assistant', 'Codex divergent')) + '\n');
+  let preview = await prepareDesktopSync(shared, file, conversation.id);
+  const remoteBefore = fs.readFileSync(rollout);
+  shared.append(conversation, { role: 'user', text: 'Newer Camellia message', engine: 'codex', attachments: [] });
+  shared.save(conversation);
+  await assert.rejects(applyDesktopSync(shared, file, conversation.id, preview.token, 'push'), /preview is stale/);
+  assert.equal(fs.readFileSync(rollout).equals(remoteBefore), true);
+  preview = await prepareDesktopSync(shared, file, conversation.id);
+  const result = await applyDesktopSync(shared, file, conversation.id, preview.token, 'push');
+  assert.equal(result.direction, 'overwrite-push');
+  assert.equal(result.replacedMessages, 1);
+  const expected = ['shared', 'Camellia divergent', 'Newer Camellia message'];
+  assert.deepEqual((await readRolloutMessages(rollout)).map(row => row.text), expected);
+  assert.deepEqual(shared.messages(conversation).map(row => row.text), expected);
+  const backupRoot = path.join(root, 'session-exports');
+  const backups = fs.readdirSync(backupRoot, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name.endsWith('.jsonl'))
+    .map(entry => path.join(entry.parentPath, entry.name));
+  assert.equal(backups.some(file => fs.readFileSync(file, 'utf8').includes('Codex divergent')), true);
+  const history = new DatabaseSync(path.join(root, 'thread_history_1.sqlite'), { readOnly: true });
+  try {
+    const rows = history.prepare('SELECT item_json FROM thread_items WHERE thread_id = ?').all(conversation.importThreadId);
+    assert.equal(rows.some(row => row.item_json.includes('Codex divergent')), false);
+    assert.equal(rows.some(row => row.item_json.includes('Newer Camellia message')), true);
+  } finally { history.close(); }
+  assert.equal((await syncDesktopSession(shared, file, conversation.id)).addedMessages, 0);
+});
+
+test('Codex overwrite switches rollouts while the desktop holds the original open', { skip: process.platform !== 'win32' }, async t => {
+  const { root, file, close } = currentStateFixture(t);
+  close();
+  const shared = sharedFixture(root);
+  const conversation = shared.create('codex', null, 'Locked Codex overwrite', root);
+  shared.append(conversation, { role: 'user', text: 'shared', engine: 'codex', attachments: [] });
+  shared.save(conversation);
+  const exported = await exportSessions(shared, file, [conversation.id]);
+  const rollout = exported.exported[0].file, threadId = conversation.importThreadId;
+  initializeHistory(root);
+  shared.append(conversation, { role: 'assistant', text: 'Camellia wins', engine: 'codex', attachments: [] });
+  shared.save(conversation);
+  fs.appendFileSync(rollout, JSON.stringify(responseItem('assistant', 'Codex divergent')) + '\n');
+  const before = fs.readFileSync(rollout);
+  const release = path.join(root, 'release-lock'), released = path.join(root, 'released-lock');
+  const script = '$stream = [IO.File]::Open($env:CAMELLIA_LOCK_TEST_FILE, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite); try { [Console]::WriteLine("ready"); while (-not [IO.File]::Exists($env:CAMELLIA_LOCK_TEST_RELEASE)) { [Threading.Thread]::Sleep(5) } } finally { $stream.Dispose() }; [IO.File]::WriteAllText($env:CAMELLIA_LOCK_TEST_RELEASED, "released")';
+  const proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+    { windowsHide: true, env: { ...process.env, CAMELLIA_LOCK_TEST_FILE: rollout,
+      CAMELLIA_LOCK_TEST_RELEASE: release, CAMELLIA_LOCK_TEST_RELEASED: released }, stdio: ['ignore', 'pipe', 'pipe'] });
+  t.after(() => { if (proc.exitCode === null) proc.kill(); });
+  const exited = once(proc, 'exit');
+  await new Promise((resolve, reject) => {
+    proc.once('error', reject);
+    proc.stdout.on('data', data => { if (data.toString().includes('ready')) resolve(); });
+    proc.stderr.on('data', data => reject(new Error(data.toString())));
+    proc.once('exit', () => reject(new Error('Lock owner exited before opening the rollout')));
+  });
+  try {
+    const preview = await prepareDesktopSync(shared, file, conversation.id);
+    const result = await applyDesktopSync(shared, file, conversation.id, preview.token, 'push');
+    assert.equal(result.direction, 'overwrite-push');
+    const current = listDesktopSessions(file, { threadIds: [threadId] })[0];
+    assert.ok(current);
+    assert.notEqual(current.rolloutPath, rollout);
+    assert.match(path.basename(current.rolloutPath), new RegExp('-' + threadId + '\\.jsonl$', 'i'));
+    assert.deepEqual((await readRolloutMessages(current.rolloutPath)).map(row => row.text), ['shared', 'Camellia wins']);
+    assert.equal(fs.readFileSync(rollout).equals(before), true);
+    assert.equal(fs.existsSync(rollout + '.part'), false);
+    const state = new DatabaseSync(file, { readOnly: true });
+    try { assert.equal(state.prepare('SELECT rollout_path FROM threads WHERE id = ?').get(threadId).rollout_path, current.rolloutPath); }
+    finally { state.close(); }
+  } finally {
+    fs.writeFileSync(release, 'release');
+    assert.equal((await exited)[0], 0);
+  }
+  const current = listDesktopSessions(file, { threadIds: [threadId] })[0];
+  assert.equal((await syncDesktopSession(shared, file, conversation.id)).addedMessages, 0);
+  assert.deepEqual((await readRolloutMessages(current.rolloutPath)).map(row => row.text), ['shared', 'Camellia wins']);
+});
+
+test('a late Codex write rejects rollout relocation and removes the unused replacement', async t => {
+  const { root, file, close } = currentStateFixture(t);
+  close();
+  const shared = sharedFixture(root);
+  const conversation = shared.create('codex', null, 'Late Codex write', root);
+  shared.append(conversation, { role: 'user', text: 'shared', engine: 'codex', attachments: [] });
+  shared.save(conversation);
+  const exported = await exportSessions(shared, file, [conversation.id]);
+  const rollout = exported.exported[0].file, threadId = conversation.importThreadId;
+  initializeHistory(root);
+  shared.append(conversation, { role: 'assistant', text: 'Camellia wins', engine: 'codex', attachments: [] });
+  shared.save(conversation);
+  fs.appendFileSync(rollout, JSON.stringify(responseItem('assistant', 'Codex divergent')) + '\n');
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (from === rollout + '.part' && to === rollout) {
+      fs.appendFileSync(rollout, JSON.stringify(responseItem('assistant', 'late Codex write')) + '\n');
+      throw Object.assign(new Error('rollout is locked'), { code: 'EPERM' });
+    }
+    return rename(from, to);
+  });
+  const preview = await prepareDesktopSync(shared, file, conversation.id);
+  await assert.rejects(applyDesktopSync(shared, file, conversation.id, preview.token, 'push'), /No messages were overwritten/);
+  assert.deepEqual(fs.readdirSync(path.dirname(rollout)).filter(name => name.endsWith('.jsonl')), [path.basename(rollout)]);
+  assert.deepEqual((await readRolloutMessages(rollout)).map(row => row.text), ['shared', 'Codex divergent', 'late Codex write']);
+  const state = new DatabaseSync(file, { readOnly: true });
+  try { assert.equal(state.prepare('SELECT rollout_path FROM threads WHERE id = ?').get(threadId).rollout_path, rollout); }
+  finally { state.close(); }
+  assert.deepEqual(shared.messages(conversation).map(row => row.text), ['shared', 'Camellia wins']);
 });
 
 test('the import list offers changed imports and re-importing updates the same conversation', async t => {
@@ -454,7 +654,6 @@ for (const compressedIndex of [true, false]) {
     assert.equal(fs.statSync(rollout).mtimeMs, sourceStat.mtimeMs);
     assert.deepEqual(fs.readFileSync(file), databaseBefore);
     assert.equal(fs.existsSync(rollout.slice(0, -4)), false);
-    shared.append(conversation, { role: 'user', engine: 'codex', text: 'Camellia continuation', attachments: [] });
     writeCompressedRollout(root, 'compressed.jsonl.zst', [...original, responseItem('user', '新增问题'), responseItem('assistant', '新增回答')]);
     assert.equal(listDesktopImportCandidates(shared, file)[0].action, 'update');
     const updated = await importDesktopSessions(shared, file, ['compressed']);
@@ -462,10 +661,12 @@ for (const compressedIndex of [true, false]) {
     assert.equal(updated.updated[0].id, conversation.id);
     assert.equal(updated.updated[0].addedMessages, 2);
     assert.equal(shared.items.size, 1);
-    assert.deepEqual(shared.messages(conversation).map(row => row.text), ['你好\u2028世界', '原始回答', 'Camellia continuation', '新增问题', '新增回答']);
+    assert.deepEqual(shared.messages(conversation).map(row => row.text), ['你好\u2028世界', '原始回答', '新增问题', '新增回答']);
+    shared.append(conversation, { role: 'user', engine: 'codex', text: 'Camellia continuation', attachments: [] });
     const reopened = sharedFixture(root);
-    assert.equal((await syncDesktopSession(reopened, file, conversation.id)).addedMessages, 0);
+    await assert.rejects(syncDesktopSession(reopened, file, conversation.id), /Compressed Codex history/);
     assert.equal(listDesktopImportCandidates(reopened, file).length, 0);
+    assert.deepEqual(shared.messages(conversation).map(row => row.text), ['你好\u2028世界', '原始回答', '新增问题', '新增回答', 'Camellia continuation']);
   });
 }
 
@@ -485,7 +686,7 @@ test('manual sync finds compressed siblings after an imported rollout is compres
   assert.equal(listDesktopSessions(file).length, 0);
   const update = await syncDesktopSession(shared, file, conversation.id);
   assert.equal(update.addedMessages, 1);
-  assert.equal(update.title, 'Fallback title');
+  assert.equal(update.title, 'Original title');
   assert.deepEqual(shared.messages(conversation).map(row => row.text), ['Original question', 'Later answer']);
   assert.equal((await syncDesktopSession(shared, file, conversation.id)).addedMessages, 0);
 });
@@ -549,14 +750,14 @@ test('a source record still being written is imported exactly once after its tai
   const conversation = shared.get(first.imported[0].id);
   const next = JSON.stringify(responseItem('assistant', 'finished answer'));
   fs.appendFileSync(rollout, next.slice(0, -10));
-  assert.equal((await syncDesktopSession(shared, file, conversation.id)).addedMessages, 0);
+  await assert.rejects(syncDesktopSession(shared, file, conversation.id), /incomplete final record/);
   fs.appendFileSync(rollout, next.slice(-10) + '\n');
   assert.equal((await syncDesktopSession(shared, file, conversation.id)).addedMessages, 1);
   assert.equal((await syncDesktopSession(shared, file, conversation.id)).addedMessages, 0);
   assert.deepEqual(shared.messages(conversation).map(row => row.text), ['original', 'finished answer']);
 });
 
-test('legacy imports gain a persistent cursor while keeping their Camellia continuation', async t => {
+test('ambiguous legacy imports pause instead of interleaving two independent tails', async t => {
   const { root, file, db, close } = stateFixture(t);
   const original = [responseItem('user', 'old question'), responseItem('assistant', 'old answer')];
   const rollout = writeRollout(root, 'legacy.jsonl', [...original, responseItem('user', 'new question'), responseItem('assistant', 'new answer')]);
@@ -569,13 +770,14 @@ test('legacy imports gain a persistent cursor while keeping their Camellia conti
     shared.append(conversation, { role: row[0], engine: 'codex', text: row[1], displayText: row[1], attachments: [] });
   shared.save(conversation);
   assert.equal(listDesktopImportCandidates(shared, file)[0].action, 'update');
-  assert.equal((await syncDesktopSession(shared, file, conversation.id)).addedMessages, 2);
+  await assert.rejects(syncDesktopSession(shared, file, conversation.id), /Both Codex and Camellia/);
   assert.deepEqual(shared.messages(conversation).map(row => row.text),
-    ['old question', 'old answer', 'local question', 'local answer', 'new question', 'new answer']);
+    ['old question', 'old answer', 'local question', 'local answer']);
+  const branch = await branchDesktopSession(shared, file, conversation.id);
   const reopened = sharedFixture(root);
-  assert.equal((await syncDesktopSession(reopened, file, conversation.id)).addedMessages, 0);
-  assert.equal(reopened.messages(reopened.get(conversation.id)).length, 6);
-  assert.equal(listDesktopImportCandidates(reopened, file).length, 0);
+  assert.equal(reopened.messages(reopened.get(branch.id)).length, 4);
+  assert.equal(reopened.get(branch.id).importThreadId, undefined);
+  assert.equal(listDesktopImportCandidates(reopened, file)[0].action, 'update');
 });
 
 test('identical text in a later source turn is appended once rather than deduplicated globally', async t => {
@@ -631,7 +833,7 @@ test('overlapping imports and syncs cannot duplicate a source thread', async t =
   assert.equal(shared.messages(conversation).length, 2);
 });
 
-test('sync rejects busy or concurrently changed conversations and can be retried safely', async t => {
+test('sync rejects busy or concurrently changed conversations and reports conflicts safely', async t => {
   const { root, file, db, close } = stateFixture(t);
   const original = [responseItem('user', 'original')];
   const rollout = writeRollout(root, 'busy.jsonl', original);
@@ -648,7 +850,8 @@ test('sync rejects busy or concurrently changed conversations and can be retried
   shared.append(conversation, { role: 'user', engine: 'codex', text: 'local continuation' });
   await assert.rejects(syncing, /Conversation changed while syncing/);
   assert.deepEqual(shared.messages(conversation).map(row => row.text), ['original', 'local continuation']);
-  assert.equal((await syncDesktopSession(shared, file, conversation.id)).addedMessages, 1);
+  await assert.rejects(syncDesktopSession(shared, file, conversation.id), /Both Codex and Camellia have new messages/);
+  assert.deepEqual(shared.messages(conversation).map(row => row.text), ['original', 'local continuation']);
 });
 
 test('a partially written update resumes after restart without duplicating persisted messages', async t => {
@@ -679,23 +882,49 @@ test('desktop IPC lists changed imports and updates them in place', async t => {
   close();
   const mod = require('../src/main/codex-desktop-import');
   const statePath = mod.desktopStatePath;
-  mod.desktopStatePath = () => file;
-  t.after(() => { mod.desktopStatePath = statePath; });
+  mod.desktopStatePath = statePath;
   const { createHarness } = require('./main-process-harness.cjs');
   const harness = createHarness();
+  mod.desktopStatePath = () => file;
+  t.after(() => { mod.desktopStatePath = statePath; });
   t.after(() => harness.cleanup());
   assert.equal((await harness.call('codex-desktop-sessions')).sessions[0].action, 'import');
   const first = await harness.call('codex-desktop-import', { ids: ['ipc'] });
   const id = first.imported[0].id;
   assert.equal((await harness.call('codex-desktop-sessions')).sessions.length, 0);
   writeRollout(root, 'ipc.jsonl', [...original, responseItem('assistant', 'IPC new reply')]);
-  assert.equal((await harness.call('codex-desktop-sessions')).sessions[0].conversationId, id);
-  const updated = await harness.call('codex-desktop-import', { ids: ['ipc'] });
+  assert.equal((await harness.call('codex-desktop-sessions')).sessions.length, 0);
+  const preview = await harness.call('codex-sync-sessions');
+  assert.equal(preview.sessions[0].id, id);
+  assert.equal(preview.sessions[0].addedMessages, 1);
+  const updated = await harness.call('codex-sync-apply', { operations: [{ id, token: preview.sessions[0].token }] });
   assert.equal(updated.ok, true);
-  assert.equal(updated.imported.length, 0);
-  assert.equal(updated.updated[0].id, id);
-  assert.equal(updated.updated[0].addedMessages, 1);
+  assert.equal(updated.results[0].id, id);
+  assert.equal(updated.results[0].addedMessages, 1);
   assert.equal((await harness.call('codex-desktop-sync', { id })).addedMessages, 0);
+  const overview = await harness.call('codex-sync-overview');
+  assert.equal(overview.ok, true);
+  assert.equal(overview.linked[0].id, id);
+  assert.equal(overview.camellia.some(item => item.id === id), false);
+  assert.equal(overview.codex.length, 0);
+  assert.equal(overview.linked[0].activity.some(item => item.action === 'pull' && item.count === 1), true);
+  assert.equal((await harness.call('codex-link-action', { action: 'pause', id, threadId: 'ipc' })).ok, true);
+  assert.equal((await harness.call('codex-sync-overview')).linked[0].paused, true);
+  assert.equal((await harness.call('codex-link-action', { action: 'resume', id, threadId: 'ipc' })).paused, false);
+  assert.equal((await harness.call('codex-link-action', { action: 'pause', id, threadId: 'ipc' })).paused, true);
+  const local = harness.api.sharedConversations.get(id);
+  harness.api.sharedConversations.append(local, { role: 'user', text: 'IPC local conflict', engine: 'codex', attachments: [] });
+  harness.api.sharedConversations.save(local);
+  fs.appendFileSync(rollout, JSON.stringify(responseItem('assistant', 'IPC Codex overwrite')) + '\n');
+  const conflict = await harness.call('codex-sync-overview');
+  assert.equal(conflict.linked[0].action, 'conflict');
+  const overwritten = await harness.call('codex-sync-apply', {
+    operations: [{ id, token: conflict.linked[0].token, direction: 'pull' }],
+  });
+  assert.equal(overwritten.results[0].ok, true);
+  assert.equal(overwritten.results[0].direction, 'overwrite-pull');
+  assert.deepEqual(harness.api.sharedConversations.messages(local).map(row => row.text),
+    ['IPC original', 'IPC new reply', 'IPC Codex overwrite']);
 });
 
 test('desktop IPC exports Camellia conversations into the Codex index', async t => {
@@ -703,10 +932,11 @@ test('desktop IPC exports Camellia conversations into the Codex index', async t 
   close();
   const mod = require('../src/main/codex-desktop-import');
   const statePath = mod.desktopStatePath;
-  mod.desktopStatePath = () => file;
-  t.after(() => { mod.desktopStatePath = statePath; });
+  mod.desktopStatePath = statePath;
   const { createHarness } = require('./main-process-harness.cjs');
   const harness = createHarness();
+  mod.desktopStatePath = () => file;
+  t.after(() => { mod.desktopStatePath = statePath; });
   t.after(() => harness.cleanup());
   const shared = harness.api.sharedConversations;
   const conversation = shared.create('codex', null, 'IPC export');
@@ -721,7 +951,10 @@ test('desktop IPC exports Camellia conversations into the Codex index', async t 
   assert.equal(result.exported.length, 1);
   assert.equal(result.inserted, 1);
   assert.equal(fs.existsSync(result.exported[0].file), true);
-  assert.equal((await harness.call('codex-desktop-sessions')).ok, true);
+  const sessionsAfterExport = await harness.call('codex-desktop-sessions');
+  assert.equal(sessionsAfterExport.ok, true);
+  assert.equal(sessionsAfterExport.sessions.length, 0);
+  assert.equal(sessionsAfterExport.hiddenCamelliaExports, 1);
 });
 
 test('sync rejects conversations that were not imported from the desktop app', async t => {
@@ -734,6 +967,193 @@ test('sync rejects conversations that were not imported from the desktop app', a
 
 test('desktopStatePath points inside the user home .codex directory', () => {
   assert.equal(desktopStatePath('/home/u'), path.join('/home/u', '.codex', 'state_5.sqlite'));
+});
+
+test('Codex provenance is classified and Camellia exports are hidden from import candidates', async t => {
+  const { root, file, db, close } = stateFixture(t);
+  db.exec("ALTER TABLE threads ADD COLUMN cli_version TEXT NOT NULL DEFAULT ''");
+  db.exec("ALTER TABLE threads ADD COLUMN originator TEXT NOT NULL DEFAULT ''");
+  const rolloutFor = (id, meta) => writeRollout(root, id + '.jsonl', [
+    { type: 'session_meta', payload: { id, ...meta } }, responseItem('user', 'hello'),
+  ]);
+  const rollouts = {
+    desktop: rolloutFor('desktop', { originator: 'Codex Desktop', cli_version: '0.167.0-alpha.4.1', source: 'vscode' }),
+    cli: rolloutFor('cli', { originator: 'codex_cli_rs', cli_version: '0.147.0', source: 'exec' }),
+    legacy: rolloutFor('legacy', { originator: 'camellia', cli_version: '0.0.0', source: 'exec' }),
+    v2: rolloutFor('v2', { originator: 'Codex Desktop', cli_version: '0.0.0', source: 'vscode' }),
+  };
+  addThread(db, { id: 'desktop', name: 'Desktop chat', source: 'vscode', rollout: rollouts.desktop });
+  addThread(db, { id: 'cli', name: 'CLI chat', source: 'exec', rollout: rollouts.cli });
+  addThread(db, { id: 'legacy', name: 'Legacy export', source: 'exec', rollout: rollouts.legacy });
+  addThread(db, { id: 'v2', name: 'V2 export', source: 'vscode', rollout: rollouts.v2 });
+  for (const [id, cliVersion, originator] of [
+    ['desktop', '0.167.0-alpha.4.1', 'Codex Desktop'], ['cli', '0.147.0', ''],
+    ['legacy', '0.0.0', ''], ['v2', '0.0.0', 'Codex Desktop'],
+  ]) db.prepare('UPDATE threads SET cli_version = ?, originator = ? WHERE id = ?').run(cliVersion, originator, id);
+  close();
+  const sessions = new Map(listDesktopSessions(file).map(session => [session.id, session]));
+  assert.equal(sessions.get('desktop').origin, 'codex-desktop');
+  assert.equal(sessions.get('cli').origin, 'codex-cli');
+  assert.equal(sessions.get('legacy').origin, 'camellia-export');
+  assert.equal(sessions.get('v2').origin, 'camellia-export');
+  const shared = sharedFixture(root);
+  let candidates = listDesktopImportCandidates(shared, file);
+  assert.deepEqual(candidates.map(candidate => candidate.id).sort(), ['cli', 'desktop']);
+  assert.equal(candidates.hiddenCamelliaExports, 2);
+  const linked = shared.create('codex', null, 'V2 export');
+  linked.importedFrom = 'camellia-export'; linked.importThreadId = 'v2';
+  shared.save(linked);
+  candidates = listDesktopImportCandidates(shared, file);
+  assert.deepEqual(candidates.map(candidate => candidate.id).sort(), ['cli', 'desktop']);
+  assert.equal(candidates.hiddenCamelliaExports, 2);
+  const result = await importDesktopSessions(shared, file, ['v2']);
+  assert.equal(result.imported.length, 0);
+  assert.match(result.skipped[0].error, /exported from Camellia cannot be imported/);
+});
+
+test('refreshing a Codex-origin export appends local turns and preserves tool rows', async t => {
+  const { root, file, db, close } = stateFixture(t);
+  db.exec("ALTER TABLE threads ADD COLUMN cli_version TEXT NOT NULL DEFAULT ''");
+  const original = [
+    { type: 'session_meta', payload: { id: 'imported-export', originator: 'Codex Desktop',
+      cli_version: '0.167.0-alpha.4.1', source: 'vscode' } },
+    responseItem('user', 'codex question'),
+    { timestamp: '2026-12-01T10:00:01.000Z', ordinal: 5, type: 'response_item',
+      payload: { type: 'function_call', name: 'shell', arguments: '{}', call_id: 'tool-1' } },
+    { timestamp: '2026-12-01T10:00:02.000Z', ordinal: 6, type: 'response_item',
+      payload: { type: 'reasoning', summary: [{ type: 'summary_text', text: 'thinking' }] } },
+    responseItem('assistant', 'codex answer'),
+  ];
+  const sessionsDir = path.join(root, 'sessions'); fs.mkdirSync(sessionsDir, { recursive: true });
+  const rollout = writeRollout(sessionsDir, 'imported-export.jsonl', original);
+  addThread(db, { id: 'imported-export', name: 'Codex chat', source: 'vscode', rollout });
+  db.prepare('UPDATE threads SET cli_version = ? WHERE id = ?').run('0.167.0-alpha.4.1', 'imported-export');
+  close();
+  const shared = sharedFixture(root);
+  const imported = await importDesktopSessions(shared, file, ['imported-export']);
+  const conversation = shared.get(imported.imported[0].id);
+  shared.append(conversation, { role: 'user', engine: 'codex', text: 'local question', displayText: 'local question', attachments: [] });
+  shared.append(conversation, { role: 'assistant', engine: 'codex', text: 'local answer', displayText: 'local answer', attachments: [] });
+  shared.save(conversation);
+  const before = fs.readFileSync(rollout);
+  initializeHistory(root);
+  const result = await exportSessions(shared, file, [conversation.id]);
+  assert.equal(result.exported.length, 1);
+  const after = fs.readFileSync(rollout);
+  assert.ok(after.subarray(0, before.length).equals(before), 'existing rollout rows must stay intact');
+  const raw = after.toString('utf8');
+  assert.match(raw, /"type":"function_call"/);
+  assert.match(raw, /"type":"reasoning"/);
+  const texts = [];
+  await readRolloutMessages(rollout, message => texts.push(message.role + ':' + message.text));
+  assert.deepEqual(texts, ['user:codex question', 'assistant:codex answer', 'user:local question', 'assistant:local answer']);
+  assert.equal(conversation.importedFrom, 'codex-desktop');
+  const again = await exportSessions(shared, file, [conversation.id]);
+  assert.equal(again.exported[0].messages, 4);
+  assert.equal(fs.readFileSync(rollout).equals(after), true);
+  assert.equal((await syncDesktopSession(shared, file, conversation.id)).addedMessages, 0);
+  const check = new DatabaseSync(file, { readOnly: true });
+  try {
+    const row = check.prepare('SELECT source, cli_version FROM threads WHERE id = ?').get('imported-export');
+    assert.equal(row.source, 'vscode');
+    assert.equal(row.cli_version, '0.167.0-alpha.4.1');
+  } finally { check.close(); }
+});
+
+test('refreshing a Camellia export appends only new messages and keeps Codex tool rows', async t => {
+  const { root, file, db, close } = stateFixture(t);
+  close();
+  const shared = sharedFixture(root);
+  const conversation = shared.create('codex', null, 'Camellia export', root);
+  shared.append(conversation, { role: 'user', engine: 'codex', text: 'q1', displayText: 'q1', attachments: [] });
+  shared.append(conversation, { role: 'assistant', engine: 'codex', text: 'a1', displayText: 'a1', attachments: [] });
+  shared.save(conversation);
+  const first = await exportSessions(shared, file, [conversation.id]);
+  const rollout = first.exported[0].file;
+  const header = JSON.parse(fs.readFileSync(rollout, 'utf8').split('\n')[0]);
+  assert.deepEqual(header.payload.camellia_export, { version: 1, conversationId: conversation.id });
+  assert.equal(header.payload.source, 'vscode');
+  const toolLine = JSON.stringify({ timestamp: '2026-12-02T00:00:00.000Z', ordinal: 99, type: 'response_item',
+    payload: { type: 'function_call', name: 'shell', arguments: '{}', call_id: 'tool-x' } }) + '\n';
+  fs.appendFileSync(rollout, toolLine);
+  const before = fs.readFileSync(rollout);
+  shared.append(conversation, { role: 'user', engine: 'codex', text: 'q2', displayText: 'q2', attachments: [] });
+  shared.append(conversation, { role: 'assistant', engine: 'codex', text: 'a2', displayText: 'a2', attachments: [] });
+  shared.save(conversation);
+  initializeHistory(root);
+  const second = await exportSessions(shared, file, [conversation.id]);
+  assert.equal(second.exported[0].messages, 4);
+  const after = fs.readFileSync(rollout);
+  assert.ok(after.subarray(0, before.length).equals(before));
+  assert.match(after.toString('utf8'), /"type":"function_call"/);
+  const texts = [];
+  await readRolloutMessages(rollout, message => texts.push(message.text));
+  assert.deepEqual(texts, ['q1', 'a1', 'q2', 'a2']);
+  const hidden = listDesktopImportCandidates(shared, file);
+  assert.equal(hidden.length, 0);
+  assert.equal(hidden.hiddenCamelliaExports, 1);
+  fs.appendFileSync(rollout, JSON.stringify(responseItem('assistant', 'from codex', '2026-12-03T00:00:00.000Z')) + '\n');
+  shared.append(conversation, { role: 'user', engine: 'codex', text: 'q3', displayText: 'q3', attachments: [] });
+  shared.save(conversation);
+  await assert.rejects(() => exportSessions(shared, file, [conversation.id]), /Both Codex and Camellia have new messages/);
+  await assert.rejects(() => syncDesktopSession(shared, file, conversation.id), /Both Codex and Camellia have new messages/);
+});
+
+test('exported conversation sync fast-forwards Codex replies and pushes Camellia replies', async t => {
+  const { root, file, db, close } = stateFixture(t);
+  close();
+  const shared = sharedFixture(root);
+  const conversation = shared.create('codex', null, 'Synced export', root);
+  shared.append(conversation, { role: 'user', engine: 'codex', text: 'q1', displayText: 'q1', attachments: [] });
+  shared.append(conversation, { role: 'assistant', engine: 'codex', text: 'a1', displayText: 'a1', attachments: [] });
+  shared.save(conversation);
+  const first = await exportSessions(shared, file, [conversation.id]);
+  const rollout = first.exported[0].file;
+  fs.appendFileSync(rollout, JSON.stringify(responseItem('assistant', 'codex follow-up', '2026-12-04T00:00:00.000Z')) + '\n');
+  const pulled = await syncDesktopSession(shared, file, conversation.id);
+  assert.equal(pulled.direction, 'pull');
+  assert.equal(pulled.addedMessages, 1);
+  assert.deepEqual(shared.messages(conversation).map(message => message.text), ['q1', 'a1', 'codex follow-up']);
+  assert.equal(shared.messages(conversation)[2].codexDesktopSource.index, 2);
+  const noop = await syncDesktopSession(shared, file, conversation.id);
+  assert.equal(noop.addedMessages, 0);
+  assert.equal(noop.pushedMessages, 0);
+  shared.append(conversation, { role: 'user', engine: 'codex', text: 'camellia follow-up', displayText: 'camellia follow-up', attachments: [] });
+  shared.append(conversation, { role: 'assistant', engine: 'codex', text: 'camellia answer', displayText: 'camellia answer', attachments: [] });
+  shared.save(conversation);
+  initializeHistory(root);
+  const pushed = await syncDesktopSession(shared, file, conversation.id);
+  assert.equal(pushed.direction, 'push');
+  assert.equal(pushed.pushedMessages, 2);
+  const texts = [];
+  await readRolloutMessages(rollout, message => texts.push(message.text));
+  assert.deepEqual(texts, ['q1', 'a1', 'codex follow-up', 'camellia follow-up', 'camellia answer']);
+  fs.appendFileSync(rollout, JSON.stringify(responseItem('assistant', 'codex again', '2026-12-05T00:00:00.000Z')) + '\n');
+  shared.append(conversation, { role: 'user', engine: 'codex', text: 'camellia again', displayText: 'camellia again', attachments: [] });
+  shared.save(conversation);
+  const snapshot = fs.readFileSync(rollout);
+  await assert.rejects(() => syncDesktopSession(shared, file, conversation.id), /Both Codex and Camellia have new messages/);
+  assert.deepEqual(fs.readFileSync(rollout), snapshot);
+  assert.equal(shared.messages(conversation).length, 6);
+});
+
+test('exporting a Codex-origin conversation stops on a two-sided conflict or newer Codex messages', async t => {
+  const { root, file, db, close } = stateFixture(t);
+  const sessionsDir = path.join(root, 'sessions'); fs.mkdirSync(sessionsDir, { recursive: true });
+  const original = [responseItem('user', 'question'), responseItem('assistant', 'answer')];
+  const rollout = writeRollout(sessionsDir, 'origin-export.jsonl', original);
+  addThread(db, { id: 'origin-export', name: 'Origin export', rollout });
+  close();
+  const shared = sharedFixture(root);
+  const imported = await importDesktopSessions(shared, file, ['origin-export']);
+  const conversation = shared.get(imported.imported[0].id);
+  fs.appendFileSync(rollout, JSON.stringify(responseItem('assistant', 'codex extra')) + '\n');
+  await assert.rejects(() => exportSessions(shared, file, [conversation.id]), /Codex has newer messages for this conversation/);
+  shared.append(conversation, { role: 'user', engine: 'codex', text: 'local extra', displayText: 'local extra', attachments: [] });
+  shared.save(conversation);
+  const before = fs.readFileSync(rollout);
+  await assert.rejects(() => exportSessions(shared, file, [conversation.id]), /Both Codex and Camellia have new messages/);
+  assert.deepEqual(fs.readFileSync(rollout), before);
 });
 
 test('export writes standard Codex rollouts and an importable index entry', async t => {
@@ -754,10 +1174,14 @@ test('export writes standard Codex rollouts and an importable index entry', asyn
   assert.equal(path.basename(result.exported[0].file).startsWith('rollout-'), true);
   const header = JSON.parse(fs.readFileSync(result.exported[0].file, 'utf8').split('\n')[0]);
   assert.equal(header.payload.source, 'vscode');
+  assert.deepEqual(header.payload.camellia_export, { version: 1, conversationId: conversation.id });
   const sourceCheck = new DatabaseSync(file, { readOnly: true });
   try {
     assert.equal(sourceCheck.prepare('SELECT source FROM threads WHERE id = ?').get(result.exported[0].threadId).source, 'vscode');
   } finally { sourceCheck.close(); }
+  const candidatesAfterExport = listDesktopImportCandidates(shared, file);
+  assert.equal(candidatesAfterExport.length, 0);
+  assert.equal(candidatesAfterExport.hiddenCamelliaExports, 1);
   const listed = listDesktopSessions(file);
   assert.equal(listed.length, 1);
   assert.equal(listed[0].title, 'Exported chat');
@@ -775,6 +1199,7 @@ test('export writes standard Codex rollouts and an importable index entry', asyn
   assert.equal(second.updated, 1);
   shared.append(conversation, { role: 'assistant', engine: 'codex', text: 'local follow-up', displayText: 'local follow-up', attachments: [] });
   shared.save(conversation);
+  initializeHistory(root);
   const third = await exportSessions(shared, file, [conversation.id]);
   assert.equal(third.exported[0].threadId, result.exported[0].threadId);
   const refresh = await new Promise((resolve, reject) => {
@@ -952,6 +1377,479 @@ test('export uses the current Camellia title, workspace, and archive metadata', 
   assert.deepEqual(migration.pendingThreadAssignmentIds, []);
   assert.equal(migration.threadAssignmentsMigrated, true);
   await assert.rejects(() => exportSessions(shared, file, [hidden.id]), /archived in Camellia/);
+});
+
+test('new links wait only for the selected conversation and recheck after account lookup', async t => {
+  const { root, file, close } = currentStateFixture(t);
+  close();
+  const shared = sharedFixture(root);
+  const create = title => {
+    const c = shared.create('codex', null, title, root);
+    shared.append(c, { role: 'user', text: title, engine: 'codex', attachments: [] });
+    shared.save(c);
+    return c;
+  };
+  const selected = create('Link this one'), other = create('Unrelated work');
+  const pending = () => listCamelliaExportSessions(shared, { unlinkedOnly: true }).sessions;
+  shared.active.set(other.id, {});
+  shared.active.set(selected.id, {});
+  assert.equal(pending().find(s => s.id === selected.id).busy, true);
+  let checks = 0;
+  setDesktopAccountScopeReader(async () => {
+    if (++checks === 1) shared.active.set(selected.id, {});
+    return { status: 'ok', accountKey: 'test', visibleThreadIds: new Set() };
+  }, file);
+  t.after(() => setDesktopAccountScopeReader(null, file));
+  await assert.rejects(exportSessions(shared, file, [selected.id]), /selected conversation to finish/);
+  assert.equal(checks, 0);
+  shared.active.delete(selected.id);
+  assert.equal(pending().find(s => s.id === selected.id).busy, false);
+  await assert.rejects(exportSessions(shared, file, [selected.id]), /selected conversation to finish/);
+  assert.equal(checks, 1);
+  assert.equal(selected.codexSyncLink, undefined);
+  assert.equal(listDesktopSessions(file).length, 0);
+  shared.active.delete(selected.id);
+  const result = await exportSessions(shared, file, [selected.id]);
+  assert.equal(result.exported[0].threadId, selected.codexSyncLink.threadId);
+  assert.deepEqual(pending().map(s => s.id), [other.id]);
+  assert.equal(pending()[0].busy, true);
+});
+
+test('push defers until Codex has initialized a compatible history database', async t => {
+  const { root, file, close } = currentStateFixture(t);
+  close();
+  const shared = sharedFixture(root);
+  const conversation = shared.create('codex', null, 'Native history gate', root);
+  shared.append(conversation, { role: 'user', text: 'A', engine: 'codex', attachments: [] }); shared.save(conversation);
+  const exported = await exportSessions(shared, file, [conversation.id]);
+  shared.append(conversation, { role: 'assistant', text: 'B', engine: 'codex', attachments: [] }); shared.save(conversation);
+  const preview = await prepareDesktopSync(shared, file, conversation.id);
+  await assert.rejects(applyDesktopSync(shared, file, conversation.id, preview.token), /not initialized a compatible history database/);
+  const [failed] = (await listCodexSyncSessions(shared, file)).sessions;
+  assert.equal(failed.activity[0].action, 'error');
+  assert.match(failed.activity[0].error, /compatible history database/);
+  assert.equal(failed.activity[1].action, 'export');
+  assert.deepEqual((await readRolloutMessages(exported.exported[0].file)).map(row => row.text), ['A']);
+  initializeHistory(root);
+  const retry = await prepareDesktopSync(shared, file, conversation.id);
+  await applyDesktopSync(shared, file, conversation.id, retry.token);
+  const [done] = (await listCodexSyncSessions(sharedFixture(root), file)).sessions;
+  assert.deepEqual(done.activity.map(event => event.action), ['push', 'error', 'export']);
+  assert.equal(done.activity[0].count, 1);
+  assert.deepEqual((await readRolloutMessages(exported.exported[0].file)).map(row => row.text), ['A', 'B']);
+});
+
+test('legacy A+B+C round trip aligns the delivered B range and appends only C', async t => {
+  const { root, file, db, close } = stateFixture(t);
+  const original = [responseItem('user', 'A question'), responseItem('assistant', 'A answer')];
+  const local = [responseItem('user', 'B question'), responseItem('assistant', 'B answer')];
+  const remote = [responseItem('user', 'C question'), responseItem('assistant', 'C answer')];
+  const rollout = writeRollout(root, 'legacy-round-trip.jsonl', original);
+  addThread(db, { id: 'legacy-round-trip', name: 'Legacy round trip', rollout });
+  close();
+  const shared = sharedFixture(root);
+  const imported = await importDesktopSessions(shared, file, ['legacy-round-trip']);
+  const conversation = shared.get(imported.imported[0].id);
+  const legacyCheckpoint = { ...conversation.codexDesktopSync };
+  delete legacyCheckpoint.localMessageCount; delete legacyCheckpoint.localPrefixHash;
+  for (const row of local) shared.append(conversation, { role: row.payload.role, engine: 'codex',
+    text: row.payload.content[0].text, displayText: row.payload.content[0].text, attachments: [] });
+  shared.save(conversation);
+  writeRollout(root, 'legacy-round-trip.jsonl', [...original, ...local, ...remote]);
+  conversation.codexDesktopSync = legacyCheckpoint;
+  delete conversation.codexSyncLink; delete conversation.codexSyncState;
+  shared.save(conversation);
+  const preview = await prepareDesktopSync(shared, file, conversation.id);
+  assert.equal(preview.action, 'pull');
+  assert.equal(preview.delivered, 2);
+  assert.equal(preview.addedMessages, 2);
+  assert.equal(preview.pullMessages[0].text, 'C question');
+  const applied = await applyDesktopSync(shared, file, conversation.id, preview.token);
+  assert.equal(applied.addedMessages, 2);
+  assert.deepEqual(shared.messages(conversation).map(row => row.text),
+    ['A question', 'A answer', 'B question', 'B answer', 'C question', 'C answer']);
+  const reopened = sharedFixture(root);
+  assert.equal((await syncDesktopSession(reopened, file, conversation.id)).addedMessages, 0);
+  writeRollout(root, 'legacy-round-trip.jsonl', [...original, ...local, ...remote, ...local]);
+  assert.equal((await syncDesktopSession(reopened, file, conversation.id)).addedMessages, 2);
+  assert.deepEqual(reopened.messages(reopened.get(conversation.id)).map(row => row.text).slice(-2), ['B question', 'B answer']);
+});
+
+test('sync preview tokens reject a changed local sequence without writing either side', async t => {
+  const { root, file, db, close } = stateFixture(t);
+  const original = [responseItem('user', 'original')];
+  const rollout = writeRollout(root, 'stale-preview.jsonl', original);
+  addThread(db, { id: 'stale-preview', name: 'Stale preview', rollout });
+  close();
+  const shared = sharedFixture(root);
+  const imported = await importDesktopSessions(shared, file, ['stale-preview']);
+  const conversation = shared.get(imported.imported[0].id);
+  fs.appendFileSync(rollout, JSON.stringify(responseItem('assistant', 'remote reply')) + '\n');
+  const preview = await prepareDesktopSync(shared, file, conversation.id);
+  assert.ok(preview.token);
+  shared.append(conversation, { role: 'user', engine: 'codex', text: 'local change', attachments: [] });
+  await assert.rejects(applyDesktopSync(shared, file, conversation.id, preview.token), /preview is stale/);
+  assert.deepEqual(shared.messages(conversation).map(row => row.text), ['original', 'local change']);
+  assert.equal((await readRolloutMessages(rollout)).length, 2);
+  const fresh = await prepareDesktopSync(shared, file, conversation.id);
+  assert.equal(fresh.action, 'conflict');
+});
+
+test('interrupted pushes reconcile delivered ranges and resume only the missing suffix', async t => {
+  const { root, file, close } = currentStateFixture(t);
+  close();
+  const shared = sharedFixture(root);
+  const conversation = shared.create('codex', null, 'Recover push', root);
+  for (const [role, text] of [['user', 'A question'], ['assistant', 'A answer']])
+    shared.append(conversation, { role, text, engine: 'codex', attachments: [] });
+  shared.save(conversation);
+  const exported = await exportSessions(shared, file, [conversation.id]);
+  initializeHistory(root);
+  const rollout = exported.exported[0].file;
+  for (const [role, text] of [['user', 'B question'], ['assistant', 'B answer']])
+    shared.append(conversation, { role, text, engine: 'codex', attachments: [] });
+  shared.save(conversation);
+  let preview = await prepareDesktopSync(shared, file, conversation.id);
+  writeOperation(shared, { operationId: 'recover-complete', conversationId: conversation.id, threadId: preview.threadId,
+    action: 'push', signature: preview.signature, finalSignature: prefixHash([...preview.finalLocalHashes, ...preview.finalCodexHashes]) });
+  fs.appendFileSync(rollout, [responseItem('user', 'B question'), responseItem('assistant', 'B answer')]
+    .map(row => JSON.stringify(row) + '\n').join(''));
+  let reopened = sharedFixture(root);
+  preview = await prepareDesktopSync(reopened, file, conversation.id);
+  assert.equal(preview.action, 'reconcile');
+  assert.equal(preview.recovery, true);
+  const recovered = await applyDesktopSync(reopened, file, conversation.id, preview.token);
+  assert.equal(recovered.recovered, true);
+  assert.equal(readOperation(reopened, conversation.id), null);
+  assert.deepEqual(reopened.messages(reopened.get(conversation.id)).map(row => row.text),
+    ['A question', 'A answer', 'B question', 'B answer']);
+
+  for (const [role, text] of [['user', 'C question'], ['assistant', 'C answer']])
+    shared.append(reopened.get(conversation.id), { role, text, engine: 'codex', attachments: [] });
+  const current = reopened.get(conversation.id); reopened.save(current);
+  preview = await prepareDesktopSync(reopened, file, conversation.id);
+  writeOperation(reopened, { operationId: 'recover-partial', conversationId: conversation.id, threadId: preview.threadId,
+    action: 'push', signature: preview.signature, finalSignature: prefixHash([...preview.finalLocalHashes, ...preview.finalCodexHashes]) });
+  fs.appendFileSync(rollout, JSON.stringify(responseItem('user', 'C question')) + '\n');
+  reopened = sharedFixture(root);
+  preview = await prepareDesktopSync(reopened, file, conversation.id);
+  assert.equal(preview.action, 'push');
+  assert.equal(preview.pushedMessages, 1);
+  assert.equal(preview.pushMessages[0].text, 'C answer');
+  await applyDesktopSync(reopened, file, conversation.id, preview.token);
+  assert.deepEqual((await readRolloutMessages(rollout)).map(row => row.text),
+    ['A question', 'A answer', 'B question', 'B answer', 'C question', 'C answer']);
+});
+
+test('inventory separates native desktop, optional CLI, linked and orphaned exports from cloud rows', async t => {
+  const { root, file, db, close } = stateFixture(t);
+  db.exec("ALTER TABLE threads ADD COLUMN cli_version TEXT NOT NULL DEFAULT ''");
+  db.exec("ALTER TABLE threads ADD COLUMN originator TEXT NOT NULL DEFAULT ''");
+  const nativeRollout = writeRollout(root, 'native.jsonl', [responseItem('user', 'native')]);
+  addThread(db, { id: 'native', name: 'Native desktop', source: 'vscode', rollout: nativeRollout });
+  db.prepare('UPDATE threads SET cli_version = ?, originator = ? WHERE id = ?').run('0.180.0', 'Codex Desktop', 'native');
+  for (let index = 0; index < 4; index++) {
+    const rollout = writeRollout(root, 'cli-' + index + '.jsonl', [responseItem('user', 'cli ' + index)]);
+    addThread(db, { id: 'cli-' + index, name: 'CLI ' + index, source: 'exec', rollout });
+    db.prepare('UPDATE threads SET cli_version = ? WHERE id = ?').run('0.147.0', 'cli-' + index);
+  }
+  const shared = sharedFixture(root);
+  const linked = shared.create('codex', null, 'Linked export', root);
+  shared.append(linked, { role: 'user', text: 'linked', engine: 'codex', attachments: [] }); shared.save(linked);
+  const linkedRollout = writeRollout(root, 'linked.jsonl', [responseItem('user', 'linked')]);
+  addThread(db, { id: 'linked-export', name: 'Linked export', source: 'vscode', rollout: linkedRollout });
+  db.prepare('UPDATE threads SET cli_version = ?, originator = ? WHERE id = ?').run('0.0.0', 'Codex Desktop', 'linked-export');
+  linked.importThreadId = 'linked-export'; linked.importedFrom = 'camellia-export';
+  linked.codexSyncLink = { version: 2, threadId: 'linked-export', profileKey: profileKey(file), aliases: [] };
+  shared.save(linked);
+  const orphanIds = [];
+  for (let index = 0; index < 5; index++) {
+    const local = shared.create('codex', null, 'Orphan ' + index, root);
+    shared.append(local, { role: 'user', text: 'orphan ' + index, engine: 'codex', attachments: [] }); shared.save(local);
+    const id = index === 0 ? legacyExportThreadId(local.id) : 'orphan-' + index;
+    orphanIds.push(id);
+    const meta = { type: 'session_meta', payload: { id, originator: 'Codex Desktop', cli_version: '0.0.0', source: 'vscode',
+      camellia_export: { version: 1, conversationId: local.id } } };
+    const rows = [meta, responseItem('user', 'orphan ' + index)];
+    const rollout = index === 0 ? writeCompressedRollout(root, 'orphan-0.jsonl.zst', rows) : writeRollout(root, 'orphan-' + index + '.jsonl', rows);
+    addThread(db, { id, name: 'Orphan export ' + index, source: 'vscode', rollout });
+    db.prepare('UPDATE threads SET cli_version = ?, originator = ? WHERE id = ?').run('0.0.0', 'Codex Desktop', id);
+  }
+  const catalogDir = path.join(root, 'sqlite'); fs.mkdirSync(catalogDir);
+  const catalog = new DatabaseSync(path.join(catalogDir, 'codex.db'));
+  catalog.exec('CREATE TABLE local_thread_catalog_hosts (host_id TEXT PRIMARY KEY, host_kind TEXT NOT NULL)');
+  catalog.exec(`CREATE TABLE local_thread_catalog (host_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+    missing_candidate INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (host_id, thread_id))`);
+  for (const host of ['local', 'cloud-a', 'cloud-b']) catalog.prepare('INSERT INTO local_thread_catalog_hosts VALUES (?, ?)')
+    .run(host, host === 'local' ? 'local' : 'chatgpt');
+  for (const id of ['native', 'linked-export', orphanIds[0]])
+    catalog.prepare('INSERT INTO local_thread_catalog (host_id, thread_id) VALUES (?, ?)').run('local', id);
+  for (const host of ['cloud-a', 'cloud-b']) catalog.prepare('INSERT INTO local_thread_catalog (host_id, thread_id) VALUES (?, ?)')
+    .run(host, host + '-remote-only');
+  catalog.close(); close();
+  const candidates = await listDesktopImportCandidatesDetailed(shared, file);
+  assert.equal(candidates.length, 5);
+  assert.equal(candidates.filter(row => row.defaultSelected).length, 1);
+  assert.equal(candidates.filter(row => row.origin === 'codex-cli').length, 4);
+  assert.equal(candidates.review.length, 5);
+  assert.equal(candidates.review.find(row => row.id === orphanIds[0]).reconnectable, true);
+  const overview = await listCodexSyncSessions(shared, file);
+  assert.equal(overview.sessions.length, 1);
+  assert.equal(overview.sessions[0].id, linked.id);
+  assert.equal(overview.review.length, 5);
+  const reopened = sharedFixture(root);
+  const stable = await listDesktopImportCandidatesDetailed(reopened, file);
+  assert.equal(stable.length + stable.review.length + overview.sessions.length, 11);
+});
+
+test('orphan exports reconnect by durable evidence or restore as an unlinked copy', async t => {
+  const { root, file, close } = currentStateFixture(t);
+  close();
+  const shared = sharedFixture(root);
+  const conversation = shared.create('codex', null, 'Recover link', root);
+  shared.append(conversation, { role: 'user', text: 'original', engine: 'codex', attachments: [] }); shared.save(conversation);
+  const exported = await exportSessions(shared, file, [conversation.id]);
+  const threadId = exported.exported[0].threadId;
+  delete conversation.codexSyncLink; delete conversation.codexSyncState; delete conversation.codexExportSync;
+  delete conversation.importThreadId; delete conversation.importedFrom; shared.save(conversation);
+  const candidates = await listDesktopImportCandidatesDetailed(shared, file);
+  assert.equal(candidates.sessions, undefined);
+  assert.equal(candidates.review[0].suggestedConversationId, conversation.id);
+  await reconnectDesktopSession(shared, file, threadId, conversation.id);
+  assert.equal(conversation.codexSyncLink.threadId, threadId);
+  fs.appendFileSync(exported.exported[0].file, JSON.stringify(responseItem('assistant', 'after reconnect')) + '\n');
+  assert.equal((await syncDesktopSession(shared, file, conversation.id)).addedMessages, 1);
+  let copyConfig = {};
+  const other = new SharedConversations({ dir: path.join(root, 'restored-conversations'),
+    loadConfig: () => copyConfig, saveConfig: value => { copyConfig = { ...copyConfig, ...value }; },
+    drivers: { codex: { settings: () => ({ connection: 'api', model: 'fixture' }) } } });
+  const restored = await restoreDesktopCopy(other, file, threadId);
+  assert.equal(other.get(restored.id).importThreadId, undefined);
+  assert.equal(other.get(restored.id).recoveredFromCodex.threadId, threadId);
+  assert.deepEqual(other.messages(other.get(restored.id)).map(row => row.text), ['original', 'after reconnect']);
+});
+
+test('competing links stop sync, forks stay unlinked and moved profiles require review', async t => {
+  const { root, file, db, close } = stateFixture(t);
+  const rollout = writeRollout(root, 'ownership.jsonl', [responseItem('user', 'shared history')]);
+  addThread(db, { id: 'ownership', name: 'Ownership', rollout }); close();
+  const shared = sharedFixture(root);
+  const imported = await importDesktopSessions(shared, file, ['ownership']);
+  const conversation = shared.get(imported.imported[0].id);
+  const competitor = shared.create('codex', null, 'Competitor', root);
+  competitor.importThreadId = 'ownership'; shared.save(competitor);
+  await assert.rejects(prepareDesktopSync(shared, file, conversation.id), /More than one Camellia conversation/);
+  delete competitor.importThreadId; shared.save(competitor);
+  const fork = shared.fork('codex', { sessionId: conversation.id });
+  assert.equal(fork.importThreadId, undefined);
+  assert.equal(fork.codexSyncLink, undefined);
+  const reopened = sharedFixture(root);
+  assert.equal((await prepareDesktopSync(reopened, file, conversation.id)).action, 'reconcile');
+  const current = reopened.get(conversation.id);
+  current.codexSyncLink.profileKey = 'another-profile'; reopened.save(current);
+  assert.equal((await prepareDesktopSync(reopened, file, conversation.id)).action, 'review');
+});
+
+test('periodic scans recover missed changes, respect durable per-link pauses and stop cleanly', async t => {
+  const { root, file, db, close } = stateFixture(t);
+  const rollout = writeRollout(root, 'paused.jsonl', [responseItem('user', 'A')]);
+  const threadId = 'paused';
+  addThread(db, { id: threadId, name: 'Paused', rollout }); close();
+  const initial = sharedFixture(root);
+  const { id } = (await importDesktopSessions(initial, file, [threadId])).imported[0];
+  await assert.rejects(setDesktopSyncPaused(initial, id, 'different', true), /link changed/);
+  await setDesktopSyncPaused(initial, id, threadId, true);
+  const shared = sharedFixture(root), timers = new Map();
+  const automation = createCodexSyncAutomation({ shared, stateFile: file, rescanMs: 100,
+    watch: () => ({ on() {}, close() {} }),
+    setTimer(fn, ms) { timers.set(ms, fn); return ms; }, clearTimer(ms) { timers.delete(ms); } });
+  const fire = async ms => { const tick = timers.get(ms); timers.delete(ms); tick(); await automation.whenIdle(); };
+  automation.start();
+  await fire(700);
+  fs.appendFileSync(rollout, JSON.stringify(responseItem('assistant', 'missed')) + '\n');
+  await fire(100);
+  assert.equal(shared.messages(shared.get(id)).length, 1);
+  const [plan] = (await listCodexSyncSessions(shared, file)).sessions;
+  assert.equal(plan.paused, true);
+  assert.equal(plan.incoming, 1);
+  await setDesktopSyncPaused(shared, id, threadId, false);
+  await fire(100);
+  assert.equal(shared.messages(shared.get(id)).length, 2);
+  assert.deepEqual(shared.get(id).codexSyncActivity.map(item => item.action), ['pull', 'resume', 'pause', 'import']);
+  automation.stop();
+  assert.equal(timers.size, 0);
+  await unlinkDesktopSession(shared, id, threadId);
+  assert.equal(shared.get(id).codexSyncActivity, undefined);
+  assert.equal(shared.get(id).codexSyncPaused, undefined);
+  assert.equal(shared.messages(shared.get(id)).length, 2);
+});
+
+test('relationship preview counts divergent suffixes after common deliveries, independently of excerpt limits', async t => {
+  const { root, file, db, close } = stateFixture(t);
+  const rollout = writeRollout(root, 'diverged.jsonl', [responseItem('user', 'A')]);
+  addThread(db, { id: 'diverged', name: 'Diverged', rollout }); close();
+  const shared = sharedFixture(root);
+  const { id } = (await importDesktopSessions(shared, file, ['diverged'])).imported[0];
+  const c = shared.get(id);
+  for (const text of ['common', 'local']) shared.append(c, { role: 'assistant', text, engine: 'codex', attachments: [] });
+  shared.save(c);
+  for (const text of ['common', ...Array.from({ length: 9 }, (_, i) => 'remote' + i)])
+    fs.appendFileSync(rollout, JSON.stringify(responseItem('assistant', text)) + '\n');
+  const plan = await prepareDesktopSync(shared, file, id);
+  assert.equal(plan.action, 'conflict');
+  assert.equal(plan.lastShared.text, 'common');
+  assert.equal(plan.outgoing, 1);
+  assert.equal(plan.incoming, 9);
+  assert.equal(plan.codexTail.length, 6);
+  assert.equal(plan.codexTail[0].text, 'remote0');
+  assert.ok(plan.token);
+});
+
+test('automatic sync follows Codex file changes and completed Camellia turns without merging conflicts', async t => {
+  const { root, file, db, close } = stateFixture(t);
+  const sessionsDir = path.join(root, 'sessions'); fs.mkdirSync(sessionsDir);
+  const rollout = writeRollout(sessionsDir, 'automatic.jsonl', [responseItem('user', 'A')]);
+  addThread(db, { id: 'automatic', name: 'Automatic sync', rollout }); close();
+  const shared = sharedFixture(root);
+  const imported = await importDesktopSessions(shared, file, ['automatic']);
+  const conversation = shared.get(imported.imported[0].id);
+  initializeHistory(root);
+  const watchers = [], published = [];
+  const automation = createCodexSyncAutomation({ shared, stateFile: file, debounceMs: 10,
+    publish: event => published.push(event),
+    watch: (_directory, _options, callback) => {
+      const watcher = { callback, recursive: _options.recursive, closed: false, on() {}, close() { this.closed = true; } };
+      watchers.push(watcher); return watcher;
+    } });
+  t.after(() => automation.stop());
+  automation.start();
+  await automation.whenIdle();
+  assert.ok(watchers.some(watcher => !watcher.closed));
+  fs.appendFileSync(rollout, JSON.stringify(responseItem('assistant', 'B from Codex')) + '\n');
+  watchers.find(watcher => watcher.recursive).callback('rename', 'automatic.jsonl');
+  await automation.whenIdle();
+  assert.deepEqual(shared.messages(conversation).map(row => row.text), ['A', 'B from Codex']);
+  shared.append(conversation, { role: 'user', text: 'C from Camellia', engine: 'codex', attachments: [] });
+  shared.save(conversation);
+  automation.onConversationEvent({ type: 'result', session_id: conversation.id });
+  await automation.whenIdle();
+  assert.deepEqual((await readRolloutMessages(rollout)).map(row => row.text), ['A', 'B from Codex', 'C from Camellia']);
+  for (const watcher of watchers) watcher.callback('rename', 'automatic.jsonl');
+  await automation.whenIdle();
+  assert.deepEqual((await readRolloutMessages(rollout)).map(row => row.text), ['A', 'B from Codex', 'C from Camellia']);
+
+  fs.appendFileSync(rollout, JSON.stringify(responseItem('assistant', 'Divergent Codex tail')) + '\n');
+  shared.append(conversation, { role: 'user', text: 'Divergent Camellia tail', engine: 'codex', attachments: [] });
+  shared.save(conversation);
+  automation.onConversationEvent({ type: 'result', session_id: conversation.id });
+  await automation.whenIdle();
+  assert.ok(published.some(event => event.sessionId === conversation.id && event.action === 'conflict'));
+  assert.equal(shared.messages(conversation).some(row => row.text === 'Divergent Codex tail'), false);
+  assert.equal((await readRolloutMessages(rollout)).some(row => row.text === 'Divergent Camellia tail'), false);
+  automation.stop();
+  assert.ok(watchers.every(watcher => watcher.closed));
+});
+
+test('desktop account scope reads the current account, all pages and archives without refreshing credentials', async () => {
+  let clients = 0, closed = 0;
+  const calls = [];
+  const createClient = () => {
+    clients++;
+    return {
+      ready: Promise.resolve(),
+      async request(method, params) {
+        calls.push({ method, params });
+        if (method === 'account/read') return { account: { type: 'chatgpt', email: 'fixture@example.invalid' }, userId: 'user-a' };
+        if (params.archived) return { data: [{ id: 'archived-current' }], nextCursor: null };
+        if (!params.cursor) return { data: [{ id: 'current-a' }], nextCursor: 'next' };
+        return { data: [{ id: 'current-b' }], nextCursor: null };
+      },
+      async shutdown() { closed++; },
+    };
+  };
+  const scope = createDesktopAccountScope({ stateFile: path.join(os.tmpdir(), 'scope-home', 'state_5.sqlite'),
+    runtime: { file: 'fixture-codex.exe' }, createClient });
+  const first = await scope.read();
+  assert.equal(first.status, 'ok');
+  assert.equal(first.accountKey, 'user:user-a');
+  assert.deepEqual([...first.visibleThreadIds].sort(), ['archived-current', 'current-a', 'current-b']);
+  assert.equal(calls.filter(call => call.method === 'account/read')[0].params.refreshToken, false);
+  assert.ok(calls.filter(call => call.method === 'thread/list')
+    .every(call => call.params.currentAccountOnly && call.params.useStateDbOnly));
+  await scope.read();
+  assert.equal(calls.filter(call => call.method === 'account/read').length, 1);
+  scope.invalidate(); await scope.read();
+  assert.equal(calls.filter(call => call.method === 'account/read').length, 2);
+  assert.equal(clients, 2);
+  assert.equal(closed, 2);
+});
+
+test('Codex deletion requires current-account visibility and uses the official thread/delete request', async () => {
+  const calls = [];
+  const scope = createDesktopAccountScope({ stateFile: path.join(os.tmpdir(), 'delete-home', 'state_5.sqlite'),
+    runtime: { file: 'fixture-codex.exe' }, createClient: () => ({
+      ready: Promise.resolve(),
+      async request(method, params) {
+        calls.push({ method, params });
+        if (method === 'account/read') return { account: { type: 'chatgpt', email: null }, userId: 'user-a' };
+        if (method === 'thread/list') return { data: [{ id: 'visible-thread' }], nextCursor: null };
+        return {};
+      },
+      async shutdown() {},
+    }) });
+  await assert.rejects(scope.deleteThread('other-account-thread'), /not visible/);
+  assert.equal(calls.some(call => call.method === 'thread/delete'), false);
+  assert.equal((await scope.deleteThread('visible-thread')).deleted, true);
+  const deleted = calls.filter(call => call.method === 'thread/delete');
+  assert.equal(deleted.length, 1);
+  assert.deepEqual(deleted[0].params, { threadId: 'visible-thread' });
+});
+
+test('account filtering blocks other users, account switches and unverified automatic writes', async t => {
+  const { root, file, db, close } = stateFixture(t);
+  db.exec("ALTER TABLE threads ADD COLUMN cli_version TEXT NOT NULL DEFAULT ''");
+  db.exec("ALTER TABLE threads ADD COLUMN originator TEXT NOT NULL DEFAULT ''");
+  for (const id of ['current', 'other']) {
+    const rollout = writeRollout(root, id + '-account.jsonl', [responseItem('user', id + ' history')]);
+    addThread(db, { id, name: id + ' account', source: 'vscode', rollout });
+    db.prepare("UPDATE threads SET cli_version = '0.179.0', originator = 'Codex Desktop' WHERE id = ?").run(id);
+  }
+  close();
+  let account = { status: 'ok', accountKey: 'user:user-a', visibleThreadIds: new Set(['current']) };
+  setDesktopAccountScopeReader(async () => account);
+  t.after(() => setDesktopAccountScopeReader(null));
+  const shared = sharedFixture(root);
+  let candidates = await listDesktopImportCandidatesDetailed(shared, file);
+  assert.deepEqual(candidates.map(row => row.id), ['current']);
+  const imported = await importDesktopSessions(shared, file, ['current']);
+  const conversation = shared.get(imported.imported[0].id);
+  assert.equal(conversation.codexSyncLink.accountKey, 'user:user-a');
+  const scope = { read: async options => { assert.equal(options.force, true); return account; } };
+  assert.equal(await codexThreadUrl(shared, file, conversation.id, 'current', scope), 'codex://threads/current');
+  await assert.rejects(codexThreadUrl(shared, file, null, '../other', scope), /Invalid/);
+  assert.equal((await listCodexSyncSessions(shared, file)).sessions[0].accountStatus, 'current');
+  account = { status: 'ok', accountKey: 'user:user-b', visibleThreadIds: new Set(['other']) };
+  candidates = await listDesktopImportCandidatesDetailed(shared, file);
+  assert.deepEqual(candidates.map(row => row.id), ['other']);
+  assert.equal((await prepareDesktopSync(shared, file, conversation.id)).action, 'review');
+  account.visibleThreadIds.add('current');
+  const mismatched = await prepareDesktopSync(shared, file, conversation.id);
+  assert.equal(mismatched.action, 'review');
+  assert.equal(mismatched.accountStatus, 'other-account');
+  await assert.rejects(codexThreadUrl(shared, file, conversation.id, 'current', scope), /not visible/);
+  assert.match(mismatched.error, /different ChatGPT account/);
+  account = { status: 'unavailable', accountKey: null, visibleThreadIds: new Set() };
+  candidates = await listDesktopImportCandidatesDetailed(shared, file);
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0].defaultSelected, false);
+  assert.equal(candidates[0].accountStatus, 'unknown');
+  assert.equal((await prepareDesktopSync(shared, file, conversation.id)).action, 'review');
+  const blocked = await importDesktopSessions(shared, file, ['other']);
+  assert.equal(blocked.imported.length, 0);
+  assert.match(blocked.skipped[0].error, /current ChatGPT account/);
+  account = { status: 'signed-out', accountKey: null, visibleThreadIds: new Set() };
+  assert.equal((await listDesktopImportCandidatesDetailed(shared, file)).length, 0);
+  assert.equal((await prepareDesktopSync(shared, file, conversation.id)).action, 'review');
 });
 
 test('large tool-heavy histories stream into conversations even above the old batch limit', async t => {

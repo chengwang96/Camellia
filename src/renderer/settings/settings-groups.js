@@ -21,7 +21,7 @@
     },
     dataPage: {
       'local-data': ['Local data', 'Open or relocate the folder that stores Camellia data.'],
-      storage: ['Storage cleanup', 'Review unused files and cache maintenance before removing anything.'],
+      storage: ['Storage cleanup', 'Clean up unused local files and merge duplicate plugin caches.'],
       'data-transfer': ['Transfer to another installation', 'Export a package or import one into this installation.'],
       diagnostics: ['Diagnostics', 'Optional logs for troubleshooting without conversation content.'],
     },
@@ -206,11 +206,6 @@
       if (current.some((node, index) => node !== desired[index])) {
         for (const section of desired) data.append(section);
       }
-    }
-    const storage = get('storageSection');
-    if (storage) {
-      arrange('storageSection', [['plugin-caches', ['#maintainPluginCaches']]]);
-      group(storage, 'unused-files', range(storage, 'unused-files', get('scanStorage')?.closest('.setting-row'), get('cleanStorage'), true));
     }
     arrange('modelsPage', [
       ['quick-switch', [() => get('quickSwitchModels')?.previousElementSibling, '#quickSwitchModels']],

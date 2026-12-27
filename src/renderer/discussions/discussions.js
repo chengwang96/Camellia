@@ -52,6 +52,9 @@ const rich = window.CamelliaDiscussionRich.create({ root, isVisible, getGroup: (
   onComposerChanged: () => composerEditor?.sync(true), insertAttachments: files => insertAttachmentReferences(files) });
 composerEditor = window.CamelliaAttachmentEditor.create($('message'), {
   files: () => attachments,
+  setFiles: next => { attachments = next; },
+  restoreFiles: next => { attachments = next; },
+  importFiles: (paths, apply) => rich.importFiles(paths, group?.id, apply).catch(error),
   preview: path => void rich.previewPath(path),
   select: number => previewAttachment(number),
   removeComposerAttachments,
@@ -617,6 +620,7 @@ async function load(id, refresh = false) {
   if (!refresh || changed) followingOutput = true;
   try { localStorage.setItem(selectedGroupKey, id); } catch { /* Selection is optional; discussion data is saved by the service. */ }
   if (changed) {
+    composerEditor.reset();
     for (const state of partialStreams.values()) state.stream.dispose();
     partialStreams.clear(); messageNodes.clear();
     const draft = readDraft(id); $('message').value = draft?.text || ''; selected = new Set(draft?.selected || []); $('replyMode').value = draft?.mode || 'parallel';

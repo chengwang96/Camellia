@@ -88,6 +88,8 @@ const { isLegacyPresentation, readPptPreview } = require('./ppt-preview');
 const { SCHEME: HTML_PREVIEW_SCHEME, createHtmlPreviewScopes, documentRoot, privilegedSchemes: htmlPreviewSchemes, registerHtmlPreviewProtocol } = require('./html-preview-protocol');
 const { createConversationTitles, createTitleRequester, titleCandidates } = require('./conversation-title.js');
 let sharedConversations = null;
+let codexSyncAutomation = null;
+let codexAccountScope = null;
 let projectBrowser = null;
 let computerUse = null;
 let lastComputerUseNotice = '';
@@ -1658,6 +1660,7 @@ sharedConversations = new SharedConversations({ dir: path.join(app.getPath('user
     if (engine !== 'dsh' || !configuredDshBin()) await runtimes().ensure(engine, settings?.connection);
   },
   onEvent: event => {
+    codexSyncAutomation?.onConversationEvent(event);
     if (event.type === 'conversation:deleted') {
       for (const pool of sessionPools()) {
         void pool.release({ conversationId: event.session_id }).catch(error => log('Conversation release failed: ' + error.message));
@@ -1684,6 +1687,27 @@ sharedConversations = new SharedConversations({ dir: path.join(app.getPath('user
     remoteDesktop?.publish(status);
   },
 });
+const codexDesktopModule = require('./codex-desktop-import');
+const codexDesktopStateFile = codexDesktopModule.desktopStatePath();
+if (fs.existsSync(codexDesktopStateFile)) {
+  codexAccountScope = require('./codex-desktop-account').createDesktopAccountScope({
+    stateFile: codexDesktopStateFile, log,
+    runtime: () => {
+      const record = runtimes().locate('codex');
+      return record?.file ? { file: record.file, env: runtimeEnvironment(detectNode(), 'codex') } : null;
+    },
+  });
+  codexDesktopModule.setDesktopAccountScopeReader(codexAccountScope.read, codexDesktopStateFile);
+}
+codexSyncAutomation = require('./codex-sync-auto').createCodexSyncAutomation({
+  shared: sharedConversations, stateFile: codexDesktopStateFile, log, accountScope: codexAccountScope,
+  setTimer: setTimeout, clearTimer: clearTimeout,
+  publish: event => {
+    for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed())
+      window.webContents.send('dsh:codex-sync-changed', event);
+  },
+});
+codexSyncAutomation.start();
 
 const remoteRuntime = PACKAGED ? path.join(process.resourcesPath, 'runtime') : path.join(APP_ROOT, 'build', 'runtime-assets');
 const remoteGuard = new (require('./remote/guard').RemoteGuard)({
@@ -3872,20 +3896,87 @@ if (!gotSingleInstanceLock) {
   ipcMain.handle('dsh:codex-desktop-sessions', async () => {
     try {
       const mod = codexDesktop();
-      const sessions = mod.listDesktopImportCandidates(sharedConversations, mod.desktopStatePath());
-      return { ok: true, sessions, truncated: sessions.truncated };
+      const sessions = await mod.listDesktopImportCandidatesDetailed(sharedConversations, mod.desktopStatePath());
+      return { ok: true, sessions, truncated: sessions.truncated, review: sessions.review || [],
+        hiddenCamelliaExports: sessions.hiddenCamelliaExports || 0 };
     } catch (error) { return { ok: false, error: error.message }; }
   });
   ipcMain.handle('dsh:codex-desktop-sync', async (_event, payload) => {
     try {
       const mod = codexDesktop();
-      return { ok: true, ...await mod.syncDesktopSession(sharedConversations, mod.desktopStatePath(), payload?.id) };
+      const result = await mod.syncDesktopSession(sharedConversations, mod.desktopStatePath(), payload?.id, payload?.token);
+      codexSyncAutomation?.announce(result);
+      return { ok: true, ...result };
+    } catch (error) { return { ok: false, error: error.message }; }
+  });
+  ipcMain.handle('dsh:codex-sync-sessions', async () => {
+    try {
+      const mod = codexDesktop();
+      return { ok: true, ...await mod.listCodexSyncSessions(sharedConversations, mod.desktopStatePath()) };
+    } catch (error) { return { ok: false, error: error.message }; }
+  });
+  ipcMain.handle('dsh:codex-sync-overview', async () => {
+    try {
+      const mod = codexDesktop(), stateFile = mod.desktopStatePath();
+      const overview = await mod.listCodexSyncSessions(sharedConversations, stateFile, { includeCandidates: true });
+      return { ok: true, linked: overview.sessions, codex: overview.codex, review: overview.review,
+        camellia: mod.listCamelliaExportSessions(sharedConversations, { unlinkedOnly: true }).sessions };
+    } catch (error) { return { ok: false, error: error.message }; }
+  });
+  ipcMain.handle('dsh:codex-sync-preview', async (_event, payload) => {
+    try {
+      const mod = codexDesktop();
+      const plan = await mod.prepareDesktopSync(sharedConversations, mod.desktopStatePath(), payload?.id);
+      return { ok: true, ...mod.publicSyncPlan(plan) };
+    } catch (error) { return { ok: false, error: error.message }; }
+  });
+  ipcMain.handle('dsh:codex-sync-apply', async (_event, payload) => {
+    const operations = Array.isArray(payload?.operations) ? payload.operations : [];
+    if (!operations.length || operations.length > 1000) return { ok: false, error: 'Select at least one conversation to sync' };
+    const results = [];
+    for (const operation of operations) {
+      try {
+        const mod = codexDesktop();
+        const result = await mod.applyDesktopSync(sharedConversations, mod.desktopStatePath(), operation.id, operation.token, operation.direction || null);
+        results.push({ ok: true, ...result }); codexSyncAutomation?.announce(result);
+      } catch (error) { results.push({ ok: false, id: operation.id, error: error.message }); }
+    }
+    return { ok: true, results };
+  });
+  ipcMain.handle('dsh:codex-link-action', async (_event, payload) => {
+    try {
+      const mod = codexDesktop(), stateFile = mod.desktopStatePath();
+      const action = payload?.action;
+      let result;
+      if (action === 'reconnect') result = await mod.reconnectDesktopSession(sharedConversations, stateFile, payload.threadId, payload.id);
+      else if (action === 'restore') result = await mod.restoreDesktopCopy(sharedConversations, stateFile, payload.threadId);
+      else if (action === 'unlink') result = await mod.unlinkDesktopSession(sharedConversations, payload.id, payload.threadId);
+      else if (action === 'pause' || action === 'resume') {
+        result = await mod.setDesktopSyncPaused(sharedConversations, payload.id, payload.threadId, action === 'pause');
+      } else if (action === 'open-codex') {
+        const url = await mod.codexThreadUrl(sharedConversations, stateFile, payload.id, payload.threadId, codexAccountScope);
+        await shell.openExternal(url);
+        return { ok: true };
+      }
+      else if (action === 'branch') result = await mod.branchDesktopSession(sharedConversations, stateFile, payload.id);
+      else if (action === 'delete-codex') {
+        if (!codexAccountScope) throw new Error('Codex account verification is unavailable. Delete is paused.');
+        const remove = () => codexAccountScope.deleteThread(payload.threadId);
+        if (payload.id) {
+          await mod.unlinkDesktopSession(sharedConversations, payload.id, payload.threadId, remove);
+          result = { threadId: payload.threadId, deleted: true };
+        } else result = await remove();
+      } else throw new Error('Unknown Codex link action');
+      codexSyncAutomation?.invalidate(payload?.id);
+      return { ok: true, ...result };
     } catch (error) { return { ok: false, error: error.message }; }
   });
   ipcMain.handle('dsh:codex-desktop-import', async (_event, payload) => {
     try {
-      const mod = codexDesktop();
-      const result = await mod.importDesktopSessions(sharedConversations, mod.desktopStatePath(), payload?.ids || [], log);
+      const mod = codexDesktop(), stateFile = mod.desktopStatePath();
+      const sessions = await mod.listDesktopSessionsDetailed(stateFile, { threadIds: payload?.ids || [] });
+      const result = await mod.importDesktopSessions(sharedConversations, stateFile, payload?.ids || [], log, { sessions });
+      codexSyncAutomation?.invalidate();
       return { ok: true, ...result };
     } catch (error) { return { ok: false, error: error.message }; }
   });
@@ -3906,6 +3997,7 @@ if (!gotSingleInstanceLock) {
       migrationProgress({ phase: 'codex-export', files: 0, totalFiles: payload.ids.length });
       const mod = codexDesktop();
       const result = await mod.exportSessions(sharedConversations, mod.desktopStatePath(), payload.ids, log, migrationProgress);
+      codexSyncAutomation?.invalidate();
       log('Codex data export: completed ' + result.exported.length + ' conversation(s)');
       return { ok: true, ...result };
     } catch (error) {
@@ -4582,6 +4674,7 @@ if (!gotSingleInstanceLock) {
     }
     if (dataDirectoryRestart && directoryClosing && !directoryCloseReady) { event.preventDefault(); return; }
     appQuitting = true;
+    codexSyncAutomation?.stop();
     idleSessionReaper.stop();
     if (!dataDirectoryRestart) void remoteDesktop?.close();
     clearTimeout(balanceRefreshTimer);
@@ -4628,6 +4721,7 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('will-quit', () => {
+    codexSyncAutomation?.stop();
     void projectBrowser?.dispose();
     projectBrowser = null;
     webSurface?.dispose();

@@ -112,7 +112,7 @@ function createHarness(existingRoot, { respondToInterrupts = false, clearGoogleC
     clearTimeout: (id) => timers.delete(id),
   };
   const source = fs.readFileSync(path.join(__dirname, '..', 'src/main/main.js'), 'utf8');
-  vm.runInNewContext(source + '\nmodule.exports = { subscriptionUsage, claudeSessionMeta, resolveClaudeSessionContext, claudeGoalDrive: () => goalDriver.drive(), syncOllamaBaseUrl, retirePendingEngines, resolveClaudeRoute, claudeSpawnSpec, stopRouter: stopOllamaProxyHandle, getSession: () => claudeSessions.legacy, sharedConversations, log, getLogWriter, claudeSessions, kimiSessions, codex, antigravity, dshChat, migrationServices: () => ({ runtimes: runtimes(), updates: runtimeUpdates(), appUpdates: appUpdates() }), setWindow: (w) => { mainWindow = w; }, setSettingsWindow: (w) => { settingsWindow = w; }, setRemoteDesktop: value => { remoteDesktop = value; } };', sandbox, { filename: 'src/main/main.js' });
+  vm.runInNewContext(source + '\nmodule.exports = { subscriptionUsage, claudeSessionMeta, resolveClaudeSessionContext, claudeGoalDrive: () => goalDriver.drive(), syncOllamaBaseUrl, retirePendingEngines, resolveClaudeRoute, claudeSpawnSpec, stopRouter: stopOllamaProxyHandle, getSession: () => claudeSessions.legacy, sharedConversations, codexSyncAutomation, log, getLogWriter, claudeSessions, kimiSessions, codex, antigravity, dshChat, migrationServices: () => ({ runtimes: runtimes(), updates: runtimeUpdates(), appUpdates: appUpdates() }), setWindow: (w) => { mainWindow = w; }, setSettingsWindow: (w) => { settingsWindow = w; }, setRemoteDesktop: value => { remoteDesktop = value; } };', sandbox, { filename: 'src/main/main.js' });
   const api = sandbox.module.exports;
   api.storageScanJob = () => storageScanJob;
   api.storageCleanup = () => storageCleanup;
@@ -165,6 +165,7 @@ function createHarness(existingRoot, { respondToInterrupts = false, clearGoogleC
     // Imports can start a real router even when a test never saves routes.
     // Stop it before deleting its profile so it cannot outlive the test.
     const routerStopped = api.stopRouter();
+    api.codexSyncAutomation?.stop();
     api.sharedConversations.pauseGoals();
     for (const session of api.claudeSessions.sessions.values()) session.kill();
     timers.clear();

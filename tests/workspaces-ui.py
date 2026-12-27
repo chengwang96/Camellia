@@ -48,7 +48,7 @@ bridge = r"""
          'onAdvancedAnimationsChanged', 'onConversationNavigatorChanged', 'onHoverHintsChanged', 'onShortcutsChanged'].includes(method)) return () => () => {};
     if (method === 'onEngineSettingsChanged') return () => () => {};
     if (method === 'onLanguageChanged') return () => () => {};
-    if (method === 'onArchivedChanged') return () => () => {};
+    if (['onArchivedChanged', 'onCodexSyncChanged', 'onDataMigrationProgress', 'onProjectBrowserState', 'onProjectBrowserSelection'].includes(method)) return () => () => {};
     if (method === 'onHarnessNavigate') return () => () => {};
     if (method === 'onConversationEvent') return (fn) => { onEvent = fn; };
     if (method === 'onConversationGoal') return (fn) => { onGoal = fn; };

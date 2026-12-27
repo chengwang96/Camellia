@@ -111,6 +111,18 @@ with tempfile.TemporaryDirectory(prefix='discussion-ui-', ignore_cleanup_errors=
             page.evaluate("""path => { const data = new DataTransfer(); data.setData('application/x-camellia-attachment-path', path); document.querySelector('#discussionSurface').shadowRoot.querySelector('#inputCard').dispatchEvent(new DragEvent('drop', {bubbles:true, dataTransfer:data})); }""", str(original))
             expect(page.locator('#inputCard .attachment-editor .attachment-ref-chip')).to_have_count(1)
             original.unlink()
+            # Re-import a cut selection into the discussion's managed files.
+            page.evaluate("""() => {
+              const root = document.querySelector('#discussionSurface').shadowRoot;
+              const editor = root.querySelector('#inputCard .attachment-editor');
+              editor.querySelector('.attachment-ref-chip').click();
+              const clipboardData = new DataTransfer();
+              const options = { bubbles:true, cancelable:true, clipboardData };
+              editor.dispatchEvent(new ClipboardEvent('cut', options));
+              if (editor.querySelector('.attachment-ref-chip')) throw Error('Cut retained the attachment');
+              root.querySelector('#message').dispatchEvent(new ClipboardEvent('paste', options));
+            }""")
+            expect(page.locator('#inputCard .attachment-editor .attachment-ref-chip')).to_have_count(1)
             page.locator('#inputCard .attachment-editor .attachment-ref-chip .attachment-ref-name').click()
             expect(page.locator('#discussionSurface #fileViewerBody')).to_contain_text('Attachment evidence 42')
             expect(page.locator('#discussionSurface #fileViewerEdit')).to_be_hidden()

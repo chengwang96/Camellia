@@ -219,7 +219,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     return Boolean(hasDraft(session ? session.id : null));
   }
   function currentSidebarKey() {
-    return JSON.stringify([sessionHistory, workspaces, pagination, importableCount,
+    return JSON.stringify([sessionHistory, workspaces, pagination,
       context.sessionId, context.workspaceId, $('headerTitle').textContent, discussionVisible(), getDiscussionId(),
       discussionGroups, harnessId, window.CamelliaI18n.language, Math.floor(Date.now() / 60000),
       hasDraft(null), sessionHistory.map(sessionHasDraft)]);
@@ -232,16 +232,6 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     const list = $('sessionList');
     const scroll = list.scrollTop;
     list.replaceChildren();
-    if (importableCount > 0) {
-      const hint = document.createElement('button');
-      hint.type = 'button';
-      hint.className = 'import-hint';
-      hint.innerHTML = '<span data-i18n></span><span class="import-dismiss" role="button" aria-label="Dismiss">×</span>';
-      hint.querySelector('span[data-i18n]').textContent = importableCount + ' local Codex sessions can be imported';
-      hint.addEventListener('click', () => void openImportDialog());
-      hint.querySelector('.import-dismiss').addEventListener('click', (e) => { e.stopPropagation(); importableCount = 0; renderSessionSidebar(); });
-      list.appendChild(hint);
-    }
     const sessions = sessionHistory.slice();
     if (context.sessionId && !sessions.some((s) => s.id === context.sessionId)) {
       sessions.unshift({ id: context.sessionId, title: $('headerTitle').textContent, workspaceId: context.workspaceId, mtimeMs: Date.now() });
@@ -690,7 +680,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
         if (await runMetaOp({ op: 'toggle-pin', sessionId: s.id })) await loadSessionHistory();
       } },
       ...(canFork(s) ? [{ label: "Fork session", disabled: contextBusy(), run: () => void forkSession(s) }] : []),
-      ...(s.imported ? [{ label: "Sync from Codex desktop", run: () => openSyncDialog(s) }] : []),
+      ...(s.imported ? [{ label: "Sync with Codex desktop", run: () => openSyncDialog(s) }] : []),
       { label: "Archive session", disabled: contextBusy(), run: () => void archiveSession(s) },
       { label: "Delete conversation", danger: true, disabled: contextBusy(), run: () => confirmDeleteSession(s) },
     ], position);
@@ -979,302 +969,37 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     $('deleteMask').classList.add('visible');
     $('deleteCancel').focus();
   }
+  async function deleteLocalConversation(s) {
+    const wasOpen = context.sessionId === s.id;
+    const neighbor = wasOpen ? await adjacentSession(s) : null;
+    const res = await chatApi.deleteSession({ id: s.id });
+    if (!res.ok) throw new Error(res.error);
+    noteLocalDelete(s.id);
+    await loadSessionHistory();
+    if (wasOpen && context.sessionId === s.id) {
+      const openable = neighbor && sessionHistory.some((entry) => entry.id === neighbor.id);
+      if (openable) await openHistorySession(neighbor.id);
+      if (context.sessionId === s.id || context.sessionId == null) await newSession(s.workspaceId || null);
+    }
+    setStatus('Conversation deleted');
+    return res;
+  }
   async function deleteSessionConfirmed() {
     const s = deleteTarget;
     if (!s) return;
-    const wasOpen = context.sessionId === s.id;
-    const neighbor = wasOpen ? await adjacentSession(s) : null;
     $('deleteConfirm').disabled = true;
     $('deleteError').textContent = ''; $('deleteError').hidden = true;
-    try {
-      const res = await chatApi.deleteSession({ id: s.id });
-      if (!res.ok) throw new Error(res.error);
-      noteLocalDelete(s.id);
-      closeDeleteDialog();
-      await loadSessionHistory();
-      if (wasOpen && context.sessionId === s.id) {
-        const openable = neighbor && sessionHistory.some((entry) => entry.id === neighbor.id);
-        if (openable) await openHistorySession(neighbor.id);
-        if (context.sessionId === s.id || context.sessionId == null) await newSession(s.workspaceId || null);
-      }
-      setStatus("Conversation deleted");
-    } catch (err) {
+    try { await deleteLocalConversation(s); closeDeleteDialog(); }
+    catch (err) {
       $('deleteConfirm').disabled = false;
       $('deleteError').textContent = err.message; $('deleteError').hidden = false;
     }
   }
 
-  // ---------- local Codex desktop session import ----------
-  let importableCount = 0;
-  let codexDataMode = 'import';
-  function importRow(s) {
-    const label = document.createElement('label');
-    label.className = 'import-row';
-    label.title = s.cwd || s.project?.path || '';
-    if (s.project) label.dataset.project = s.project.id;
-    const box = document.createElement('input'); box.type = 'checkbox'; box.value = s.id; box.checked = s.importable; box.disabled = !s.importable;
-    const text = document.createElement('span');
-    text.textContent = s.title
-      + (s.action === 'update' ? ' ' + window.CamelliaI18n.t('(update imported session)') : '')
-      + (s.importable ? '' : ' ' + window.CamelliaI18n.t('(history file missing or unreadable)'));
-    label.append(box, text);
-    return label;
-  }
-  function projectHead(project, sessions) {
-    const head = document.createElement('div');
-    head.className = 'import-project';
-    head.dataset.project = project.id;
-    const box = document.createElement('input'); box.type = 'checkbox';
-    box.setAttribute('aria-label', window.CamelliaI18n.t('Select workspace'));
-    const text = document.createElement('span');
-    text.className = 'import-project-name';
-    text.textContent = project.name || project.path || window.CamelliaI18n.t('Unnamed workspace');
-    text.title = project.path || '';
-    const count = document.createElement('span');
-    count.className = 'import-project-count';
-    count.textContent = window.CamelliaI18n.t('{0} sessions').replace('{0}', sessions.length);
-    const toggle = document.createElement('button');
-    toggle.type = 'button';
-    toggle.className = 'import-project-toggle';
-    toggle.setAttribute('aria-expanded', 'true');
-    toggle.setAttribute('aria-label', window.CamelliaI18n.t('Collapse workspace'));
-    toggle.innerHTML = sidebarIcon('chevron');
-    head.append(box, text, count, toggle);
-    return head;
-  }
-  function groupedImportNodes(sessions) {
-    const byProject = new Map();
-    for (const s of sessions) {
-      if (!s.project) continue;
-      if (!byProject.has(s.project.id)) byProject.set(s.project.id, { project: s.project, sessions: [] });
-      byProject.get(s.project.id).sessions.push(s);
-    }
-    const nodes = [], seen = new Set();
-    for (const s of sessions) {
-      if (!s.project) { nodes.push(importRow(s)); continue; }
-      if (seen.has(s.project.id)) continue;
-      seen.add(s.project.id);
-      const group = byProject.get(s.project.id);
-      const section = document.createElement('section');
-      section.className = 'import-project-group';
-      section.dataset.project = group.project.id;
-      const children = document.createElement('div');
-      children.className = 'import-project-sessions';
-      children.append(...group.sessions.map(importRow));
-      section.append(projectHead(group.project, group.sessions), children);
-      nodes.push(section);
-    }
-    return nodes;
-  }
-  function syncImportBoxes() {
-    const list = $('importList');
-    for (const head of list.querySelectorAll('.import-project')) {
-      const boxes = [...list.querySelectorAll('.import-row[data-project="' + head.dataset.project + '"] input[type=checkbox]:not(:disabled)')];
-      const box = head.querySelector('input');
-      box.disabled = boxes.length === 0;
-      box.checked = boxes.length > 0 && boxes.every(b => b.checked);
-      box.indeterminate = !box.checked && boxes.some(b => b.checked);
-    }
-    const boxes = [...list.querySelectorAll('.import-row input[type=checkbox]:not(:disabled)')];
-    const all = $('importAll');
-    all.disabled = boxes.length === 0;
-    all.checked = boxes.length > 0 && boxes.every(b => b.checked);
-    all.indeterminate = !all.checked && boxes.some(b => b.checked);
-    if (codexDataMode === 'import') $('importConfirm').disabled = !boxes.some(b => b.checked);
-  }
-  function exportRow(s) {
-    const label = document.createElement('label');
-    label.className = 'import-row';
-    label.title = s.cwd || '';
-    if (s.workspaceId) label.dataset.project = s.workspaceId;
-    const box = document.createElement('input'); box.type = 'checkbox'; box.value = s.id; box.checked = true;
-    const text = document.createElement('span');
-    text.textContent = s.title + (s.imported ? ' ' + window.CamelliaI18n.t('(refresh existing Codex session)') : '');
-    text.title = s.preview || s.cwd || '';
-    const engine = document.createElement('span');
-    engine.className = 'import-row-engine';
-    engine.textContent = s.engine || '';
-    label.append(box, text, engine);
-    return label;
-  }
-  function syncExportBoxes() {
-    const boxes = [...$('exportList').querySelectorAll('.import-row input[type=checkbox]:not(:disabled)')];
-    const all = $('exportAll');
-    all.disabled = boxes.length === 0;
-    all.checked = boxes.length > 0 && boxes.every(b => b.checked);
-    all.indeterminate = !all.checked && boxes.some(b => b.checked);
-    if (codexDataMode === 'export') $('importConfirm').disabled = !boxes.some(b => b.checked);
-  }
-  function codexDataError(message) {
-    $('importError').textContent = message || '';
-    $('importError').hidden = !message;
-  }
-  function setCodexDataMode(mode) {
-    codexDataMode = mode === 'export' ? 'export' : 'import';
-    for (const button of $('codexDataSwitch').querySelectorAll('[data-codex-tab]'))
-      button.setAttribute('aria-selected', String(button.dataset.codexTab === codexDataMode));
-    $('codexImportPane').hidden = codexDataMode !== 'import';
-    $('codexExportPane').hidden = codexDataMode !== 'export';
-    $('importConfirm').textContent = window.CamelliaI18n.t(codexDataMode === 'export'
-      ? 'Export selected to Codex' : 'Import / update selected');
-    codexDataError('');
-    if (codexDataMode === 'export') void loadExportSessions();
-    else syncImportBoxes();
-  }
-  async function loadExportSessions() {
-    const list = $('exportList');
-    $('importError').hidden = true;
-    $('exportAll').disabled = true;
-    $('importConfirm').disabled = true;
-    list.innerHTML = '<p class="hint" data-i18n>Reading Camellia conversations\u2026</p>';
-    try {
-      const res = await window.dshDesktop.codexDataExportSessions();
-      if (!res?.ok) throw new Error(res?.error || 'Could not read Camellia conversations');
-      $('codexExportLocation').textContent = res.home ? window.CamelliaI18n.t('Codex data folder: {0}').replace('{0}', res.home) : '';
-      if (!res.sessions.length) {
-        list.innerHTML = '<p class="hint" data-i18n>No conversations with user or assistant text are available.</p>';
-        if (res.truncated) {
-          const warning = document.createElement('p'); warning.className = 'hint';
-          warning.textContent = window.CamelliaI18n.t('Only the 1,000 most recently active conversations are shown for safety.');
-          list.append(warning);
-        }
-        syncExportBoxes();
-        return;
-      }
-      const nodes = res.sessions.map(exportRow);
-      if (res.truncated) {
-        const warning = document.createElement('p'); warning.className = 'hint';
-        warning.textContent = window.CamelliaI18n.t('Only the 1,000 most recently active conversations are shown for safety.');
-        nodes.unshift(warning);
-      }
-      list.replaceChildren(...nodes);
-      $('exportAll').checked = true;
-      $('exportAll').indeterminate = false;
-      syncExportBoxes();
-    } catch (error) {
-      list.replaceChildren();
-      const p = document.createElement('p'); p.className = 'hint'; p.textContent = error.message; list.appendChild(p);
-      codexDataError(error.message);
-      syncExportBoxes();
-    }
-  }
-  async function openImportDialog() {
-    const list = $('importList');
-    $('importAll').disabled = true;
-    $('importConfirm').disabled = true;
-    $('importError').hidden = true;
-    $('exportList').replaceChildren();
-    codexDataError('');
-    setCodexDataMode('import');
-    list.innerHTML = '<p class="hint" data-i18n>Reading local Codex sessions\u2026</p>';
-    $('importMask').classList.add('visible');
-    $('importCancel').focus();
-    try {
-      const res = await window.dshDesktop.codexDesktopSessions();
-      if (!res?.ok) throw new Error(res?.error || 'Could not read the Codex desktop state');
-      if (!res.sessions.length) { $('importAll').checked = false; list.innerHTML = '<p class="hint" data-i18n>No new or changed local Codex sessions.</p>'; return; }
-      const all = $('importAll'); all.disabled = false; all.checked = true; all.indeterminate = false;
-      $('importConfirm').disabled = false;
-      const nodes = groupedImportNodes(res.sessions);
-      if (res.truncated) {
-        const warning = document.createElement('p'); warning.className = 'hint';
-        warning.textContent = window.CamelliaI18n.t('Only the 1,000 most recently active sessions are shown for safety.');
-        nodes.unshift(warning);
-      }
-      list.replaceChildren(...nodes);
-      syncImportBoxes();
-    } catch (error) { list.replaceChildren(); const p = document.createElement('p'); p.className = 'hint'; p.textContent = error.message; list.appendChild(p); }
-  }
-  $('importConfirm').onclick = async () => {
-    const ids = [...(codexDataMode === 'export' ? $('exportList') : $('importList'))
-      .querySelectorAll('.import-row input:checked')].map(i => i.value);
-    if (!ids.length) return;
-    if (codexDataMode === 'import') $('importMask').classList.remove('visible');
-    $('importConfirm').disabled = true;
-    if (codexDataMode === 'export') {
-      setStatus(window.CamelliaI18n.t('Exporting\u2026'));
-      $('codexExportProgress').hidden = false;
-      $('codexExportProgress').textContent = window.CamelliaI18n.t('Preparing the Codex export\u2026');
-      try {
-        const res = await window.dshDesktop.codexDataExport(ids);
-        if (!res?.ok) throw new Error(res?.error || 'Export failed');
-        await loadSessionHistory();
-        const count = res.exported?.length || 0;
-        setStatus(window.CamelliaI18n.t('Exported {0} conversations to Codex').replace('{0}', count));
-        closeImportDialog();
-      } catch (error) {
-        $('codexExportProgress').hidden = true;
-        codexDataError(error.message);
-        $('importConfirm').disabled = false;
-      }
-      return;
-    }
-    setStatus(window.CamelliaI18n.t('Importing\u2026'));
-    try {
-      const res = await window.dshDesktop.codexDesktopImport(ids);
-      if (!res?.ok) throw new Error(res?.error || 'Import failed');
-      const imported = res.imported?.length || 0, updated = res.updated?.length || 0;
-      importableCount = Math.max(0, importableCount - imported - updated);
-      const skipped = res.skipped?.length || 0;
-      const summary = window.CamelliaI18n.t('Imported ' + imported + ' sessions \u00b7 updated ' + updated + ' \u00b7 ' + skipped + ' skipped');
-      const failure = res.skipped?.[0]?.error;
-      if (res.updated?.some(session => session.id === context.sessionId)) await openHistorySession(context.sessionId);
-      await loadSessionHistory();
-      setStatus(summary + (failure ? ' \u00b7 ' + window.CamelliaI18n.t(failure) : ''));
-    } catch (error) { setStatus(error.message); }
-  };
-  $('importAll').onchange = e => {
-    for (const box of $('importList').querySelectorAll('.import-row input[type=checkbox]:not(:disabled)')) box.checked = e.target.checked;
-    $('importAll').indeterminate = false;
-    syncImportBoxes();
-  };
-  $('exportAll').onchange = e => {
-    for (const box of $('exportList').querySelectorAll('.import-row input[type=checkbox]:not(:disabled)')) box.checked = e.target.checked;
-    $('exportAll').indeterminate = false;
-    syncExportBoxes();
-  };
-  $('exportList').onchange = syncExportBoxes;
-  $('codexDataSwitch').onclick = (e) => {
-    const button = e.target.closest ? e.target.closest('[data-codex-tab]') : null;
-    if (button) setCodexDataMode(button.dataset.codexTab);
-  };
-  $('importList').onchange = (e) => {
-    const head = e.target.closest ? e.target.closest('.import-project') : null;
-    if (head && e.target.matches('input[type=checkbox]')) {
-      for (const b of $('importList').querySelectorAll('.import-row[data-project="' + head.dataset.project + '"] input[type=checkbox]:not(:disabled)')) b.checked = e.target.checked;
-    }
-    syncImportBoxes();
-  };
-  $('importList').onclick = (e) => {
-    const toggle = e.target.closest ? e.target.closest('.import-project-toggle') : null;
-    if (!toggle) return;
-    const group = toggle.closest('.import-project-group');
-    const collapsed = group.classList.toggle('collapsed');
-    toggle.setAttribute('aria-expanded', String(!collapsed));
-    toggle.setAttribute('aria-label', window.CamelliaI18n.t(collapsed ? 'Expand workspace' : 'Collapse workspace'));
-  };
-  const closeImportDialog = () => {
-    if (!$('importMask').classList.contains('visible')) return;
-    $('codexExportProgress').hidden = true;
-    $('importMask').classList.remove('visible');
-    $('importBtn').focus();
-  };
-  window.dshDesktop.onDataMigrationProgress?.(state => {
-    if (!$('importMask').classList.contains('visible') || codexDataMode !== 'export') return;
-    const progress = $('codexExportProgress');
-    if (!state || state.phase === 'done') { progress.hidden = true; return; }
-    if (state.phase !== 'codex-export') return;
-    progress.hidden = false;
-    const total = state.totalFiles || 0, done = state.files || 0;
-    progress.textContent = window.CamelliaI18n.t('Exporting conversations to Codex… {0} of {1}')
-      .replace('{0}', String(done)).replace('{1}', String(total));
-  });
-  $('importCancel').onclick = closeImportDialog;
-  $('importMask').addEventListener('click', event => { if (event.target === event.currentTarget) closeImportDialog(); });
-  $('importMask').addEventListener('keydown', event => {
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeImportDialog(); }
-  });
-  $('importBtn').addEventListener('click', () => void openImportDialog());
+  // ---------- live Codex/Camellia session sync ----------
+  const codexSyncCenter = window.createCodexSyncCenter({ $, openHistorySession, loadSessionHistory, deleteLocal: deleteLocalConversation });
+  $('importBtn').addEventListener('click', () => codexSyncCenter.open());
+  window.dshDesktop.onCodexSyncChanged?.(event => codexSyncCenter.onEvent(event));
 
   // ---------- manual re-sync of an imported conversation ----------
   let syncTarget = null;
@@ -1283,11 +1008,28 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     syncTarget = null;
     $('syncMask').classList.remove('visible');
   }
-  function openSyncDialog(s) {
-    syncTarget = s;
+  async function openSyncDialog(s) {
+    syncTarget = { id: s.id, token: null, action: null };
+    $('syncDialogTitle').textContent = window.CamelliaI18n.t('Sync with Codex desktop');
     $('syncTitle').textContent = s.title || '';
+    $('syncHint').textContent = window.CamelliaI18n.t('Sync previews both sides and appends only verified new messages. Existing Camellia messages are kept.');
     $('syncMask').classList.add('visible');
     $('syncCancel').focus();
+    if (!window.dshDesktop.codexSyncPreview) { $('syncConfirm').disabled = false; return; }
+    $('syncConfirm').disabled = true;
+    try {
+      const plan = await window.dshDesktop.codexSyncPreview(s.id);
+      if (!plan?.ok) throw new Error(plan?.error || 'Sync preview failed');
+      if (syncTarget?.id !== s.id) return;
+      Object.assign(syncTarget, plan);
+      const summary = plan.action === 'pull' ? window.CamelliaI18n.t('Codex: +{0} messages').replace('{0}', plan.addedMessages || 0)
+        : plan.action === 'push' ? window.CamelliaI18n.t('Camellia: +{0} messages').replace('{0}', plan.pushedMessages || 0)
+        : plan.action === 'conflict' ? window.CamelliaI18n.t('Both sides changed') : window.CamelliaI18n.t('Up to date');
+      $('syncHint').textContent = summary + ' · ' + window.CamelliaI18n.t('Only the verified new messages shown in this preview will be transferred.');
+      $('syncConfirm').disabled = ['conflict', 'wait', 'review', 'blocked'].includes(plan.action);
+    } catch (error) {
+      if (syncTarget?.id === s.id) $('syncHint').textContent = window.CamelliaI18n.t(error.message);
+    }
   }
   $('syncCancel').onclick = closeSyncDialog;
   $('syncMask').addEventListener('keydown', event => {
@@ -1297,15 +1039,18 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     const target = syncTarget; syncTarget = null;
     $('syncMask').classList.remove('visible');
     if (!target) return;
-    setStatus('Syncing from the Codex desktop app\u2026');
+    setStatus('Syncing with the Codex desktop app\u2026');
     try {
-      const res = await window.dshDesktop.codexDesktopSync(target.id);
+      const res = await window.dshDesktop.codexDesktopSync(target.id, target.token);
       if (!res?.ok) throw new Error(res?.error || 'Sync failed');
       if (target.id === context.sessionId) await openHistorySession(target.id);
       await loadSessionHistory();
-      const added = res.addedMessages ?? res.messages ?? 0;
-      setStatus(added ? 'Added ' + added + ' new messages from Codex desktop' : 'Codex session is already up to date');
-    } catch (error) { setStatus(error.message); }
+      const added = res.addedMessages ?? 0;
+      const pushed = res.pushedMessages ?? 0;
+      if (pushed) setStatus(window.CamelliaI18n.t('Pushed {0} new messages to Codex desktop').replace('{0}', pushed));
+      else if (added) setStatus('Added ' + added + ' new messages from Codex desktop');
+      else setStatus('Codex session is already up to date');
+    } catch (error) { setStatus(window.CamelliaI18n.t(error.message)); }
   };
 
   window.addEventListener('camellia:language', updateWorkspaceLabel);
@@ -1313,6 +1058,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
   return {
     load: loadSessionHistory, render: renderSessionSidebar, updateLabel: updateWorkspaceLabel, metaOp: runMetaOp,
     markReplyRead, renameDiscussion, archivedChanged, draftChanged,
+    onConversationActivity: codexSyncCenter.onConversationActivity,
     get sessions() { return sessionHistory; }, get workspaces() { return workspaces; },
   };
 }

@@ -127,7 +127,10 @@
   min-width: 0;
 }
 
-#dataPage #storageSection > .setting-row + .setting-row {
+#dataPage #pluginCacheMaintenanceRow {
+  margin-top: 18px;
+  padding-top: 18px;
+  padding-bottom: 0;
   border-top: 1px solid var(--dsw-alias-border-l2);
 }
 
@@ -876,18 +879,23 @@
 }
 
 .archived-filter-count {
+  display: inline-grid;
+  place-items: center;
   min-width: 18px;
-  padding: 1px 5px;
-  border-radius: 999px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 5px;
   background: var(--dsw-alias-bg-muted);
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
   font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
-  text-align: center;
 }
 
 .archived-filters button.active .archived-filter-count {
-  color: var(--dsw-alias-label-secondary);
+  background: var(--settings-accent-soft);
+  color: var(--settings-accent);
 }
 
 .archived-result-bar {
@@ -1131,31 +1139,17 @@
 
 /* Engine settings */
 .engine-tabbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
   min-width: 0;
-  margin-bottom: 10px;
-}
-
-#enginesPage .engine-tabs {
-  width: 100%;
-  max-width: none;
-  margin: 0;
-}
-
-#enginesPage .engine-tabs [aria-selected=true] {
-  background: var(--settings-surface);
-  color: var(--dsw-alias-label-primary);
-  font-weight: 550;
-  box-shadow: inset 0 0 0 1px var(--settings-card-stroke);
+  margin-bottom: 4px;
 }
 
 .engine-tabs-hint {
-  flex: none;
   color: var(--dsw-alias-label-tertiary);
-  font-size: 10px;
-  white-space: nowrap;
+  font-size: var(--settings-text-caption);
+  line-height: 1.4;
 }
 
 .engine-tabs-hint[hidden] {
@@ -1392,10 +1386,6 @@
     grid-template-columns: 28px minmax(0, 1fr) 118px 130px;
     padding-inline: 12px;
   }
-
-  #enginesPage .engine-tabs {
-    overflow-x: auto;
-  }
 }
 
 @media (max-width: 700px) {
@@ -1487,14 +1477,6 @@
     width: 100%;
     margin-left: 48px;
     text-align: left;
-  }
-
-  #enginesPage .engine-tabbar {
-    flex-wrap: wrap;
-  }
-
-  #enginesPage .engine-tabs-hint {
-    margin-left: 2px;
   }
 
   #enginesPage .engine-field {

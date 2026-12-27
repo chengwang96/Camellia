@@ -311,6 +311,13 @@ function syncApiPanels() {
   $('providersConnectPanel').hidden = !editing && apiTab !== 'connect';
   $('providersQuotaPanel').hidden = editing || apiTab !== 'quota';
 }
+function setApiTabCount(element, count) {
+  if (!element) return;
+  const total = Math.max(0, Number(count) || 0);
+  element.textContent = total ? fmt(total) : '';
+  element.hidden = !total;
+  element.closest('[role="tab"]')?.classList.toggle('has-count', total > 0);
+}
 function setApiTab(next, { focusTab = false } = {}) {
   apiTab = next === 'quota' ? 'quota' : 'connect';
   for (const tab of [$('apiConnectTab'), $('apiQuotaTab')]) {
@@ -435,7 +442,7 @@ function showLive() {
       && !live.usage?.[key.id]?.blocked
       && !(live.quotaCheck?.enabled !== false && !live.quota?.[key.id]?.stale && live.quota?.[key.id]?.exhausted)).length;
   }, 0);
-  $('apiProviderTabCount').textContent = fmt(providers.length);
+  setApiTabCount($('apiProviderTabCount'), providers.length);
   const keyHealth = $('apiKeyHealth');
   keyHealth.hidden = !keys.length;
   keyHealth.classList.toggle('good', keys.length > 0 && available === keys.length);
@@ -463,7 +470,7 @@ function renderProviders() {
   const t = window.CamelliaI18n.t;
   const keyTotal = config.providers.reduce((sum, provider) => sum + provider.keys.length, 0);
   $('providerSummary').textContent = t(`Providers: ${fmt(config.providers.length)} · Keys: ${fmt(keyTotal)}`);
-  $('apiProviderTabCount').textContent = fmt(config.providers.length);
+  setApiTabCount($('apiProviderTabCount'), config.providers.length);
   $('providers').hidden = !!current();
   const rows = config.providers.map(p => {
     const availability = providerAvailability(p), quota = providerQuotaSummary(p);
@@ -1189,7 +1196,7 @@ function renderBalances() {
   if (!accounts.some(a => a.id === balanceKey)) balanceKey = accounts[0]?.id || null;
   const attention = all.filter(account => accountQuotaState(account).needsAttention).length;
   const latest = Math.max(0, ...all.map(account => Date.parse(account.info?.latest?.at || '') || 0));
-  $('apiQuotaTabCount').textContent = fmt(all.length);
+  setApiTabCount($('apiQuotaTabCount'), all.length);
   $('quotaAccountCount').textContent = fmt(all.length);
   $('quotaAttentionCount').textContent = fmt(attention);
   $('quotaAttentionCount').classList.toggle('warn', attention > 0);
@@ -2808,7 +2815,7 @@ function renderPluginCacheMaintenance(state) {
   $('pluginCacheStatus').classList.toggle('error', Boolean(result?.error));
   $('pluginCacheStatus').textContent = result?.error ? t(result.error) : result
     ? t('Shared {0} duplicate caches; freed {1}. Skipped {2} items.').replace('{0}', () => fmt(result.duplicates || 0)).replace('{1}', () => migrationBytes(result.bytes || 0)).replace('{2}', () => fmt(result.skipped?.length || 0))
-    : t('Share duplicate plugin caches after restarting. Keeps conversations and accounts.');
+    : t('Merge identical Codex session plugin caches into one shared copy. Restarts Camellia; keeps conversations and accounts.');
 }
 $('maintainPluginCaches').onclick = async () => {
   if (dataMigrationBusy || storageOperationBusy()) return;

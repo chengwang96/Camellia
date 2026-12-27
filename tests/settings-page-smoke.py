@@ -669,6 +669,19 @@ with sync_playwright() as playwright:
         'Inspect local storage, move or back up data, and manage diagnostics.')
     assert page.locator('#dataPage > .settings-group .settings-group-heading h2').all_text_contents() == [
         'Local data', 'Storage cleanup', 'Transfer to another installation', 'Diagnostics']
+    # Unused-file cleanup and duplicate-cache merging share one storage group:
+    # the restart-required cache row is a secondary row after the review panel.
+    expect(page.locator('#storageCleanupRow h2')).to_have_text('Clean up unused files')
+    expect(page.locator('#pluginCacheMaintenanceRow h2')).to_have_text('Merge duplicate plugin caches')
+    assert page.evaluate("""() => {
+        const section = document.getElementById('storageSection');
+        const review = section.querySelector('.storage-review');
+        const plugin = document.getElementById('pluginCacheMaintenanceRow');
+        return !section.querySelector('[data-settings-group]')
+            && section.closest('.settings-group').dataset.settingsGroup === 'storage'
+            && section.contains(document.getElementById('scanStorage'))
+            && !!(review.compareDocumentPosition(plugin) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }""")
     expect(page.locator('#verboseLogging')).not_to_be_checked()
     page.locator('#verboseLogging').check()
     page.wait_for_function('() => savedPreferences.verboseLogging === true')
@@ -749,12 +762,8 @@ with sync_playwright() as playwright:
         page.set_viewport_size({'width': width, 'height': 820})
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (width, 'archived')
     page.set_viewport_size({'width': 1180, 'height': 820})
-    page.locator('[data-view=engines]').click()
-    expect(page.locator('#pageTitle')).to_have_text('Engine Settings')
-    expect(page.locator('#pageSubtitle')).to_have_text(
-        'Install runtimes and configure how each engine behaves.')
-    expect(page.locator('.engine-tabs [data-engine]')).to_have_count(6)
-    segmented['engine'] = page.locator('.engine-tabs').evaluate("""group => {
+    page.locator('[data-view=usage]').click()
+    segmented['usage_source'] = page.locator('.usage-source-tabs').evaluate("""group => {
       const box = group.getBoundingClientRect();
       const button = group.querySelector('button');
       const style = getComputedStyle(button);
@@ -764,7 +773,93 @@ with sync_playwright() as playwright:
         buttonHeight: +button.getBoundingClientRect().height.toFixed(1), buttonPad: style.padding,
         buttonRadius: style.borderRadius, buttonFont: style.fontSize };
     }""")
-    assert segmented['archived'] == segmented['engine'], segmented
+    segmented['usage_metric'] = page.locator('.usage-metric-tabs').evaluate("""group => {
+      const box = group.getBoundingClientRect();
+      const button = group.querySelector('button');
+      const style = getComputedStyle(button);
+      return { pad: getComputedStyle(group).padding, gap: getComputedStyle(group).gap,
+        radius: getComputedStyle(group).borderRadius, border: getComputedStyle(group).borderTopWidth,
+        background: getComputedStyle(group).backgroundColor, height: +box.height.toFixed(1),
+        buttonHeight: +button.getBoundingClientRect().height.toFixed(1), buttonPad: style.padding,
+        buttonRadius: style.borderRadius, buttonFont: style.fontSize };
+    }""")
+    assert segmented['archived'] == segmented['usage_source'] == segmented['usage_metric'], segmented
+
+    read_tablist = """group => {
+      const box = group.getBoundingClientRect();
+      const groupStyle = getComputedStyle(group);
+      const active = group.querySelector('[role=tab][aria-selected=true]');
+      const inactive = group.querySelector('[role=tab][aria-selected=false]');
+      const activeStyle = getComputedStyle(active);
+      const inactiveStyle = getComputedStyle(inactive);
+      return {
+        pad: groupStyle.padding, gap: groupStyle.gap, radius: groupStyle.borderRadius,
+        border: groupStyle.borderTopWidth, rule: groupStyle.backgroundImage,
+        height: +box.height.toFixed(1),
+        activeHeight: +active.getBoundingClientRect().height.toFixed(1),
+        inactiveHeight: +inactive.getBoundingClientRect().height.toFixed(1),
+        buttonPad: activeStyle.padding, buttonRadius: activeStyle.borderRadius,
+        buttonFont: activeStyle.fontSize,
+        activeColor: activeStyle.color, activeWeight: activeStyle.fontWeight,
+        activeUnderlineWidth: activeStyle.borderBottomWidth, activeUnderlineColor: activeStyle.borderBottomColor,
+        inactiveColor: inactiveStyle.color, inactiveWeight: inactiveStyle.fontWeight,
+        inactiveUnderlineWidth: inactiveStyle.borderBottomWidth,
+      };
+    }"""
+    read_badge = """badge => {
+      const box = badge.getBoundingClientRect();
+      const style = getComputedStyle(badge);
+      return {
+        height: +box.height.toFixed(1), minWidth: style.minWidth, pad: style.padding,
+        radius: style.borderRadius, font: style.fontSize, weight: style.fontWeight,
+        background: style.backgroundColor, color: style.color,
+      };
+    }"""
+    underlined_tabs = {}
+    page.locator('[data-view=subscriptions]').click()
+    page.locator('#accountTabCodex').click()
+    expect(page.locator('#accountTabCodex .account-tab-count')).to_be_visible()
+    expect(page.locator('#accountTabKimi .account-tab-count')).to_be_hidden()
+    underlined_tabs['subscriptions'] = page.locator('#accountShortcuts').evaluate(read_tablist)
+    active_sub_badge = page.locator('#accountTabCodex .account-tab-count').evaluate(read_badge)
+    page.locator('#accountTabKimi').click()
+    inactive_sub_badge = page.locator('#accountTabCodex .account-tab-count').evaluate(read_badge)
+    page.locator('#accountTabCodex').click()
+
+    page.locator('[data-view=providers]').click()
+    expect(page.locator('#apiProviderTabCount')).to_be_hidden()
+    expect(page.locator('#apiQuotaTabCount')).to_be_hidden()
+    page.evaluate("""() => {
+      setApiTabCount(document.getElementById('apiProviderTabCount'), 2);
+      setApiTabCount(document.getElementById('apiQuotaTabCount'), 5);
+    }""")
+    expect(page.locator('#apiProviderTabCount')).to_be_visible()
+    expect(page.locator('#apiQuotaTabCount')).to_be_visible()
+    underlined_tabs['providers'] = page.locator('#apiTabs').evaluate(read_tablist)
+    active_api_badge = page.locator('#apiProviderTabCount').evaluate(read_badge)
+    inactive_api_badge = page.locator('#apiQuotaTabCount').evaluate(read_badge)
+    assert active_sub_badge == active_api_badge, (active_sub_badge, active_api_badge)
+    assert inactive_sub_badge == inactive_api_badge, (inactive_sub_badge, inactive_api_badge)
+    page.evaluate("""() => {
+      setApiTabCount(document.getElementById('apiProviderTabCount'), 0);
+      setApiTabCount(document.getElementById('apiQuotaTabCount'), 0);
+    }""")
+    expect(page.locator('#apiProviderTabCount')).to_be_hidden()
+
+    page.locator('[data-view=engines]').click()
+    expect(page.locator('#pageTitle')).to_have_text('Engine Settings')
+    expect(page.locator('#pageSubtitle')).to_have_text(
+        'Install runtimes and configure how each engine behaves.')
+    expect(page.locator('.engine-tabs [data-engine]')).to_have_count(6)
+    underlined_tabs['engines'] = page.locator('.engine-tabs').evaluate(read_tablist)
+    assert underlined_tabs['subscriptions'] == underlined_tabs['providers'] == underlined_tabs['engines'], underlined_tabs
+    page.locator('.engine-tabs [data-engine=claude]').focus()
+    page.keyboard.press('ArrowRight')
+    expect(page.locator('.engine-tabs [data-engine=codex]')).to_be_focused()
+    expect(page.locator('.engine-tabs [data-engine=codex]')).to_have_attribute('aria-selected', 'true')
+    page.keyboard.press('Home')
+    expect(page.locator('.engine-tabs [data-engine=claude]')).to_be_focused()
+    expect(page.locator('.engine-tabs [data-engine=claude]')).to_have_attribute('aria-selected', 'true')
     assert page.locator('#enginesPage > .settings-group .settings-group-heading h2').all_text_contents() == [
         'Installation', 'Engine behavior']
     expect(page.locator('#engineTabsHint')).to_be_hidden()

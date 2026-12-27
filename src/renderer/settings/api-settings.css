@@ -610,18 +610,8 @@ small { font-size: 12px; color: var(--dsw-alias-label-secondary); line-height: 1
 .balance-grid, .chart-grid-layout { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 12px; }
 .balance-grid > .balance-card, .chart-grid-layout > .chart-tile { width: 100%; max-width: 420px; }
 #subscriptionsPage { width: 100%; max-width: 850px; }
-.account-connections { border: 0; padding: 0; margin-bottom: 24px; display: grid; gap: 0; }
+.account-connections { border: 0; padding: 0; margin-bottom: 24px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
 .account-connections > .hint { margin: 0; }
-.account-shortcuts { display: flex; gap: 24px; margin: 0; overflow-x: auto; border-bottom: 1px solid var(--subscription-border); scrollbar-width: none; }
-.account-shortcuts::-webkit-scrollbar { display: none; }
-.account-shortcuts button { position: relative; flex: 0 0 auto; min-height: 36px; padding: 0 0 10px; border: 1px solid transparent; border-radius: 0; background: transparent; color: var(--subscription-muted); font-size: var(--settings-text-control); font-weight: 500; white-space: nowrap; box-shadow: none; }
-.account-shortcuts button::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px 2px 0 0; background: transparent; }
-.account-shortcuts button:hover { color: var(--subscription-ink); background: transparent; }
-.account-shortcuts button.active { color: var(--settings-accent); font-weight: 600; }
-.account-shortcuts button.active::after { background: var(--settings-accent); }
-.account-tab-count { display: inline-grid; min-width: 20px; height: 20px; place-items: center; margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--subscription-tool-bg); color: var(--subscription-muted); font-size: var(--settings-text-caption); line-height: 1; font-variant-numeric: tabular-nums; vertical-align: 1px; }
-.account-shortcuts button.active .account-tab-count { background: var(--settings-accent-soft); color: var(--settings-accent); }
-.account-tab-count[hidden] { display: none; }
 #subscriptionAccounts { margin-top: 12px; border-top: 0; }
 .subscription-account { margin-top: 0; padding-top: 0; border-top: 0; }
 .subscription-account .account-actions { flex-wrap: wrap; }
@@ -1049,8 +1039,8 @@ dialog > button { display: block; margin: 20px 0 0 auto; }
 /* Inside the engine-section list the group rule owns spacing, so account cards
    do not add a second top gap under each divider. */
 #subscriptionAccounts .subscription-account { margin-top: 0; padding-top: 0; }
-#subscriptionsPage .account-shortcuts button, #subscriptionsPage .account-actions button:not(.primary) { color: var(--subscription-muted); border-color: var(--subscription-border); background: var(--subscription-surface); }
-#subscriptionsPage .account-shortcuts button:hover, #subscriptionsPage .account-actions button:not(.primary):hover { color: var(--subscription-blue); background: var(--subscription-tool-bg); }
+#subscriptionsPage .account-actions button:not(.primary) { color: var(--subscription-muted); border-color: var(--subscription-border); background: var(--subscription-surface); }
+#subscriptionsPage .account-actions button:not(.primary):hover { color: var(--subscription-blue); background: var(--subscription-tool-bg); }
 /* Match the provider/balance grids: auto-fill keeps a tight gutter at any card
    count, while the fixed 360px track used to strand an empty column beside two
    cards and drop to a single narrow column while two still fit at 125-150%
@@ -1149,28 +1139,11 @@ dialog > button { display: block; margin: 20px 0 0 auto; }
 
 /* Account routing overview. The base card rules above remain for the reset
    dialog and older layouts; this layer owns the subscription page. */
-#subscriptionsPage .account-shortcuts button,
 #subscriptionsPage .account-actions button:not(.primary) {
-  border-color: transparent;
+  border: 1px solid var(--subscription-border);
   background: transparent;
   box-shadow: none;
 }
-#subscriptionsPage .account-shortcuts button {
-  min-height: 36px;
-  padding: 0 0 10px;
-  color: var(--subscription-muted);
-  font-size: var(--settings-text-control);
-  font-weight: 500;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-}
-#subscriptionsPage .account-shortcuts button:hover { color: var(--subscription-ink); background: transparent; }
-#subscriptionsPage .account-shortcuts button.active { color: var(--settings-accent); font-weight: 600; border-bottom-color: var(--settings-accent); }
-#subscriptionsPage .account-shortcuts button.active::after { display: none; }
-#subscriptionsPage .account-tab-count[hidden] { display: none; }
-#subscriptionsPage .account-shortcuts button.active .account-tab-count { background: var(--settings-accent-soft); color: var(--settings-accent); }
-#subscriptionsPage .account-actions button:not(.primary) { border: 1px solid var(--subscription-border); }
 #subscriptionsPage .account-actions button:not(.primary):hover { color: var(--settings-accent); border-color: var(--settings-accent); }
 #subscriptionsPage .subscription-account > p.hint:not([id]) { display: none; }
 #subscriptionsPage .subscription-account > .account-actions {
@@ -1891,8 +1864,6 @@ dialog > button { display: block; margin: 20px 0 0 auto; }
 #subscriptionsPage #codexQuotas { display: none; }
 
 @media (max-width: 700px) {
-  .account-shortcuts { gap: 16px; }
-  .account-shortcuts button { font-size: var(--settings-text-control); }
   .subscription-card[data-subscription-role="current"] { padding: 13px 13px 11px; }
   .subscription-card header { display: grid; gap: 7px; }
   .subscription-health { max-width: 100%; justify-self: start; }
@@ -1933,7 +1904,6 @@ dialog > button { display: block; margin: 20px 0 0 auto; }
 }
 
 @media (max-width: 460px) {
-  .account-shortcuts { gap: 14px; }
   .subscription-account-primary { align-items: flex-start; }
   .subscription-account-primary strong { width: 100%; }
   .subscription-compact-tools { gap: 5px; }
@@ -2331,52 +2301,7 @@ dialog > button { display: block; margin: 20px 0 0 auto; }
 }
 .api-rail-refresh:hover:not(:disabled) { color: color-mix(in srgb, var(--api-blue) 78%, white); }
 .api-rail-refresh svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.api-tabs {
-  display: flex;
-  align-items: center;
-  gap: 24px;
-  margin-top: 18px;
-  border-bottom: 1px solid var(--settings-card-stroke);
-}
-.api-tab {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 40px;
-  padding: 0 0 11px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 13px;
-  font-weight: 500;
-}
-.api-tab:hover { background: transparent; color: var(--dsw-alias-label-primary); }
-.api-tab.active { color: var(--api-blue); font-weight: 600; }
-.api-tab.active::after {
-  content: "";
-  position: absolute;
-  right: 0;
-  bottom: -1px;
-  left: 0;
-  height: 2px;
-  border-radius: 2px 2px 0 0;
-  background: var(--api-blue);
-}
-.api-tab-count {
-  display: inline-grid;
-  min-width: 19px;
-  height: 19px;
-  place-items: center;
-  padding: 0 5px;
-  border-radius: 5px;
-  background: var(--settings-surface-soft);
-  color: var(--dsw-alias-label-secondary);
-  font-size: 10px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
+#providersPage .api-tabs { margin-top: 18px; }
 .api-panel { padding-top: 18px; }
 .providers-heading {
   display: grid;
@@ -2986,7 +2911,6 @@ dialog > button { display: block; margin: 20px 0 0 auto; }
 @container (max-width: 760px) {
   .api-route-heading { flex-direction: column; }
   .api-route-fields { grid-template-columns: minmax(0, 1fr); }
-  .api-tab { min-height: 44px; }
   .api-quota-heading { align-items: flex-start; }
   .api-page .balance-filter { flex-wrap: wrap; }
   .api-page .balance-filter select { flex: 1 0 100%; }
@@ -3026,7 +2950,6 @@ dialog > button { display: block; margin: 20px 0 0 auto; }
   .api-status-rail { gap: 7px 8px; padding: 8px 10px; }
   .api-rail-actions { gap: 6px; }
   .api-rail-health { white-space: normal; }
-  .api-tabs { gap: 20px; }
   .api-quota-summary { grid-template-columns: minmax(0, 1fr); }
   .api-quota-metric + .api-quota-metric { border-top: 1px solid var(--dsw-alias-border-l2); border-left: 0; }
   .api-quota-heading .hint { max-width: 34ch; }

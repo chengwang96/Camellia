@@ -2,6 +2,19 @@
 
 (() => {
   const refs = window.CamelliaAttachmentReferences;
+  const clipboardType = 'application/x-camellia-attachment-selection';
+  const clipboardKey = 'camellia:clipboard:attachments';
+
+  // Only a random handle crosses the system clipboard. Never accept file
+  // paths supplied by clipboard text, HTML or another application's JSON.
+  function clipboardEntry() {
+    try { return JSON.parse(localStorage.getItem(clipboardKey)); }
+    catch { return null; }
+  }
+
+  function clipboardContains(path) {
+    return clipboardEntry()?.files?.some(file => file.path === path);
+  }
 
   function referenceChip({ file, number, text }, editable = false, preview, removeMany, detached = false) {
     const { fileUrl, attachmentGlyph, attachmentHover, attachmentVideo, videoPlayButton } = window.CamelliaChatControls;
@@ -101,7 +114,7 @@
   // surface. Only drafts with references need a rich editing surface. Selection
   // offsets use the serialized text on both sides of that transition.
   function create(input, { files, select, restoreFiles, removalUndo, preview, remove, removeComposerAttachments,
-    showRemove = true, showDetachedRemove = showRemove, onChange } = {}) {
+    setFiles, importFiles, acceptFiles, inlineOnly = false, showRemove = true, showDetachedRemove = showRemove, onChange } = {}) {
     const removeMany = removeComposerAttachments || ((numbers, removeText = false) => {
       for (const number of numbers) remove?.(number, removeText);
     });
@@ -112,14 +125,11 @@
     const rootNode = input.getRootNode?.() || document;
     const activeElement = () => rootNode.activeElement || document.activeElement;
     const getSelection = () => (rootNode.getSelection ? rootNode.getSelection() : window.getSelection());
-    // Drafts restored from an older version keep their attachments in a
-    // separate list because their text has no inline reference labels. Show
-    // those files here and keep files whose labels were deleted out of the
-    // text reachable until they are removed or the draft is sent.
+    // Queue and transcript editors also support legacy files without labels.
     const detached = document.createElement('div');
     detached.className = 'attachment-editor-detached';
     detached.hidden = true;
-    input.before(detached);
+    if (!inlineOnly) input.before(detached);
     function attributes() {
       surface.contentEditable = String(!input.disabled);
       surface.setAttribute('aria-disabled', String(input.disabled));
@@ -194,6 +204,12 @@
     let detachedKey = '';
     function sync(force = false) {
       if (composing || (!force && input.value === rendered)) return;
+      // Migrate old composer drafts with unlabelled files into the body.
+      if (inlineOnly && files().length && force) {
+        const used = new Set(refs.tokenize(input.value, files()).map(part => part.file));
+        const missing = refs.numbered(files()).filter(item => !used.has(item.file));
+        if (missing.length) input.value += missing.map(item => refs.promptReference(item.number)).join('');
+      }
       const parts = files().length && /[\[【]/.test(input.value) ? refs.tokenize(input.value, files()) : [];
       const inline = parts.some(part => part.file);
       const focused = active() === activeElement();
@@ -208,6 +224,7 @@
         input.hidden = inline; surface.hidden = !inline;
         if (focused) focus(caret.start, caret.end);
       }
+      if (inlineOnly) return;
       const items = refs.numbered(files());
       const referenced = new Set(parts.filter(part => part.file).map(part => part.file));
       const detachedItems = inline ? items.filter(item => !referenced.has(item.file)) : items;
@@ -245,17 +262,7 @@
     }
     if (removalUndo) removalUndo.onclick = () => revert();
 
-    function insert(text, slot = selection(), record = true) {
-      if (record) remember();
-      const start = slot.start, end = slot.end;
-      input.setRangeText(text, start, end, 'end');
-      sync(true); focus(slot.start + text.length); notify();
-    }
-    function changed() {
-      const { start, end } = selection();
-      const previous = rendered;
-      input.value = read(surface);
-      input.setSelectionRange(start, end);
+    function reconcileEdit(previous) {
       // Compare the last rendered draft with the edit. Looking only for
       // surviving chips misses the last one: after it disappears, every file
       // would otherwise become "unreferenced" and reappear in the tray.
@@ -266,8 +273,23 @@
           .filter(part => part.file).map(part => part.file));
         const removed = new Set([...before].filter(file => !after.has(file)));
         const missing = refs.numbered(files()).filter(item => removed.has(item.file));
-        if (missing.length) removeMany(missing.map(item => item.number), !input.value);
+        if (missing.length) removeMany(missing.map(item => item.number), !input.value, false);
       }
+    }
+    function insert(text, slot = selection(), record = true) {
+      if (record) remember();
+      const start = slot.start, end = slot.end;
+      input.setRangeText(text, start, end, 'end');
+      const caret = input.selectionStart;
+      if (end > start) reconcileEdit(rendered);
+      sync(true); focus(caret); notify();
+    }
+    function changed() {
+      const { start, end } = selection();
+      const previous = rendered;
+      input.value = read(surface);
+      input.setSelectionRange(start, end);
+      reconcileEdit(previous);
       // Leave the live text nodes alone while typing, especially during IME.
       rendered = input.value;
       if (!surface.querySelector('.attachment-ref-chip')) sync(true);
@@ -319,11 +341,66 @@
       const { start, end } = selection();
       if (start === end || !event.clipboardData) return;
       event.preventDefault();
-      event.clipboardData.setData('text/plain', input.value.slice(start, end));
+      const text = input.value.slice(start, end);
+      event.clipboardData.setData('text/plain', text);
+      const selected = new Set(refs.tokenize(text, files()).map(part => part.file).filter(Boolean));
+      if (selected.size) {
+        const token = crypto.randomUUID();
+        const copied = refs.numbered(files()).filter(item => selected.has(item.file))
+          .map(({ file, number }) => ({ ...file, attachmentNumber: number }));
+        try {
+          localStorage.setItem(clipboardKey, JSON.stringify({ token, files: copied }));
+          event.clipboardData.setData(clipboardType, token);
+        } catch { return; } // Keep the source intact if a cut cannot be saved.
+      }
       if (eventName === 'cut') insert('');
     });
 
+    function pasteSelection(event) {
+      if (input.disabled || !setFiles || event.defaultPrevented) return;
+      const token = event.clipboardData?.getData(clipboardType);
+      if (!token) return;
+      const entry = clipboardEntry();
+      if (entry?.token !== token || !entry.files?.length) return;
+      const text = event.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n');
+      const parts = refs.tokenize(text, entry.files);
+      if (!parts.some(part => part.file)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (acceptFiles && !acceptFiles(entry.files)) return;
+      const slot = selection(), original = input.value;
+      const sources = [...new Set(parts.map(part => part.file).filter(Boolean))];
+      const apply = imported => {
+        if (input.value !== original || input.disabled || imported.length !== sources.length) return;
+        const next = files().slice();
+        const numbers = new Map();
+        const items = refs.numbered(next);
+        const byPath = new Map(items.filter(item => item.file.path).map(item => [item.file.path, item.number]));
+        const used = new Set(items.map(item => item.number));
+        let number = 1;
+        sources.forEach((source, i) => {
+          const file = imported[i];
+          const existing = byPath.get(file.path);
+          if (existing) numbers.set(source, existing);
+          else {
+            while (used.has(number)) number++;
+            used.add(number);
+            if (file.path) byPath.set(file.path, number);
+            numbers.set(source, number);
+            next.push({ ...file, attachmentId: crypto.randomUUID(), attachmentNumber: number });
+          }
+        });
+        const value = parts.map(part => part.file ? refs.promptReference(numbers.get(part.file)) : part.text).join('');
+        remember();
+        setFiles(next);
+        insert(value, slot, false);
+      };
+      if (importFiles) importFiles(sources.map(file => file.path), apply);
+      else apply(sources);
+    }
+
     for (const field of [input, surface]) {
+      field.addEventListener('paste', pasteSelection, true);
       field.addEventListener('keydown', event => {
         if (event.isComposing || composing || input.disabled) return;
         const focusedChip = event.target.closest?.('.attachment-ref-chip');
@@ -363,26 +440,6 @@
                 : slot.start < end && slot.end > offset)) {
                 event.preventDefault();
                 const from = Math.min(offset, slot.start), to = Math.max(end, slot.end);
-                // A label is the file's only reference in the composer text,
-                // but the attachment list is separate. Deleting the label with
-                // a key must remove that file too, or the hidden attachment is
-                // still sent after the visible chip has gone.
-                const covered = [...surface.querySelectorAll('.attachment-ref-chip')].filter(chip => {
-                  let start = 0;
-                  for (const current of surface.childNodes) {
-                    const stop = start + read(current).length;
-                    if (current === chip) return start < to && stop > from;
-                    start = stop;
-                  }
-                  return false;
-                });
-                if (covered.length) {
-                  const caret = from;
-                  const removeText = from === 0 && to === input.value.length;
-                  removeMany(covered.map(chip => Number(chip.dataset.attachmentNumber)), removeText);
-                  focus(caret, caret);
-                  return;
-                }
                 insert('', { start: from, end: to });
                 return;
               }
@@ -399,5 +456,5 @@
     return { surface, active, sync, selection, focus, insert, remember, reset };
   }
 
-  window.CamelliaAttachmentEditor = { create, decorate };
+  window.CamelliaAttachmentEditor = { create, decorate, clipboardContains };
 })();

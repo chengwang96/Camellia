@@ -9,7 +9,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../src/renderer/chat/workbench-sidebar.js'), 'utf8');
 const archiveSource = source.slice(
   source.indexOf('  function sidebarGroupKey('),
-  source.indexOf('  // ---------- local Codex desktop session import ----------'));
+  source.indexOf('  // ---------- live Codex/Camellia session sync ----------'));
 
 // Runs the real sidebar archive handler against a scripted history list.
 // `pages` are the session lists reported by successive loadSessionHistory calls.

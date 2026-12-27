@@ -109,6 +109,58 @@ def assert_attachment_layout(row):
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(headless=True)
     errors = []
+    # Use Chromium's real clipboard across separate workbench windows.
+    context = browser.new_context()
+    context.add_init_script(bridge)
+    source, target = context.new_page(), context.new_page()
+    for tab, engine in [(source, 'codex'), (target, 'kimi')]:
+        tab.set_default_timeout(5000)
+        tab.on('pageerror', lambda error: errors.append(str(error)))
+        tab.goto(url.replace('harness=codex', 'harness=' + engine), wait_until='networkidle')
+        tab.wait_for_function('uiReady')
+    source.bring_to_front()
+    source.evaluate("""paths => {
+      addAttachments(paths);
+      input.value = '图[Attachment #2]和[Attachment #1]再看[Attachment #2]';
+      composerEditor.sync(true);
+      composerEditor.focus(0, input.value.length);
+    }""", [files[1], files[2]])
+    source.locator('#inputCard .attachment-ref-chip').first.click()
+    source.keyboard.press('Control+c')
+    target.bring_to_front()
+    target.locator('#input').press('Control+v')
+    expect(target.locator('#input')).to_have_value('[Attachment #1]')
+    assert target.evaluate('attachments.map(f => f.path)') == [files[2]]
+    target.keyboard.press('Control+z')
+    expect(target.locator('#input')).to_have_value('')
+    assert target.evaluate('attachments.length') == 0
+    source.bring_to_front()
+    source.evaluate('composerEditor.focus(0, input.value.length)')
+    source.keyboard.press('Control+c')
+    assert source.evaluate('attachments.length') == 2
+    target.bring_to_front()
+    target.evaluate("path => addAttachments([path])", files[0])
+    target.keyboard.press('Control+v')
+    mixed = '[Attachment #1]图[Attachment #2]和[Attachment #3]再看[Attachment #2]'
+    expect(target.locator('#input')).to_have_value(mixed)
+    assert target.evaluate('attachments.map(f => f.path)') == [files[0], files[2], files[1]]
+    target.keyboard.press('Control+z')
+    assert target.evaluate('attachments.length') == 1
+    source.bring_to_front()
+    source.evaluate('composerEditor.focus(0, input.value.length)')
+    source.keyboard.press('Control+x')
+    assert source.evaluate('attachments.length') == 0
+    source.close()
+    target.bring_to_front()
+    target.evaluate('composerEditor.focus(input.value.length)')
+    target.keyboard.press('Control+v')
+    expect(target.locator('#input')).to_have_value(mixed)
+    target.keyboard.press('Control+v')
+    assert target.evaluate('attachments.length') == 3
+    target.locator('#send').click()
+    target.wait_for_function('Boolean(window.sentPayload)')
+    assert target.evaluate('sentPayload.attachments.map(f => f.path)') == [files[0], files[2], files[1]]
+    context.close()
     for width, height, theme in [(1440, 900, 'light'), (960, 640, 'dark'), (390, 844, 'light'), (844, 390, 'dark')]:
         page = browser.new_page(viewport={'width': width, 'height': height}, color_scheme=theme)
         page.set_default_timeout(5000)
@@ -139,14 +191,21 @@ with sync_playwright() as playwright:
         expect(tags.last).to_have_attribute('data-attachment-number', '4')
         expect(tags.last.locator('.attachment-ref-name')).to_have_text('package.7z')
         assert '[Attachment' not in rich.inner_text()
+        tags.nth(1).click()
+        page.keyboard.press('Control+x')
+        expect(tags).to_have_count(3)
+        expect(page.locator('#inputCard .attachment-editor-detached')).to_have_count(0)
+        tags.last.click()
+        page.keyboard.press('Delete')
+        expect(tags).to_have_count(2)
         page.evaluate("""() => {
-          input.value = '把[Attachment #1]改成[Attachment #3]这样。';
+          input.value = '把[Attachment #1]改成[Attachment #2]这样。';
           composerEditor.sync(true);
         }""")
-        expect(plain).to_have_value('把[Attachment #1]改成[Attachment #3]这样。')
+        expect(plain).to_have_value('把[Attachment #1]改成[Attachment #2]这样。')
         # Deleting all text before the first chip must not leave Chrome's
         # placeholder <br> behind and push later text onto a second line.
-        expect(plain).to_have_value('把[Attachment #1]改成[Attachment #3]这样。')
+        expect(plain).to_have_value('把[Attachment #1]改成[Attachment #2]这样。')
         page.evaluate("""() => {
           const input = document.querySelector('#input');
           const at = input.value.indexOf('[Attachment #1]');
@@ -161,9 +220,9 @@ with sync_playwright() as playwright:
           selection.addRange(range);
         }""")
         page.keyboard.press('Backspace')
-        expect(plain).to_have_value('[Attachment #1]改成[Attachment #3]这样。')
+        expect(plain).to_have_value('[Attachment #1]改成[Attachment #2]这样。')
         page.keyboard.insert_text('把')
-        expect(plain).to_have_value('把[Attachment #1]改成[Attachment #3]这样。')
+        expect(plain).to_have_value('把[Attachment #1]改成[Attachment #2]这样。')
         rich.focus()
         page.evaluate("""() => {
           const editor = document.querySelector('#inputCard .attachment-editor');
@@ -177,37 +236,37 @@ with sync_playwright() as playwright:
         }""")
         page.keyboard.press('Delete')
         assert '\n' not in page.evaluate('input.value')
-        expect(plain).to_have_value('[Attachment #1]改成[Attachment #3]这样。')
+        expect(plain).to_have_value('[Attachment #1]改成[Attachment #2]这样。')
         page.keyboard.insert_text('把')
-        expect(plain).to_have_value('把[Attachment #1]改成[Attachment #3]这样。')
+        expect(plain).to_have_value('把[Attachment #1]改成[Attachment #2]这样。')
         assert '\n' not in page.evaluate('input.value')
         # A real newline before a chip must still survive the same cleanup.
         page.evaluate("""() => {
           input.value = '首行\\n' + input.value;
           composerEditor.sync(true);
         }""")
-        expect(plain).to_have_value('首行\n把[Attachment #1]改成[Attachment #3]这样。')
+        expect(plain).to_have_value('首行\n把[Attachment #1]改成[Attachment #2]这样。')
         assert rich.inner_text().startswith('首行')
         page.evaluate("""() => {
           input.value = input.value.replace(/^首行\\n/, '');
           composerEditor.sync(true);
         }""")
-        expect(plain).to_have_value('把[Attachment #1]改成[Attachment #3]这样。')
+        expect(plain).to_have_value('把[Attachment #1]改成[Attachment #2]这样。')
         page.locator('#inputCard').screenshot(path=str(output / f'attachment-composer-{width}.png'), animations='disabled')
         # Removing the second file closes its number up and rebases the last
-        # reference from #4 to #3. The editor undo restores the full set.
-        page.evaluate("input.value += '[Attachment #4]'; composerEditor.sync(true)")
+        # reference from #3 to #2. The editor undo restores the full set.
+        page.evaluate("composerEditor.focus(input.value.length); addAttachments(['D:/Fixture/package.7z'])")
         expect(tags).to_have_count(3)
         tags.nth(1).hover()
         tags.nth(1).locator('.attachment-ref-remove').click()
         expect(tags).to_have_count(2)
-        assert tags.evaluate_all('els => els.map(el => el.dataset.attachmentNumber)') == ['1', '3']
+        assert tags.evaluate_all('els => els.map(el => el.dataset.attachmentNumber)') == ['1', '2']
         page.keyboard.press('Control+z')
         expect(tags).to_have_count(3)
         page.keyboard.press('Control+End')
         page.keyboard.press('Shift+Enter')
         page.keyboard.insert_text('保留快捷键。')
-        expect(plain).to_have_value('把[Attachment #1]改成[Attachment #3]这样。[Attachment #4]\n保留快捷键。')
+        expect(plain).to_have_value('把[Attachment #1]改成[Attachment #2]这样。[Attachment #3]\n保留快捷键。')
         page.evaluate('saveDraft()')
         page.reload(wait_until='networkidle')
         page.wait_for_function('uiReady')
@@ -217,10 +276,10 @@ with sync_playwright() as playwright:
         page.keyboard.press('Enter')
         page.wait_for_function('Boolean(window.sentPayload)')
         sent = page.evaluate('window.sentPayload')
-        assert sent['displayText'] == '把[Attachment #1]改成[Attachment #3]这样。[Attachment #4]\n保留快捷键。'
-        assert '[Attachment #2] D:/Fixture/notes.pdf' in sent['prompt']
-        assert [file['attachmentNumber'] for file in sent['attachments']] == [1, 2, 3, 4]
-        assert [file['path'] for file in sent['attachments']] == files[:3] + ['D:/Fixture/package.7z']
+        assert sent['displayText'] == '把[Attachment #1]改成[Attachment #2]这样。[Attachment #3]\n保留快捷键。'
+        assert 'notes.pdf' not in sent['prompt']
+        assert [file['attachmentNumber'] for file in sent['attachments']] == [1, 2, 3]
+        assert [file['path'] for file in sent['attachments']] == [files[0], files[2]] + ['D:/Fixture/package.7z']
         expect(plain).to_be_visible()
         expect(plain).to_have_value('')
         bubble = page.locator('#chat .msg-user .bubble').last
@@ -294,6 +353,13 @@ with sync_playwright() as playwright:
     editor = row.locator('.message-editor .attachment-editor')
     expect(editor).to_be_visible()
     expect(row.locator('.message-edit-attach')).to_have_count(0)
+    page.evaluate("addAttachments(['D:/Fixture/from-draft.txt']); composerEditor.focus(0, input.value.length)")
+    page.keyboard.press('Control+x')
+    editor.press('Control+End')
+    page.keyboard.press('Control+v')
+    expect(editor.locator('.attachment-ref-name').filter(has_text='from-draft.txt')).to_have_count(1)
+    page.keyboard.press('Control+z')
+    expect(editor.locator('.attachment-ref-name').filter(has_text='from-draft.txt')).to_have_count(0)
     page.evaluate("""() => {
       const data=new DataTransfer();
       data.items.add(new File([new Uint8Array([37,80,68,70])],'edited.pdf',{type:'application/pdf'}));
@@ -374,7 +440,8 @@ with sync_playwright() as playwright:
     page.keyboard.insert_text('续')
     expect(plain).to_have_value('前[Attachment #1][Attachment #2]字续后')
     rich.press('Control+a')
-    rich.press('Backspace')
+    rich.press('Control+x')
+    expect(page.locator('#inputCard .attachment-ref-chip')).to_have_count(0)
     expect(plain).to_have_value('')
     assert page.evaluate('attachments.length') == 0
     rich.press('Control+z')
@@ -402,6 +469,7 @@ with sync_playwright() as playwright:
     file_chip.hover()
     expect(tooltip).to_have_text('D:/Fixture/notes.txt')
     file_chip.evaluate('el => el.remove()')
+    page.evaluate('composerEditor.focus(input.value.length)')
     # A non-image clipboard file is persisted and inserted through the same
     # attachment path as the native picker.
     page.evaluate("""() => {
@@ -422,8 +490,6 @@ with sync_playwright() as playwright:
     page.locator('#inputCard .attachment-editor .attachment-video-button').click()
     expect(page.locator('#fileViewerBody video')).to_be_visible()
     page.locator('#fileViewerClose').click()
-    rich.press('Control+a')
-    rich.press('Backspace')
     page.evaluate("""() => {
       input.value = attachments.map((_, index) => `[Attachment #${index + 1}]`).join('');
       composerEditor.sync(true);
@@ -438,6 +504,7 @@ with sync_playwright() as playwright:
     assert page.evaluate('attachments.length') == before_remove - 1
     rich.press('Control+a')
     rich.press('Backspace')
+    expect(page.locator('#inputCard .attachment-ref-chip')).to_have_count(0)
     expect(plain).to_be_visible()
     expect(plain).to_have_value('')
     expect(page.locator('#send')).to_be_disabled()

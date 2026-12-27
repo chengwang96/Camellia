@@ -580,8 +580,9 @@ with sync_playwright() as p:
         page.locator('#input').fill('Active task'); page.locator('#send').click()
         page.wait_for_function('running && !sending')
         run_id = page.evaluate('currentRunId')
-        page.evaluate('attachments=[{name:"steer.csv",path:"D:/Fixture/steer.csv",isImage:false}];renderAttachments()')
-        page.locator('#input').fill('Focus on tests now'); page.locator('#send').click()
+        page.locator('#input').fill('Focus on tests now')
+        page.evaluate('addAttachments(["D:/Fixture/steer.csv"])')
+        page.locator('#send').click()
         page.wait_for_function('!sending')
         assert page.evaluate('currentRunId') == run_id
         assert page.evaluate('running') is True
@@ -599,13 +600,13 @@ with sync_playwright() as p:
         expect(page.locator('.msg-user')).to_have_count(1)
         assert page.evaluate('actions.filter(action=>action.action==="steer").length') == 0
         page.locator('#input').fill('Send this one first'); page.locator('#input').press('Enter')
-        expect(page.locator('.queue-text')).to_have_text(['Focus on tests now', 'Send this one first'])
+        expect(page.locator('.queue-text')).to_have_text(['Focus on tests now[Attachment #1]', 'Send this one first'])
         page.locator('#input').fill('Keep composer draft')
         page.locator('.queue-steer').last.click()
         page.wait_for_function('!sending')
         expect(page.locator('#input')).to_have_value('Keep composer draft')
         if engine == 'codex':
-            expect(page.locator('.queue-text')).to_have_text(['Focus on tests now'])
+            expect(page.locator('.queue-text')).to_have_text(['Focus on tests now[Attachment #1]'])
             expect(page.locator('.msg-user')).to_have_count(2)
             expect(page.locator('.msg-user').last).to_contain_text('Send this one first')
             page.locator('.queue-steer').click()
@@ -622,7 +623,7 @@ with sync_playwright() as p:
             expect(page.locator('.msg-user')).to_have_count(3)
             page.screenshot(path=str(preview/'queue-immediate-instruction.png'),animations='disabled')
         else:
-            expect(page.locator('.queue-text')).to_have_text(['Focus on tests now', 'Send this one first'])
+            expect(page.locator('.queue-text')).to_have_text(['Focus on tests now[Attachment #1]', 'Send this one first'])
             assert page.evaluate('messageQueue[0].attachments.length') == 1
             expect(page.locator('.msg-user')).to_have_count(1)
         page.close()
@@ -634,8 +635,9 @@ with sync_playwright() as p:
         page.wait_for_function('uiReady')
         page.locator('#input').fill('Queue leader'); page.locator('#send').click()
         page.wait_for_function('running && !sending')
-        page.evaluate('attachments=[{name:"queued.csv",path:"D:/Fixture/queued.csv",isImage:false}]; renderAttachments({preserve:true}); composerEditor.sync(true)')
-        page.locator('#input').fill('Queued first'); page.locator('#input').press('Enter')
+        page.locator('#input').fill('Queued first')
+        page.evaluate('addAttachments(["D:/Fixture/queued.csv"])')
+        page.locator('#inputCard .attachment-editor').press('Enter')
         page.locator('#input').fill('Queued second'); page.locator('#send').click()
         page.locator('#input').fill('Keep this unsent draft')
         queue_session = page.evaluate('context.sessionId')
@@ -647,30 +649,30 @@ with sync_playwright() as p:
         other_queue_session = page.evaluate('context.sessionId')
         page.locator('#input').fill('Other queued message'); page.locator('#input').press('Enter')
         page.evaluate('(id) => openHistorySession(id)', queue_session)
-        expect(page.locator('.queue-text')).to_have_text(['Queued first', 'Queued second'])
+        expect(page.locator('.queue-text')).to_have_text(['Queued first[Attachment #1]', 'Queued second'])
         page.locator('.queue-edit').first.click()
-        expect(page.locator('#input')).to_have_value('Keep this unsent draft\n\nQueued first')
+        expect(page.locator('#input')).to_have_value('Keep this unsent draft\n\nQueued first[Attachment #1]')
         assert page.evaluate('attachments.map(file => file.name).includes("queued.csv")')
         expect(page.locator('.queue-text')).to_have_text(['Queued second'])
         page.evaluate('(id) => openHistorySession(id)', other_queue_session)
         page.evaluate('(id) => openHistorySession(id)', queue_session)
-        expect(page.locator('#input')).to_have_value('Keep this unsent draft\n\nQueued first')
+        expect(page.locator('#input')).to_have_value('Keep this unsent draft\n\nQueued first[Attachment #1]')
         assert page.evaluate('attachments.map(file => file.name).includes("queued.csv")')
-        page.locator('#input').fill('Queued first')
-        page.locator('#input').press('Alt+Enter')
-        expect(page.locator('.queue-text')).to_have_text(['Queued second', 'Queued first'])
+        page.evaluate('''() => { input.value = 'Queued first[Attachment #1]'; composerEditor.sync(true); }''')
+        page.locator('#inputCard .attachment-editor').press('Alt+Enter')
+        expect(page.locator('.queue-text')).to_have_text(['Queued second', 'Queued first[Attachment #1]'])
         page.locator('.queue-edit').first.click()
         expect(page.locator('#input')).to_have_value('Queued second')
         page.locator('#input').press('Alt+Enter')
         page.locator('#input').fill('Keep this unsent draft')
-        expect(page.locator('.queue-text')).to_have_text(['Queued first', 'Queued second'])
+        expect(page.locator('.queue-text')).to_have_text(['Queued first[Attachment #1]', 'Queued second'])
         expect(page.locator('#input')).to_have_value('Keep this unsent draft')
         assert page.evaluate('messageQueue[0].attachments[0].path') == 'D:/Fixture/queued.csv'
         page.evaluate('(id) => openHistorySession(id)', other_queue_session)
         expect(page.locator('.queue-text')).to_have_text(['Other queued message'])
         page.locator('.queue-remove').click()
         page.evaluate('(id) => openHistorySession(id)', queue_session)
-        expect(page.locator('.queue-text')).to_have_text(['Queued first', 'Queued second'])
+        expect(page.locator('.queue-text')).to_have_text(['Queued first[Attachment #1]', 'Queued second'])
         page.evaluate('''() => {
           window.finishQueuedTurn = () => pushEvent({type:'result',subtype:'success',session_id:context.sessionId,
             engine:document.body.dataset.harness,runId:currentRunId,result:'Queue turn completed'});
@@ -678,13 +680,13 @@ with sync_playwright() as p:
             objective:'Finish the current goal',phase:'active',armed:true,elapsedMs:0,activeSince:Date.now()}});
           finishQueuedTurn();
         }''')
-        expect(page.locator('.queue-text')).to_have_text(['Queued first','Queued second'])
+        expect(page.locator('.queue-text')).to_have_text(['Queued first[Attachment #1]','Queued second'])
         assert page.evaluate('actions.filter(action=>action.action==="send").length') == 2
         page.evaluate('receiveGoal({sessionId:context.sessionId,goal:{id:"queue-goal",sessionId:context.sessionId,objective:"Done",phase:"complete",armed:false}})')
         page.wait_for_function('running && !sending && !drainingQueue')
         expect(page.locator('.queue-text')).to_have_text(['Queued second'])
         payload = page.evaluate('actions.filter(action=>action.action==="send").at(-1).payload')
-        assert payload['displayText'] == 'Queued first'
+        assert payload['displayText'] == 'Queued first[Attachment #1]'
         assert payload['attachments'][0]['path'] == 'D:/Fixture/queued.csv'
         expect(page.locator('#input')).to_have_value('Keep this unsent draft')
         page.evaluate('finishQueuedTurn()')
@@ -718,8 +720,9 @@ with sync_playwright() as p:
         page.locator('#newSessionBtn').click()
         page.wait_for_function('context.sessionId===null && !running')
         expect(page.locator('#engineSwitch')).to_be_enabled()
-        page.evaluate('attachments=[{name:"data.csv",path:"D:/Fixture/data.csv",isImage:false}]; renderAttachments()')
-        page.locator('#input').fill('Task B'); page.locator('#send').click()
+        page.locator('#input').fill('Task B')
+        page.evaluate('addAttachments(["D:/Fixture/data.csv"])')
+        page.locator('#send').click()
         page.wait_for_function('running && !sending')
         b = page.evaluate('context.sessionId')
         page.evaluate('(a)=>pushEvent({type:"gui:permission",session_id:a.id,runId:a.runId,engine:document.body.dataset.harness,requestId:"approval-1",toolName:"Shell",input:{command:"echo Task A"}})', {'id':a,'runId':arun})
@@ -748,26 +751,26 @@ with sync_playwright() as p:
         expect(user.locator('.message-edit')).to_be_visible()
         user.locator('.message-edit').click()
         editor=page.locator('.message-editor textarea')
-        expect(editor).to_have_value('Task B')
-        editor.fill('Keep this edit while copying context')
+        expect(editor).to_have_value('Task B[Attachment #1]')
+        page.evaluate("""() => { const field = document.querySelector('.message-editor textarea'); field.value = 'Keep this edit while copying context[Attachment #1]'; field.dispatchEvent(new Event('input', { bubbles: true })); }""")
         page.locator('#modelPill').click()
-        expect(editor).to_have_value('Keep this edit while copying context')
+        expect(editor).to_have_value('Keep this edit while copying context[Attachment #1]')
         expect(page.locator('.dsh-pop')).to_be_visible()
         page.keyboard.press('Escape')
         page.locator('#selPermission').click()
-        expect(editor).to_have_value('Keep this edit while copying context')
+        expect(editor).to_have_value('Keep this edit while copying context[Attachment #1]')
         page.keyboard.press('Escape')
         page.locator('#input').click()
-        expect(editor).to_have_value('Keep this edit while copying context')
+        expect(editor).to_have_value('Keep this edit while copying context[Attachment #1]')
         page.locator('.turn').last.hover()
         page.locator('.turn .message-copy').last.click()
-        expect(editor).to_have_value('Keep this edit while copying context')
+        expect(editor).to_have_value('Keep this edit while copying context[Attachment #1]')
         page.locator(f'[data-sid="{b}"]').click()
-        expect(editor).to_have_value('Keep this edit while copying context')
+        expect(editor).to_have_value('Keep this edit while copying context[Attachment #1]')
         # Headless Chromium keeps pages focused, so simulate leaving the app.
-        editor.focus()
+        page.locator('.message-editor .attachment-editor').focus()
         page.evaluate("document.activeElement.blur(); window.dispatchEvent(new Event('blur'))")
-        expect(editor).to_have_value('Keep this edit while copying context')
+        expect(editor).to_have_value('Keep this edit while copying context[Attachment #1]')
         page.locator(f'[data-sid="{a}"]').click()
         page.wait_for_function('(id)=>context.sessionId===id && !loadingSession',arg=a)
         expect(page.locator('.message-editor')).to_have_count(0)
@@ -776,15 +779,15 @@ with sync_playwright() as p:
         page.wait_for_function('(id)=>context.sessionId===id && !loadingSession',arg=b)
         user.hover(); user.locator('.message-edit').click()
         editor=page.locator('.message-editor textarea')
-        expect(editor).to_have_value('Task B')
-        editor.press('Escape')
+        expect(editor).to_have_value('Task B[Attachment #1]')
+        page.locator('.message-editor .attachment-editor').press('Escape')
         expect(page.locator('.message-editor')).to_have_count(0)
         user.hover(); user.locator('.message-edit').click()
-        editor.fill('Canceled edit')
+        page.evaluate("""() => { const field = document.querySelector('.message-editor textarea'); field.value = 'Canceled edit[Attachment #1]'; field.dispatchEvent(new Event('input', { bubbles: true })); }""")
         page.get_by_role('button',name='Cancel',exact=True).filter(visible=True).click()
-        expect(user.locator('.bubble')).to_have_text('Task B')
+        expect(user.locator('.bubble')).to_contain_text('Task B')
         user.hover(); user.locator('.message-edit').focus(); user.locator('.message-edit').press('Enter')
-        editor.fill('Corrected task B')
+        page.evaluate("""() => { const field = document.querySelector('.message-editor textarea'); field.value = 'Corrected task B[Attachment #1]'; field.dispatchEvent(new Event('input', { bubbles: true })); }""")
         page.evaluate('window.holdSend=context.sessionId')
         page.evaluate('window.failEdit=true')
         page.locator('.message-editor button.primary').click()
@@ -792,7 +795,7 @@ with sync_playwright() as p:
         # request is still being accepted. Its own stop action keeps working
         # even though the composer holds an unrelated draft.
         expect(page.locator('.message-editor')).to_be_hidden()
-        expect(page.locator('.msg-user .bubble')).to_have_text('Corrected task B')
+        expect(page.locator('.msg-user .bubble')).to_contain_text('Corrected task B')
         expect(page.locator('#chat')).not_to_contain_text('Stopped Task B', use_inner_text=True)
         expect(page.locator('.pending-send')).to_contain_text('Restarting this turn')
         pending_stop=page.locator('.pending-send button')
@@ -808,7 +811,7 @@ with sync_playwright() as p:
         page.screenshot(path=str(preview/f'edit-pending-send-{engine}.png'),animations='disabled')
         pending_stop.click()
         expect(page.locator('.message-editor')).to_be_visible()
-        expect(editor).to_have_value('Corrected task B')
+        expect(editor).to_have_value('Corrected task B[Attachment #1]')
         expect(page.locator('.message-edit-status[role="alert"]')).to_contain_text('Fixture compaction canceled')
         expect(page.locator('#chat')).to_contain_text('Stopped Task B')
         expect(page.locator('#statusLine')).to_contain_text('Fixture compaction canceled')
@@ -816,13 +819,13 @@ with sync_playwright() as p:
         page.screenshot(path=str(preview/f'edit-message-{engine}.png'),animations='disabled')
         page.locator('.message-editor button.primary').click()
         expect(page.locator('.message-editor')).to_be_hidden()
-        expect(page.locator('.msg-user .bubble')).to_have_text('Corrected task B')
+        expect(page.locator('.msg-user .bubble')).to_contain_text('Corrected task B')
         expect(page.locator('#chat')).not_to_contain_text('Streaming Task B', use_inner_text=True)
         assert page.evaluate('actions.filter(a=>a.action==="send" && a.payload.editSeq).length')==2
         page.evaluate('window.releaseEdit()')
         page.wait_for_function('running && !sending')
         expect(page.locator('.msg-user')).to_have_count(1)
-        expect(page.locator('.msg-user .bubble')).to_have_text('Corrected task B')
+        expect(page.locator('.msg-user .bubble')).to_contain_text('Corrected task B')
         expect(page.locator('.message-edit')).to_be_hidden()
         expect(page.locator('#chat')).not_to_contain_text('Stopped Task B')
         assert page.evaluate('(id)=>sessionFixtures.get(id).activity',a)=='permission'
@@ -1415,180 +1418,480 @@ with sync_playwright() as p:
     assert page.evaluate('goalPayload.objective') == 'Fix the flaky test'
     expect(page.locator('#goalChipRow .goal-chip').first).to_contain_text('Goal ·')
     page.close()
-    # Import dialog: sessions group by project, project boxes toggle their group, select-all tracks partial state.
+    # Relationship-first sync center. Work only with the in-page bridge and synthetic conversations.
     page = browser.new_page(viewport={'width':1200,'height':820})
     page.on('pageerror',lambda e:errors.append(str(e)))
-    page.add_init_script(bridge.replace("apiRouterGetState:async()=>({enabled:true,models:['fixture-model']}),",
-        "apiRouterGetState:async()=>({enabled:true,models:['fixture-model']}),codexDesktopSessions:async()=>{window.importScans=(window.importScans||0)+1;return {ok:true,sessions:[{id:'a',title:'Alpha chat',importable:true,project:{id:'p1',name:'ARDS',path:'D:/ards'}},{id:'b',title:'Beta chat',action:'update',importable:true,project:{id:'p1',name:'ARDS',path:'D:/ards'}},{id:'c',title:'Loose chat',importable:true}]};},codexDesktopImport:async ids=>{window.importedIds=ids;return {ok:true,imported:[{id:'new-import'}],updated:[{id:'shared-fixture',addedMessages:2}],skipped:[]};},"))
+    page.add_init_script(bridge.replace("onConversationEvent:()=>{},", """
+      onConversationEvent:fn=>{
+        const listeners=window.syncChatListeners??=new Set();
+        listeners.add(fn);
+        window.receiveEvent=event=>listeners.forEach(cb=>cb(event));
+        return ()=>listeners.delete(fn);
+      },
+    """)
+        .replace("apiRouterGetState:async()=>({enabled:true,models:['fixture-model']}),", """
+      apiRouterGetState:async()=>({enabled:true,models:['fixture-model']}),
+      onCodexSyncChanged:fn=>{
+        window.codexSyncListeners=(window.codexSyncListeners||[]).concat(fn);
+        window.deliverCodexSync=event=>{for(const listener of window.codexSyncListeners)listener(event);};
+      },
+      codexSyncOverview:async()=>{
+        if(window.holdOverview)await new Promise(resolve=>window.releaseOverview=resolve);
+        return {ok:true,...structuredClone(window.syncOverview)};
+      },
+      onDataMigrationProgress:fn=>{window.deliverMigrationProgress=fn;},
+      codexDataExport:async ids=>{
+        window.exportedIds=ids;
+        if(window.holdExport)await new Promise(resolve=>window.releaseExport=resolve);
+        if(window.exportProblem)return {ok:false,error:window.exportProblem};
+        return {ok:true,exported:ids.map(id=>({id}))};
+      },
+      codexDesktopImport:async ids=>{
+        window.importedIds=ids;
+        if(window.holdImport)await new Promise(resolve=>window.releaseImport=resolve);
+        return {ok:true,imported:ids.map(id=>({id})),updated:[],skipped:[]};
+      },
+      codexSyncApply:async operations=>{
+        window.syncOperations=operations;
+        if(window.holdSyncApply)await new Promise(resolve=>window.releaseSyncApply=resolve);
+        return {ok:true,results:operations.map(operation=>window.failApply?{ok:false,error:'Preview expired'}:
+          {ok:true,id:operation.id,direction:operation.direction?'overwrite-'+operation.direction:'push',pushedMessages:2})};
+      },
+      codexLinkAction:async(action,id,threadId)=>{
+        window.linkActions=(window.linkActions||[]).concat({action,id,threadId});
+        if(action==='pause'||action==='resume')window.syncOverview.linked.find(p=>p.id===id).paused=action==='pause';
+        return {ok:true,id:id||'restored-copy',threadId};
+      },
+    """))
+    page.add_init_script("""(() => {
+      const now=Date.now();
+      window.syncOverview = {
+        camellia:[{id:'local-only',title:'Local only'},{id:'push',title:'Camellia changed'}],
+        linked:[
+          {id:'push',threadId:'remote-push',title:'Camellia changed',codexTitle:'Shared push',action:'push',pushedMessages:2,token:'push-token',
+            lastShared:{text:'Shared baseline'},localTail:[{role:'assistant',text:'Example answer'}]},
+          {id:'pull',threadId:'remote-pull',title:'Codex changed',codexTitle:'Shared pull',action:'pull',addedMessages:1,token:'pull-token'},
+          {id:'synced',threadId:'remote-synced',title:'Already synced',codexTitle:'Shared synced',action:'reconcile'},
+          {id:'conflict',threadId:'remote-conflict',title:'Diverged chat',codexTitle:'Shared conflict',action:'conflict',incoming:7,outgoing:1,token:'conflict-token',
+            lastShared:{role:'assistant',text:'Long shared message '.repeat(80)},localTail:[{role:'user',text:'Local tail'}],codexTail:[{role:'user',text:'Remote tail'}]},
+          {id:'other',threadId:'remote-other',title:'Other account',action:'review',accountStatus:'other-account',error:'This Codex conversation is not visible to the current ChatGPT account. Sync is paused.'},
+          {id:'invalid',threadId:'remote-invalid',title:'Missing',action:'review',accountStatus:null,error:'The session no longer exists in the Codex desktop app'}
+        ].map((plan,i)=>({lastVerifiedAt:now-i*350000,accountStatus:'current',activity:[{at:now-i*350000,action:'pull',count:3}],...plan})),
+        codex:[{id:'remote-only',title:'Remote only',origin:'codex-desktop',importable:true},{id:'cli-only',title:'CLI only',origin:'codex-cli',importable:true},
+          {id:'remote-push',title:'Shared push',origin:'codex-desktop',importable:true}],
+        review:[{id:'old-export',title:'Old export',reason:'This Codex session was exported by Camellia but has no active link.',importable:true,reconnectable:true,suggestedConversationId:'local-only'}]
+      };
+    })();""")
     page.goto((repo/'src/renderer/chat/workbench.html').as_uri()+'?harness=claude',wait_until='networkidle')
     page.wait_for_function('uiReady')
-    page.locator('[data-sid="shared-fixture"]').click()
     page.locator('#importBtn').click()
     expect(page.locator('#importMask')).to_be_visible()
-    heads = page.locator('#importList .import-project')
-    expect(heads).to_have_count(1)
-    expect(heads.nth(0)).to_contain_text('ARDS')
-    expect(heads.nth(0)).to_contain_text('2 sessions')
-    group = page.locator('#importList .import-project-group').first
-    toggle = heads.nth(0).locator('.import-project-toggle')
-    expect(toggle).to_have_attribute('aria-expanded', 'true')
-    toggle.click()
-    expect(group).to_have_class(re.compile(r'\bcollapsed\b'))
-    expect(toggle).to_have_attribute('aria-expanded', 'false')
-    expect(group.locator('.import-project-sessions')).to_be_hidden()
-    toggle.click()
-    expect(group.locator('.import-project-sessions')).to_be_visible()
-    rows = page.locator('#importList .import-row input[type=checkbox]')
-    expect(rows).to_have_count(3)
-    expect(page.locator('#importList')).to_contain_text('Beta chat (update imported session)')
-    expect(page.locator('#importConfirm')).to_have_text('Import / update selected')
-    expect(page.locator('#importAll')).to_be_checked()
-    head_box = heads.nth(0).locator('input')
-    head_box.uncheck()
-    expect(rows.nth(0)).not_to_be_checked(); expect(rows.nth(1)).not_to_be_checked(); expect(rows.nth(2)).to_be_checked()
-    assert page.evaluate("document.querySelector('#importAll').indeterminate") is True
-    head_box.check()
-    expect(rows.nth(0)).to_be_checked(); expect(rows.nth(1)).to_be_checked(); expect(rows.nth(2)).to_be_checked()
-    rows.nth(1).uncheck()
-    assert page.evaluate("document.querySelector('.import-project input').indeterminate") is True
-    assert page.evaluate("document.querySelector('#importAll').indeterminate") is True
-    page.locator('#importAll').click()
-    expect(rows.nth(0)).to_be_checked(); expect(rows.nth(1)).to_be_checked(); expect(rows.nth(2)).to_be_checked()
-    page.locator('#importAll').click()
-    expect(rows.nth(0)).not_to_be_checked(); expect(rows.nth(1)).not_to_be_checked(); expect(rows.nth(2)).not_to_be_checked()
+    expect(page.locator('#codexDataSwitch')).to_have_count(0)
+    dialog = page.locator('.codex-data-dialog')
+    links = page.locator('#syncLinkedList')
+    pending = page.locator('#syncPendingList')
+    def sync_row(title, parent=links):
+        return parent.locator('.sync-session-row').filter(has=page.locator('.sync-session-title',has_text=title))
+    def detail(title, parent=links):
+        row = sync_row(title, parent).locator('.sync-select')
+        if row.get_attribute('aria-expanded') != 'true':
+            row.click()
+        expect(row).to_have_attribute('aria-expanded','true')
+        expect(page.locator('#syncDetail')).to_be_visible()
+    def sync_progress(row=None):
+        expect(dialog.locator('[role="progressbar"]:visible')).to_have_count(1)
+        expect(page.locator('#syncProgressTrack')).to_be_in_viewport(ratio=1)
+        if row is not None:
+            expect(row).to_have_attribute('aria-busy','true')
+    def sync_idle():
+        expect(page.locator('#syncProgress')).to_be_hidden()
+        expect(dialog.locator('[role="progressbar"]:visible')).to_have_count(0)
+        expect(dialog.locator('.sync-session-row[aria-busy="true"]')).to_have_count(0)
+    def delete_prompt(title, parent=links):
+        detail(title, parent)
+        if parent == links:
+            page.locator('#syncMore').click()
+            expect(page.locator('#syncKeepBoth')).to_have_count(0)
+            expect(page.locator('#syncManage [role="menuitem"]:visible')).to_have_count(2)
+        page.locator('#syncDelete').click()
+        expect(page.locator('#syncDeleteConfirm')).to_be_visible()
+        expect(page.locator('#syncDetail button:visible')).to_have_count(2)
+    expect(page.locator('#syncLinkedCount')).to_have_text('6')
+    expect(links.locator('.sync-session-row')).to_have_count(6)
+    expect(page.locator('#syncPendingCount')).to_have_text('3')
+    expect(pending).to_be_hidden()
+    push_row = sync_row('Shared push')
+    expect(push_row).to_contain_text('Camellia changed')
+    expect(push_row).to_contain_text('Account matches')
+    expect(push_row).to_contain_text('Last sync')
+    expect(push_row).to_contain_text('Pending push ↑2')
+    expect(sync_row('Codex changed')).to_contain_text('Pending pull ↓1')
+    expect(sync_row('Already synced').locator('.sync-state-synced svg')).to_be_visible()
+    expect(sync_row('Other account')).to_contain_text('Account not visible')
+    expect(sync_row('Missing')).to_contain_text('Invalid link')
+    expect(sync_row('Diverged chat')).to_contain_text('Conflict ↑1 ↓7')
+    expect(links).not_to_contain_text('Not synced')
+    expect(page.locator('#syncPending summary')).to_be_in_viewport()
+    page.locator('#syncPending summary').click()
+    expect(page.locator('#syncCamelliaCount')).to_have_text('1')
+    expect(page.locator('#syncCodexCount')).to_have_text('2')
+    expect(pending).to_contain_text('Local only')
+    expect(pending).not_to_contain_text('Camellia changed')
+    expect(pending).not_to_contain_text('Remote only')
+    sync_row('Local only',pending).locator('.sync-row-action').click()
+    page.wait_for_function("window.exportedIds?.[0]==='local-only'")
+    page.locator('#syncFromCodex').click()
+    expect(pending).to_contain_text('Remote only')
+    expect(pending).not_to_contain_text('Shared push')
+    expect(pending).not_to_contain_text('CLI only')
+    page.locator('#syncShowOther').check()
+    expect(pending).to_contain_text('CLI only')
+    page.locator('#syncSearch').fill('REMOTE')
+    expect(pending.locator('.sync-session-row')).to_have_count(1)
+    expect(pending).to_contain_text('Remote only')
+    page.locator('#syncSearch').fill('not in the list')
+    expect(pending).to_contain_text('No matching conversations')
+    page.locator('#syncSearch').fill('')
+    page.locator('#syncShowOther').uncheck()
+    remote = sync_row('Remote only',pending)
+    page.evaluate('window.holdImport=true')
+    remote.locator('.sync-row-action').click()
+    page.wait_for_function("window.importedIds?.[0]==='remote-only'")
+    sync_progress(remote)
+    expect(remote.locator('.sync-row-action')).to_have_text('Setting up…')
+    expect(remote.locator('.sync-row-action')).to_be_disabled()
+    expect(remote.locator('.sync-session-subtitle')).to_have_text('Sync to Camellia')
+    page.evaluate("window.holdImport=false;window.releaseImport()")
+    sync_idle()
+    detail('Old export',pending)
+    page.locator('#syncLinkAction').click()
+    page.wait_for_function("window.linkActions?.some(action=>action.action==='reconnect')")
+    detail('Old export',pending)
+    page.locator('#syncRestore').click()
+    page.wait_for_function("window.linkActions?.some(action=>action.action==='restore')")
+    page.locator('#syncPending summary').click()
+    detail('Other account')
+    expect(page.locator('#syncOpenCodex')).to_be_hidden()
+    expect(page.locator('#syncNow')).to_have_text('Retry')
+    expect(page.locator('#syncDelete')).to_be_hidden()
+    detail('Shared push')
+    expect(page.locator('#syncDetail')).to_contain_text('Shared baseline')
+    assert push_row.evaluate('row=>row.nextElementSibling?.id') == 'syncDetail'
+    push_row.locator('.sync-select').press('Enter')
+    expect(page.locator('#syncDetail')).to_be_hidden()
+    detail('Shared push')
+    expect(page.locator('#syncUnlink')).to_be_hidden()
+    expect(page.locator('#syncOpenConversation')).to_be_visible()
+    page.locator('#syncOpenCodex').click()
+    page.wait_for_function("window.linkActions.some(a=>a.action==='open-codex'&&a.threadId==='remote-push'&&a.id==='push')")
+    page.locator('#syncToggleActivity').click()
+    expect(page.locator('#syncActivity')).to_contain_text('Pulled from Codex')
+    page.locator('#syncPause').click()
+    expect(push_row).to_contain_text('Paused')
+    expect(page.locator('#syncPause')).to_have_text('Resume automatic sync')
+    expect(page.locator('#syncActivity')).to_be_visible()
+    page.locator('#syncPause').click()
+    expect(push_row).to_contain_text('Pending push')
+    page.evaluate("window.holdSyncApply=true;window.failApply=true")
+    page.locator('#syncNow').click()
+    page.wait_for_function("window.syncOperations?.[0]?.token==='push-token'")
+    sync_progress(push_row)
+    expect(push_row).to_contain_text('Syncing')
+    expect(page.locator('#syncNow')).to_be_disabled()
     page.evaluate("""() => {
-      const command = window.dshDesktop.conversationCommand;
-      window.dshDesktop.conversationCommand = async args => {
-        if (args.action === 'load-session') window.updatedOpenCount = (window.updatedOpenCount || 0) + 1;
+      const p=window.syncOverview.linked[0];p.token='fresh';p.activity.unshift({action:'error',error:'Preview expired',at:Date.now()});
+      window.holdSyncApply=false;window.releaseSyncApply();
+    }""")
+    sync_idle()
+    expect(page.locator('#importError')).to_contain_text('Preview expired')
+    expect(page.locator('#syncNow')).to_have_text('Retry')
+    page.evaluate("window.failApply=false;window.syncOverview.linked[0].activity.shift()")
+    page.locator('#syncNow').click()
+    page.wait_for_function("window.syncOperations[0].token==='fresh'")
+    sync_idle()
+    expect(page.locator('#importError')).to_be_hidden()
+    page.evaluate("window.deliverCodexSync({phase:'preview',sessionId:'pull',action:'pull'})")
+    sync_progress(sync_row('Shared pull'))
+    expect(sync_row('Shared pull')).to_contain_text('Syncing')
+    page.evaluate("window.deliverCodexSync({phase:'complete',sessionId:'pull',ok:true,addedMessages:1})")
+    sync_idle()
+    detail('Shared conflict')
+    expect(page.locator('#syncChanges')).to_be_hidden()
+    assert len(page.locator('#syncDetailText').inner_text()) < 400
+    page.locator('#syncToggleChanges').click()
+    expect(page.locator('#syncChanges')).to_be_visible()
+    expect(page.locator('#syncChanges')).to_contain_text('Local tail')
+    expect(page.locator('#syncChanges')).to_contain_text('Remote tail')
+    expect(page.locator('#syncNow')).to_be_hidden()
+    page.locator('#syncBranch').click()
+    page.wait_for_function("window.linkActions?.some(action=>action.action==='branch')")
+    detail('Shared conflict')
+    expect(page.locator('#syncManage')).to_be_hidden()
+    page.locator('#syncMore').click()
+    expect(page.locator('#syncManage')).to_be_visible()
+    expect(page.locator('#syncMore')).to_have_attribute('aria-expanded','true')
+    expect(page.locator('#syncUseCamellia')).to_be_visible()
+    expect(page.locator('#syncUseCodex')).to_be_visible()
+    expect(page.locator('#syncUseCamellia')).to_be_focused()
+    page.keyboard.press('ArrowDown')
+    expect(page.locator('#syncUseCodex')).to_be_focused()
+    dialog.screenshot(path=str(preview/'codex-sync-conflict-menu.png'),animations='disabled')
+    page.locator('#syncUseCodex').click()
+    expect(page.locator('#syncManage')).to_be_hidden()
+    expect(page.locator('#syncOverwriteConfirm')).to_be_visible()
+    expect(page.locator('#syncOverwriteTitle')).to_have_text('Overwrite Camellia with Codex?')
+    expect(page.locator('#syncOverwriteText')).to_contain_text('Replace 1 divergent Camellia messages')
+    page.locator('#syncOverwriteCancel').click()
+    expect(page.locator('#syncOverwriteConfirm')).to_be_hidden()
+    expect(page.locator('#syncDetailContent')).to_be_visible()
+    page.locator('#syncMore').click()
+    page.locator('#syncUseCodex').click()
+    page.locator('#syncOverwriteSubmit').click()
+    page.wait_for_function("window.syncOperations?.[0]?.direction==='pull'&&window.syncOperations[0].token==='conflict-token'")
+    sync_idle()
+    expect(page.locator('#syncRestartNotice')).to_be_hidden()
+    detail('Shared conflict')
+    page.locator('#syncMore').click()
+    page.locator('#syncUseCamellia').click()
+    expect(page.locator('#syncOverwriteTitle')).to_have_text('Overwrite Codex with Camellia?')
+    expect(page.locator('#syncOverwriteText')).to_contain_text('Replace 7 divergent Codex messages')
+    page.locator('#syncOverwriteSubmit').click()
+    page.wait_for_function("window.syncOperations?.[0]?.direction==='push'&&window.syncOperations[0].token==='conflict-token'")
+    sync_idle()
+    expect(page.locator('#syncRestartNotice')).to_be_visible()
+    expect(page.locator('#syncRestartNotice')).to_contain_text('Diverged chat')
+    expect(page.locator('#syncRestartNotice')).to_contain_text('restart it and reopen the conversation')
+    page.set_viewport_size({'width':393,'height':873})
+    expect(page.locator('#syncRestartNotice')).to_be_in_viewport(ratio=1)
+    assert dialog.evaluate("el=>el.scrollWidth<=el.clientWidth&&el.getBoundingClientRect().height<=innerHeight")
+    dialog.screenshot(path=str(preview/'codex-sync-restart-notice-mobile.png'),animations='disabled')
+    page.set_viewport_size({'width':1200,'height':820})
+    page.evaluate("window.CamelliaI18n.setLanguage('zh-CN')")
+    expect(page.locator('#syncRestartNotice')).to_contain_text('若 ChatGPT 正开着，请重启并重新打开该会话查看新历史')
+    page.evaluate("window.CamelliaI18n.setLanguage('en')")
+    page.locator('#importCancel').click()
+    page.locator('#importBtn').click()
+    expect(page.locator('#importMask')).to_be_visible()
+    expect(page.locator('#syncRestartNotice')).to_be_hidden()
+    detail('Shared conflict')
+    page.locator('#syncMore').click()
+    page.keyboard.press('Escape')
+    expect(page.locator('#syncManage')).to_be_hidden()
+    expect(page.locator('#importMask')).to_be_visible()
+    detail('Shared synced')
+    page.locator('#syncMore').click()
+    page.locator('#syncUnlink').click()
+    page.wait_for_function("window.linkActions?.some(action=>action.action==='unlink')")
+    page.evaluate("""() => {
+      window.localDeletedIds=[];
+      const command=window.dshDesktop.conversationCommand;
+      window.dshDesktop.conversationCommand=async args=>{
+        if(args.action==='delete-session') window.localDeletedIds.push(args.payload.id);
         return command(args);
       };
     }""")
-    page.locator('#importAll').check()
-    page.locator('#importConfirm').click()
-    expect(page.locator('#importMask')).to_be_hidden()
-    page.wait_for_function('window.updatedOpenCount > 0')
-    assert page.evaluate('window.importedIds') == ['a', 'b', 'c']
-    page.locator('#importBtn').click()
-    page.wait_for_function('window.importScans === 2')
+    page.locator('#syncPending summary').click()
+    page.locator('#syncFromCamellia').click()
+    delete_prompt('Local only',pending)
+    expect(page.locator('#syncDeleteScope')).to_be_hidden()
+    page.locator('#syncDeleteSubmit').click()
+    page.wait_for_function("window.localDeletedIds?.includes('local-only')")
+    page.locator('#syncFromCodex').click()
+    delete_prompt('Remote only',pending)
+    expect(page.locator('#syncDeleteScope')).to_be_hidden()
+    page.locator('#syncDeleteSubmit').click()
+    page.wait_for_function("window.linkActions?.some(action=>action.action==='delete-codex'&&action.threadId==='remote-only')")
+    delete_prompt('Shared push')
+    expect(page.locator('#syncDeleteScope')).to_have_value('camellia')
+    page.locator('#syncDeleteScope').select_option('codex')
+    expect(page.locator('#syncDeleteSubmit')).to_have_text('Delete Codex conversation')
+    page.keyboard.press('Escape')
+    expect(page.locator('#syncDeleteConfirm')).to_be_hidden()
+    expect(page.locator('#importMask')).to_be_visible()
+    page.locator('#syncMore').click()
+    page.locator('#syncDelete').click()
+    expect(page.locator('#syncDeleteScope')).to_have_value('camellia')
+    page.locator('#syncDeleteScope').select_option('both')
+    expect(page.locator('#syncDeleteSubmit')).to_have_text('Delete both')
+    page.locator('#syncDeleteSubmit').click()
+    page.wait_for_function("window.linkActions?.some(action=>action.action==='delete-codex'&&action.threadId==='remote-push')&&window.localDeletedIds?.includes('push')")
+    page.locator('#syncFromCamellia').click()
+    page.evaluate("""() => {
+      window.syncOverview.camellia.push({id:'live-row',title:'Live row'});
+      window.deliverCodexSync({phase:'refresh'});
+    }""")
+    expect(pending).to_contain_text('Live row')
+    page.evaluate("window.syncOverview.camellia.push({id:'refresh-row',title:'Refreshed row'});window.holdOverview=true")
+    page.locator('#syncRefresh').click()
+    sync_progress()
+    page.evaluate("window.holdOverview=false;window.releaseOverview()")
+    expect(pending).to_contain_text('Refreshed row')
+    sync_idle()
+    page.evaluate("window.CamelliaI18n.setLanguage('zh-CN')")
+    expect(page.locator('#syncRelationships summary')).to_contain_text('同步关系')
+    expect(page.locator('#syncPending summary')).to_contain_text('待接入会话')
+    expect(pending).to_contain_text('未同步')
+    expect(links).to_contain_text('待推送 ↑2')
+    page.locator('#syncPending summary').click()
+    page.evaluate("document.querySelector('#syncBody').scrollTop=0")
+    detail('Shared push')
+    dialog.screenshot(path=str(preview/'codex-sync-relationships.png'),animations='disabled')
+    page.evaluate("window.syncOverview.linked[0].title='超长的会话标题'.repeat(36)")
+    page.locator('#syncRefresh').click()
+    sync_idle()
+    for width,height in [(1200,820),(393,873),(360,800),(844,390)]:
+        page.set_viewport_size({'width':width,'height':height})
+        expect(page.locator('#syncPending summary')).to_be_in_viewport()
+        assert dialog.evaluate("""el=> el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().height<=innerHeight &&
+            [...el.querySelectorAll('.sync-body, .sync-session-row, #syncDetail')].every(n=>n.scrollWidth<=n.clientWidth+1)""")
+        if width==393:
+            dialog.screenshot(path=str(preview/'codex-sync-relationships-mobile.png'),animations='disabled')
+    for width,height in [(393,873),(844,390)]:
+        page.set_viewport_size({'width':width,'height':height})
+        detail('Shared conflict')
+        page.locator('#syncMore').click()
+        expect(page.locator('#syncManage')).to_be_visible()
+        expect(page.locator('#syncManage')).to_be_in_viewport(ratio=1)
+        assert page.locator('#syncManage').evaluate("menu=>{const r=menu.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&menu.scrollWidth<=menu.clientWidth+1}")
+        if width==393:
+            expect(page.locator('#syncUseCamellia')).to_contain_text('以 Camellia 为准覆盖 Codex')
+            dialog.screenshot(path=str(preview/'codex-sync-conflict-menu-mobile.png'),animations='disabled')
+        page.keyboard.press('Escape')
+        expect(page.locator('#syncManage')).to_be_hidden()
+    page.locator('#syncPending summary').click()
+    page.locator('#syncFromCodex').click()
+    expect(pending).to_contain_text('Remote only')
+    page.evaluate("window.CamelliaI18n.setLanguage('en')")
+    page.set_viewport_size({'width':390,'height':844})
+    page.emulate_media(color_scheme='dark')
+    page.locator('#syncRelationships summary').click()
+    expect(links).to_be_hidden()
+    expect(page.locator('#syncSearch')).to_be_visible()
+    dialog.screenshot(path=str(preview/'codex-sync-pending.png'),animations='disabled')
     page.keyboard.press('Escape')
     expect(page.locator('#importMask')).to_be_hidden()
+    page.set_viewport_size({'width':1200,'height':820})
+    page.evaluate('window.syncOverview.linked=[];window.syncOverview.camellia=[]')
     page.locator('#importBtn').click()
-    page.wait_for_function('window.importScans === 3')
-    page.locator('#importTitle').click()
-    expect(page.locator('#importMask')).to_be_visible()
-    page.locator('#importMask').click(position={'x':12,'y':12})
-    expect(page.locator('#importMask')).to_be_hidden()
-    # Batch failures explain why an incremental update was rejected, after the
-    # sidebar refresh, in both supported languages.
+    expect(links).to_contain_text('No sync relationships yet')
+    expect(pending).to_be_visible()
+    expect(page.locator('#syncFromCodex')).to_have_attribute('aria-pressed','true')
+    # Reproduce the clipped alert with the list full, including a busy-to-idle
+    # transition on an unlinked session and a race after the user clicks.
+    page.keyboard.press('Escape')
+    page.emulate_media(color_scheme='light')
     page.evaluate("""() => {
-      window.dshDesktop.codexDesktopImport = async () => ({ok:true,imported:[],updated:[],skipped:[{
-        threadId:'b',error:'Codex history changed before the last import. Incremental sync stopped; Camellia history was kept.'
-      }]});
-    }""")
-    page.locator('#importBtn').click()
-    page.locator('#importConfirm').click()
-    expect(page.locator('#statusLine')).to_contain_text('Imported 0 sessions · updated 0 · 1 skipped')
-    expect(page.locator('#statusLine')).to_contain_text('Camellia history was kept.')
-    page.evaluate("window.CamelliaI18n.setLanguage('zh-CN')")
-    page.locator('#importBtn').click()
-    page.locator('#importConfirm').click()
-    expect(page.locator('#statusLine')).to_contain_text('已导入 0 个会话 · 更新 0 个 · 跳过 1 个')
-    expect(page.locator('#statusLine')).to_contain_text('增量同步已停止，Camellia 历史已保留。')
-    page.evaluate("window.CamelliaI18n.setLanguage('en')")
-    page.evaluate("""() => {
-      window.dshDesktop.codexDesktopSessions = async () => ({ok:true,sessions:Array.from({length:24}, (_, index) => ({
-        id:'overflow-'+index,title:'Long session title that wraps across multiple lines '.repeat(3),importable:true,
-        project:index%3 ? {id:'project-'+Math.floor(index/3),name:'Workspace '+Math.floor(index/3),path:'D:/workspace-'+Math.floor(index/3)} : null
-      })),truncated:true});
-    }""")
-    page.locator('#importBtn').click()
-    expect(page.locator('#importList .import-row')).to_have_count(24)
-    expect(page.locator('#importList')).to_contain_text('Only the 1,000 most recently active sessions are shown for safety.')
-    dimensions = page.evaluate("""() => {
-      const list = document.querySelector('#importList');
-      return {height:list.clientHeight,scrollHeight:list.scrollHeight,groups:[...list.querySelectorAll('.import-project-group')].map(group => ({
-        height:group.clientHeight,content:group.scrollHeight,header:group.querySelector('.import-project').clientHeight
+      window.CamelliaI18n.setLanguage('zh-CN');
+      window.syncOverview={linked:[],codex:[],review:[],camellia:Array.from({length:26},(_,i)=>({
+        id:'pending-'+i,title:i===0?'前端界面调整':i===1?'实验记录整理':'测试会话 '+i,busy:i===0
       }))};
+      window.exportedIds=[];
     }""")
-    assert dimensions['scrollHeight'] > dimensions['height'], dimensions
-    assert all(group['height'] >= group['content'] - 1 and group['header'] >= 40 for group in dimensions['groups']), dimensions
-    last_row = page.locator('#importList .import-row').last
-    last_row.scroll_into_view_if_needed()
-    expect(last_row).to_be_in_viewport()
-    last_row.locator('input').uncheck()
-    expect(last_row.locator('input')).not_to_be_checked()
-    page.screenshot(path=str(preview/'codex-import-overflow.png'))
-    page.locator('#importCancel').click()
+    page.set_viewport_size({'width':870,'height':870})
+    page.locator('#importBtn').click()
+    expect(pending.locator('.sync-session-row')).to_have_count(26)
+    first = sync_row('前端界面调整',pending)
+    second = sync_row('实验记录整理',pending)
+    expect(first).to_contain_text('会话忙碌中')
+    expect(first.locator('.sync-row-action')).to_be_disabled()
+    expect(second.locator('.sync-row-action')).to_be_enabled()
     page.evaluate("""() => {
-      window.dshDesktop.codexDesktopSessions = async () => ({ok:true,sessions:[
-        {id:'large',title:'Large history',rolloutBytes:1024*1024*1024,importable:true},
-        {id:'missing',title:'Missing history',importable:false,project:{id:'missing-project',name:'Unavailable workspace',path:'D:/missing'}}
-      ]});
+      window.syncOverview.camellia[0].busy=false;
+      window.receiveEvent({type:'conversation:activity',session_id:'pending-0',activity:null});
     }""")
-    page.locator('#importBtn').click()
-    expect(page.locator('.import-all')).to_contain_text('Select all available sessions')
-    expect(page.locator('#importAll')).to_be_checked()
-    expect(page.locator('#importList input[value="large"]')).to_be_checked()
-    expect(page.locator('#importList input[value="missing"]')).to_be_disabled()
-    expect(page.locator('#importList')).to_contain_text('(history file missing or unreadable)')
-    expect(page.locator('#importList .import-project input')).to_be_disabled()
-    expect(page.locator('#importConfirm')).to_be_enabled()
-    page.locator('#importAll').uncheck()
-    expect(page.locator('#importConfirm')).to_be_disabled()
-    page.locator('#importAll').check()
-    expect(page.locator('#importList input[value="large"]')).to_be_checked()
-    expect(page.locator('#importConfirm')).to_be_enabled()
-    page.evaluate("window.dshDesktop.codexDataExportSessions = async () => ({ok:true,home:'C:\\\\Users\\\\fixture\\\\.codex',sessions:[{id:'shared-fixture',title:'Existing chat',imported:true,preview:'Hello'},{id:'draft',title:'Draft chat'}]});")
-    page.evaluate("window.__dshCodexDataExport = window.dshDesktop.codexDataExport; window.dshDesktop.codexDataExport = async value => {const ids=Array.isArray(value)?value:((value&&value.ids)||[]);window.exportedIds=ids;return {ok:true,exported:ids.map(id=>({id})),inserted:1,updated:0};}")
-    page.locator('#codexDataSwitch [data-codex-tab="export"]').click()
-    expect(page.locator('#codexExportPane')).to_be_visible()
-    expect(page.locator('#importConfirm')).to_have_text('Export selected to Codex')
-    expect(page.locator('#exportList .import-row')).to_have_count(2)
-    expect(page.locator('#exportList')).to_contain_text('(refresh existing Codex session)')
-    page.locator('#exportList .import-row input').first.uncheck()
-    assert page.evaluate("document.querySelector('#exportAll').indeterminate") is True
-    expect(page.locator('#importConfirm')).to_be_enabled()
-    page.locator('#exportList .import-row input').first.check()
-    page.locator('#importConfirm').click()
-    expect(page.locator('#importMask')).to_be_hidden()
-    assert page.evaluate('window.exportedIds') == ['shared-fixture', 'draft'], page.evaluate('window.exportedIds')
-    expect(page.locator('#statusLine')).to_contain_text('Exported 2 conversations to Codex')
-    page.wait_for_function('window.exportedIds'
-        ' && window.dshDesktop.codexDesktopSessions'
-        ' && !document.querySelector("#importMask").classList.contains("visible")')
-    page.evaluate("window.dshDesktop.codexDesktopSessions = async () => ({ok:true,sessions:[{id:'missing',title:'Missing',importable:false}]})")
-    page.locator('#importBtn').click()
-    expect(page.locator('#importAll')).to_be_disabled()
-    expect(page.locator('#importAll')).not_to_be_checked()
-    expect(page.locator('#importConfirm')).to_be_disabled()
-    page.locator('#importCancel').click()
+    expect(first.locator('.sync-row-action')).to_be_enabled()
+    expect(first).to_contain_text('未同步')
+    assert page.evaluate('window.exportedIds.length') == 0
+    page.evaluate("""() => {
+      window.syncOverview.camellia[0].busy=true;
+      window.receiveEvent({type:'conversation:activity',session_id:'pending-0',activity:'running'});
+      window.syncOverview.camellia[1].busy=true;
+      window.exportProblem='Wait for each selected conversation to finish before exporting.';
+    }""")
+    expect(first.locator('.sync-row-action')).to_be_disabled()
+    second.locator('.sync-row-action').click()
+    alert = page.locator('#importError')
+    expect(alert).to_contain_text('实验记录整理')
+    expect(alert).to_contain_text('请等会话空闲后再试')
+    sync_idle()
+    expect(second.locator('.sync-row-action')).to_be_disabled()
+    page.locator('#syncRelationships summary').click()
+    for width,height in [(870,870),(393,873),(844,390)]:
+        page.set_viewport_size({'width':width,'height':height})
+        page.locator('#syncBody').evaluate('body=>body.scrollTop=body.scrollHeight')
+        expect(alert).to_be_in_viewport(ratio=1)
+        assert alert.evaluate("""el => el.clientHeight>=parseFloat(getComputedStyle(el).lineHeight) &&
+          el.scrollHeight<=el.clientHeight+1 && el.getBoundingClientRect().bottom<=document.querySelector('#syncBody').getBoundingClientRect().top""")
+        assert page.locator('#syncBody').evaluate('body=>body.scrollTop>0')
+        page.locator('#syncBody').evaluate('body=>body.scrollTop=0')
+        if width==870:
+            dialog.screenshot(path=str(preview/'codex-sync-busy.png'),animations='disabled')
+    # A single fixed progress bar covers setup and the subsequent overview check.
+    page.set_viewport_size({'width':870,'height':870})
+    page.evaluate("""() => {
+      window.exportProblem=null;
+      window.holdExport=true;
+      window.syncOverview.camellia[1].busy=false;
+      window.receiveEvent({type:'conversation:activity',session_id:'pending-1',activity:null});
+    }""")
+    expect(second.locator('.sync-row-action')).to_be_enabled()
+    second.locator('.sync-row-action').click()
+    page.wait_for_function("typeof window.releaseExport==='function'")
+    expect(alert).to_be_hidden()
+    sync_progress(second)
+    expect(page.locator('#syncProgressText')).to_have_text('正在创建 Codex 会话…')
+    expect(second.locator('.sync-row-action')).to_have_text('建立中…')
+    expect(second.locator('.sync-row-action')).to_be_disabled()
+    expect(second.locator('.sync-session-subtitle')).to_have_text('同步到 Codex')
+    expect(first.locator('.sync-row-action')).to_have_text('建立同步')
+    page.locator('#syncProgressBar').evaluate("el=>{const a=el.getAnimations()[0];if(a){a.pause();a.currentTime=500;}}")
+    dialog.screenshot(path=str(preview/'codex-sync-single-progress.png'))
+    page.emulate_media(reduced_motion='reduce')
+    for width,height in [(360,800),(844,390)]:
+        page.set_viewport_size({'width':width,'height':height})
+        sync_progress(second)
+        assert second.evaluate('el=>el.scrollWidth<=el.clientWidth')
+        assert page.locator('#syncProgressBar').evaluate("el=>getComputedStyle(el).animationName==='none'")
+    page.locator('#syncBody').evaluate('body=>body.scrollTop=body.scrollHeight')
+    page.evaluate("window.deliverMigrationProgress({phase:'codex-export',percent:60})")
+    sync_progress(second)
+    expect(page.locator('#syncProgressTrack')).to_have_attribute('aria-valuenow','60')
+    page.evaluate("window.holdOverview=true;window.holdExport=false;window.releaseExport()")
+    expect(page.locator('#syncProgressText')).to_have_text('正在检查更新…')
+    sync_progress(second)
+    assert page.locator('#syncProgressTrack').get_attribute('aria-valuenow') is None
+    expect(second.locator('.sync-row-action')).to_be_disabled()
+    page.evaluate("window.holdOverview=false;window.releaseOverview()")
+    sync_idle()
+    expect(second.locator('.sync-row-action')).to_be_enabled()
     page.close()
     # Imported sessions offer a guarded manual sync from their action menu.
     page = browser.new_page(viewport={'width':1200,'height':820})
     page.on('pageerror',lambda e:errors.append(str(e)))
     page.add_init_script(bridge.replace("id:'another-session',title:'Another task'","id:'another-session',title:'Another task',imported:true")
         .replace("apiRouterGetState:async()=>({enabled:true,models:['fixture-model']}),",
-        "apiRouterGetState:async()=>({enabled:true,models:['fixture-model']}),codexDesktopSessions:async()=>({ok:true,sessions:[]}),codexDesktopSync:async id=>{window.synced=id;return {ok:true,id,messages:7,addedMessages:2};},"))
+        "apiRouterGetState:async()=>({enabled:true,models:['fixture-model']}),codexDesktopSessions:async()=>({ok:true,sessions:[]}),codexSyncSessions:async()=>({ok:true,sessions:[]}),codexSyncPreview:async id=>({ok:true,id,action:'pull',addedMessages:2,token:'preview-token'}),codexDesktopSync:async (id,token)=>{window.synced=id;window.syncToken=token;return {ok:true,id,messages:7,addedMessages:2};},"))
     page.goto((repo/'src/renderer/chat/workbench.html').as_uri()+'?harness=claude',wait_until='networkidle')
     page.wait_for_function('uiReady')
     page.locator('[data-sid="another-session"] .session-more').click()
-    page.locator('.dsh-pop .pop-row',has_text='Sync from Codex desktop').click()
+    page.locator('.dsh-pop .pop-row',has_text='Sync with Codex desktop').click()
     expect(page.locator('#syncMask')).to_be_visible()
     expect(page.locator('#syncTitle')).to_contain_text('Another task')
-    expect(page.locator('#syncMask')).to_contain_text('Existing Camellia messages are kept.')
+    expect(page.locator('#syncMask')).to_contain_text('Only the verified new messages shown in this preview will be transferred.')
     page.keyboard.press('Escape')
     expect(page.locator('#syncMask')).to_be_hidden()
     assert page.evaluate('window.synced||null') is None
     page.locator('[data-sid="another-session"] .session-more').click()
-    page.locator('.dsh-pop .pop-row',has_text='Sync from Codex desktop').click()
+    page.locator('.dsh-pop .pop-row',has_text='Sync with Codex desktop').click()
     page.locator('#syncCancel').click()
     expect(page.locator('#syncMask')).to_be_hidden()
     assert page.evaluate('window.synced||null') is None
     page.locator('[data-sid="another-session"] .session-more').click()
-    page.locator('.dsh-pop .pop-row',has_text='Sync from Codex desktop').click()
+    page.locator('.dsh-pop .pop-row',has_text='Sync with Codex desktop').click()
     page.locator('#syncConfirm').click()
     expect(page.locator('#syncMask')).to_be_hidden()
     page.wait_for_function("window.synced==='another-session'")
+    assert page.evaluate('window.syncToken') == 'preview-token'
     page.close()
     page = browser.new_page(viewport={'width': 1200, 'height': 820})
     page.on('pageerror', lambda error: errors.append(str(error)))

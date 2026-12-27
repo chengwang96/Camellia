@@ -218,6 +218,11 @@ with sync_playwright() as p:
             }''')
             page.wait_for_function("document.querySelector('.queue-editor .attachment-editor').textContent.includes('queued-added.txt')")
             expect(editor.locator('.attachment-editor .attachment-ref-chip')).to_contain_text('queued-added.txt')
+            editor.locator('.attachment-editor .attachment-ref-chip').click()
+            page.keyboard.press('Control+x')
+            expect(editor.locator('.attachment-editor .attachment-ref-chip')).to_have_count(0)
+            page.keyboard.press('Control+v')
+            expect(editor.locator('.attachment-editor .attachment-ref-chip')).to_contain_text('queued-added.txt')
             assert page.evaluate("[...document.querySelectorAll('.queue-editor .attachment-ref-chip')].map(chip=>chip.dataset.tooltip)") == ['notes.txt', 'D:/Fixture/queued-added.txt']
             expect(editor.get_by_role('button', name='Add attachments')).to_have_count(0)
             editor.get_by_role('button', name='Save', exact=True).click()

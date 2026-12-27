@@ -33,8 +33,9 @@ native client starts, instead of silently creating another full cache copy.
 Do not delete SQLite databases, WAL files, sessions, skills or whole homes as
 cache cleanup.
 
-The desktop entry point is **Settings → Data & backups → Codex plugin caches →
-Deduplicate and restart**. Camellia flushes settings, stops its native processes
+The desktop entry point is **Settings → Data & backups → Storage cleanup →
+Merge duplicate plugin caches → Deduplicate and restart**. Camellia flushes
+settings, stops its native processes
 and starts the requested maintenance before creating new engine clients. A
 separate progress window shows chunked verification and cache switches. Native
 Codex app-server processes still running outside Camellia block the pass; the
@@ -157,7 +158,12 @@ reparse points, or they will repeatedly count the same runtime files.
 
 ## Space cleanup
 
-Open **Settings → Data & backups → Space cleanup** to scan and review unused files before confirming deletion. Opening the page does not start a scan or cleanup.
+Open **Settings → Data & backups → Storage cleanup** and choose **Clean up
+unused files → Scan for unused files** to scan and review unused files before
+confirming deletion. Opening the page does not start a scan or cleanup.
+Unreferenced shared plugin-cache snapshots are listed here as **Unused Codex
+plugin caches**; merging duplicate live caches stays a separate
+restart-required row in the same section.
 
 The application owns the scan and any confirmed cleanup. Reopen Settings to
 see the current phase and progress. **Cancel scan** stops the scan without

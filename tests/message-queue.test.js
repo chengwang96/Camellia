@@ -230,7 +230,7 @@ test('queue editor saves the rebuilt prompt with the current attachment list', (
   const edit = source.slice(source.indexOf('  async function editUnifiedQueuedMessage('),
     source.indexOf('  function canQueueComposerMessage('));
   assert.match(edit, /files: \(\) => queuedAttachments/);
-  assert.match(edit, /removeComposerAttachments\(numbers\)/);
+  assert.match(edit, /removeComposerAttachments\(numbers, removeText = false, record = true\)/);
   assert.match(edit, /queueEditor\.remember\(true\)/);
   assert.match(edit, /attachmentReferences\.rebase\(before, queuedAttachments, next\)/);
   assert.match(edit, /queuedAttachments = next\.map\(\(file, index\) => \(\{ \.\.\.file, attachmentNumber: index \+ 1 \}\)\)/);
@@ -244,12 +244,13 @@ test('queue editor saves the rebuilt prompt with the current attachment list', (
 
 test('deleting the last visible chip removes its file instead of restoring the tray', () => {
   const editor = fs.readFileSync(path.join(__dirname, '../src/renderer/chat/attachment-editor.js'), 'utf8');
-  const changed = editor.slice(editor.indexOf('    function changed()'), editor.indexOf('    surface.addEventListener(\'compositionstart\''));
-  assert.match(changed, /const previous = rendered/);
+  const changed = editor.slice(editor.indexOf('    function reconcileEdit(previous)'), editor.indexOf('    surface.addEventListener(\'compositionstart\''));
+  assert.match(changed, /reconcileEdit\(rendered\)/);
+  assert.match(changed, /reconcileEdit\(previous\);/);
   assert.match(changed, /refs\.tokenize\(previous, files\(\)\)/);
   assert.match(changed, /refs\.tokenize\(input\.value, files\(\)\)/);
   assert.match(changed, /removed\.has\(item\.file\)/);
-  assert.match(changed, /removeMany\(missing\.map\(item => item\.number\), !input\.value\)/);
+  assert.match(changed, /removeMany\(missing\.map\(item => item\.number\), !input\.value, false\)/);
 });
 
 test('queue remains intact until a send is accepted, and drains in order once', async () => {

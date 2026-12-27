@@ -226,7 +226,7 @@ test('the selected Kimi runtime supports independent and composed steer bridges'
     'Removing a 2.7 comment must not disable an otherwise matching ACP contract');
   if (native.includes('activeTurnId: loop?.state.turn?.id ?? active?.id')) {
     assert.match(patchKimiSteer(native), /camelliaPromptEnded\(event, aborted\)/);
-    assert.equal(patchKimiSteer(native.replace('driveLaunch(launch) {', 'driveLaunch(changed) {')), null,
+    assert.equal(patchKimiSteer(native.replace(/driveLaunch\((?:promptId, )?launch\) \{/, 'driveLaunch(changed) {')), null,
       'Immediate input requires the ACP continuation adapter even when the history bridge is unavailable');
   }
   const history = patchKimiHistory(native);

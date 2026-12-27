@@ -1,6 +1,6 @@
 # Conversation deletion, legacy cleanup and responsive navigation
 
-**Proposed implementation.** The user-facing contract is one visit to **Settings → Data & backups → Space cleanup**, one scan and one confirmation. Owners of upgraded profiles can reclaim old data without a separate utility, per-engine steps or repeated scans. Updating, opening Settings and scanning all leave the user's files intact.
+**Proposed implementation.** The user-facing contract is one visit to **Settings → Data & backups → Storage cleanup**, one scan and one confirmation. Owners of upgraded profiles can reclaim old data without a separate utility, per-engine steps or repeated scans. Updating, opening Settings and scanning all leave the user's files intact.
 
 ## What a person sees
 

@@ -217,6 +217,44 @@ dialog::backdrop { background: var(--dsw-alias-bg-mask-1); }
 .dialog-head button { display: grid; place-items: center; flex: none; width: 30px; height: 30px; min-height: 30px; padding: 0; border-radius: 8px; color: var(--dsw-alias-label-secondary); }
 .balance-card, .chart-panel { border-radius: var(--settings-card-radius); }
 .device-settings .device-card, .device-settings .device-row { border-radius: var(--settings-card-radius); box-shadow: none; }
+/* Top-level page view switchers share one underlined tablist family; segmented
+   tracks belong strictly to local in-page filter/mode groups. */
+:is(.settings-tabs, .account-shortcuts, .api-tabs, .engine-tabs) {
+  display: flex; align-items: center; flex-wrap: nowrap; gap: 24px;
+  width: 100%; max-width: none; min-width: 0; margin: 0; padding: 0;
+  border: 0; border-radius: 0;
+  background: linear-gradient(to top, var(--settings-card-stroke) 0 1px, transparent 1px);
+  overflow-x: auto; scrollbar-width: none;
+}
+:is(.settings-tabs, .account-shortcuts, .api-tabs, .engine-tabs)::-webkit-scrollbar { display: none; }
+:is(.settings-tabs, .account-shortcuts, .api-tabs, .engine-tabs) > [role=tab] {
+  position: relative; display: inline-flex; align-items: center; flex: 0 0 auto; gap: 6px;
+  min-height: 38px; margin: 0; padding: 2px 0 10px;
+  border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  background: transparent; box-shadow: none;
+  color: var(--dsw-alias-label-secondary); font-size: var(--settings-text-control);
+  font-weight: 500; line-height: 20px; white-space: nowrap;
+}
+:is(.settings-tabs, .account-shortcuts, .api-tabs, .engine-tabs) > [role=tab]:hover:not(:disabled):not([aria-selected=true]):not(.active) {
+  background: transparent; color: var(--dsw-alias-label-primary);
+}
+:is(.settings-tabs, .account-shortcuts, .api-tabs, .engine-tabs) > [role=tab]:is([aria-selected=true], .active) {
+  border-bottom-color: var(--settings-accent); background: transparent; box-shadow: none;
+  color: var(--settings-accent); font-weight: 600;
+}
+:is(.settings-tabs, .account-shortcuts, .api-tabs, .engine-tabs) > [role=tab]:focus-visible {
+  outline: 2px solid var(--settings-accent); outline-offset: -2px; border-radius: 6px 6px 0 0;
+}
+:is(.settings-tab-count, .account-tab-count, .api-tab-count) {
+  display: inline-grid; place-items: center; min-width: 20px; height: 20px;
+  margin: 0; padding: 0 6px; border-radius: 999px;
+  background: var(--settings-control-fill); color: var(--dsw-alias-label-secondary);
+  font-size: var(--settings-text-caption); font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
+}
+:is(.settings-tab-count, .account-tab-count, .api-tab-count)[hidden] { display: none; }
+:is(.settings-tabs, .account-shortcuts, .api-tabs, .engine-tabs) > [role=tab]:is([aria-selected=true], .active) :is(.settings-tab-count, .account-tab-count, .api-tab-count) {
+  background: var(--settings-accent-soft); color: var(--settings-accent);
+}
 /* Subscription accounts keep semantic quota colors, while their cards, tabs,
    controls and focus treatment use the shared settings material. */
 #subscriptionsPage, .subscription-card, #codexResetDialog {
@@ -254,6 +292,11 @@ dialog::backdrop { background: var(--dsw-alias-bg-mask-1); }
   .vscode-custom-path input { flex-basis: 180px; }
   .theme-choices { gap: 6px; }
   .theme-choices button { min-height: 76px; padding: 12px 4px; font-size: 12px; border-radius: 12px; }
+  :is(.settings-tabs, .account-shortcuts, .api-tabs, .engine-tabs) { gap: 16px; }
+  :is(.settings-tabs, .account-shortcuts, .api-tabs, .engine-tabs) > [role=tab] { min-height: 44px; }
+}
+@media (max-width: 460px) {
+  :is(.settings-tabs, .account-shortcuts, .api-tabs, .engine-tabs) { gap: 14px; }
 }
 @media (prefers-reduced-motion: reduce) {
   input[type=checkbox]::before, summary::before, progress::-webkit-progress-value { transition: none; }
@@ -262,4 +305,5 @@ dialog::backdrop { background: var(--dsw-alias-bg-mask-1); }
 @media (forced-colors: active) {
   input[type=checkbox] { appearance: auto !important; }
   input[type=checkbox]::before { display: none; }
+  :is(.settings-tabs, .account-shortcuts, .api-tabs, .engine-tabs) { border-bottom: 1px solid CanvasText; }
 }

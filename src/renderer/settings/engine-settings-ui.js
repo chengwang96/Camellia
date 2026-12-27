@@ -91,7 +91,7 @@ window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, o
   }
   const accountTabs = [...document.querySelectorAll('#accountShortcuts [data-account-engine]')];
   accountTabs.forEach((tab, index) => {
-    if (!tab.querySelector('.account-tab-count')) tab.insertAdjacentHTML('beforeend', '<span class="account-tab-count" hidden></span>');
+    if (!tab.querySelector('.account-tab-count')) tab.insertAdjacentHTML('beforeend', '<span class="settings-tab-count account-tab-count" hidden></span>');
     tab.addEventListener('click', () => showAccountPanel(tab.dataset.accountEngine));
     tab.addEventListener('keydown', event => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
@@ -562,7 +562,12 @@ window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, o
     engine = next;
     showSelectedRuntime();
     void placeNative();
-    document.querySelectorAll('.engine-tabs [data-engine]').forEach(button => button.setAttribute('aria-selected', String(button.dataset.engine === engine)));
+    document.querySelectorAll('.engine-tabs [data-engine]').forEach(button => {
+      const active = button.dataset.engine === engine;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-selected', String(active));
+      button.tabIndex = active ? 0 : -1;
+    });
     requestAnimationFrame(syncEngineTabOverflow);
     $('engineContent').hidden = true; $('engineLoading').hidden = false; $('engineLoading').textContent = t('Loading settings…');
     try {
@@ -927,7 +932,18 @@ window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, o
   $('engineDocument').onchange = e => { documentId = e.target.value; renderDocument(); };
   $('reloadEngine').onclick = () => select(engine, true);
   $('retryNative').onclick = () => nativeNeedsRuntime ? navigate({ page: 'engines', engine: 'dsh' }) : nativePanel(true);
-  document.querySelectorAll('.engine-tabs [data-engine]').forEach(button => { button.onclick = () => select(button.dataset.engine); });
+  const engineTabs = [...document.querySelectorAll('.engine-tabs [data-engine]')];
+  engineTabs.forEach((button, index) => {
+    button.onclick = () => select(button.dataset.engine);
+    button.addEventListener('keydown', event => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? engineTabs.length - 1
+        : (index + (event.key === 'ArrowRight' ? 1 : engineTabs.length - 1)) % engineTabs.length;
+      engineTabs[next].focus();
+      void select(engineTabs[next].dataset.engine);
+    });
+  });
   $('saveEngine').onclick = async () => {
     const savingEngine = engine, state = current();
     $('saveEngine').disabled = true; $('engineContent').inert = true;

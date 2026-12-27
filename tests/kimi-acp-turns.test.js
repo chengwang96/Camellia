@@ -18,7 +18,7 @@ async function fixture() {
     const start = patched.indexOf('AcpSession = class {') + 'AcpSession = '.length;
     const end = patched.indexOf('\n\t};\n}));', start) + '\n\t};'.length;
     NativeSession = vm.runInNewContext('(' + patched.slice(start, end).trim().replace(/;$/, '') + ')', {
-      globalThis: { crypto: require('node:crypto') }, DEFAULT_MODE_ID: 'manual',
+      randomUUID: require('node:crypto').randomUUID, globalThis: { crypto: require('node:crypto') }, DEFAULT_MODE_ID: 'manual',
       looseObject: () => ({}), literal: () => ({}), string: () => ({}),
       AcpInteractionBridge: class {}, LiveToolOutput: class { append() {} end() {} },
       log: { warn() {} }, isAuthError: error => error?.code === 'provider.auth',
@@ -304,7 +304,7 @@ test('Kimi settles hook-blocked and aborted prompts without mistaking them for c
 });
 
 test('Kimi queue adapter refuses changed runtime contracts', { skip: !source }, () => {
-  assert.equal(patchKimiAcpTurns(source.replace('driveLaunch(launch) {', 'driveLaunch(changed) {')), null);
+  assert.equal(patchKimiAcpTurns(source.replace(/driveLaunch\((?:promptId, )?launch\) \{/, 'driveLaunch(changed) {')), null);
 });
 
 test('Kimi steering keeps the response open across native turn changes and ignores a late launch acknowledgement', { skip: !source }, async () => {

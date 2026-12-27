@@ -1649,7 +1649,18 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
 
   let pendingImagePastes = [];
   const removedHandoffs = new Set();
+  function acceptClipboardFiles(files, report = setStatus) {
+    if (chatProfile.supportsImages !== false || !files.some(file => file.isImage || isImagePath(file.path))) return true;
+    report('Antigravity currently supports text and code attachments. Use Claude or Kimi for images.');
+    return false;
+  }
   const composerEditor = window.CamelliaAttachmentEditor.create(input, {
+    inlineOnly: true,
+    acceptFiles: acceptClipboardFiles,
+    setFiles(next) {
+      attachments = next;
+      for (const file of next) removedHandoffs.delete(file.path);
+    },
     files: () => attachments,
     preview: path => void openFilePreview(path),
     removeComposerAttachments,
@@ -1660,11 +1671,11 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     },
   });
 
-  function removeComposerAttachments(numbers, removeText = false) {
+  function removeComposerAttachments(numbers, removeText = false, record = true) {
     const indexes = [...new Set(numbers.map(Number))].map(number => number - 1)
       .filter(index => index >= 0 && index < attachments.length);
     if (!indexes.length) return;
-    composerEditor.remember(true);
+    if (record) composerEditor.remember(true);
     const removed = indexes.map(index => attachments[index]);
     const next = attachments.filter((_, index) => !indexes.includes(index));
     const rebase = text => attachmentReferences.rebase(text, attachments, next);
@@ -1766,6 +1777,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       pendingImagePastes = [];
       composerEditor.reset();
       for (const path of removedHandoffs) {
+        if (window.CamelliaAttachmentEditor.clipboardContains(path)) continue;
         if (!attachments.some(a => a.path === path)) void window.dshDesktop.conversationCommand({ engine: harnessId,
           action: 'discard-conversation-attachment', payload: { path } }).catch(error => setStatus(error.message));
       }
@@ -2029,14 +2041,16 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     };
     const queueEditor = window.CamelliaAttachmentEditor.create(editor, {
       files: () => queuedAttachments,
+      setFiles: next => { queuedAttachments = next; },
+      acceptFiles: files => acceptClipboardFiles(files, message => { status.textContent = message; }),
       preview: path => { if (path) void openFilePreview(path); },
       onChange: () => validate(),
-      removeComposerAttachments(numbers) {
+      removeComposerAttachments(numbers, removeText = false, record = true) {
         const remove = new Set(numbers.map(Number));
         const next = attachmentReferences.numbered(queuedAttachments)
           .filter(({ number }) => !remove.has(number)).map(({ file }) => file);
         if (next.length === queuedAttachments.length) return;
-        queueEditor.remember(true);
+        if (record) queueEditor.remember(true);
         const before = editor.value;
         editor.value = attachmentReferences.rebase(before, queuedAttachments, next);
         queuedAttachments = next.map((file, index) => ({ ...file, attachmentNumber: index + 1 }));
@@ -2942,12 +2956,12 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     const state = { div, form, textarea, submit, cancel, status, sessionId: context.sessionId,
       originalAttachments: div.messageData.attachments, attachments: div.messageData.attachments.map(file => ({ ...file })) };
     let editor;
-    const removeAttachmentsFromEdit = (numbers, removeText = false) => {
+    const removeAttachmentsFromEdit = (numbers, removeText = false, record = true) => {
       const remove = new Set(numbers.map(Number));
       const next = attachmentReferences.numbered(state.attachments)
         .filter(({ number }) => !remove.has(number)).map(({ file }) => file);
       if (next.length === state.attachments.length) return;
-      editor.remember(true);
+      if (record) editor.remember(true);
       const before = textarea.value;
       textarea.value = removeText ? '' : attachmentReferences.rebase(before, state.attachments, next);
       state.attachments = next.map((file, index) => ({ ...file, attachmentNumber: index + 1 }));
@@ -2960,6 +2974,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     };
     editor = window.CamelliaAttachmentEditor.create(textarea, {
       files: () => state.attachments,
+      setFiles: next => { state.attachments = next; },
+      acceptFiles: files => acceptClipboardFiles(files, message => showMessageEditStatus(state, message, true)),
       removeComposerAttachments: removeAttachmentsFromEdit,
       restoreFiles(files) {
         state.attachments = files;
@@ -4960,8 +4976,21 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       first.focus();
     }
   });
+  let pendingSyncedHistory = null, syncedHistoryTimer = null;
+  function scheduleSyncedHistory(id) {
+    pendingSyncedHistory = id;
+    if (syncedHistoryTimer) clearTimeout(syncedHistoryTimer);
+    syncedHistoryTimer = setTimeout(() => {
+      syncedHistoryTimer = null;
+      if (pendingSyncedHistory !== id || context.sessionId !== id) return;
+      if (running || loadingSession || sending || switchingEngine || historyOpening || messageQueue.length) return;
+      pendingSyncedHistory = null;
+      void openHistorySession(id, { keepStatus: true, preserveScroll: true });
+    }, 0);
+  }
   function handleEvent(ev) {
     if (!ev) return;
+    if (ev.type === 'conversation:turn-end' && ev.session_id === pendingSyncedHistory) scheduleSyncedHistory(ev.session_id);
     if (ev.type === 'conversation:computer-use') {
       if (ev.session_id === context.sessionId) {
         computerUseEventVersion += 1;
@@ -5009,6 +5038,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     }
     if (['conversation:workspaces', 'conversation:read'].includes(ev.type)) { scheduleSidebarLoad(); return; }
     if (ev.type === 'conversation:activity') {
+      sidebar.onConversationActivity(ev);
       scheduleSidebarLoad();
       if (restoringRun) { eventsDuringRestore.push(ev); return; }
       if (ev.session_id === context.sessionId) {
@@ -6886,14 +6916,15 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     window.CamelliaWorkbenchNavigation?.rememberEngine(engine);
     updateConversationLocation();
   }
-  async function openHistorySession(id, { keepStatus = false } = {}) {
+  async function openHistorySession(id, { keepStatus = false, preserveScroll = false } = {}) {
+    const preservedScroll = preserveScroll ? { top: chatScroll.scrollTop, follow: followRunOutput } : null;
     if (!canChangeContext()) return false;
     if (!await saveDraftBeforeNavigation()) return false;
     if (!await leaveDiscussion()) return false;
     const seq = ++sessionOpenSeq;
     let draftRestored = false;
     resetConversationView();
-    followRunOutput = true;
+    followRunOutput = preservedScroll ? preservedScroll.follow : true;
     userScrollActive = false;
     userScrollIntentUntil = 0;
     const computerUseVersion = computerUseEventVersion;
@@ -7070,7 +7101,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       });
       if (seq !== sessionOpenSeq) return false;
       flushBlockRenders();
-      if (followRunOutput && !userScrollActive) scrollToLatest();
+      if (preservedScroll && !preservedScroll.follow) chatScroll.scrollTop = preservedScroll.top;
+      else if (followRunOutput && !userScrollActive) scrollToLatest();
       return true;
     } catch (err) {
       if (seq === sessionOpenSeq) {
@@ -7089,7 +7121,8 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
         renderCompactionStatus(storageCompactions.get(context.sessionId));
         updateSendEnabled(); updateConversationControls(); sidebar.updateLabel();
         if (draftRestored) saveDraft(); else restoreDraft();
-        if (followRunOutput && !userScrollActive) chatScroll.scrollTop = chatScroll.scrollHeight;
+        if (preservedScroll && !preservedScroll.follow) chatScroll.scrollTop = preservedScroll.top;
+        else if (followRunOutput && !userScrollActive) chatScroll.scrollTop = chatScroll.scrollHeight;
         chatScroll.classList.remove('history-opening');
         restoreFailedMessageEdit();
       }
@@ -7551,6 +7584,10 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   sidebar.render();
   void goalUI.refresh();
   chatApi.onEvent((ev) => handleEvent(ev));
+  window.dshDesktop.onCodexSyncChanged?.(event => {
+    if (event?.phase === 'complete' && event.ok === true && event.addedMessages > 0 && event.sessionId === context.sessionId)
+      scheduleSyncedHistory(event.sessionId);
+  });
   window.addEventListener('camellia:language', () => messageSelection?.refresh());
 
   async function restoreStoredDrafts(previous, resumeDraft) {

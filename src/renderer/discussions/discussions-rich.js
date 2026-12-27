@@ -14,7 +14,7 @@ window.CamelliaDiscussionRich = { create({ getGroup, call, mutate, getAttachment
   function attachments(row, files, removable = false) {
     controls.renderAttachments(row, files, { collapsible: removable, preview: preview.openFilePreview, ...(removable ? { remove: index => { const next = [...getAttachments()]; next.splice(index, 1); setAttachments(next); changed(); render(); } } : {}) });
   }
-  async function importFiles(paths, groupId = getGroup()?.id) {
+  async function importFiles(paths, groupId = getGroup()?.id, apply) {
     const group = getGroup(); if (!group || !paths.length || uploading) return;
     if (groupId !== group.id) throw new Error(t('Discussion changed. Add attachments again.'));
     uploading = true; changed();
@@ -22,6 +22,7 @@ window.CamelliaDiscussionRich = { create({ getGroup, call, mutate, getAttachment
       if (getAttachments().length + paths.length > 16) throw new Error(t('Choose at most 16 attachments.'));
       const result = await call('import-attachments', { id: group.id, paths });
       if (getGroup()?.id !== group.id) throw new Error(t('Discussion changed. Add attachments again.'));
+      if (apply) { apply(result.attachments || []); changed(); render(); return; }
       const added = insertAttachments ? insertAttachments(result.attachments || []) : (result.attachments || []);
       setAttachments([...getAttachments(), ...added]); changed(); render();
     } finally { uploading = false; changed(); }
@@ -215,7 +216,7 @@ window.CamelliaDiscussionRich = { create({ getGroup, call, mutate, getAttachment
   $('fileViewerResize').onpointerdown = event => { if (event.button !== 0) return; drag = { x: event.clientX, width: $('fileViewer').getBoundingClientRect().width }; $('fileViewerResize').setPointerCapture(event.pointerId); };
   $('fileViewerResize').onpointermove = event => { if (drag) $('fileViewer').style.setProperty('--file-viewer-width', Math.max(260, Math.min(innerWidth - 40, drag.width + drag.x - event.clientX)) + 'px'); };
   $('fileViewerResize').onpointerup = $('fileViewerResize').onpointercancel = () => { drag = null; };
-  return { render, renderTools, attachments, handlePaste, previewPath: path => preview.openFilePreview(path), async suspend() {
+  return { render, renderTools, attachments, handlePaste, importFiles, previewPath: path => preview.openFilePreview(path), async suspend() {
     if (!await preview.closeFilePreview()) return false;
     pending = null; $('discussionPermission').close(); return true;
   }, get uploading() { return uploading; } };

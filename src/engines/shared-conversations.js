@@ -320,6 +320,7 @@ class SharedConversations {
     this.subagentSessions = new Map();
     fs.mkdirSync(dir, { recursive: true });
     this.items = new Map(); this.legacyConversations = new Map(); this.active = new Map(); this.facades = new Map(); this.switching = new Map(); this.goals = new Map(); this.recovering = new Map(); this.sequence = 0; this.clock = 0;
+    this.codexLinkIndex = new Map(); this.codexLinkConflicts = new Set();
     this.pendingSaves = new Map();
     this.findControllers = new Map();
     this.stopping = new Map(); this.deleting = new Set(); this.stopTimeoutMs = stopTimeoutMs;
@@ -387,6 +388,7 @@ class SharedConversations {
       this.clock = Math.max(this.clock, item.updatedAt || 0);
       this.items.set(item.id, item);
     }
+    this.rebuildCodexLinkIndex();
     this.history = {
       list: async () => [...this.items.values()].filter(c => !c.internal).map(c => ({ id: c.id, file: this.file(c.id), mtimeMs: c.updatedAt })),
       find: id => this.items.has(id) ? this.file(id) : null,
@@ -1024,6 +1026,16 @@ class SharedConversations {
     }
   }
 
+  rebuildCodexLinkIndex() {
+    this.codexLinkIndex.clear(); this.codexLinkConflicts.clear();
+    for (const conversation of this.items.values()) {
+      const link = conversation.codexSyncLink;
+      if (!link?.threadId) continue;
+      const key = (link.profileKey || '') + ':' + link.threadId;
+      if (this.codexLinkIndex.has(key)) this.codexLinkConflicts.add(key);
+      else this.codexLinkIndex.set(key, conversation.id);
+    }
+  }
   file(id) { if (!validSessionId(id)) throw new Error('Invalid conversation'); return path.join(this.dir, id + '.json'); }
   get(id) { const c = this.items.get(id); if (!c) throw new Error('Conversation not found'); return c; }
   head(id) { const c = this.get(id); return { title: c.title, summary: '', cwd: c.cwd }; }
@@ -1034,6 +1046,7 @@ class SharedConversations {
     try { writeJson(this.file(c.id), c); }
     catch (error) { error.persistence = true; throw error; }
     this.items.set(c.id, c);
+    this.rebuildCodexLinkIndex();
   }
   saveSoon(c, onError) {
     const previous = this.pendingSaves.get(c.id);
@@ -1279,6 +1292,7 @@ class SharedConversations {
     this.remoteQueue?.discard(id);
     this.goals.get(id)?.cancelTimer();
     this.items.delete(id); this.facades.delete(id); this.goals.delete(id); this.backgroundWork.delete(id);
+    this.rebuildCodexLinkIndex();
     for (const engine of ENGINES) this.subagentSessions.delete(id + ':' + engine);
     const rm = async file => { try { await fs.promises.unlink(file); } catch (error) { if (error.code !== 'ENOENT') throw error; } };
     await rm(this.file(id));
@@ -1452,18 +1466,26 @@ class SharedConversations {
   }
   // Replace the logical history wholesale (manual sync from the source app).
   // Native sessions no longer match and are retired; one backup is kept.
-  resetHistory(c) {
-    const file = path.join(this.dir, c.id + '.jsonl');
-    if (fs.existsSync(file) && fs.statSync(file).size) fs.copyFileSync(file, file + '.pre-sync');
-    fs.writeFileSync(file, '');
-    this.historyStore.remove(c.id);
+  replaceHistoryFromSync(c, rows) {
+    const file = this.historyStore.file(c.id);
+    const backup = fs.existsSync(file) && fs.statSync(file).size ? file + '.pre-sync' : null;
+    if (backup) fs.copyFileSync(file, backup);
+    const entries = rows.map((row, index) => ({ ...row, seq: index + 1, at: Number(row.at) || Date.now() }));
+    this.historyStore.replace(c.id, entries);
     delete c.requestUsage;
     delete c.sessionStats;
     delete c.acpSessionUsage;
-    c.seq = 0;
-    for (const [engine, segment] of Object.entries(c.segments)) (c.retiredSegments ||= []).push({ engine, ...segment });
+    c.seq = entries.length;
+    const retired = [...Object.entries(c.segments).map(([engine, segment]) => ({ engine, ...segment })),
+      ...Object.values(c.modelSessions || {})];
+    if (retired.length) (c.retiredSegments ||= []).push(...retired);
     c.segments = {};
+    delete c.modelSessions;
     this.save(c);
+    return { backup };
+  }
+  resetHistory(c) {
+    return this.replaceHistoryFromSync(c, []);
   }
   create(engine, workspaceId, title = 'New session', cwd, { internal = false, draftId, fastMode } = {}) {
     this.validateEngine(engine);
@@ -1652,7 +1674,9 @@ class SharedConversations {
     return { ok: true, ...data, preferences: prefs, sessions: data.sessions.map(s => {
       const conversation = this.get(s.id);
       return { ...s, origin: conversation.origin, showOrigin: prefs.showOrigin, currentEngine: conversation.currentEngine,
-        imported: Boolean(conversation.importThreadId), activity: this.activity(s.id), backgroundWork: this.backgroundStatus(s.id), lastReplyAt: conversation.lastReplyAt || 0, replyReadAt: conversation.replyReadAt || 0 };
+        imported: Boolean(conversation.importThreadId || conversation.codexSyncLink?.threadId),
+        codexSync: conversation.codexSyncLink || conversation.importThreadId ? 'sync' : null,
+        activity: this.activity(s.id), backgroundWork: this.backgroundStatus(s.id), lastReplyAt: conversation.lastReplyAt || 0, replyReadAt: conversation.replyReadAt || 0 };
     }) };
   }
   load(engine, id, pageOptions) {
