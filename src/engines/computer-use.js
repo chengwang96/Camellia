@@ -84,6 +84,18 @@ const CUA_DRIVER_RELEASES_URL = 'https://github.com/trycua/cua/releases/tag/cua-
 const CUA_DRIVER_ZIP_NAME = 'cua-driver-rs-' + CUA_DRIVER_VERSION + '-windows-x86_64.zip';
 const CUA_DRIVER_ZIP_SHA256 = 'd8a984cfad3207abab60fdf80e14b9aeefb81f7676d6f71941611efa264abf7c';
 const CUA_DRIVER_ZIP_URL = 'https://github.com/trycua/cua/releases/download/cua-driver-rs-v' + CUA_DRIVER_VERSION + '/' + CUA_DRIVER_ZIP_NAME;
+// macOS ships one universal (arm64 + x86_64) directory tarball that carries
+// the signed CuaDriver.app bundle TCC attributes Accessibility and Screen
+// Recording grants to. Install the bundle, never the bare binary.
+const CUA_DRIVER_MAC_TARBALL_NAME = 'cua-driver-rs-' + CUA_DRIVER_VERSION + '-darwin-universal.tar.gz';
+const CUA_DRIVER_MAC_TARBALL_SHA256 = 'fddbfc2f633e6d9309bc75ef7fd4211368f4ca732cf0dcaccd5c4d5e49b0551c';
+const CUA_DRIVER_MAC_TARBALL_URL = 'https://github.com/trycua/cua/releases/download/cua-driver-rs-v' + CUA_DRIVER_VERSION + '/' + CUA_DRIVER_MAC_TARBALL_NAME;
+const CUA_DRIVER_MAC_BUNDLE_ID = 'com.trycua.driver';
+const CUA_DRIVER_MAC_TAR = '/usr/bin/tar';
+const CUA_DRIVER_MAC_DITTO = '/usr/bin/ditto';
+const CUA_DRIVER_MAC_CODESIGN = '/usr/bin/codesign';
+const CUA_DRIVER_MAC_PLUTIL = '/usr/bin/plutil';
+const CUA_DRIVER_MAC_LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister';
 const CUA_DRIVER_MAX_BYTES = 128 * 1024 * 1024;
 const WEB_CATEGORIES = ['categoryInput', 'categoryNavigation', 'categoryDebugging', 'categoryEmulation', 'categoryNetwork'];
 function isUrl(value) {
@@ -265,6 +277,9 @@ function pathExecutable(name, pathValue = process.env.PATH) {
 }
 
 function chromeExecutableCandidates({ platform = process.platform, env = process.env, home = os.homedir() } = {}) {
+  // Chrome DevTools MCP talks CDP to a browser Camellia launches itself, so
+  // any Chromium-based browser with headless/CDP flags works. Prefer Chrome,
+  // then Chromium, then Microsoft Edge (common when Chrome is not installed).
   if (platform === 'win32') {
     const candidates = [];
     if (env.CHROME_PATH) candidates.push(env.CHROME_PATH);
@@ -272,6 +287,9 @@ function chromeExecutableCandidates({ platform = process.platform, env = process
     for (const root of roots) {
       candidates.push(path.join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'));
       candidates.push(path.join(root, 'Chromium', 'Application', 'chrome.exe'));
+    }
+    for (const root of roots) {
+      candidates.push(path.join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
     }
     return candidates;
   }
@@ -281,6 +299,8 @@ function chromeExecutableCandidates({ platform = process.platform, env = process
       '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
       path.join(home, 'Applications', 'Google Chrome.app', 'Contents', 'MacOS', 'Google Chrome'),
       '/Applications/Chromium.app/Contents/MacOS/Chromium',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      path.join(home, 'Applications', 'Microsoft Edge.app', 'Contents', 'MacOS', 'Microsoft Edge'),
     ];
   }
   return [
@@ -291,6 +311,9 @@ function chromeExecutableCandidates({ platform = process.platform, env = process
     '/usr/bin/chromium-browser',
     '/snap/bin/chromium',
     '/opt/google/chrome/chrome',
+    '/usr/bin/microsoft-edge',
+    '/usr/bin/microsoft-edge-stable',
+    '/opt/microsoft/msedge/msedge',
   ];
 }
 
@@ -554,7 +577,7 @@ async function closeChromeProcess(child, cdp, { force = false } = {}) {
 async function launchChromeWebBrowser({ profileDir, findChrome = findChromeExecutable, spawnProcess = spawn,
   connectDevTools = connectChromeDevTools, log = () => {} }) {
   const executable = findChrome();
-  if (!executable) throw new Error('Google Chrome was not found. Install Google Chrome to run web computer-use tasks.');
+  if (!executable) throw new Error('Google Chrome or Microsoft Edge was not found. Install Chrome or Edge to run web computer-use tasks.');
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   const portFile = path.join(profileDir, 'DevToolsActivePort');
   try { fs.rmSync(portFile, { force: true }); } catch { /* No stale port file. */ }
@@ -610,30 +633,33 @@ async function launchChromeWebBrowser({ profileDir, findChrome = findChromeExecu
 function cuaDriverCandidates({ dataDir = '', home = os.homedir(), localAppData = process.env.LOCALAPPDATA || '',
   programFiles = process.env.ProgramFiles || '', appData = process.env.APPDATA || '',
   platform = process.platform } = {}) {
-  if (platform === 'darwin') {
-    const apps = [
-      path.join('/Applications', 'CuaDriver.app', 'Contents', 'MacOS', 'cua-driver'),
-      path.join(home, 'Applications', 'CuaDriver.app', 'Contents', 'MacOS', 'cua-driver'),
-    ];
-    return apps.filter(file => fs.existsSync(file));
-  }
-  const names = platform === 'win32' ? ['cua-driver.exe', 'cua-driver.cmd', 'cua-driver.bat'] : ['cua-driver'];
+  // macOS must run the binary inside the signed CuaDriver.app bundle so TCC
+  // attributes Accessibility and Screen Recording to Cua Driver's identity.
+  const names = platform === 'darwin'
+    ? [path.join('CuaDriver.app', 'Contents', 'MacOS', 'cua-driver')]
+    : platform === 'win32' ? ['cua-driver.exe', 'cua-driver.cmd', 'cua-driver.bat'] : ['cua-driver'];
   const roots = [
     path.join(dataDir, 'computer-use', 'cua-driver', CUA_DRIVER_VERSION),
     path.join(dataDir, 'computer-use', 'cua-driver'),
     path.join(dataDir, 'computer-use'),
-    path.join(home, 'AppData', 'Local', 'Programs', 'CuaDriver'),
-    path.join(home, 'AppData', 'Local', 'Programs', 'Cua'),
-    path.join(localAppData, 'Programs', 'CuaDriver'),
-    path.join(localAppData, 'Programs', 'Cua'),
-    path.join(programFiles, 'CuaDriver'),
-    path.join(programFiles, 'Cua'),
-    path.join(appData, 'CuaDriver'),
-    path.join(home, '.cua-driver', 'bin'),
-    path.join(home, '.local', 'bin'),
-    path.join(home, 'scoop', 'shims'),
-    path.join(home, 'scoop', 'apps', 'cua-driver', 'current'),
   ];
+  if (platform === 'darwin') {
+    roots.push(path.join('/Applications'), path.join(home, 'Applications'));
+  } else {
+    roots.push(
+      path.join(home, 'AppData', 'Local', 'Programs', 'CuaDriver'),
+      path.join(home, 'AppData', 'Local', 'Programs', 'Cua'),
+      path.join(localAppData, 'Programs', 'CuaDriver'),
+      path.join(localAppData, 'Programs', 'Cua'),
+      path.join(programFiles, 'CuaDriver'),
+      path.join(programFiles, 'Cua'),
+      path.join(appData, 'CuaDriver'),
+      path.join(home, '.cua-driver', 'bin'),
+      path.join(home, '.local', 'bin'),
+      path.join(home, 'scoop', 'shims'),
+      path.join(home, 'scoop', 'apps', 'cua-driver', 'current'),
+    );
+  }
   const found = [];
   for (const root of roots) {
     for (const name of names) {
@@ -660,15 +686,20 @@ function resolveCuaDriver(config, dataDir, environment = {}) {
     || pathExecutable('cua-driver') || '';
 }
 
-// Windows cannot spawn a .cmd shim directly with shell:false. Resolve the shim
-// next to the package's JavaScript entry so the host can pass node + script
-// explicitly and keep both the executable and its arguments out of a shell.
-function windowsNodeCommand(file) {
-  if (process.platform !== 'win32' || !/\.cmd$/i.test(file)) return null;
-  const base = path.dirname(file);
-  const script = path.join(base, '..', 'chrome-devtools-mcp', 'out', 'Default', 'gen', 'src', 'bin', 'chrome-devtools-mcp.js');
-  if (!fs.existsSync(script)) return null;
-  return { args: [script] };
+// Run the MCP entry with the host's Node.js runtime instead of relying on a
+// .cmd shim or a #!/usr/bin/env node shebang: Windows cannot spawn .cmd with
+// shell:false, and a packaged macOS app may not have node on PATH.
+function nodeScriptCommand(file) {
+  if (process.platform === 'win32') {
+    if (!/\.cmd$/i.test(file)) return null;
+    const base = path.dirname(file);
+    const script = path.join(base, '..', 'chrome-devtools-mcp', 'out', 'Default', 'gen', 'src', 'bin', 'chrome-devtools-mcp.js');
+    if (!fs.existsSync(script)) return null;
+    return { args: [script] };
+  }
+  let script = file;
+  try { script = fs.realpathSync(file); } catch { /* Keep the given path. */ }
+  return /\.(?:m?js|cjs)$/i.test(script) && fs.existsSync(script) ? { args: [script] } : null;
 }
 
 function resolveWebExecutable(config, dataDir) {
@@ -692,13 +723,35 @@ function verifyWebRuntimeInstall(root) {
   return { version: manifest.version, integrity: expected };
 }
 
-async function installWebRuntime({ dataDir, log = () => {}, verboseLog = () => {}, node = process.execPath }) {
-  const npmCli = path.join(path.dirname(node), 'node_modules', 'npm', 'bin', 'npm-cli.js');
-  if (!fs.existsSync(npmCli)) throw new Error('npm was not found beside the bundled Node.js runtime');
+// npm does not always sit next to a usable Node.js binary: the Windows zip
+// keeps it in node_modules/npm, the official macOS/Linux tarballs use
+// ../lib/node_modules/npm, and a standalone nodeExe override may have no npm
+// at all (main supplies the app's bundled npm for that case).
+function npmCliPath(node, npm = '', env = process.env) {
+  const candidates = [];
+  if (npm) candidates.push(npm);
+  if (env.npm_execpath) candidates.push(env.npm_execpath);
+  if (node) {
+    const dir = path.dirname(node);
+    candidates.push(
+      path.join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+      path.resolve(dir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'));
+  }
+  return candidates.find(file => fs.existsSync(file)) || '';
+}
+
+async function installWebRuntime({ dataDir, log = () => {}, verboseLog = () => {}, node = process.execPath, npm = '' }) {
+  if (!node) throw new Error('Node.js was not found for the Chrome DevTools MCP runtime');
+  const npmCli = npmCliPath(node, npm);
+  if (!npmCli) throw new Error('npm was not found for the Node.js runtime');
   const root = path.join(dataDir, 'computer-use');
   fs.mkdirSync(root, { recursive: true });
-  const staging = path.join(root, '.web-install-' + randomUUID());
-  fs.mkdirSync(staging, { recursive: true, mode: 0o700 });
+  const stagingPath = path.join(root, '.web-install-' + randomUUID());
+  fs.mkdirSync(stagingPath, { recursive: true, mode: 0o700 });
+  // npm records lockfile paths relative to the physical prefix. Resolve a
+  // symlinked data folder (for example macOS /var -> /private/var) before the
+  // install so node_modules entries keep the canonical key checked below.
+  const staging = fs.realpathSync(stagingPath);
   try {
     const result = await new Promise((resolve, reject) => {
       const child = spawn(node, [npmCli, 'install', '--prefix', staging,
@@ -750,9 +803,11 @@ async function installWebRuntime({ dataDir, log = () => {}, verboseLog = () => {
   }
 }
 
-function managedCuaExecutable(dataDir) {
+function managedCuaExecutable(dataDir, platform = process.platform) {
   const root = path.join(dataDir, 'computer-use', 'cua-driver', CUA_DRIVER_VERSION);
-  const file = path.join(root, process.platform === 'win32' ? 'cua-driver.exe' : 'cua-driver');
+  const file = platform === 'darwin'
+    ? path.join(root, 'CuaDriver.app', 'Contents', 'MacOS', 'cua-driver')
+    : path.join(root, platform === 'win32' ? 'cua-driver.exe' : 'cua-driver');
   return fs.existsSync(file) ? file : '';
 }
 
@@ -764,14 +819,69 @@ function installedCuaVersion(dataDir) {
   } catch { return ''; }
 }
 
-async function installCuaRuntime({ dataDir, fetch = globalThis.fetch, unzip = null,
+function runCommand(file, args, { timeoutMs = 180000 } = {}) {
+  return new Promise(resolve => {
+    execFile(file, args, { windowsHide: true, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 },
+      (error, stdout, stderr) => resolve({
+        code: error ? (typeof error.code === 'number' ? error.code : 1) : 0,
+        stdout: String(stdout || ''), stderr: String(stderr || ''),
+      }));
+  });
+}
+
+function findMacCuaApp(root) {
+  const found = [];
+  const walk = directory => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const file = path.join(directory, entry.name);
+      if (entry.name === 'CuaDriver.app') found.push(file);
+      else walk(file);
+    }
+  };
+  walk(root);
+  if (found.length !== 1) throw new Error('Cua Driver archive did not contain exactly one CuaDriver.app');
+  return found[0];
+}
+
+async function verifyMacCuaApp(app, run) {
+  const signature = await run(CUA_DRIVER_MAC_CODESIGN, ['--verify', '--deep', '--strict', app]);
+  if (signature.code !== 0)
+    throw new Error('CuaDriver.app failed code-signature verification; refusing to install it.');
+  const bundle = await run(CUA_DRIVER_MAC_PLUTIL, ['-extract', 'CFBundleIdentifier', 'raw',
+    path.join(app, 'Contents', 'Info.plist')]);
+  if (bundle.code !== 0 || String(bundle.stdout).trim() !== CUA_DRIVER_MAC_BUNDLE_ID)
+    throw new Error('CuaDriver.app has an unexpected bundle identifier; refusing to install it.');
+}
+
+async function pruneManagedCuaVersions(root, keep, run) {
+  try {
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === keep || entry.name.startsWith('.')) continue;
+      const directory = path.join(root, entry.name);
+      // Only remove version folders that still hold a managed CuaDriver.app.
+      const oldApp = path.join(directory, 'CuaDriver.app');
+      if (!fs.existsSync(oldApp)) continue;
+      // Drop the old bundle from LaunchServices first so macOS does not keep
+      // pointing TCC lookups at a deleted copy.
+      await run(CUA_DRIVER_MAC_LSREGISTER, ['-u', oldApp]);
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  } catch { /* Stale versions are optional cleanup. */ }
+}
+
+async function installCuaRuntime({ dataDir, fetch = globalThis.fetch, unzip = null, run = runCommand,
   log = () => {}, platform = process.platform, arch = process.arch,
-  url = CUA_DRIVER_ZIP_URL, name = CUA_DRIVER_ZIP_NAME, expectedSha256 = CUA_DRIVER_ZIP_SHA256,
+  url = '', name = '', expectedSha256 = '',
   connection = null, timeoutMs = 15 * 60 * 1000 }) {
-  if (platform !== 'win32' || arch !== 'x64')
-    throw new Error('Automatic Cua Driver installation is available on Windows x64 only. Use the official installer on this platform.');
-  const existing = managedCuaExecutable(dataDir);
+  const mac = platform === 'darwin';
+  if (!(platform === 'win32' && arch === 'x64') && !(mac && (arch === 'arm64' || arch === 'x64')))
+    throw new Error('Automatic Cua Driver installation is available on Windows x64 and macOS only. Use the official installer on this platform.');
+  const existing = managedCuaExecutable(dataDir, platform);
   if (existing) return { executable: existing, version: installedCuaVersion(dataDir) || CUA_DRIVER_VERSION, alreadyInstalled: true };
+  if (!url) url = mac ? CUA_DRIVER_MAC_TARBALL_URL : CUA_DRIVER_ZIP_URL;
+  if (!name) name = mac ? CUA_DRIVER_MAC_TARBALL_NAME : CUA_DRIVER_ZIP_NAME;
+  if (!expectedSha256) expectedSha256 = mac ? CUA_DRIVER_MAC_TARBALL_SHA256 : CUA_DRIVER_ZIP_SHA256;
   const request = connection?.fetch || fetch;
   const response = await request(url, { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) });
   if (!response.ok || !response.body) throw new Error('Cua Driver download failed (HTTP ' + response.status + ')');
@@ -796,8 +906,51 @@ async function installCuaRuntime({ dataDir, fetch = globalThis.fetch, unzip = nu
   if (digest !== expectedSha256)
     throw new Error('Cua Driver download failed its pinned SHA-256 check; refusing to install it.');
   const extract = path.join(staging, 'extract');
-  fs.mkdirSync(extract, { recursive: true });
+  fs.mkdirSync(extract, { recursive: true, mode: 0o700 });
   try {
+    if (mac) {
+      const extracted = await run(CUA_DRIVER_MAC_TAR, ['-xzf', archive, '-C', extract]);
+      if (extracted.code !== 0) throw new Error('Cua Driver archive could not be extracted');
+      const stagedApp = findMacCuaApp(extract);
+      const target = path.join(root, CUA_DRIVER_VERSION);
+      const install = path.join(root, '.install-' + randomUUID());
+      fs.mkdirSync(install, { recursive: true, mode: 0o700 });
+      let kept = false;
+      try {
+        // ditto preserves the signed bundle's metadata and nested links the way
+        // Apple's installer would; verify the copied identity, not the download.
+        const copied = await run(CUA_DRIVER_MAC_DITTO, [stagedApp, path.join(install, 'CuaDriver.app')]);
+        if (copied.code !== 0) throw new Error('Cua Driver copy did not produce CuaDriver.app');
+        const app = path.join(install, 'CuaDriver.app');
+        const executable = path.join(app, 'Contents', 'MacOS', 'cua-driver');
+        if (!fs.existsSync(executable)) throw new Error('Cua Driver copy did not produce CuaDriver.app');
+        await verifyMacCuaApp(app, run);
+        fs.chmodSync(executable, 0o700);
+        fs.rmSync(target, { recursive: true, force: true });
+        fs.renameSync(install, target);
+        kept = true;
+        const installedApp = path.join(target, 'CuaDriver.app');
+        // Register the bundle so LaunchServices resolves com.trycua.driver to
+        // this copy for permission prompts and Cua's own TCC relaunch path.
+        const registered = await run(CUA_DRIVER_MAC_LSREGISTER, ['-f', installedApp]);
+        if (registered.code !== 0) {
+          fs.rmSync(target, { recursive: true, force: true });
+          throw new Error('Cua Driver could not be registered with LaunchServices');
+        }
+        const installedExecutable = path.join(installedApp, 'Contents', 'MacOS', 'cua-driver');
+        fs.writeFileSync(path.join(root, 'install.json'), JSON.stringify({
+          version: CUA_DRIVER_VERSION, platform, arch, sha256: digest, bundleId: CUA_DRIVER_MAC_BUNDLE_ID,
+          file: installedExecutable, installedAt: new Date().toISOString(),
+        }, null, 2) + '\n', { mode: 0o600 });
+        await pruneManagedCuaVersions(root, CUA_DRIVER_VERSION, run);
+        log('Cua Driver ' + CUA_DRIVER_VERSION + ' installed into the Camellia data folder');
+        return { executable: installedExecutable, version: CUA_DRIVER_VERSION, alreadyInstalled: false };
+      } finally {
+        if (!kept) {
+          try { fs.rmSync(install, { recursive: true, force: true }); } catch { /* Cleanup is best effort. */ }
+        }
+      }
+    }
     if (unzip) await unzip(archive, extract);
     else await require('unzipper').Open.file(archive).then(opened => opened.extract({ path: extract }));
     const found = [];
@@ -831,6 +984,7 @@ async function installCuaRuntime({ dataDir, fetch = globalThis.fetch, unzip = nu
 
 function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verboseLog = () => {}, dataDir = '', onEvent = () => {},
   node = () => process.execPath,
+  npm = null,
   approvalTimeoutMs = APPROVAL_TIMEOUT_MS,
   installCua = options => installCuaRuntime({ dataDir, log, verboseLog, ...options }),
   createMcpProcess = options => new McpProcess(options),
@@ -1289,7 +1443,7 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
       '--screenshotMaxHeight=1800',
       ...WEB_CATEGORIES.map(name => '--' + name),
     ];
-    const replacement = windowsNodeCommand(executable);
+    const replacement = nodeScriptCommand(executable);
     if (replacement) {
       const runtime = node();
       if (!runtime) throw new Error('Node.js was not found for the Chrome DevTools MCP runtime');
@@ -2052,7 +2206,7 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
     const url = String(args.url || '').trim();
     if (!isUrl(url)) throw new Error('Enter an http(s) URL to open in the login window');
     const executable = findChrome();
-    if (!executable) throw new Error('Google Chrome was not found. Install Google Chrome to use the Camellia login window.');
+    if (!executable) throw new Error('Google Chrome or Microsoft Edge was not found. Install Chrome or Edge to use the Camellia login window.');
     fs.mkdirSync(webProfileDir, { recursive: true, mode: 0o700 });
     try { fs.rmSync(path.join(webProfileDir, 'DevToolsActivePort'), { force: true }); } catch { /* No stale port file. */ }
     let child;
@@ -2155,7 +2309,9 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
     openLoginWindow, clearWebProfile, close, clearSession,
     installWebRuntime: async () => {
       if (webTaskUsingProfile()) throw new Error('Stop the running web task before updating the web runtime');
-      return installWebRuntime({ dataDir, log, verboseLog, node: node() });
+      const nodePath = node();
+      return installWebRuntime({ dataDir, log, verboseLog, node: nodePath,
+        npm: (typeof npm === 'function' ? npm(nodePath) : npm) || '' });
     },
     status: config => {
       const current = config || loadConfig();
@@ -2188,6 +2344,6 @@ function createComputerUse({ app, loadConfig = () => ({}), log = () => {}, verbo
 module.exports = { createComputerUse, installCuaRuntime, remoteView };
 
 module.exports.__test = { cuaDriverCandidates, resolveCuaDriver, installedWebExecutable,
-  managedCuaExecutable, installedCuaVersion, chromeExecutableCandidates, findChromeExecutable,
+  managedCuaExecutable, installedCuaVersion, npmCliPath, nodeScriptCommand, chromeExecutableCandidates, findChromeExecutable,
   sanitizeSessionCookies, readSessionCookies, writeSessionCookies, readProfileCookieState,
   persistProfileCookies, launchChromeWebBrowser, verifyWebRuntimeInstall };

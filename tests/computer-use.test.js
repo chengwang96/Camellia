@@ -418,21 +418,31 @@ test('the website login window stays closed while a web task owns the profile', 
   assert.equal(opened.profile.loginOpen, true);
 });
 
-test('the website login window explains when Google Chrome is unavailable', async t => {
+test('the website login window explains when no Chromium browser is available', async t => {
   const { computer } = buildProfile(t, { findChrome: () => '' });
   await assert.rejects(() => computer.openLoginWindow({ url: 'https://example.com/login' }),
-    /Google Chrome was not found/);
+    /Google Chrome or Microsoft Edge was not found/);
 });
 
-test('Chrome lookup checks the standard platform locations', () => {
+test('Chrome lookup checks the standard platform locations and falls back to Edge', () => {
   const { chromeExecutableCandidates } = require('../src/engines/computer-use').__test;
   const windows = chromeExecutableCandidates({ platform: 'win32',
     env: { ProgramFiles: 'C:/Program Files', LOCALAPPDATA: 'C:/Local' }, home: 'C:/Home' });
   assert.ok(windows.includes(path.join('C:/Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe')));
   assert.ok(windows.includes(path.join('C:/Local', 'Google', 'Chrome', 'Application', 'chrome.exe')));
+  const edgeWindows = path.join('C:/Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe');
+  assert.ok(windows.includes(edgeWindows));
+  assert.ok(windows.indexOf(edgeWindows) > windows.findIndex(file => file.endsWith('chrome.exe')),
+    'Chrome is preferred over Edge on Windows');
   const macOS = chromeExecutableCandidates({ platform: 'darwin', env: {}, home: '/Users/fixture' });
   assert.ok(macOS.includes('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'));
   assert.ok(macOS.includes(path.join('/Users/fixture', 'Applications', 'Google Chrome.app', 'Contents', 'MacOS', 'Google Chrome')));
+  const edgeMac = '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge';
+  assert.ok(macOS.includes(edgeMac));
+  assert.ok(macOS.includes(path.join('/Users/fixture', 'Applications', 'Microsoft Edge.app', 'Contents', 'MacOS', 'Microsoft Edge')));
+  assert.ok(macOS.indexOf(edgeMac) > macOS.findIndex(file => file.includes('Google Chrome')));
+  const linux = chromeExecutableCandidates({ platform: 'linux', env: {}, home: '/home/fixture' });
+  assert.ok(linux.includes('/usr/bin/microsoft-edge'));
 });
 
 test('session-only cookies live in a private sidecar and restore without expires', t => {
@@ -972,6 +982,31 @@ test('a task is bound to its turn and conversation', async t => {
     /does not belong to the current turn/);
 });
 
+test('web runtime npm resolution accepts explicit, env, and POSIX bundled layouts', t => {
+  const { npmCliPath } = require('../src/engines/computer-use').__test;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-npm-lookup-'));
+  t.after(() => removeTree(root));
+  const node = path.join(root, 'runtime', 'node');
+  fs.mkdirSync(path.dirname(node), { recursive: true });
+  fs.writeFileSync(node, '');
+  assert.equal(npmCliPath(node, '', {}), '', 'a standalone node override may have no npm beside it');
+  const bundledNpm = path.join(root, 'app', 'npm', 'bin', 'npm-cli.js');
+  fs.mkdirSync(path.dirname(bundledNpm), { recursive: true });
+  fs.writeFileSync(bundledNpm, '');
+  assert.equal(npmCliPath(node, bundledNpm, {}), bundledNpm, 'an explicit app npm locator wins');
+  const envNpm = path.join(root, 'env-npm', 'bin', 'npm-cli.js');
+  fs.mkdirSync(path.dirname(envNpm), { recursive: true });
+  fs.writeFileSync(envNpm, '');
+  assert.equal(npmCliPath(node, '', { npm_execpath: envNpm }), envNpm);
+  assert.equal(npmCliPath('', '', { npm_execpath: envNpm }), envNpm,
+    'an environment npm locator works without a Node path');
+  assert.equal(npmCliPath('', '', {}), '', 'no Node path and no locator resolves no npm');
+  const official = path.join(root, 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  fs.mkdirSync(path.dirname(official), { recursive: true });
+  fs.writeFileSync(official, '');
+  assert.equal(npmCliPath(node, '', {}), official, 'official Node tarballs keep npm under ../lib');
+});
+
 test('web runtime installation is pinned to 1.16.0 and resolves the installed bin', async t => {
   const computer = createComputerUse({
     dataDir: path.join(os.tmpdir(), 'camellia-install-fixture'),
@@ -981,6 +1016,47 @@ test('web runtime installation is pinned to 1.16.0 and resolves the installed bi
   t.after(() => computer.close());
   assert.equal(computer.status().webVersion, '1.16.0');
   assert.equal(typeof computer.installWebRuntime, 'function');
+});
+
+test('web runtime installation reports a missing Node.js runtime clearly', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-web-node-missing-'));
+  t.after(() => removeTree(root));
+  const computer = createComputerUse({ dataDir: root, node: () => '',
+    loadConfig: () => ({ computerUse: { enabled: true } }),
+    createMcpProcess: () => { throw new Error('not used'); } });
+  t.after(() => computer.close());
+  await assert.rejects(() => computer.installWebRuntime(), /Node\.js was not found for the Chrome DevTools MCP runtime/);
+  assert.equal(fs.existsSync(path.join(root, 'computer-use')), false, 'nothing is staged without a runtime');
+});
+
+test('web runtime entry runs through the host Node.js runtime', t => {
+  const { nodeScriptCommand } = require('../src/engines/computer-use').__test;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-node-script-'));
+  t.after(() => removeTree(root));
+  const script = path.join(root, 'node_modules', 'chrome-devtools-mcp', 'out', 'Default', 'gen', 'src', 'bin', 'chrome-devtools-mcp.js');
+  fs.mkdirSync(path.dirname(script), { recursive: true });
+  fs.writeFileSync(script, '');
+  const shimDir = path.join(root, 'node_modules', '.bin');
+  fs.mkdirSync(shimDir, { recursive: true });
+  const resolved = process.platform === 'win32' ? script : fs.realpathSync(script);
+  if (process.platform === 'win32') {
+    const shim = path.join(shimDir, 'chrome-devtools-mcp.cmd');
+    fs.writeFileSync(shim, '');
+    assert.deepEqual(nodeScriptCommand(shim), { args: [resolved] });
+  } else {
+    const bin = path.join(shimDir, 'chrome-devtools-mcp');
+    fs.symlinkSync(script, bin);
+    assert.deepEqual(nodeScriptCommand(bin), { args: [resolved] });
+    const direct = path.join(root, 'direct', 'chrome-devtools-mcp.cjs');
+    fs.mkdirSync(path.dirname(direct), { recursive: true });
+    fs.writeFileSync(direct, '');
+    assert.deepEqual(nodeScriptCommand(direct), { args: [fs.realpathSync(direct)] },
+      'a configured JavaScript entry runs through Node directly');
+  }
+  const wrapper = path.join(shimDir, 'wrapped-runtime');
+  fs.writeFileSync(wrapper, '');
+  assert.equal(nodeScriptCommand(wrapper), null, 'native launchers are not replaced by Node');
+  assert.equal(nodeScriptCommand(path.join(shimDir, 'missing')), null);
 });
 
 test('web runtime verification enforces the pinned npm integrity', t => {
@@ -1045,14 +1121,23 @@ test('Cua Driver is discovered in versioned, app, and PATH installs', async t =>
   assert.equal(macCandidates.includes(macBinary), true);
   assert.equal(resolveCuaDriver({ computerUse: { cuaDriver: binary } }, dataDir), binary,
     'an explicit override wins over automatic discovery');
+
+  const managedMac = path.join(dataDir, 'computer-use', 'cua-driver', '0.73.7',
+    'CuaDriver.app', 'Contents', 'MacOS', 'cua-driver');
+  fs.mkdirSync(path.dirname(managedMac), { recursive: true });
+  fs.writeFileSync(managedMac, '');
+  assert.equal(cuaDriverCandidates({ dataDir, home: macHome, platform: 'darwin' }).includes(managedMac), true);
+  assert.equal(resolveCuaDriver({ computerUse: {} }, dataDir, { home: macHome, platform: 'darwin' }), managedMac,
+    'the managed macOS app bundle is preferred over other copies');
 });
 
-test('the detected Cua install is reported without writing a path preference', {
-  skip: process.platform !== 'win32' && 'Managed Cua Driver installation is Windows-only',
-}, async t => {
+test('the detected Cua install is reported without writing a path preference', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-cua-status-'));
   t.after(() => removeTree(root));
-  const binary = path.join(root, 'computer-use', 'cua-driver', '0.73.7', 'cua-driver.exe');
+  const binary = path.join(root, 'computer-use', 'cua-driver', '0.73.7',
+    ...(process.platform === 'darwin'
+      ? ['CuaDriver.app', 'Contents', 'MacOS', 'cua-driver']
+      : [process.platform === 'win32' ? 'cua-driver.exe' : 'cua-driver']));
   fs.mkdirSync(path.dirname(binary), { recursive: true });
   fs.writeFileSync(binary, '');
   const computer = createComputerUse({ dataDir: root,
@@ -1065,7 +1150,7 @@ test('the detected Cua install is reported without writing a path preference', {
 });
 
 test('Cua Driver installs privately from the pinned zip after its checksum matches', {
-  skip: process.platform !== 'win32' && 'Managed Cua Driver installation is Windows-only',
+  skip: process.platform !== 'win32' && 'The Windows zip fixture checks the Windows binary layout',
 }, async t => {
   const { installCuaRuntime, __test } = require('../src/engines/computer-use');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-cua-install-'));
@@ -1100,6 +1185,100 @@ test('Cua Driver refuses a download whose checksum does not match', async t => {
     connection: { fetch: async () => ({ ok: true, status: 200, headers: new Map(),
       body: [Buffer.from('tampered')] }) }, expectedSha256: '0'.repeat(64) }), /SHA-256/);
   assert.equal(fs.existsSync(path.join(root, 'computer-use', 'cua-driver', '0.73.7', 'cua-driver.exe')), false);
+});
+
+function macCuaInstallFixture(root, { codesign = 0, bundleId = 'com.trycua.driver' } = {}) {
+  const archive = path.join(root, 'payload.tar.gz');
+  fs.writeFileSync(archive, 'fixture');
+  const digest = require('node:crypto').createHash('sha256').update(fs.readFileSync(archive)).digest('hex');
+  const commands = [];
+  const run = async (file, args) => {
+    commands.push([file, args]);
+    if (file === '/usr/bin/tar') {
+      const target = path.join(args[args.indexOf('-C') + 1], 'cua-driver-rs-0.73.7-darwin-universal');
+      const macos = path.join(target, 'CuaDriver.app', 'Contents', 'MacOS');
+      fs.mkdirSync(macos, { recursive: true });
+      fs.writeFileSync(path.join(macos, 'cua-driver'), 'bin');
+      fs.writeFileSync(path.join(target, 'CuaDriver.app', 'Contents', 'Info.plist'), 'plist');
+    } else if (file === '/usr/bin/ditto') {
+      fs.cpSync(args[0], args[1], { recursive: true });
+    } else if (file === '/usr/bin/codesign') {
+      return { code: codesign, stdout: '', stderr: codesign ? 'invalid signature' : '' };
+    } else if (file === '/usr/bin/plutil') {
+      return { code: 0, stdout: bundleId + '\n', stderr: '' };
+    }
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  const connection = { fetch: async () => ({ ok: true, status: 200, headers: new Map(),
+    body: [fs.readFileSync(archive)] }) };
+  return { commands, digest, run, connection };
+}
+
+test('Cua Driver installs the signed macOS app bundle from the pinned tarball', async t => {
+  const { installCuaRuntime, __test } = require('../src/engines/computer-use');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-cua-mac-install-'));
+  t.after(() => removeTree(root));
+  const stale = path.join(root, 'computer-use', 'cua-driver', '0.72.0', 'CuaDriver.app');
+  fs.mkdirSync(stale, { recursive: true });
+  const { commands, digest, run, connection } = macCuaInstallFixture(root);
+  const result = await installCuaRuntime({ dataDir: root, platform: 'darwin', arch: 'arm64',
+    expectedSha256: digest, run, connection });
+  const expected = path.join(root, 'computer-use', 'cua-driver', '0.73.7',
+    'CuaDriver.app', 'Contents', 'MacOS', 'cua-driver');
+  assert.equal(result.executable, expected);
+  assert.equal(result.alreadyInstalled, false);
+  assert.equal(fs.existsSync(expected), true);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(expected).mode & 0o777, 0o700);
+  assert.equal(fs.existsSync(stale), false, 'older managed macOS bundles are pruned');
+  assert.equal(__test.managedCuaExecutable(root, 'darwin'), expected);
+  const candidates = __test.cuaDriverCandidates({ dataDir: root, home: path.join(root, 'home'), platform: 'darwin' });
+  assert.equal(candidates.includes(expected), true);
+  const record = JSON.parse(fs.readFileSync(path.join(root, 'computer-use', 'cua-driver', 'install.json'), 'utf8'));
+  assert.equal(record.version, '0.73.7');
+  assert.equal(record.bundleId, 'com.trycua.driver');
+  const installedApp = path.join(root, 'computer-use', 'cua-driver', '0.73.7', 'CuaDriver.app');
+  const verify = commands.find(([file, args]) => file === '/usr/bin/codesign' && args[0] === '--verify');
+  assert.deepEqual(verify[1].slice(0, 3), ['--verify', '--deep', '--strict']);
+  assert.equal(path.basename(verify[1][3]), 'CuaDriver.app');
+  assert.equal(path.dirname(verify[1][3]).startsWith(path.join(root, 'computer-use', 'cua-driver', '.install-')), true);
+  const register = commands.find(([file, args]) => file.endsWith('/lsregister') && args[0] === '-f');
+  assert.deepEqual(register[1], ['-f', installedApp]);
+  const unregister = commands.find(([file, args]) => file.endsWith('/lsregister') && args[0] === '-u');
+  assert.deepEqual(unregister[1], ['-u', stale], 'pruned bundles leave LaunchServices');
+
+  const again = await installCuaRuntime({ dataDir: root, platform: 'darwin', arch: 'arm64',
+    expectedSha256: digest, run, connection: { fetch: async () => { throw new Error('must not download again'); } } });
+  assert.equal(again.alreadyInstalled, true);
+  assert.equal(again.executable, expected);
+  assert.equal(again.version, '0.73.7');
+});
+
+test('macOS Cua Driver install refuses an unverified or misidentified app bundle', async t => {
+  const { installCuaRuntime } = require('../src/engines/computer-use');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-cua-mac-reject-'));
+  t.after(() => removeTree(root));
+  const dir = path.join(root, 'computer-use', 'cua-driver');
+  for (const [options, pattern] of [
+    [{ codesign: 1 }, /code-signature/],
+    [{ bundleId: 'com.example.other' }, /bundle identifier/],
+  ]) {
+    const { digest, run, connection } = macCuaInstallFixture(root, options);
+    await assert.rejects(() => installCuaRuntime({ dataDir: root, platform: 'darwin', arch: 'arm64',
+      expectedSha256: digest, run, connection }), pattern);
+    assert.equal(fs.existsSync(path.join(dir, '0.73.7')), false);
+    assert.equal(fs.existsSync(path.join(dir, 'install.json')), false);
+    assert.equal(fs.readdirSync(dir).filter(name => name.startsWith('.install-')).length, 0);
+  }
+});
+
+test('Cua Driver automatic install reports the supported platforms', async t => {
+  const { installCuaRuntime } = require('../src/engines/computer-use');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-cua-platform-'));
+  t.after(() => removeTree(root));
+  await assert.rejects(() => installCuaRuntime({ dataDir: root, platform: 'linux', arch: 'x64' }),
+    /Windows x64 and macOS/);
+  await assert.rejects(() => installCuaRuntime({ dataDir: root, platform: 'win32', arch: 'arm64' }),
+    /Windows x64 and macOS/);
 });
 
 test('automatic discovery also finds the managed web runtime without a configured path', async t => {

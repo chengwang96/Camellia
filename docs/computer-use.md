@@ -26,17 +26,29 @@ Settings → Third-party integrations → **Background computer use** contains:
   user to type a path just to get started.
 - **Web runtime** can be installed from the settings panel as the pinned
   `chrome-devtools-mcp@1.16.0`. **Install Cua Driver** downloads the exact
-  pinned Windows x64 zip from the official `trycua/cua` release, verifies its
-  SHA-256, and installs the complete binary folder under
-  `<data folder>/computer-use/cua-driver/<version>/`. It does not run the
-  vendor's `install.ps1`, does not edit `PATH`, does not request elevation and
-  does not connect Codex/Cursor. **Scan again** re-detects the private copy.
-  Other platforms keep the official installer path. Nothing is downloaded
-  until the user chooses an install action.
-- **Website login window** opens a visible Chrome window on Camellia's persistent
-  web profile for a supplied `http(s)` URL. It reports whether the login window
-  is open, whether login state is saved, and offers **Clear login state** when
-  no web task or login window owns the profile.
+  pinned Windows x64 zip (`cua-driver-rs-0.73.7-windows-x86_64.zip`) from the
+  official `trycua/cua` release, verifies its SHA-256, and installs the
+  complete binary folder under `<data folder>/computer-use/cua-driver/<version>/`.
+  On macOS it downloads the pinned universal archive
+  (`cua-driver-rs-0.73.7-darwin-universal.tar.gz`), verifies its SHA-256,
+  extracts `CuaDriver.app`, verifies the bundle's code signature and
+  `com.trycua.driver` identifier, installs the signed bundle under the same
+  versioned data folder, and registers it with LaunchServices so macOS
+  attributes Accessibility and Screen Recording to Cua Driver's app identity.
+  Neither path runs the vendor's `install.ps1`/`install.sh`, edits `PATH`,
+  writes `/Applications`, requests elevation or connects Codex/Cursor.
+  **Scan again** re-detects the private copy. Other platforms keep the
+  official installer path. Nothing is downloaded until the user chooses an
+  install action.
+- **Website login window** opens a visible browser window on Camellia's
+  persistent web profile for a supplied `http(s)` URL. It reports whether the
+  login window is open, whether login state is saved, and offers **Clear login
+  state** when no web task or login window owns the profile.
+- Web tasks and the login window launch any installed Chromium-based browser:
+  Camellia looks for Google Chrome first, then Chromium, then Microsoft Edge,
+  so a machine with only Edge installed works without installing Chrome. The
+  browser only needs to expose a CDP endpoint with the headless flags Camellia
+  passes; `CHROME_PATH` can point at a custom Chromium binary.
 - Two path fields remain under **Advanced executable overrides** for a signed
   or managed build. An override must be an absolute path that exists; leaving
   it empty restores automatic detection. On macOS, grant Accessibility and
@@ -427,6 +439,15 @@ real browser processes. The renderer test switches to a second conversation,
 receives its approval event, and asserts that **Allow once** is sent for that
 session. The actual approval card and same-conversation skip are verified in
 the restarted application.
+
+The managed installer is covered by unit tests for both platforms (checksum,
+pinned asset names, macOS code-signature and bundle-id rejection, cleanup of
+partial installs, version pruning and detection). The macOS path was also run
+once against the pinned universal archive in a temporary data folder: the
+download checksum, `CuaDriver.app` signature, LaunchServices registration and
+installed `cua-driver --version` all succeeded. Real TCC grants for
+Accessibility and Screen Recording and the macOS desktop task itself still
+need the signed application checks listed below.
 
 macOS still requires a real signed application, a real TCC grant and a second
 interactive desktop. Do not describe the macOS path as live-verified until

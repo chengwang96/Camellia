@@ -10,9 +10,10 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { createComputerUse, __test } = require('../src/engines/computer-use');
 const { McpProcess } = require('../src/engines/computer-use-mcp');
+const { npmCandidates } = require('../src/main/runtime-paths');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-cu-upgrade-'));
-const npmCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+const npmCli = npmCandidates(process.execPath, { env: process.env }).find(file => fs.existsSync(file));
 
 function npmInstall(spec) {
   const prefix = path.join(root, 'computer-use');

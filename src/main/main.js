@@ -511,7 +511,7 @@ function runtimes() {
   if (!runtimeManager) {
     const root = PACKAGED ? process.resourcesPath : APP_ROOT;
     const node = detectNode();
-    const npm = firstExisting(runtimePaths.npmCandidates(node, { resourcesPath: PACKAGED ? root : undefined, env: process.env }));
+    const npm = detectNpmCli(node);
     runtimeManager = createRuntimeManager({ root, installRoot: app.getPath('userData'), node, npm,
       customPaths: () => loadConfig().runtimePaths || {},
       saveCustomPaths: runtimePaths => saveConfig({ runtimePaths }),
@@ -568,7 +568,7 @@ function runtimeUpdates() {
   if (!runtimeUpdatesService) {
     const root = PACKAGED ? process.resourcesPath : APP_ROOT;
     const node = detectNode();
-    const npm = firstExisting(runtimePaths.npmCandidates(node, { resourcesPath: PACKAGED ? root : undefined, env: process.env }));
+    const npm = detectNpmCli(node);
     runtimeUpdatesService = createRuntimeUpdates({ manager: runtimes(), engines: ENGINES, node, npm, run: runtimeRun,
       downloadSettings: () => loadConfig().downloadProxy,
       beforeInstall: async engine => {
@@ -1550,6 +1550,7 @@ computerUse = createComputerUse({ app, loadConfig, log, verboseLog: log.verbose,
   projectBrowser,
   installCua: options => installCuaRuntime({ dataDir: app.getPath('userData'), log, verboseLog: log.verbose, ...options }),
   node: () => detectNode(),
+  npm: node => detectNpmCli(node),
   onEvent: event => {
     if (event.type === 'computer:profile') {
       if (mainWindow && !mainWindow.isDestroyed())
@@ -1807,6 +1808,18 @@ function npxDshLocations() {
 
 function detectNode() {
   return firstExisting(nodeCandidates());
+}
+
+function detectNpmCli(node = detectNode()) {
+  if (!node) return null;
+  const candidates = [
+    PACKAGED ? path.join(process.resourcesPath, 'runtime', 'npm', 'bin', 'npm-cli.js') : '',
+    path.join(APP_ROOT, 'build', 'runtime-assets', 'npm', 'bin', 'npm-cli.js'),
+    ...runtimePaths.npmCandidates(node, { resourcesPath: PACKAGED ? process.resourcesPath : undefined, env: process.env }),
+  ];
+  if (process.platform !== 'win32') candidates.push('/opt/homebrew/lib/node_modules/npm/bin/npm-cli.js',
+    '/usr/local/lib/node_modules/npm/bin/npm-cli.js');
+  return firstExisting(candidates);
 }
 
 function detectDshBin() {
