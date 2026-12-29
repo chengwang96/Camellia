@@ -10772,6 +10772,45 @@ test('a returning harness abandons stale native history when a newer portable ch
   harness.finish('codex'); await next.done;
 });
 
+for (const target of ['codex', 'antigravity']) for (const missingNotice of [false, true])
+  test('a used portable summary does not hide later native turns; target=' + target + '; missing notice=' + missingNotice, async context => {
+  const calls = [];
+  let answer = 'OLD_PORTABLE_SUMMARY';
+  const harness = fixture(context, { summarize: { available: () => true, run: async options => {
+    calls.push(options); return { text: answer };
+  } } });
+  let manager = harness.manager;
+  let sessionId;
+  for (const prompt of ['FIRST_BEFORE_SUMMARY', 'SECOND_BEFORE_SUMMARY', 'THIRD_BEFORE_SUMMARY']) {
+    const run = await manager.send('codex', { prompt }); sessionId = run.sessionId; harness.finish('codex'); await run.done;
+  }
+  const conversation = manager.get(sessionId);
+  if (missingNotice) {
+    const append = fs.appendFileSync;
+    const denied = context.mock.method(fs, 'appendFileSync', (file, data, ...args) => {
+      if (file === path.join(harness.root, conversation.id + '.jsonl') && JSON.parse(data).role === 'notice')
+        throw Object.assign(new Error('notice write failed'), { code: 'EIO' });
+      return append(file, data, ...args);
+    });
+    await manager.compact(conversation.id, { portable: true }); denied.mock.restore();
+    assert.equal(manager.rows(conversation).filter(row => row.role === 'notice').length, 0);
+  } else await manager.compact(conversation.id, { portable: true });
+  const native = await manager.send('codex', { sessionId: conversation.id, prompt: 'NATIVE_REQUEST_12_27' });
+  harness.finish('codex', 'success', 'NATIVE_REPLY_12_27 ' + '后'.repeat(4000)); await native.done;
+  assert.ok(conversation.segments.codex.nativeId);
+  assert.ok(conversation.segments.codex.compactFile);
+  assert.ok(conversation.segments.codex.cursor > (manager.historyStore.summary(conversation.id)?.seq || 0));
+  if (missingNotice) manager = harness.restart();
+  manager.saveSettings(target, { sessionId: conversation.id, contextWindow: 4000 });
+  calls.length = 0; answer = 'REFRESHED_PORTABLE_SUMMARY';
+  const next = await manager.send(target, { sessionId: conversation.id, prompt: 'CONTINUE_12_29' });
+  assert.ok(calls.some(call => call.user.includes('NATIVE_REQUEST_12_27') && call.user.includes('NATIVE_REPLY_12_27')),
+    'the post-summary native turn must be summarized for the receiving harness');
+  assert.match(harness.sent.at(-1).prompt, /REFRESHED_PORTABLE_SUMMARY/);
+  assert.match(harness.sent.at(-1).prompt, /CONTINUE_12_29/);
+  harness.finish(target); await next.done;
+});
+
 test('shrinking only the configured window invalidates native compaction eligibility', async context => {
   const harness = await nativeFixture(context, async () => {});
   const { manager, conversation } = harness;

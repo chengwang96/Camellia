@@ -404,6 +404,9 @@ class SharedConversations {
         for (const goal of this.goals.values()) goal.detachWorkspace(id);
         for (const c of this.items.values()) if (c.workspaceId === id) { c.workspaceId = null; this.save(c); }
       } });
+    // The remote gateway advertises SSH workspace creation only when the
+    // desktop process carries the SSH engines and their validation path.
+    this.sshWorkspaces = true;
     // Workspace metadata is saved first during relocation. Recover the new
     // paths even if a previous run stopped before saving every conversation.
     const savedCwds = this.workspaces.sessionMeta().sessionCwd;
@@ -1499,7 +1502,7 @@ class SharedConversations {
     if (selected.connection !== 'subscription' && selected.model) c.apiModel = selected.model;
     if (!cwd) {
       if (workspaceId) {
-        if (!draftId && !directoryExists(c.cwd)) throw new Error('Workspace folder not found. Relocate it from the workspace menu.');
+        if (context.workspaceKind !== 'ssh' && !draftId && !directoryExists(c.cwd)) throw new Error('Workspace folder not found. Relocate it from the workspace menu.');
       } else fs.mkdirSync(c.cwd, { recursive: true });
     }
     if (draftId) this.workspaces.recordContext(c.id, c.workspaceId, c.cwd);
@@ -2372,7 +2375,10 @@ class SharedConversations {
     };
     assertAvailable();
     this.findControllers.get(c.id)?.abort(new Error('Conversation changed while searching. Run the search again.'));
-    if (!directoryExists(c.cwd)) throw new Error('Working directory not found. Relocate the folder from the workspace menu: ' + c.cwd);
+    const workspaceTarget = this.workspaces.sessionMeta().workspaces.find(item => item.id === c.workspaceId);
+    if (workspaceTarget?.kind === 'ssh') {
+      if (!String(c.cwd || '').startsWith('/')) throw new Error('SSH conversations require an absolute Linux working directory');
+    } else if (!directoryExists(c.cwd)) throw new Error('Working directory not found. Relocate the folder from the workspace menu: ' + c.cwd);
     if (!payload.sessionId && !internal && payload.fastMode !== undefined)
       this.saveSettings(engine, { sessionId: c.id, fastMode: payload.fastMode });
     let edit;
@@ -2403,6 +2409,9 @@ class SharedConversations {
         chars: memory.length, source: memorySnapshot ? 'working-memory' : 'global-memory',
         deltaTokens: Math.round(contextTokens(memory)), deltaSource: 'estimated' });
     }
+    const conversationWorkspace = this.workspaces.sessionMeta().workspaces.find(item => item.id === c.workspaceId);
+    if (conversationWorkspace?.kind === 'ssh' && engine !== 'codex')
+      throw new Error('SSH workspaces currently support Codex API conversations only. Choose another workspace for this engine.');
     const goalPrefix = mountTools ? this.toolInstructions(c) + '\nCamellia goal run token for this turn: ' + '0'.repeat(36) + '\n\n' : '';
     const newText = String(promptSuffix ?? payload.prompt ?? '');
     const newBytes = byteLimited && inputBytes(goalPrefix + memory + newText);
@@ -2620,11 +2629,13 @@ class SharedConversations {
       const operation = { target: engine, cancelled: false };
       this.switching.set(c.id, operation); this.publishActivity(c.id);
       try {
-        await this.prepare(engine, settings);
+        const editWorkspace = this.workspaces.sessionMeta().workspaces.find(item => item.id === c.workspaceId);
+        await this.prepare(engine, settings, editWorkspace?.kind === 'ssh' ? { workspaceKind: 'ssh' } : {});
         const closing = this.drivers[engine].sessions?.pendingRelease({ conversationId: c.id });
         if (closing) await closing;
         if (!operation.cancelled) {
-          const session = await this.drivers[engine].ensure({ conversationId: c.id, sessionId: oldSegment.nativeId, workspaceId: null, cwd: c.cwd, settings });
+          const session = await this.drivers[engine].ensure({ conversationId: c.id, sessionId: oldSegment.nativeId, workspaceId: null, cwd: c.cwd, settings,
+            ...(editWorkspace?.kind === 'ssh' ? { sshWorkspace: editWorkspace } : {}) });
           operation.session = { interrupt: () => { void session.kill(); } };
           try {
             const boundary = await session.editBoundary(edit.row.text);
@@ -2782,7 +2793,8 @@ class SharedConversations {
         prompt: a.prompt, displayText: a.displayText, attachments: a.attachments, userSeq: a.userSeq, workspaceId: c.workspaceId,
         ...(edit ? { composerMetrics: this.composerMetricsView(c, a) } : {}) });
       const prepareStartedAt = Date.now();
-      try { await this.prepare(engine, settings); }
+      const workspaceContext = this.workspaces.sessionMeta().workspaces.find(item => item.id === c.workspaceId);
+      try { await this.prepare(engine, settings, workspaceContext?.kind === 'ssh' ? { workspaceKind: 'ssh' } : {}); }
       finally { a.prepareMs = (a.prepareMs || 0) + Date.now() - prepareStartedAt; }
       a.diagnosticStage = 'connect';
       if (a.cancelled || a.finished || this.items.get(c.id) !== c) {
@@ -2815,7 +2827,8 @@ class SharedConversations {
       a.session = await this.drivers[engine].ensure({ conversationId: a.activeKey, sessionId: fresh ? null : c.segments[engine]?.nativeId,
         ...(nativeFork ? { sessionId: nativeFork.sessionId, fork: true, resumeFile: this.forkSnapshotFile(c),
           ...(nativeFork.resumeSessionAt ? { resumeSessionAt: nativeFork.resumeSessionAt } : {}) } : nativeEdit),
-        workspaceId: null, cwd: c.cwd, settings, goalBridge });
+        workspaceId: null, cwd: c.cwd, settings, goalBridge,
+        ...(workspaceContext?.kind === 'ssh' ? { sshWorkspace: workspaceContext } : {}) });
       if (a.cancelled || a.finished || this.items.get(c.id) !== c) {
         const session = a.session, nextRun = this.active.get(a.activeKey), recovering = this.recovering.get(c.id);
         a.session = null;
@@ -3792,6 +3805,9 @@ class SharedConversations {
     this.validateEngine(target);
     if (this.busy(id)) throw new Error('Wait for this conversation to finish or stop it before switching harnesses');
     const c = this.get(id), source = c.currentEngine;
+    const workspace = this.workspaces.sessionMeta().workspaces.find(item => item.id === c.workspaceId);
+    if (workspace?.kind === 'ssh' && target !== 'codex')
+      throw new Error('SSH workspaces currently support Codex API conversations only. Choose another workspace for this engine.');
     if (source === target && mode !== 'markdown') return { ok: true, sessionId: id };
     const startedAt = Date.now();
     const switching = { target, mode, cancelled: false,
@@ -3807,7 +3823,7 @@ class SharedConversations {
     };
     try {
       status('Preparing engine…', { state: 'running', stage: 'preparing' });
-      await this.prepare(target, this.settings(target, id));
+      await this.prepare(target, this.settings(target, id), workspace?.kind === 'ssh' ? { workspaceKind: 'ssh' } : {});
       if (switching.cancelled) throw new Error('Handoff canceled');
       let completion;
       if (mode === 'markdown' && c.seq) {
@@ -4498,7 +4514,9 @@ class SharedConversations {
           : 'provider overflow after summarized recovery';
         return byteLimitedTarget ? saveMarkdownFallback(reason) : saveLocalFallback(reason);
       }
-      await withLimit(this.prepare(engine, pinnedSettings || this.settings(engine, id)));
+      const compactionWorkspace = this.workspaces.sessionMeta().workspaces.find(item => item.id === c.workspaceId);
+      await withLimit(this.prepare(engine, pinnedSettings || this.settings(engine, id),
+        compactionWorkspace?.kind === 'ssh' ? { workspaceKind: 'ssh' } : {}));
       diagnostics.prepareMs = Date.now() - startedAt;
       if (switching.cancelled) throw new Error('Compaction canceled');
       if (automatic) this.log('context compaction: ' + JSON.stringify({ sessionId: id, engine, ...trigger }));
@@ -4517,7 +4535,8 @@ class SharedConversations {
             if (closing) await withLimit(closing);
             if (switching.cancelled || recovery?.cancelled) throw new Error('Compaction canceled');
             session = await this.drivers[engine].ensure({ conversationId: id, sessionId: segment.nativeId, workspaceId: null,
-              cwd: c.cwd, settings: nativeSettings, goalBridge: this.goalBridges.get(id) });
+              cwd: c.cwd, settings: nativeSettings, goalBridge: this.goalBridges.get(id),
+              ...(compactionWorkspace?.kind === 'ssh' ? { sshWorkspace: compactionWorkspace } : {}) });
             switching.session = session;
             let progressing = false;
             try {
@@ -4613,8 +4632,9 @@ class SharedConversations {
             && segment?.summaryRetired?.summaryFile !== row.file) { compacted = row; break; }
       }
       // The committed index remains authoritative if a display notice could
-      // not be appended after saving the portable binding.
-      if (!history && !segment?.summaryRetired && segment?.compactFile && segment.cursor > (compacted?.seq || 0) && fs.existsSync(segment.compactFile))
+      // not be appended after saving the portable binding. Once a native session
+      // exists, its cursor also covers later turns that the old summary never saw.
+      if (!history && !segment?.summaryRetired && !segment?.nativeId && segment?.compactFile && segment.cursor > (compacted?.seq || 0) && fs.existsSync(segment.compactFile))
         compacted = { file: segment.compactFile, seq: segment.cursor };
       const previous = compacted && fs.existsSync(compacted.file) ? fs.readFileSync(compacted.file, 'utf8') : '';
       const plan = planHistoryCompaction(options => sourceRows({ ...options, after: compacted?.seq || 0 }), budget);

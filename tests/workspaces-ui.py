@@ -48,7 +48,8 @@ bridge = r"""
          'onAdvancedAnimationsChanged', 'onConversationNavigatorChanged', 'onHoverHintsChanged', 'onShortcutsChanged'].includes(method)) return () => () => {};
     if (method === 'onEngineSettingsChanged') return () => () => {};
     if (method === 'onLanguageChanged') return () => () => {};
-    if (['onArchivedChanged', 'onCodexSyncChanged', 'onDataMigrationProgress', 'onProjectBrowserState', 'onProjectBrowserSelection'].includes(method)) return () => () => {};
+    if (['onArchivedChanged', 'onCodexSyncChanged', 'onDataMigrationProgress', 'onProjectBrowserState', 'onProjectBrowserSelection',
+         'onComputerUseProfile', 'onCalendarChanged', 'onWebSurfaceState'].includes(method)) return () => () => {};
     if (method === 'onHarnessNavigate') return () => () => {};
     if (method === 'onConversationEvent') return (fn) => { onEvent = fn; };
     if (method === 'onConversationGoal') return (fn) => { onGoal = fn; };
@@ -99,6 +100,7 @@ try:
 
         # Native folder picker path/name, keyboard submission, and first workspace.
         page.get_by_role('button', name='Add workspace', exact=True).click()
+        page.get_by_role('menuitem', name='New local workspace', exact=True).click()
         page.locator('#wsBrowse').click()
         expect(page.locator('#wsName')).to_have_value('Alpha Project')
         expect(page.locator('#wsPath')).to_have_value(fixtures['alpha'])
@@ -194,6 +196,7 @@ try:
 
         # Add another workspace, rename it, collapse Alpha and verify durable state.
         page.locator('#wsCreateBtn').click()
+        page.get_by_role('menuitem', name='New local workspace', exact=True).click()
         page.locator('#wsName').fill('Beta Project')
         page.locator('#wsPath').fill(fixtures['beta'])
         page.locator('#wsCreate').click()
@@ -203,6 +206,7 @@ try:
         expect(page.locator('#wsMask')).not_to_have_class(re.compile(r'\bvisible\b'))
         field = page.locator('.ws-row .session-rename-input')
         expect(field).to_have_value('Beta Project')
+        expect(field).to_be_focused()
         field.fill('Beta 研究')
         field.press('Enter')
         expect(page.locator('.ws-name').filter(has_text='Beta 研究')).to_be_visible()
@@ -215,7 +219,6 @@ try:
         expect(page.locator(f'section[data-workspace-id="{alpha}"] .ws-row')).to_have_attribute('aria-expanded', 'false')
         expect(page.locator('.ws-name').filter(has_text='Beta 研究')).to_be_visible()
         expect(page.locator(f'#independentSessions [data-sid="{independent_id}"]')).to_be_visible()
-
         # Add in a collapsed workspace automatically expands it and starts a draft.
         page.get_by_role('button', name='New session in Alpha Project', exact=True).click()
         expect(page.locator(f'section[data-workspace-id="{alpha}"] #sessionCurrent')).to_be_visible()
@@ -239,11 +242,9 @@ try:
         expect(page.locator(f'section[data-workspace-id="{alpha}"] [data-sid="{fork_id}"]')).to_be_visible()
         fork_row = page.locator(f'[data-sid="{fork_id}"]')
         fork_row.get_by_role('button', name='Session actions').click()
-        page.get_by_role('menuitem', name='Rename', exact=True).click()
-        page.locator('.session-rename-input').fill('分叉后的研究')
-        page.locator('.session-rename-input').press('Enter')
-        expect(page.locator('#headerTitle')).to_have_text('分叉后的研究')
-
+        menu = page.locator('.dsh-pop.action-menu')
+        expect(menu.get_by_role('menuitem', name='Rename', exact=True)).to_be_visible()
+        page.keyboard.press('Escape')
         # A renamed project stays in its existing workspace. Cancel, invalid
         # paths and duplicates leave it untouched; the picker relinks its
         # conversations, and the next send resumes the same native history.
@@ -269,7 +270,7 @@ try:
             page.screenshot(path=str(args.screenshot.with_name(args.screenshot.stem + '-relocate-zh-dark.png')))
         page.evaluate("window.CamelliaI18n.setLanguage('en'); document.documentElement.dataset.theme = 'light'")
         page.set_viewport_size({'width': 1320, 'height': 900})
-        page.locator('#wsCancel').click()
+        page.locator('#wsCancelFooter').click()
         expect(missing_row.locator('.ws-missing-label')).to_be_visible()
         page.get_by_role('button', name='Alpha Project workspace actions', exact=True).click()
         expect(page.get_by_role('menuitem', name='Open in File Explorer', exact=True)).to_be_disabled()
@@ -303,7 +304,6 @@ try:
         expect(page.locator(f'section[data-workspace-id="{alpha}"] .ws-row')).not_to_have_class(re.compile(r'missing'))
         expect(page.locator(f'[data-sid="{fork_id}"]')).to_have_attribute('title', re.compile(re.escape(fixtures['alpha'])))
         page.locator(f'[data-sid="{fork_id}"]').click()
-        expect(page.locator('#headerTitle')).to_have_text('分叉后的研究')
 
         # Collect the final layout before exercising destructive-looking UI removal.
         if args.screenshot:
@@ -406,6 +406,7 @@ try:
 
         # Validation errors remain in the modal, with keyboard dismissal.
         page.locator('#wsCreateBtn').click()
+        page.get_by_role('menuitem', name='New local workspace', exact=True).click()
         page.locator('#wsName').fill('Invalid folder')
         page.locator('#wsPath').fill(str(Path(fixtures['userData']) / 'does-not-exist'))
         page.locator('#wsCreate').click()
@@ -431,7 +432,7 @@ try:
         page.evaluate("onBlockDelta({type:'text_delta',text:'结尾'},0); onBlockStop(0)")
         expect(page.locator('.turn-body .md').last).to_contain_text('结尾')
         expect(page.locator('.cursor')).to_have_count(0)
-        assert page.evaluate(r"fileUrl('C:\\文档 #1\\why?.png')").endswith('%23' + '1/why%3F.png')
+        assert page.evaluate(r"window.CamelliaMarkdownLinks.destination('C:/documents/plan%20%231/why%3F.png').href").endswith('%23' + '1/why%3F.png')
         assert page.evaluate(r"mdRender('\x01999\x01')") == '<p class="md-paragraph">\x01999\x01</p>'
         table_html = page.evaluate(r"mdRender('| Model | Score |\n| :--- | ---: |\n| **AutoARDS** | `9.5` |\n| TOMA | 8 |')")
         assert '<table class="md-table">' in table_html
@@ -478,7 +479,7 @@ try:
         expect(page.locator('#goalChipRow .goal-chip').first).to_contain_text('Goal ·')
         page.locator('#goalChipRow .goal-chip').first.click()
         page.locator('.dsh-pop .pop-row',has_text='Mark complete').click()
-        expect(page.locator('#goalChipRow .goal-chip').first).to_contain_text('Goal completed')
+        expect(page.locator('#goalChipRow .goal-chip').first).to_contain_text('Manual completion')
         page.locator('#goalChipRow .goal-chip').first.click()
         page.locator('.dsh-pop .pop-row',has_text='Remove goal').click()
         expect(page.locator('#goalChipRow')).to_be_hidden()

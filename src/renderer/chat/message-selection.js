@@ -28,6 +28,7 @@ window.CamelliaMessageSelection = (() => {
     let pendingLoad = false;
     let longPressTimer = 0;
     let menu = null;
+    let deleteDialog = null;
     const listeners = new AbortController();
     const { signal } = listeners;
     const dock = document.createElement('div');
@@ -326,13 +327,58 @@ window.CamelliaMessageSelection = (() => {
       } catch (error) { setStatus?.(error.message); }
       finally { pendingLoad = false; render(); }
     }
+    function confirmDelete(count) {
+      return new Promise(resolve => {
+        const dialog = document.createElement('dialog');
+        dialog.className = 'message-delete-dialog';
+        dialog.setAttribute('aria-labelledby', 'messageDeleteTitle');
+        dialog.setAttribute('aria-describedby', 'messageDeleteBody');
+        const form = document.createElement('form');
+        form.method = 'dialog';
+        form.className = 'message-delete-form';
+        const title = document.createElement('div');
+        title.id = 'messageDeleteTitle';
+        title.className = 'perm-title';
+        title.textContent = t('Delete messages');
+        const body = document.createElement('p');
+        body.id = 'messageDeleteBody';
+        body.className = 'message-delete-body';
+        body.textContent = t('Delete {0} selected messages from this conversation? Files and workspace content are kept.', count);
+        const actions = document.createElement('div');
+        actions.className = 'perm-actions';
+        const cancel = document.createElement('button');
+        cancel.type = 'submit';
+        cancel.value = 'cancel';
+        cancel.className = 'perm-deny';
+        cancel.textContent = t('Cancel');
+        const confirm = document.createElement('button');
+        confirm.type = 'submit';
+        confirm.value = 'delete';
+        confirm.className = 'perm-allow danger';
+        confirm.textContent = t('Delete');
+        actions.append(cancel, confirm);
+        form.append(title, body, actions);
+        dialog.append(form);
+        deleteDialog = dialog;
+        dialog.addEventListener('close', () => {
+          const accepted = dialog.returnValue === 'delete';
+          dialog.remove();
+          if (deleteDialog === dialog) deleteDialog = null;
+          resolve(accepted);
+        });
+        document.body.append(dialog);
+        dialog.showModal();
+        cancel.focus();
+      });
+    }
     async function removeSelection(seqs = [...selected].sort((a, b) => a - b)) {
       if (blocked()) { setStatus?.(getBlockedReason?.() || t('Wait for this conversation to finish')); return; }
       if (!seqs.length) return;
       const sessionId = getSessionId();
       const reason = getBlockedReason?.();
       if (reason) { setStatus?.(reason); return; }
-      if (!window.confirm(t('Delete {0} selected messages from this conversation? Files and workspace content are kept.', seqs.length))) return;
+      if (!await confirmDelete(seqs.length)) return;
+      if (blocked() || getSessionId() !== sessionId) return;
       pendingLoad = true; render();
       try {
         const result = await window.dshDesktop.conversationCommand({ engine: document.body.dataset.harness,
@@ -346,7 +392,7 @@ window.CamelliaMessageSelection = (() => {
       finally { pendingLoad = false; render(); }
     }
     function keydown(event) {
-      if (event.key !== 'Escape' || (!selecting && marquee.hidden && !menu?.isConnected)) return;
+      if (event.key !== 'Escape' || deleteDialog?.open || (!selecting && marquee.hidden && !menu?.isConnected)) return;
       event.preventDefault();
       exit();
     }
@@ -418,6 +464,7 @@ window.CamelliaMessageSelection = (() => {
       selectedSeqs: () => [...selected].sort((a, b) => a - b),
       destroy() {
         exit();
+        if (deleteDialog?.open) deleteDialog.close('cancel');
         listeners.abort();
         observer.disconnect();
         for (const row of rows()) row.querySelector(':scope > .message-select-check')?.remove();

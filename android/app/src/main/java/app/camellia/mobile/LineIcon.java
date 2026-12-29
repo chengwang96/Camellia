@@ -164,6 +164,11 @@ final class LineIcon extends Drawable {
                 path.moveTo(21, 20); path.lineTo(12, 20); canvas.drawPath(path, paint); break;
             case "sidebar": canvas.drawRoundRect(3, 4, 21, 20, 2, 2, paint); canvas.drawLine(9, 4, 9, 20, paint); break;
             case "computer": canvas.drawRoundRect(4, 3, 20, 15, 2, 2, paint); canvas.drawLine(12, 15, 12, 20, paint); canvas.drawLine(7, 20, 17, 20, paint); break;
+            case "terminal":
+                canvas.drawRoundRect(3, 4, 21, 20, 2.5f, 2.5f, paint);
+                path.moveTo(7, 9); path.lineTo(10.5f, 12); path.lineTo(7, 15);
+                path.moveTo(13, 15); path.lineTo(17, 15);
+                canvas.drawPath(path, paint); break;
             case "file":
                 path.moveTo(5, 2); path.lineTo(14, 2); path.lineTo(20, 8); path.lineTo(20, 22); path.lineTo(5, 22); path.close();
                 path.moveTo(14, 2); path.lineTo(14, 8); path.lineTo(20, 8); path.moveTo(8, 13); path.lineTo(16, 13);

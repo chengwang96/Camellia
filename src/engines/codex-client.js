@@ -22,6 +22,15 @@ const COMPLETION_INSTRUCTIONS = 'Do not end a turn with only a statement that yo
 // switching away from this session. Stop the whole tree where supported.
 function killProcessTree(proc) {
   if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+  if (proc.stdin && !proc.stdin.destroyed) { try { proc.stdin.end(); } catch { /* already closed */ } }
+  // Closing the local OpenSSH client ends the remote SSH session and its
+  // app-server. Give it a short graceful window before forcing the process.
+  if (proc.spawnargs?.some(arg => /(?:^|[\\/])ssh(?:\.exe)?$/i.test(String(arg)))) {
+    const timer = setTimeout(() => { try { proc.kill(); } catch { /* already gone */ } }, 1500);
+    timer.unref?.();
+    proc.once('exit', () => clearTimeout(timer));
+    return;
+  }
   if (process.platform === 'win32') {
     const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
     try {
@@ -40,7 +49,7 @@ class CodexClient {
     Object.assign(this, { log, verboseLog, onNotification, onRequest, onClose });
     this.pending = new Map();
     this.sequence = 0;
-    this.proc = spawnProcess(exe, args, { env, cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.proc = spawnProcess(exe, args, { env, cwd, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
     this.lines = jsonLines(this.proc.stdout);
     this.lines.on('data', line => {
       let message;

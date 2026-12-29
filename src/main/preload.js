@@ -86,6 +86,9 @@ contextBridge.exposeInMainWorld('dshDesktop', {
   getSettings: () => ipcRenderer.invoke('dsh:get-settings'),
   saveSettings: (payload) => ipcRenderer.invoke('dsh:save-settings', payload),
   pickFile: (payload) => ipcRenderer.invoke('dsh:pick-file', payload),
+  sshWorkspaceProbe: (payload) => ipcRenderer.invoke('dsh:ssh-workspace-probe', payload),
+  sshWorkspaceBrowse: (payload) => ipcRenderer.invoke('dsh:ssh-workspace-browse', payload),
+  sshWorkspaceInstall: (payload) => ipcRenderer.invoke('dsh:ssh-workspace-install', payload),
   testRuntime: (payload) => ipcRenderer.invoke('dsh:test-runtime', payload),
   applySettings: () => ipcRenderer.invoke('dsh:apply-settings'),
   // Shared API pool (only masked credentials leave the main process).
@@ -237,6 +240,7 @@ contextBridge.exposeInMainWorld('dshDesktop', {
   antigravityAccountSelect: id => ipcRenderer.invoke('dsh:antigravity-account-select', { id }),
   antigravityAccountRemove: id => ipcRenderer.invoke('dsh:antigravity-account-remove', { id }),
   antigravityProfileMigrate: () => ipcRenderer.invoke('dsh:antigravity-profile-migrate'),
+  antigravityPermissionRepair: apply => ipcRenderer.invoke('dsh:antigravity-permission-repair', { apply: apply === true }),
   onAntigravityAccount: callback => subscribe('dsh:antigravity-account', callback),
   antigravitySignIn: id => ipcRenderer.invoke('dsh:antigravity-sign-in', { id }),
   antigravitySignOut: id => ipcRenderer.invoke('dsh:antigravity-sign-out', { id }),

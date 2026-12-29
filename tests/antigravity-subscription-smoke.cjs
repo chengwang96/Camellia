@@ -90,7 +90,8 @@ async function run() {
     const [first, title] = await Promise.all([send('GOOGLE SMOKE hello'), session.generateTitle()]);
     assert.equal(first.subtype, 'success', JSON.stringify(first) + errors.join('\n'));
     assert.match(first.session_id, /^agy-/); assert.match(first.result, /Google CLI fixture reply/);
-    assert.equal(title, 'Google CLI fixture reply.', 'The real CLI accepts native title reads started during the first turn');
+    // Some CLI versions strip the final period when generating a title.
+    assert.match(title, /^Google CLI fixture reply\.?$/, 'The real CLI accepts native title reads started during the first turn');
     if (process.argv.includes('--title-only')) {
       console.log('PASS: Official Antigravity CLI ' + runtime.version + ' exposes a model-generated native title over ACP. Local endpoint only.');
       return;

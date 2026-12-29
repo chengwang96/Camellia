@@ -2837,6 +2837,28 @@ test('mobile resend without replacement attachments keeps the edited message fil
   assert.deepEqual(revised.attachedFiles, original.attachedFiles);
 });
 
+test('mobile workspace folder browsing requires full control and lists folders only', async context => {
+  const { gateway, access, pair, root } = fixture(context);
+  const credential = pair(), token = credential.token;
+  await gateway.start('127.0.0.1', 0);
+  const parent = path.join(root, 'browse-root'), project = path.join(parent, 'Project A'), empty = path.join(parent, 'empty');
+  fs.mkdirSync(project, { recursive: true }); fs.mkdirSync(empty); fs.writeFileSync(path.join(parent, 'note.txt'), 'not a folder');
+  access.setScope(credential.deviceId, [], { allWorkspaces: true });
+  const status = await request(gateway, '/v1/status', { token });
+  assert.equal(status.body.capabilities.includes('workspace-folder-browse'), true);
+  assert.equal((await request(gateway, `/v1/workspace-folders?path=${encodeURIComponent(parent)}`)).status, 401);
+  access.setScope(credential.deviceId, ['allowed']);
+  assert.equal((await request(gateway, `/v1/workspace-folders?path=${encodeURIComponent(parent)}`, { token })).status, 403);
+  access.setScope(credential.deviceId, [], { allWorkspaces: true });
+  const listing = await request(gateway, `/v1/workspace-folders?path=${encodeURIComponent(parent)}`, { token });
+  assert.equal(listing.status, 200, listing.body.error); assert.equal(listing.body.path, fs.realpathSync(parent));
+  assert.deepEqual([...listing.body.entries.map(entry => entry.name)].sort(), ['Project A', 'empty']);
+  assert.equal(listing.body.entries.some(entry => entry.name === 'note.txt'), false);
+  assert.deepEqual(Object.keys(listing.body.entries[0]).sort(), ['name', 'path']);
+  assert.equal((await request(gateway, `/v1/workspace-folders?path=${encodeURIComponent(path.join(parent, 'missing'))}`, { token })).status, 404);
+  assert.equal((await request(gateway, `/v1/workspace-folders?path=${encodeURIComponent(path.join(parent, 'note.txt'))}`, { token })).status, 400);
+});
+
 test('mobile workspace creation requires full control, deduplicates and updates scoped list versions', async context => {
   const { gateway, manager, access, reader, pair, root } = fixture(context);
   const credential = pair(), token = credential.token;
@@ -2867,6 +2889,30 @@ test('mobile workspace creation requires full control, deduplicates and updates 
   assert.equal(manager.workspaces.sessionMeta().workspaces.length, 3);
   access.setScope(credential.deviceId, ['allowed']);
   assert.equal((await create(payload)).status, 403);
+});
+
+test('mobile creates SSH workspaces when advertised and rejects malformed remote fields', async context => {
+  const h = fixture(context), credential = h.pair(), token = credential.token;
+  h.access.setScope(credential.deviceId, [], { allWorkspaces: true });
+  await h.gateway.start('127.0.0.1', 0);
+  const create = value => request(h.gateway, '/v1/commands', { token, method: 'POST', payload: { ...value,
+    requestId: require('node:crypto').randomUUID(), instanceId: h.gateway.instanceId } });
+  const payload = { action: 'create-workspace', name: 'Remote research', kind: 'ssh',
+    host: 'lab@gpu-a', port: 2222, remotePath: '/data/project' };
+  assert.equal(h.gateway.connectionInfo(h.access.authenticate(token)).capabilities.includes('ssh-workspaces'), true);
+  const created = await create(payload);
+  assert.equal(created.body.ok, true, created.body.error);
+  const workspace = h.manager.workspaces.sessionMeta().workspaces.find(item => item.name === 'Remote research');
+  assert.ok(workspace);
+  assert.equal(workspace.kind, 'ssh');
+  assert.equal(workspace.host, 'lab@gpu-a');
+  assert.equal(workspace.port, 2222);
+  assert.equal(workspace.remotePath, '/data/project');
+  assert.equal((h.gateway.connectionInfo(h.access.authenticate(token)).workspaces.find(item => item.id === workspace.id)).kind, 'ssh');
+  for (const patch of [{ remotePath: 'relative/dir' }, { remotePath: '/bad\npath' }, { port: 0 }, { port: '22' }, { host: '' }]) {
+    const invalid = await create({ ...payload, ...patch });
+    assert.equal(invalid.body.ok, false);
+  }
 });
 
 test('mobile moves enforce both workspace scopes, persist order, update list versions and deduplicate', async context => {

@@ -117,6 +117,15 @@ button.pop-row { border: 0; background: transparent; width: 100%; text-align: le
   color: var(--dsw-alias-label-secondary); font: var(--f-xxxs-11);
   text-transform: uppercase; letter-spacing: .06em;
 }
+.action-menu .pop-row.with-separator {
+  margin-top: 6px; border-top: 1px solid var(--dsw-alias-border-l2);
+  padding-top: 10px;
+}
+.action-menu .pop-row-icon {
+  display: grid; place-items: center; flex: none;
+  width: 16px; height: 16px; color: var(--dsw-alias-label-secondary);
+}
+.action-menu .pop-row-icon svg { width: 16px; height: 16px; }
 :is(:root:not([data-advanced-animations="off"]), :host-context(:root:not([data-advanced-animations="off"]))) .dsh-pop {
   transform-origin: top left;
   animation: menuGlassIn .19s cubic-bezier(.18, .84, .3, 1);

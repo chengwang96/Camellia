@@ -51,9 +51,11 @@ function nativeToolSpec({ runtime, home, cwd, env, node, profile, route, permiss
     const legacy = path.join(cwd, '.agents/agents/camellia-discussion.md');
     if (fs.existsSync(legacy) && fs.lstatSync(legacy).isFile()
       && fs.readFileSync(legacy, 'utf8') === require('./text-runtimes').LEGACY_GOOGLE_AGENT) fs.unlinkSync(legacy);
-    const google = accountProfile?.geminiRoot || path.join(env.HOME, '.gemini');
+    if (!accountProfile?.geminiRoot || accountProfile.settingsShared !== false)
+      throw new Error('Antigravity discussions require an isolated member profile');
+    const google = accountProfile.geminiRoot;
     resources(google, native.home, ['config', 'skills', 'extensions']);
-    const settingsFile = accountProfile?.settingsFile || path.join(google, 'antigravity-cli/settings.json');
+    const settingsFile = accountProfile.settingsFile;
     writeJson(settingsFile, { ...native.config, modelProvider: 'antigravity',
       permissions: { ...native.config?.permissions,
         allow: [...new Set([...(native.config?.permissions?.allow || []), 'read_file(*)', ...(permissionMode !== 'ask' ? ['write_file(*)'] : [])])] },
@@ -62,7 +64,7 @@ function nativeToolSpec({ runtime, home, cwd, env, node, profile, route, permiss
     // With literal input CLI 1.2.3 ignores --mode (it relies on slash expansion).
     // Apply the chosen native toolPermission in the private settings above.
     return { ...subscriptionSpawnSpec({ runtime, home, env, model: selected.model, effort: selected.thinking, literalInput: true,
-      skipPermissions: permissionMode === 'full', profile: accountProfile, accountId: profile.accountRef }), noModes: true, exe: node, cwd };
+      skipPermissions: permissionMode === 'full', profile: accountProfile, accountId: profile.accountRef, noServer: true }), noModes: true, exe: node, cwd };
   }
   throw new Error('Unknown discussion transport');
 }

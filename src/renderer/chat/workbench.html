@@ -503,24 +503,78 @@
   </div>
 </div>
 <div class="ws-mask" id="wsMask">
-  <form class="ws-dialog" id="wsForm" role="dialog" aria-modal="true" aria-labelledby="wsDialogTitle">
-    <div class="perm-title" id="wsDialogTitle" data-i18n>Add workspace</div>
-    <div class="ws-field" id="wsNameField">
-      <label for="wsName" data-i18n>Name</label>
-      <input id="wsName" type="text" placeholder="e.g. Research / Main experiment" required data-i18n-attrs="placeholder">
+  <form class="ws-dialog" id="wsForm" role="dialog" aria-modal="true" aria-labelledby="wsDialogTitle" novalidate>
+    <div class="ws-kind" id="wsKind" aria-hidden="true" hidden>
+      <span id="wsKindLocal"></span><span id="wsKindSsh"></span>
     </div>
-    <div class="ws-field" id="wsPathField">
-      <label for="wsPath" data-i18n>Folder</label>
-      <div class="row-pick">
-        <input id="wsPath" type="text" placeholder="D:\Code\…" required>
-        <button type="button" class="perm-deny" id="wsBrowse" style="white-space:nowrap" data-i18n>Browse…</button>
+    <header class="ws-dialog-head">
+      <div class="ws-dialog-heading">
+        <div class="perm-title" id="wsDialogTitle" data-i18n>Add workspace</div>
+        <p class="ws-dialog-subtitle" id="wsDialogSubtitle">Choose where this workspace lives.</p>
       </div>
+      <button type="button" class="ws-close" id="wsClose" aria-label="Close" data-i18n-attrs="aria-label">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </header>
+    <div class="ws-scroll">
+      <div class="ws-section-title ws-connection-title" id="wsConnectionTitle" data-i18n hidden>Connection</div>
+      <section class="ws-section" id="wsSshField" hidden>
+        <div class="ws-field">
+          <label for="wsHost" data-i18n>SSH host</label>
+          <div class="ws-host-row">
+            <input id="wsHost" type="text" placeholder="user@host or ~/.ssh/config alias" autocomplete="off" spellcheck="false" data-i18n-attrs="placeholder">
+            <button type="button" class="ws-soft-button" id="wsConnect" data-i18n>Connect</button>
+          </div>
+        </div>
+        <div class="ws-inline-fields">
+          <div class="ws-field">
+            <label for="wsPort" data-i18n>Port</label>
+            <input id="wsPort" type="number" min="1" max="65535" value="22" inputmode="numeric">
+          </div>
+          <div class="ws-connection-status" id="wsSshStatus" role="status"></div>
+          <p class="ws-ssh-facts" id="wsSshFacts"></p>
+        </div>
+        <div class="ws-runtime-row" id="wsInstallRow" hidden>
+          <div>
+            <div class="ws-runtime-title" data-i18n>Codex runtime</div>
+            <div class="ws-runtime-note" data-i18n>Install once on this account. No key is copied.</div>
+          </div>
+          <button type="button" class="ws-soft-button" id="wsInstall" data-i18n>Install</button>
+          <span class="ws-runtime-status" id="wsInstallStatus" role="status"></span>
+        </div>
+      </section>
+      <section class="ws-section">
+        <div class="ws-section-title" data-i18n>Project</div>
+        <div class="ws-field" id="wsNameField">
+          <label for="wsName" data-i18n>Name</label>
+          <div class="ws-icon-input">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 8h8M8 12h5"/></svg>
+            <input id="wsName" type="text" placeholder="e.g. Research / Main experiment" required data-i18n-attrs="placeholder">
+          </div>
+        </div>
+        <div class="ws-field" id="wsPathField">
+          <label for="wsPath" id="wsPathLabel" data-i18n>Folder</label>
+          <div class="ws-folder-pick">
+            <button type="button" class="ws-folder-button" id="wsBrowse">
+              <span class="ws-folder-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/><path d="M12 11v6M9 14h6"/></svg>
+              </span>
+              <span class="ws-folder-copy">
+                <span class="ws-folder-eyebrow" id="wsBrowseLabel" data-i18n>Add a local folder</span>
+                <strong id="wsPathPreview" data-i18n>Folder contents become project context</strong>
+              </span>
+            </button>
+            <input id="wsPath" type="text" placeholder="/data/project">
+          </div>
+          <div class="ws-remote-list" id="wsRemoteList" aria-label="Remote directories" data-i18n-attrs="aria-label" hidden></div>
+        </div>
+      </section>
+      <p class="ws-hint" id="wsHint" data-i18n>Sessions run in this folder. You can move them out to make them standalone.</p>
+      <div class="ws-error" id="wsError" role="alert" hidden></div>
     </div>
-    <p class="ws-hint" id="wsHint" data-i18n>Sessions run in this folder. You can move them out to make them standalone.</p>
-    <div class="ws-error" id="wsError" role="alert" data-i18n></div>
-    <div class="perm-actions">
-      <button type="button" class="perm-deny" id="wsCancel" data-i18n>Cancel</button>
-      <button type="submit" class="perm-allow" id="wsCreate" data-i18n>Add</button>
+    <div class="ws-actions">
+      <button type="button" class="ws-cancel-button" id="wsCancelFooter" data-i18n>Cancel</button>
+      <button type="submit" class="ws-primary-button" id="wsCreate" data-i18n>Add workspace</button>
     </div>
   </form>
 </div>

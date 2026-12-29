@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { SessionPool } = require('./session-pool');
-const { CodexClient, codexSpawnSpec } = require('./codex-client');
+const { CodexClient, codexSpawnSpec, ACTION_INSTRUCTIONS, QUESTION_INSTRUCTIONS, COMPLETION_INSTRUCTIONS } = require('./codex-client');
 const { nativeModel } = require('./codex-models');
 const { routedModelId } = require('../shared/codex-tool-model');
 const { CodexSession, PERMISSIONS } = require('./codex-session');
@@ -22,6 +22,8 @@ const weeklyProbe = require('./codex-weekly-probe');
 const { getDiscussionLaunch, buildDiscussionSpec, assertDiscussionPoolAccess } = require('./discussions/native-launch');
 const { locateRuntime } = require('../main/runtime-manager');
 const { withSessionAffinity } = require('../api/session-affinity');
+const { isSshWorkspace } = require('./ssh-workspaces');
+const { remoteCodexSpec } = require('./ssh-codex');
 
 const MAX_TIMER_MS = 0x7fffffff;
 
@@ -141,6 +143,22 @@ function createCodex({ dataDir, loadConfig, saveConfig, getRoute, getModels = ()
     return codexSpawnSpec({ runtime, home: target, configHome: home, cwd, allowUserQuestions: true,
       connection, model, route: connection === 'api' ? withSessionAffinity(getRoute(), conversationId) : null, contextWindow: connection === 'api' ? getContextWindow(model) : undefined, env: environment(), proxyUrl: settings().proxyUrl,
       sharedPluginCache: connection === 'api' ? path.join(home, '.tmp') : '' });
+  }
+  async function sshConversation({ workspace, opts, settings: value, conversationId }) {
+    // The remote native process is the Codex app-server itself. Its config
+    // lives under the signed-in SSH account, never in the desktop profile.
+    if (!isSshWorkspace(workspace)) throw new Error('A verified SSH workspace is required');
+    if (value.connection !== 'api') throw new Error('SSH workspaces currently support Codex API conversations only. Switch this conversation to API mode.');
+    if (!value.model) throw new Error('Select a configured model first');
+    const model = modelId(value.model);
+    if (!getModels().includes(model)) throw new Error('No API route is configured for this model');
+    const cwd = String(value.cwd || workspace.remotePath);
+    if (!cwd.startsWith('/') || cwd.includes('..')) throw new Error('SSH conversations require an absolute Linux working directory');
+    const route = withSessionAffinity(getRoute(), conversationId);
+    const remoteHome = '.camellia/codex';
+    return remoteCodexSpec({ workspace, remoteExe: remoteHome + '/runtime/codex', home: remoteHome, route,
+      model, contextWindow: getContextWindow(model), cwd, env: {},
+      developerInstructions: [ACTION_INSTRUCTIONS, QUESTION_INSTRUCTIONS, COMPLETION_INSTRUCTIONS].join('\n\n') });
   }
   function accountState(id = activeId()) {
     const value = accountEntry(id);
@@ -382,8 +400,40 @@ function createCodex({ dataDir, loadConfig, saveConfig, getRoute, getModels = ()
     assertDiscussionPoolAccess(sessions, opts, discussion);
     const current = sessions.get(opts);
     const value = discussion ? { ...discussion.settings } : { ...settings(opts.sessionId), ...opts.settings };
-    const context = opts.cwd ? { cwd: opts.cwd, workspaceId: null } : workspaces.resolveContext(value, opts);
-    const selected = { ...value, cwd: context.cwd };
+    // Shared conversations keep their workspace registry in sharedMeta. Their
+    // SSH workspaces arrive as a descriptor because this engine's own legacy
+    // codexMeta registry does not list them.
+    const remote = !discussion && isSshWorkspace(opts.sshWorkspace) ? opts.sshWorkspace : null;
+    const context = remote
+      ? { workspaceId: remote.id || null, cwd: opts.cwd || remote.remotePath || remote.path, workspaceKind: 'ssh', workspaceHost: remote.host }
+      : workspaces.resolveContext(value, opts);
+    const workspace = remote || context.workspaceId && workspaces.sessionMeta().workspaces.find(item => item.id === context.workspaceId);
+    if (workspace && isSshWorkspace(workspace)) {
+      const target = opts.cwd || context.cwd || workspace.remotePath;
+      if (!target.startsWith('/')) throw new Error('SSH conversations require an absolute Linux working directory');
+      const selectedRemote = { ...value, cwd: target };
+      if (selectedRemote.connection !== 'api') throw new Error('SSH workspaces currently support Codex API conversations only. Switch this conversation to API mode.');
+      if (opts.fork || opts.sessionId && opts.fork) throw new Error('Forking an SSH conversation is not available in this first release');
+      if (!selectedRemote.model) throw new Error('Select a configured model first');
+      selectedRemote.model = modelId(selectedRemote.model);
+      if (!getModels().includes(selectedRemote.model)) throw new Error('No API route is configured for this model');
+      const launch = await sshConversation({ workspace, opts: { ...opts, workspaceId: context.workspaceId },
+        settings: selectedRemote, conversationId: opts.conversationId });
+      if (current && !current.dead && current.opts.workspaceId === context.workspaceId
+          && current.settings?.cwd === target && current.settings?.model === selectedRemote.model) return current;
+      const previousClosed = current?.shutdown();
+      const next = new CodexSession({ gen: ++generation, settings: selectedRemote, opts: { ...opts, workspaceId: context.workspaceId },
+        spec: launch, log, history, usageMeter: null,
+        onEvent: event => { if (sessions.get(opts) === next) onEvent({ ...event, conversationId: opts.conversationId }); },
+        onSessionId: id => {
+          saveConfig({ codexSessionConnections: { ...connections(), [id]: 'api' } });
+          if (!remote) workspaces.recordContext(id, context.workspaceId, target);
+        },
+        onResult: event => { if (!opts.conversationId && sessions.legacy === next) goal.handleResult(event); },
+      });
+      sessions.set(opts, next); next.start(previousClosed); return next;
+    }
+    const selected = { ...value, cwd: opts.cwd || context.cwd };
     opts = { ...opts, workspaceId: context.workspaceId };
     if (selected.cwd === standaloneCwd({})) fs.mkdirSync(selected.cwd, { recursive: true });
     if (!fs.statSync(selected.cwd).isDirectory()) throw new Error('Working directory does not exist: ' + selected.cwd);

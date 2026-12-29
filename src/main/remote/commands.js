@@ -167,6 +167,7 @@ class RemoteCommands {
     if (typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(requestId) || !['send', 'resend', 'stop', 'stop-start', 'stop-background-work', 'approve', 'computer-use', 'create', 'create-workspace', 'delete-workspace', 'rename-workspace', 'configure', 'move', 'archive', 'restore', 'rename', 'pin', 'delete', 'fork', 'switch-engine', 'compact', 'find', 'goal-control', 'task-control', ...QUEUE_ACTIONS, 'subagent-command', 'codex-reset-preview', 'codex-reset-consume'].includes(action) || !validTarget) fail(400, 'Invalid command');
     const fields = ['requestId', 'action', 'instanceId', ...(action === 'move' ? ['workspaceId', 'targetSessionId', 'placement'] : action === 'archive' ? ['conversationId', 'expectedSeq'] : action === 'create-workspace' ? ['name', 'path'] : action === 'configure' ? ['settings', 'expectedSettings'] : action === 'create' ? ['workspaceId', 'engine'] : action === 'send' || action === 'resend' ? ['prompt', 'expectedSeq', ...(payload.editSeq === undefined ? [] : ['editSeq']), ...(payload.image === undefined ? [] : ['image']), ...(payload.images === undefined ? [] : ['images']), ...(payload.conversations === undefined ? [] : ['conversations']), ...(payload.conversationDetails === undefined ? [] : ['conversationDetails'])] : action === 'stop' ? ['runId'] : ['runId', 'approvalId', 'fingerprint', 'allow'])];
     if (managing) fields.splice(3, fields.length - 3, 'targets', ...(action === 'rename' ? ['title'] : action === 'pin' ? ['pinned'] : []));
+    if (action === 'create-workspace' && payload.kind === 'ssh') fields.push('kind', 'host', 'port', 'remotePath');
     if (action === 'delete-workspace') fields.splice(3, fields.length - 3, 'workspaceId', 'expectedName');
     if (action === 'rename-workspace') fields.splice(3, fields.length - 3, 'workspaceId', 'expectedName', 'name');
     if (action === 'restore') fields.splice(3, fields.length - 3, 'conversationId', 'expectedSeq');
@@ -287,9 +288,19 @@ class RemoteCommands {
     }
     if (payload.action === 'create-workspace') {
       this.authorizeWorkspace(deviceId);
-      if (typeof payload.name !== 'string' || !payload.name.trim() || payload.name.length > 200 || /[\x00-\x1f\x7f]/.test(payload.name)
-        || typeof payload.path !== 'string' || !payload.path.trim() || payload.path.length > 1024 || /[\x00-\x1f\x7f]/.test(payload.path)) fail(400, 'Invalid workspace name or computer folder');
-      const result = this.reader.manager.workspaces.metaOp({ op: 'create-workspace', name: payload.name, path: payload.path });
+      const remote = payload.kind === 'ssh';
+      if (remote) {
+        if (typeof payload.host !== 'string' || !payload.host.trim() || payload.host.length > 255
+          || !Number.isSafeInteger(payload.port) || payload.port < 1 || payload.port > 65535
+          || typeof payload.remotePath !== 'string' || !payload.remotePath.startsWith('/') || payload.remotePath.length > 1024
+          || /[\x00-\x1f\x7f]/.test(payload.remotePath)) fail(400, 'Invalid SSH host or remote folder');
+        if (!this.reader.manager.sshWorkspaces) fail(400, 'This desktop does not support SSH workspaces');
+      } else if (typeof payload.path !== 'string' || !payload.path.trim() || payload.path.length > 1024 || /[\x00-\x1f\x7f]/.test(payload.path))
+        fail(400, 'Invalid computer folder');
+      if (typeof payload.name !== 'string' || !payload.name.trim() || payload.name.length > 200 || /[\x00-\x1f\x7f]/.test(payload.name))
+        fail(400, 'Invalid workspace name');
+      const result = this.reader.manager.workspaces.metaOp({ op: 'create-workspace', name: payload.name,
+        ...(remote ? { kind: 'ssh', host: payload.host.trim(), port: payload.port, remotePath: payload.remotePath } : { path: payload.path }) });
       if (!result.ok) fail(400, result.error);
       this.reader.manager.onEvent({ type: 'conversation:workspaces' });
       return { ok: true, state: 'accepted', workspace: { id: result.workspace.id, name: result.workspace.name } };

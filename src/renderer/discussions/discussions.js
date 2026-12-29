@@ -431,14 +431,39 @@ function renderMembers() {
   $('connectionNotice').textContent = t(members.some(p => p.verifying || verifyingMembers.has(p.id))
     ? 'Verifying member connections… You can keep writing.' : 'Some members are unavailable. Open Members for details.');
   $('roster').replaceChildren(...members.map(p => {
-    const card = node('div', 'member-card'), head = node('div', 'member-head'); card.dataset.memberId = p.id;
-    head.append(identityButton(p.id, p.name, p.engine, true));
+    const card = node('div', 'member-card'); card.dataset.memberId = p.id;
+    const head = node('div', 'member-head'); head.append(identityButton(p.id, p.name, p.engine, true));
+    const badges = node('div', 'member-badges');
+    if (group.leadParticipantId === p.id) {
+      const lead = node('span', 'member-lead');
+      lead.append(icon('M3.5 19h17M4 8l4.5 4L12 6l3.5 6L20 8l-1.5 8h-13L4 8z', 'member-lead-icon'), node('span', '', t('Group lead')));
+      badges.append(lead);
+    }
     const engineName = { claude: 'Claude Code', codex: 'Codex CLI', dsh: 'DeepSeek Harness', kimi: 'Kimi Code', antigravity: 'Antigravity', grok: 'Grok Build' }[p.engine] || p.engine;
     const model = node('span', 'member-model', `${engineName} · ${p.connection === 'api' ? 'API' : t('Subscription')} · ${p.model}`); model.title = model.textContent;
     const active = group.deliveries.find(d => d.participantId === p.id && openStatuses.has(d.status));
     const verifying = p.verifying || verifyingMembers.has(p.id);
     const verificationError = verificationErrors.get(p.id) || p.verificationError;
     const label = p.recoveryRequired ? 'Recovery needs verification' : verifying ? 'Verifying connection…' : active ? stateLabels[active.phase || active.status] : p.capability.available ? 'Ready' : p.capability.supported === false ? 'Not supported yet' : verificationError && verificationError !== 'Discussion cancelled' ? 'Connection verification failed' : 'Connection not verified';
+    const state = p.recoveryRequired ? 'error' : verifying ? 'verifying' : active ? 'busy'
+      : p.capability.available ? 'ready' : verificationError && verificationError !== 'Discussion cancelled' ? 'error' : 'idle';
+    const status = node('span', 'member-state', t(label)); status.dataset.state = state;
+    badges.append(status); head.append(badges);
+
+    const info = node('div', 'member-info');
+    info.append(model);
+    const meta = node('div', 'member-meta');
+    if (p.accountLabel) { const account = node('span', 'member-account', p.accountLabel); account.title = p.accountLabel; meta.append(account); }
+    if (p.usage?.total > 0) {
+      const usage = p.usage;
+      meta.append(node('span', 'member-usage',
+        t('{0} tok').replace('{0}', compactTokens(usage.total))
+        + (usage.contextWindow > 0 ? ' · ' + Math.min(100, Math.round(usage.contextUsed / usage.contextWindow * 100)) + '% ctx' : '')
+        + (usage.speed > 0 && active && openStatuses.has(active.status) ? ' · ' + (usage.speed >= 100 ? usage.speed.toFixed(0) : usage.speed.toFixed(1)) + ' tok/s' : '')));
+    }
+    if (meta.childElementCount) info.append(meta);
+    if (!p.capability.available && (verificationError || p.capability.detail)) info.append(node('p', 'member-detail', t(verifying ? p.capability.detail || 'Verifying connection…' : verificationError || p.capability.detail)));
+
     const actions = node('div', 'member-actions');
     if (verifying || !p.capability.available && p.capability.canVerify) {
       const verify = button(t(verifying ? 'Cancel verification' : 'Verify connection'), async () => {
@@ -451,30 +476,21 @@ function renderMembers() {
         } catch (err) { verificationErrors.set(p.id, err.message); }
         finally { verifyingMembers.delete(p.id); if (group) renderMembers(); }
       }, 'btn-secondary');
+      if (!verifying) verify.classList.add('member-action-accent');
       actions.append(verify);
     }
-    if (active) actions.append(button(t('Stop'), () => mutate('stop', { participantId: p.id }), 'btn-secondary danger'));
-    actions.append(button(t(p.canDelegate ? 'Disallow task delegation' : 'Allow task delegation'),
-      () => mutate('set-delegation', { participantId: p.id, canDelegate: !p.canDelegate }), 'btn-secondary'));
-    if (p.canDelegate) {
-      const lead = button(t(group.leadParticipantId === p.id ? 'Group lead' : 'Make group lead'),
-        () => group.leadParticipantId === p.id ? undefined : mutate('set-lead', { participantId: p.id }), 'btn-secondary');
-      lead.disabled = group.leadParticipantId === p.id;
-      actions.append(lead);
-    }
-    actions.append(button(t('Remove'), () => mutate('remove-member', { participantId: p.id })));
-    const account = node('span', 'member-account', p.accountLabel); account.title = p.accountLabel;
-    card.append(head, model, account, node('span', 'member-state', t(label)),
-      ...(group.leadParticipantId === p.id ? [node('span', 'member-lead', t('Group lead'))] : []), actions);
-    if (p.usage?.total > 0) {
-      const usage = p.usage;
-      const metrics = node('span', 'member-usage',
-        t('{0} tok').replace('{0}', compactTokens(usage.total))
-        + (usage.contextWindow > 0 ? ' · ' + Math.min(100, Math.round(usage.contextUsed / usage.contextWindow * 100)) + '% ctx' : '')
-        + (usage.speed > 0 && active && openStatuses.has(active.status) ? ' · ' + (usage.speed >= 100 ? usage.speed.toFixed(0) : usage.speed.toFixed(1)) + ' tok/s' : ''));
-      card.append(metrics);
-    }
-    if (!p.capability.available && (verificationError || p.capability.detail)) card.append(node('p', 'dialog-note', t(verifying ? p.capability.detail || 'Verifying connection…' : verificationError || p.capability.detail)));
+    if (active) actions.append(button(t('Stop'), () => mutate('stop', { participantId: p.id }), 'btn-secondary danger member-action-stop'));
+    const delegate = button(t(p.canDelegate ? 'Disallow task delegation' : 'Allow task delegation'),
+      () => mutate('set-delegation', { participantId: p.id, canDelegate: !p.canDelegate }), 'btn-secondary');
+    delegate.classList.add('member-action-toggle'); delegate.dataset.on = String(Boolean(p.canDelegate));
+    actions.append(delegate);
+    if (p.canDelegate && group.leadParticipantId !== p.id) actions.append(button(t('Make group lead'),
+      () => mutate('set-lead', { participantId: p.id }), 'btn-secondary member-action-lead'));
+    const remove = button(t('Remove'), () => mutate('remove-member', { participantId: p.id }));
+    remove.classList.add('member-remove');
+    actions.append(remove);
+
+    card.append(head, info, actions);
     return card;
   }));
   $('mentions').replaceChildren(...members.map(p => {

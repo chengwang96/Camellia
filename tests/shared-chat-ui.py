@@ -379,17 +379,24 @@ with sync_playwright() as p:
     page.wait_for_function('uiReady')
     page.evaluate("""() => {
       const attachments = [
-        {name:'mobile-photo.png', path:'D:/Fixture/remote/device-attachments/photo.png', isImage:true, size:12},
-        {name:'mobile-notes.txt', path:'D:/Fixture/remote/device-attachments/notes.txt', isImage:false, size:18},
+        {name:'mobile-photo.png', isImage:true, size:12},
+        {name:'mobile-notes.txt', isImage:false, size:18},
       ];
-      window.openedRemote = [];
-      const preview = window.dshDesktop.previewFile;
-      window.dshDesktop.previewFile = async path => { window.openedRemote.push(path); return preview(path); };
+      // Production history rows carry `attachedFiles` names, not host paths.
+      // Exercise that real metadata path so the tray cannot depend on paths.
       receiveEvent({type:'conversation:started', session_id:'mobile-remote', engine:'codex', runId:91,
-        displayText:'Please review these attachments.', prompt:'Please review these attachments.', attachments, userSeq:1});
+        displayText:'Please review these attachments.', prompt:'Please review these attachments.',
+        attachments, userSeq:1});
     }""")
     remote = page.locator('#chat .msg-user').last
-    expect(remote.locator('.attchips, .attchip-inline')).to_have_count(0)
+    # A phone's prompt usually has no inline attachment numbers. Its two
+    # attachments must still be visible on the desktop.
+    expect(remote.locator('.message-attachments .attchip')).to_have_count(2)
+    assert page.evaluate('''() => {
+      const row = document.querySelector('#chat .msg-user');
+      const chips = [...row.querySelectorAll('.message-attachments .attchip-name')];
+      return chips.map(chip => chip.textContent).join(',') === 'mobile-photo.png,mobile-notes.txt';
+    }''')
     assert page.evaluate('document.querySelector("#chat .msg-user").messageData.attachments.length') == 2
     page.close()
     # Long live snapshots reveal saved history before replay finishes, preserve

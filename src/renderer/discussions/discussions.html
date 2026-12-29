@@ -126,11 +126,16 @@
     <p id="deleteError" class="ws-error" role="alert"></p>
     <div class="perm-actions"><button id="deleteCancel" type="button" data-close="deleteDialog" class="perm-deny" data-i18n>Cancel</button><button id="deleteConfirm" type="button" class="perm-allow danger" data-i18n>Delete permanently</button></div>
   </dialog>
-  <dialog id="membersPanel" class="switch-dialog discussion-dialog" aria-labelledby="membersTitle">
-    <div class="discussion-dialog-heading"><h2 id="membersTitle" data-i18n>Group members</h2><button type="button" class="settings-close" data-close="membersPanel" aria-label="Close" data-i18n-attrs="aria-label">×</button></div>
-    <p class="dialog-note" data-i18n>One topic. Up to four perspectives.</p>
-    <div id="roster"></div>
-    <p id="noMembers" class="dialog-note" data-i18n>Add members using the Add member button above the conversation.</p>
+  <dialog id="membersPanel" class="switch-dialog discussion-dialog members-panel" aria-labelledby="membersTitle">
+    <header class="members-panel-head">
+      <div class="members-panel-heading">
+        <h2 id="membersTitle" data-i18n>Group members</h2>
+        <p class="members-panel-subtitle" data-i18n>One topic. Up to four perspectives.</p>
+      </div>
+      <button type="button" class="members-panel-close" data-close="membersPanel" aria-label="Close" data-i18n-attrs="aria-label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+    </header>
+    <div id="roster" class="member-roster"></div>
+    <p id="noMembers" class="dialog-note members-panel-empty" data-i18n>Add members using the Add member button above the conversation.</p>
   </dialog>
   <dialog id="groupDialog" class="switch-dialog discussion-dialog" aria-labelledby="groupDialogTitle">
 <form id="createForm"><h2 id="groupDialogTitle" data-i18n>New discussion</h2><div class="ws-field"><label for="title" data-i18n>Discussion topic</label><input id="title" maxlength="120" required autocomplete="off" placeholder="For example: review the research plan" data-i18n-attrs="placeholder"></div><div class="ws-field"><label for="templateSelect" data-i18n>Use template</label><select id="templateSelect"><option value="" data-i18n>No template</option></select></div><p id="createError" class="dialog-note" role="alert"></p><div class="dialog-actions"><button type="button" data-close="groupDialog" class="btn-secondary" data-i18n>Cancel</button><button class="btn-primary" type="submit" data-i18n>Create group</button></div></form>

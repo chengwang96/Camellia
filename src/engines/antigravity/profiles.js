@@ -57,6 +57,24 @@ function createProfile({ dataDir, id = 'default', legacy = false, userHome = os.
   };
 }
 
+function memberProfile({ root, runtimeId }) {
+  if (typeof runtimeId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(runtimeId))
+    throw new Error('Invalid discussion member runtime id');
+  const home = path.resolve(root, 'native-antigravity', runtimeId);
+  const relative = path.relative(path.resolve(root), home);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Invalid discussion member storage path');
+  const geminiRoot = path.join(home, 'profile', '.gemini');
+  const appDataDir = path.join(geminiRoot, 'antigravity-cli');
+  return {
+    id: runtimeId, mode: 'member', managed: true, home, geminiRoot, appDataDir,
+    member: true, settingsShared: false,
+    settingsFile: path.join(appDataDir, 'settings.json'),
+    tokenFile: path.join(appDataDir, 'antigravity-oauth-token'),
+    conversationsDir: path.join(appDataDir, 'conversations'),
+    configDir: path.join(geminiRoot, 'config'),
+  };
+}
+
 function prepareProfile(profile) {
   fs.mkdirSync(profile.home, { recursive: true });
   if (profile.managed) fs.mkdirSync(profile.geminiRoot, { recursive: true });
@@ -88,6 +106,7 @@ module.exports = {
   supportsIsolatedProfiles,
   accountHome,
   createProfile,
+  memberProfile,
   prepareProfile,
   cliProfileArgs,
   cliProfileEnv,

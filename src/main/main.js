@@ -19,6 +19,7 @@ const { createComputerUse, installCuaRuntime } = require('../engines/computer-us
 const conversationEventFilter = new (require('./conversation-event-filter').ConversationEventFilter)();
 const { startApiRouter } = require('../api/api-router.js');
 const routerConfig = require('../api/api-router-config.js');
+const sshWorkspaces = require('../engines/ssh-workspaces');
 const { createCompactionSummarizer } = require('../api/compaction-summarizer.js');
 const { ClaudeSession } = require('../engines/claude-session.js');
 const { ClaudeHistory, validSessionId } = require('../engines/claude-history.js');
@@ -548,6 +549,73 @@ function anyRuntimeUpdating() { return Object.keys(ENGINES).some(engine => runti
 function assertRuntimeAvailable(engine) {
   if (migrationBlocksEngines) throw new Error('Wait for the data transfer to finish before starting an engine');
   if (runtimeUpdatesService?.isUpdating(engine)) throw new Error(`${ENGINES[engine]?.name || engine} is updating. Try again when the update finishes.`);
+}
+function sshHostExecutable() {
+  return require('../engines/ssh-codex').findSystemSsh();
+}
+function sshWorkspaceConfig(value) {
+  return sshWorkspaces.normalizeSshWorkspace(value);
+}
+function assertSshEngine(engine) {
+  if (engine !== 'codex') throw new Error('SSH workspaces currently support Codex API conversations only');
+}
+async function inspectSshHost(payload = {}) {
+  const executable = sshHostExecutable();
+  if (!executable) throw new Error('OpenSSH was not found. Install the Windows OpenSSH Client or OpenSSH on macOS.');
+  assertSshEngine(payload.engine || 'codex');
+  const workspace = sshWorkspaceConfig({ ...payload, remotePath: payload.remotePath || payload.path || '/' });
+  return { ok: true, host: await sshWorkspaces.probeSsh(executable, workspace) };
+}
+async function browseSshHost(payload = {}) {
+  const executable = sshHostExecutable();
+  if (!executable) throw new Error('OpenSSH was not found. Install the Windows OpenSSH Client or OpenSSH on macOS.');
+  assertSshEngine(payload.engine || 'codex');
+  const workspace = sshWorkspaceConfig({ ...payload, remotePath: payload.remotePath || payload.path || '/' });
+  const listing = await sshWorkspaces.listRemoteDirectories(executable, workspace, payload.folder || workspace.remotePath);
+  return { ok: true, ...listing };
+}
+async function installSshCodex(payload = {}) {
+  assertSshEngine(payload.engine || 'codex');
+  const executable = sshHostExecutable();
+  if (!executable) throw new Error('OpenSSH was not found. Install the Windows OpenSSH Client or OpenSSH on macOS.');
+  const workspace = sshWorkspaceConfig(payload);
+  const version = require('../../runtimes/codex/package.json').dependencies['@openai/codex'];
+  // The pinned Linux archive is downloaded from the same registry as the
+  // desktop runtime, then staged through the authenticated SSH channel.
+  const root = PACKAGED ? process.resourcesPath : APP_ROOT;
+  const archive = path.join(root, 'runtimes', 'codex', 'linux-x64.tgz');
+  let packageFile = archive;
+  if (!fs.existsSync(packageFile)) {
+    const prepared = await prepareSshRuntimeForInstall(workspace);
+    packageFile = prepared;
+  }
+  const installed = await sshWorkspaces.installRemoteCodex(executable, workspace, { packageFile, version });
+  return { ok: true, host: workspace, executable: installed.stdout.trim() };
+}
+async function prepareSshRuntimeForInstall(workspace) {
+  const dir = path.join(app.getPath('userData'), 'ssh-runtime');
+  const target = path.join(dir, 'codex-linux-x64.tgz');
+  if (fs.existsSync(target)) return target;
+  fs.mkdirSync(dir, { recursive: true });
+  const version = require('../../runtimes/codex/package.json').dependencies['@openai/codex'];
+  const connection = require('./download-network').createDownloadConnection(loadConfig().downloadProxy);
+  try {
+    const npm = detectNpmCli(detectNode());
+    if (!npm) throw new Error('npm is unavailable; run npm run prepare:ssh-runtime on this installation');
+    const { run } = require('./runtime-manager');
+    await run(detectNode(), [npm, 'pack', `@openai/codex@${version}-linux-x64`, '--pack-destination', dir],
+      { cwd: dir, env: { ...connection.env, npm_config_update_notifier: 'false' } }, text => log('[ssh-runtime] ' + text));
+    const packed = fs.readdirSync(dir).find(name => name.startsWith(`openai-codex-${version}-linux-x64`) && name.endsWith('.tgz'));
+    if (!packed) throw new Error('npm did not produce the Linux Codex archive');
+    const archive = path.join(dir, packed);
+    const lockRoot = PACKAGED ? process.resourcesPath : APP_ROOT;
+    const lock = JSON.parse(fs.readFileSync(path.join(lockRoot, 'runtimes/codex/package-lock.json'), 'utf8'));
+    const integrity = lock.packages?.['node_modules/@openai/codex-linux-x64']?.integrity?.replace(/^sha512-/, '');
+    if (integrity && require('node:crypto').createHash('sha512').update(fs.readFileSync(archive)).digest('base64') !== integrity)
+      throw new Error('The downloaded Linux Codex archive did not match the pinned integrity');
+    fs.renameSync(archive, target);
+    return target;
+  } finally { await connection.close?.(); }
 }
 function appUpdates() {
   if (!appUpdatesService) {
@@ -1523,6 +1591,7 @@ discussionBoundary = require('../engines/discussions/native-boundary').createDis
   managedNative: () => productionDiscussions().inventory(),
   nativeStorage: () => productionDiscussions().nativeStorage(),
   ordinaryNativeSeparate: input => productionDiscussions().ordinaryStorageSeparate(input),
+  inspectAntigravity: ids => productionDiscussions().inspectAntigravity(ids),
   drivers: {
     claude: { sessions: claudeSessions, history: claudeHistory }, kimi: { sessions: kimiSessions, history: kimiHistory },
     codex, antigravity, dsh: dshChat, grok: grokChat,
@@ -1656,8 +1725,12 @@ sharedConversations = new SharedConversations({ dir: path.join(app.getPath('user
     grok: { ...grokChat, subscriptionAccounts: () => grokAccount.state(),
       nativeEditing: () => nativeEditingSupported('grok', runtimes().locate('grok')?.version) },
   },
-  prepare: async (engine, settings) => {
+  prepare: async (engine, settings, context = {}) => {
     assertRuntimeAvailable(engine);
+    if (context.workspaceKind === 'ssh') {
+      if (engine !== 'codex') throw new Error('SSH workspaces currently support Codex API conversations only');
+      return;
+    }
     if (engine !== 'dsh' || !configuredDshBin()) await runtimes().ensure(engine, settings?.connection);
   },
   onEvent: event => {
@@ -4107,6 +4180,18 @@ if (!gotSingleInstanceLock) {
     };
     const result = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options);
     return result.canceled ? { canceled: true } : { canceled: false, path: result.filePaths[0] || '' };
+  });
+  ipcMain.handle('dsh:ssh-workspace-probe', async (_event, payload) => {
+    try { return await inspectSshHost(payload); }
+    catch (error) { return { ok: false, error: error.message }; }
+  });
+  ipcMain.handle('dsh:ssh-workspace-browse', async (_event, payload) => {
+    try { return await browseSshHost(payload); }
+    catch (error) { return { ok: false, error: error.message }; }
+  });
+  ipcMain.handle('dsh:ssh-workspace-install', async (_event, payload) => {
+    try { return await installSshCodex(payload); }
+    catch (error) { return { ok: false, error: error.message }; }
   });
 
   // Multi-select attachment picker for the Claude Code input area.

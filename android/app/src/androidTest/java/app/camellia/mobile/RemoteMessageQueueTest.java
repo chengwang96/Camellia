@@ -30,12 +30,15 @@ public class RemoteMessageQueueTest extends InstrumentationTestCase {
     private View view(String tag) {
         View found = activity.getWindow().getDecorView().findViewWithTag(tag);
         if (found != null) return found;
-        try {
-            Object dialog = field("queueDialog");
-            if (dialog instanceof android.app.Dialog) {
-                return ((android.app.Dialog) dialog).getWindow().getDecorView().findViewWithTag(tag);
-            }
-        } catch (Exception ignored) { }
+        for (String name : new String[]{"queueDialog", "workDialog"}) {
+            try {
+                Object dialog = field(name);
+                if (dialog instanceof android.app.Dialog) {
+                    View view = ((android.app.Dialog) dialog).getWindow().getDecorView().findViewWithTag(tag);
+                    if (view != null) return view;
+                }
+            } catch (Exception ignored) { }
+        }
         return null;
     }
     private void openQueueSheet() {
@@ -46,6 +49,7 @@ public class RemoteMessageQueueTest extends InstrumentationTestCase {
         });
         getInstrumentation().waitForIdleSync();
     }
+
     private EditText input() throws Exception { return (EditText) field("composer"); }
     private JSONObject entry(String key, String state) throws Exception {
         return new JSONObject().put("id", key).put("text", key.equals("one") ? "完成后整理测试结果，并保留附件" : "再检查移动端的队列交互")
@@ -165,7 +169,7 @@ public class RemoteMessageQueueTest extends InstrumentationTestCase {
         });
     }
 
-    public void testQueuePreview() throws Exception {
+    public void testQueueSheetOpenedFromTrayKeepsActionsInsetAndSeparated() throws Exception {
         ui(() -> {
             snapshot(true, true, new JSONArray().put(entry("one", "queued")).put(entry("two", "queued")), 3);
             assertNull("Queue status belongs in the tray, without a duplicate summary row", view("remoteWorkSummary"));
@@ -208,6 +212,22 @@ public class RemoteMessageQueueTest extends InstrumentationTestCase {
                 assertTrue("Action label must fit on narrow screens", action.getPaint().measureText(action.getText().toString())
                     <= action.getWidth() - action.getPaddingLeft() - action.getPaddingRight());
             }
+            // The three actions share one inset row; keep clear air between
+            // their 44dp targets instead of letting them touch the card edge.
+            TextView edit = (TextView) view("remoteQueueEdit:one");
+            TextView steer = (TextView) view("remoteQueueSteer:one");
+            TextView remove = (TextView) view("remoteQueueRemove:one");
+            assertTrue(edit.getGlobalVisibleRect(bounds)); int editRight = bounds.right;
+            assertTrue(steer.getGlobalVisibleRect(bounds)); int steerLeft = bounds.left;
+            int steerRight = bounds.right;
+            assertTrue(remove.getGlobalVisibleRect(bounds)); int removeLeft = bounds.left;
+            float density = activity.getResources().getDisplayMetrics().density;
+            assertTrue("Edit and Insert must not touch", steerLeft - editRight >= Math.round(6 * density));
+            assertTrue("Insert and Remove must not touch", removeLeft - steerRight >= Math.round(6 * density));
+            View card = view("remoteQueue:one");
+            assertTrue(card.getGlobalVisibleRect(bounds)); int cardInnerRight = bounds.right - card.getPaddingRight();
+            assertTrue(remove.getGlobalVisibleRect(bounds));
+            assertTrue("Queue actions must stay inset from the card", cardInnerRight - bounds.right >= Math.round(4 * density));
         });
         android.os.SystemClock.sleep(2200);
         getInstrumentation().waitForIdleSync();
@@ -384,5 +404,39 @@ public class RemoteMessageQueueTest extends InstrumentationTestCase {
         try (java.io.FileOutputStream output = new java.io.FileOutputStream(target)) { screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output); }
         screenshot.recycle();
         assertTrue(accessibleText("取消").performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK));
+    }
+
+    public void testWorkStatusQueueHandoffKeepsActionRowClear() throws Exception {
+        ui(() -> {
+            JSONArray queue = new JSONArray().put(entry("one", "queued"));
+            snapshot(true, true, queue, 3);
+            field("connected", true); field("controlAllowed", true);
+            invoke("updateControls");
+            invoke("showWorkSheet");
+        });
+        android.os.SystemClock.sleep(500);
+        getInstrumentation().waitForIdleSync();
+        assertNotNull("Work status must show queued messages", view("remoteQueueManage"));
+        ui(() -> view("remoteQueueManage").performClick());
+        android.os.SystemClock.sleep(500);
+        getInstrumentation().waitForIdleSync();
+        ui(() -> {
+            assertNotNull("Work status must open the full send queue", view("queueSheet"));
+            assertNotNull("The queued message must remain visible", view("remoteQueue:one"));
+            View edit = view("remoteQueueEdit:one");
+            View steer = view("remoteQueueSteer:one");
+            View remove = view("remoteQueueRemove:one");
+            assertNotNull(edit); assertNotNull(steer); assertNotNull(remove);
+            android.graphics.Rect bounds = new android.graphics.Rect();
+            assertTrue(edit.getGlobalVisibleRect(bounds)); int editRight = bounds.right;
+            assertTrue(steer.getGlobalVisibleRect(bounds)); int steerLeft = bounds.left;
+            int steerRight = bounds.right;
+            assertTrue(remove.getGlobalVisibleRect(bounds)); int removeLeft = bounds.left;
+            float density = activity.getResources().getDisplayMetrics().density;
+            assertTrue("Work-status and tray views must share the same inset action row",
+                steerLeft - editRight >= Math.round(6 * density));
+            assertTrue("Work-status and tray views must share the same action gaps",
+                removeLeft - steerRight >= Math.round(6 * density));
+        });
     }
 }

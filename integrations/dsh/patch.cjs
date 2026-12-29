@@ -2,9 +2,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const patchClientPerformance = require('./client-performance.cjs');
-const settingsVersions = ['0.1.5-rc.2', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.2-rc.1', '0.2.2-rc.5', '0.3.0-rc.2', '0.3.0-rc.3'];
-const modernVersions = ['0.2.0-rc.2', '0.2.1-rc.2', '0.2.2-rc.1', '0.2.2-rc.5', '0.3.0-rc.2', '0.3.0-rc.3'];
-const groupedVersions = ['0.3.0-rc.2', '0.3.0-rc.3'];
+const settingsVersions = ['0.1.5-rc.2', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.2-rc.1', '0.2.2-rc.5', '0.3.0-rc.2', '0.3.0-rc.3', '0.4.0-rc.2'];
+const modernVersions = ['0.2.0-rc.2', '0.2.1-rc.2', '0.2.2-rc.1', '0.2.2-rc.5', '0.3.0-rc.2', '0.3.0-rc.3', '0.4.0-rc.2'];
+const groupedVersions = ['0.3.0-rc.2', '0.3.0-rc.3', '0.4.0-rc.2'];
 
 function replaceOnce(source, pattern, replacement, message) {
   if (typeof pattern === 'string') {

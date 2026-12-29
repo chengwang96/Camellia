@@ -24,6 +24,7 @@ const { getDiscussionLaunch, buildDiscussionSpec, assertDiscussionPoolAccess } =
 const { locateRuntime } = require('../main/runtime-manager');
 const { harnessThinkingRoute } = require('../api/harness-thinking');
 const { withSessionAffinity } = require('../api/session-affinity');
+const { repairPermissions } = require('./antigravity/permission-repair');
 
 function antigravitySpawnSpec({ runtime, home, route, config = {}, env, python, executionPolicy, thinkingBudget }) {
   // Explicit main-process launch input, never a native settings/permission-mode
@@ -44,7 +45,7 @@ function antigravitySpawnSpec({ runtime, home, route, config = {}, env, python, 
 }
 
 function subscriptionSpawnSpec({ runtime, home, env, proxyUrl, model = '', effort = '', literalInput = false, discussion = false, skipPermissions = false,
-  profile = null, accountId = '' }) {
+  profile = null, accountId = '', noServer = false }) {
   // Discussion/context inputs must remain text. This prevents native slash
   // expansion only; it is not a tool or extension execution policy.
   if (typeof literalInput !== 'boolean') throw new Error('Unverified Antigravity CLI literal input');
@@ -52,7 +53,8 @@ function subscriptionSpawnSpec({ runtime, home, env, proxyUrl, model = '', effor
   return { args: [path.join(__dirname, 'antigravity/cli-bridge.cjs').replace(/app\.asar([\\/])/, 'app.asar.unpacked$1')], modeEngine: 'antigravity',
     nativeSubagentEvents: !discussion, nativeChildControl: !discussion, applyThinking: false, prepareTimeout: 65000, env: {
     ...subscriptionEnvironment(cliProfileEnv(profile, env), proxyUrl), CAMELLIA_ANTIGRAVITY_CLI: JSON.stringify({ exe: runtime.file, home, model, effort,
-      ...(profile ? { accountId, ...(profile.managed ? { geminiRoot: profile.geminiRoot, forceFileToken: true } : {}) } : {}),
+      ...(profile ? { accountId, ...(profile.managed ? { geminiRoot: profile.geminiRoot, forceFileToken: true } : {}),
+        ...(noServer ? { noServer: true } : {}) } : {}),
       ...(literalInput ? { literalInput: true } : {}), ...(discussion ? { discussion: true } : {}), ...(skipPermissions ? { skipPermissions: true } : {}) }),
   } };
 }
@@ -518,10 +520,15 @@ function createAntigravity({ dataDir, cliSettingsFile, node, openLogin, loadConf
     'goal-get': () => ({ ok: true, goal: goal.view() }), 'goal-start': payload => goal.start(payload),
     'goal-pause': () => goal.setPhase('paused'), 'goal-resume': () => goal.resume(),
     'goal-complete': () => goal.setPhase('complete'), 'goal-clear': () => goal.clear({ interrupt: false }),
+    // Older releases could leave a Camellia-authored deny list in a CLI
+    // settings file, which blocks every tool regardless of the conversation's
+    // permission level. Preview by default; only an explicit apply writes.
+    'permission-repair': payload => repairPermissions({ dataDir, cliSettingsFile, apply: payload?.apply === true }),
   };
   return { get session() { return sessions.legacy; }, home, goal, settings, saveSettings, handlers, ensureSession, forkNative, history, sessions, workspaces,
     accountState, accountStateFor, accountPool: account, profileMode, nativeEpoch,
     accountProfileFor: id => profileFor({ id: id || account.activeId() }),
+    refreshAccount: id => account.service(id || account.activeId()).refresh(),
     activeProfileSettingsFile: () => account.service().profile.settingsFile,
     subscriptionSessionTools: () => {
       try { return supportsSessionMcp(runtimes().locate('antigravity', 'subscription')); }

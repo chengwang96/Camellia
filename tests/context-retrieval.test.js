@@ -115,6 +115,32 @@ test('context tool schemas require the current turn token and reject unknown fie
   assert.throws(() => validateTool('camellia_context_expand', { run_token: 'turn-token', unexpected: true }), /Unexpected argument/);
 });
 
+test('a native cursor does not extend a missing-notice summary over later turns', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-context-native-cursor-'));
+  t.after(() => removeTree(root));
+  const history = new ConversationHistory(root);
+  const summary = path.join(root, 'summary.md');
+  fs.writeFileSync(summary, '# Compacted context\n\nOlder turns only.\n');
+  const conversation = { id: 'conversation', currentEngine: 'codex', segments: {} };
+  history.appendAll(conversation.id, [
+    { seq: 1, role: 'user', text: 'Older request' },
+    { seq: 2, role: 'assistant', text: 'Older answer' },
+    { seq: 3, role: 'user', text: 'LATER_NATIVE_REQUEST' },
+    { seq: 4, role: 'assistant', text: 'LATER_NATIVE_REPLY' },
+  ]);
+  conversation.segments.codex = { compactFile: summary, nativeId: 'native-session', cursor: 4, isolated: true };
+  assert.equal(statusFor(history, conversation).blocks.length, 0,
+    'an advanced native cursor is not evidence that the old summary covered these rows');
+  const found = searchFor(history, conversation, 'LATER_NATIVE_REPLY');
+  assert.ok(found.results.some(result => result.source === 'original' && result.seq === 4));
+  const expanded = expandFor(history, conversation, root, { fromSeq: 3, toSeq: 4 });
+  assert.deepEqual(expanded.messages.map(message => message.text), ['LATER_NATIVE_REQUEST', 'LATER_NATIVE_REPLY']);
+  conversation.segments.codex = { compactFile: summary, cursor: 4, isolated: true };
+  const checkpoint = statusFor(history, conversation).blocks[0];
+  assert.equal(checkpoint.kind, 'portable-checkpoint');
+  assert.equal(checkpoint.toSeq, 4, 'an unsent portable binding still recovers its committed summary range');
+});
+
 test('portable block retirement and rewrite are reversible metadata operations', t => {
   const { root, history, conversation, summary } = fixture(t);
   conversation.segments = { codex: { compactFile: summary, cursor: 3, isolated: true } };

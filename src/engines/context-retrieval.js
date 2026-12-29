@@ -91,7 +91,9 @@ function blocksFor(historyStore, conversation) {
     });
     previousSeq = row.seq;
   }
-  if (segment?.compactFile && fs.existsSync(segment.compactFile) && (segment.cursor || 0) > previousSeq
+  // Only an unsent portable binding can use its cursor as summary coverage.
+  // A native cursor may include later turns that the old summary never saw.
+  if (!segment?.nativeId && segment?.compactFile && fs.existsSync(segment.compactFile) && (segment.cursor || 0) > previousSeq
       && !blocks.some(block => block.summaryFile === segment.compactFile)) {
     const summary = fs.readFileSync(segment.compactFile, 'utf8');
     blocks.push({

@@ -36,7 +36,7 @@ are not copied into the child.
 | Grok 1.0.112 | `_x.ai/session/fork`, optionally through `targetPromptIndex`; load the child with its own MCP configuration. |
 | Kimi 2.10.1 | ACP `session/fork` on the connection owning the source lease; close and restore only the child to replace inherited MCP servers. |
 | Antigravity API SDK 0.1.24 | Existing SDK bridge `session/fork`, using its native database snapshot. |
-| DSH 0.2.1-rc.2, 0.2.2-rc.5, 0.3.0-rc.2, 0.3.0-rc.3 | Host event-boundary fork through the bridge below. |
+| DSH 0.2.1-rc.2, 0.2.2-rc.5, 0.3.0-rc.2, 0.3.0-rc.3, 0.4.0-rc.2 | Host event-boundary fork through the bridge below. |
 
 Native branch artifacts are copied into the destination API home where needed.
 Credentials, native goals and queued work are not copied as a substitute for a

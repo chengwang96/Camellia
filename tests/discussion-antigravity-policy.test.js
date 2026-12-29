@@ -62,6 +62,9 @@ test('CLI literal input stays explicit across runtime upgrades', () => {
   assert.equal(ordinary.literalInput, undefined);
   const explicit = JSON.parse(subscriptionSpawnSpec({ ...input, literalInput: true }).env.CAMELLIA_ANTIGRAVITY_CLI);
   assert.equal(explicit.literalInput, true); assert.equal(explicit.executionPolicy, undefined);
+  const noServer = JSON.parse(subscriptionSpawnSpec({ ...input, literalInput: true,
+    profile: { managed: true, geminiRoot: 'C:/fixture-gemini' }, noServer: true }).env.CAMELLIA_ANTIGRAVITY_CLI);
+  assert.equal(noServer.noServer, true);
   for (const version of ['1.2.14', '1.3.5', '99.0.0-next.1']) {
     const current = JSON.parse(subscriptionSpawnSpec({ ...input, runtime: { ...input.runtime, version }, literalInput: true, discussion: true }).env.CAMELLIA_ANTIGRAVITY_CLI);
     assert.equal(current.literalInput, true);

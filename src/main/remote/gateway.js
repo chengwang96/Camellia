@@ -8,6 +8,7 @@ const { isTailscaleIPv4 } = require('./tailscale');
 const { isPrivateIPv4 } = require('./lan');
 const { listArtifacts, openArtifact } = require('./artifacts');
 const { visualizationDocument } = require('./visualizations');
+const { readWorkspaceDirectory } = require('./workspace-browse');
 const { pipeline } = require('node:stream/promises');
 const { MAX_REQUEST } = require('./attachments');
 const { withJsonReadSnapshot } = require('../../shared/json-store');
@@ -245,6 +246,14 @@ class RemoteGateway {
       this.json(response, 200, reply);
       return;
     }
+    if (url.pathname === '/v1/workspace-folders') {
+      if (device.permission !== 'control' || device.allWorkspaces !== true) fail(403, 'Full-device control permission required');
+      if (request.method !== 'GET') fail(405, 'GET required');
+      for (const key of url.searchParams.keys()) if (key !== 'path' || url.searchParams.getAll(key).length !== 1)
+        fail(400, 'Unsupported folder query');
+      this.json(response, 200, readWorkspaceDirectory(url.searchParams.get('path')));
+      return;
+    }
     // Only the authenticated embedded helper can supply the phone's Tailnet IP.
     // Never learn it from forwarded headers on a plain HTTP listener.
     const peer = this.transport && this.transport.mode !== 'lan' ? request.headers['x-camellia-peer'] : request.socket.remoteAddress;
@@ -427,6 +436,7 @@ class RemoteGateway {
   }
   connectionInfo(device) {
     const fullControl = device.permission === 'control' && device.allWorkspaces === true;
+    const canSsh = Boolean(fullControl && this.commands && this.reader.manager.sshWorkspaces);
     const capabilities = this.commands ? ['artifacts', 'attachments', 'expanded-attachments', 'conversation-attachments', 'send', 'stop', 'approve', 'create', 'image', 'multi-image', 'configure', 'move', 'archive', 'restore', 'conversation-actions',
       ...(fullControl ? ['create-workspace', 'delete-workspace', 'rename-workspace'] : [])] : ['artifacts'];
     if (this.apiRoutes && fullControl) capabilities.push('api-keys');
@@ -441,6 +451,8 @@ class RemoteGateway {
     if (this.reader.manager?.visualize) capabilities.push('visualizations');
     if (this.commands && fullControl && this.reader.manager.drivers?.codex?.resetCredits) capabilities.push('codex-reset-credits');
     capabilities.push('list-query', 'workbench-summary', 'history-resume');
+    if (fullControl) capabilities.push('workspace-folder-browse');
+    if (canSsh) capabilities.push('ssh-workspaces');
     const transports = this.transportInfo?.() || null;
     return { protocol: 1, permission: device.permission, capabilities,
       ...(this.computerId ? { computerId: this.computerId } : {}),

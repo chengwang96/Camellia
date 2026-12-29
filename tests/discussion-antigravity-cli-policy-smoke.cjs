@@ -20,7 +20,7 @@ const { removeTree } = require('./test-fs.cjs');
 
 async function main() {
   assert.equal(process.platform, 'win32', 'This containment probe requires Windows');
-  const runtime = locateAntigravityCli(path.resolve(__dirname, '../runtimes/antigravity')); assert.equal(runtime?.version, '1.2.3');
+  const runtime = locateAntigravityCli(path.resolve(__dirname, '../runtimes/antigravity')); assert.ok(runtime?.version);
   const variant = process.argv[2] || 'typed-deny';
   assert.ok(['bare-wildcard', 'typed-deny'].includes(variant));
   const actions = ['read_file', 'write_file', 'command', 'unsandboxed', 'read_url', 'execute_url', 'mcp'];

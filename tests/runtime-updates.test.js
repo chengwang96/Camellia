@@ -306,22 +306,22 @@ test('subscription CLI checks and upgrades use the native release manifest rathe
 });
 
 test('an Antigravity CLI newer than the verified cancellation-compatible release is not offered or installed', async t => {
-  const release = { version: '1.5.28',
-    url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.28-4790387785728000/windows-x64/cli_windows_x64.exe',
+  const release = { version: '1.6.6',
+    url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.6-4790387785728000/windows-x64/cli_windows_x64.exe',
     sha512: 'a'.repeat(128) };
   const registries = await registryFixture(t, { 'antigravity-cli': release });
   const manager = {
-    state: () => [{ id: 'antigravity', mode: 'subscription', version: '1.5.27', status: 'ready' }],
-    locate: () => ({ file: 'x', dir: 'x', version: '1.5.27', mode: 'subscription' }),
+    state: () => [{ id: 'antigravity', mode: 'subscription', version: '1.6.5', status: 'ready' }],
+    locate: () => ({ file: 'x', dir: 'x', version: '1.6.5', mode: 'subscription' }),
   };
   const updates = createRuntimeUpdates({ manager, engines: ENGINES, downloadSettings: direct, registries,
     beforeInstall: async () => assert.fail('An unverified CLI must not stop sessions'),
     cliUpgrade: async () => assert.fail('An unverified CLI must not be installed') });
   const [row] = await updates.check();
-  assert.equal(row.latest, '1.5.28');
+  assert.equal(row.latest, '1.6.6');
   assert.equal(row.updateAvailable, false);
-  assert.match(row.error, /newer than the verified 1\.5\.27/);
-  await assert.rejects(() => updates.update('antigravity'), /newer than the verified 1\.5\.27/);
+  assert.match(row.error, /newer than the verified 1\.6\.5/);
+  await assert.rejects(() => updates.update('antigravity'), /newer than the verified 1\.6\.5/);
 });
 
 test('an unavailable native CLI manifest reports a check failure without stopping the installed engine', async t => {

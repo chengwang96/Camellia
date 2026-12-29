@@ -47,6 +47,15 @@ function finish(error, value) {
 function flushNotices() {
   for (const notice of notices.splice(0)) if (!canceled) update(notice);
 }
+function completedNotification(step, session) {
+  // The CLI emits a completed system_message between a continuation's prior
+  // turn and the new answer. It carries no tool data. Treat only this exact
+  // control shape as a notification; never suppress unknown system events.
+  if (!step || step.step_type !== 'system_message' || step.state !== 'DONE'
+    || !session?.conversationId || step.conversation_id !== session.conversationId) return false;
+  return Number.isSafeInteger(step.step_index) && step.step_index >= 0 && Number.isFinite(step.duration_seconds)
+    && step.duration_seconds >= 0;
+}
 function receive(event) {
   if (event.event === 'init') {
     if (typeof event.conversation_id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(event.conversation_id)
@@ -56,6 +65,7 @@ function receive(event) {
     nativeReady?.resolve({ sessionId: session.id, conversationId: session.conversationId });
   } else if (event.event === 'step_update' && pending) {
     const step = event.step_update;
+    if (completedNotification(step, session)) return;
     if (step.usage) update({ sessionUpdate: 'camellia_usage', stepId: step.step_index, usage: step.usage });
     if (step.step_type === 'agent_response' && step.text_delta) { streamed += step.text_delta; text(step.text_delta); }
     else if (step.step_type !== 'agent_response' && step.step_type !== 'user_input') {
@@ -89,6 +99,7 @@ function startCli() {
   }
   if (config.literalInput) args.push('--disable-slash-commands');
   if (config.discussion) args.push('--agent', 'camellia-discussion');
+  if (config.noServer) args.push('--no-server');
   // The Google base models take their reasoning effort from a separate flag,
   // so the CLI is pinned once at launch and Camellia skips the model
   // config-option it cannot express.

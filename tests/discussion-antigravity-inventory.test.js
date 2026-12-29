@@ -8,6 +8,8 @@ const path = require('node:path');
 const { randomUUID, randomBytes, createHash } = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { readAntigravityNativeInventory } = require('../src/engines/discussions/antigravity-history-inventory');
+const { NativeSessionOwnership } = require('../src/engines/discussions/native-ownership');
+const { projectAntigravityStorage } = require('../src/engines/discussions/native-storage');
 const { removeTree } = require('./test-fs.cjs');
 
 const sdkId = () => randomBytes(16).toString('hex');
@@ -125,6 +127,35 @@ test('explicit sources are required; missing sources are not created and duplica
   const row = h.cli(); h.native(row.storageDir, row.conversationId);
   h.sources.homes.push({ ...h.sources.homes[0] }); h.sources.cliDataDirs.push(h.cliDataDir);
   const result = h.read(); assert.equal(result.bridges.length, 1); assert.equal(result.histories.length, 1);
+});
+
+test('a targeted Antigravity scan reads only the implicated member and leaves unrelated corruption out', t => {
+  const h = fixture(t);
+  const nativeId = 'agy-' + randomUUID(), conversationId = randomUUID();
+  h.native(path.join(h.cliDataDir, 'conversations'), conversationId);
+  const bridge = h.cli(conversationId, nativeId);
+  const unrelated = fixture(t), otherId = 'agy-' + randomUUID();
+  fs.mkdirSync(path.join(unrelated.cliDataDir, 'conversations'), { recursive: true });
+  const corrupt = path.join(unrelated.cliDataDir, 'conversations', randomUUID() + '.db');
+  fs.writeFileSync(corrupt, 'corrupt unrelated database');
+  assert.throws(() => unrelated.read(), /Cannot verify Antigravity database/);
+  const runtimeId = randomUUID();
+  const discussionId = randomUUID(), participantId = randomUUID();
+  const ownerId = `discussion/${discussionId}/${participantId}/1`;
+  const owner = { engine: 'antigravity', runtimeId, nativeId, ownerId,
+    nativeStorage: { connection: 'subscription', storageDir: path.join(h.cliDataDir, 'conversations'), conversationId }, storageVerified: false };
+  const inventory = new NativeSessionOwnership({ readOwners: () => projectAntigravityStorage([owner], {
+    bridges: [{ ...bridge, connection: 'subscription', storageDir: path.join(h.cliDataDir, 'conversations'), databaseVerified: true }],
+    histories: [{ connection: 'subscription', storageDir: path.join(h.cliDataDir, 'conversations'), conversationId }],
+  }), inspect: () => {
+    assert.equal(fs.readFileSync(corrupt, 'utf8'), 'corrupt unrelated database');
+    return readAntigravityNativeInventory(h.sources);
+  } });
+  const lease = inventory.reserve({ engine: 'antigravity', discussionId, participantId,
+    runtimeId, generation: 1, nativeId });
+  assert.deepEqual(inventory.claimNative(lease, nativeId), owner.nativeStorage);
+  inventory.release(lease);
+  assert.equal(bridge.conversationId, conversationId);
 });
 
 test('the same bridge ID in two homes is ambiguous even when its native storage matches', t => {

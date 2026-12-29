@@ -115,16 +115,32 @@ public class NavigationTest extends InstrumentationTestCase {
             getInstrumentation().waitForIdleSync();
             getInstrumentation().runOnMainSync(() -> {
                 try {
-                    invoke(activity, "stopNetwork"); invoke(activity, "createWorkspace"); assertNull(currentDialog(activity));
+                    invoke(activity, "stopNetwork"); invoke(activity, "chooseWorkspaceType"); assertNull(currentDialog(activity));
                     var update = MainActivity.class.getDeclaredMethod("updateCapabilities", JSONObject.class); update.setAccessible(true);
-                    update.invoke(activity, new JSONObject().put("permission", "control").put("capabilities", new org.json.JSONArray().put("create-workspace")));
-                    invoke(activity, "createWorkspace"); android.app.Dialog dialog = currentDialog(activity); assertTrue(dialog.isShowing());
+                    update.invoke(activity, new JSONObject().put("permission", "control").put("capabilities", new org.json.JSONArray().put("create-workspace").put("ssh-workspaces")));
+                    invoke(activity, "chooseWorkspaceType"); android.app.Dialog chooser = currentDialog(activity); assertTrue(chooser.isShowing());
+                    View chooserRoot = chooser.getWindow().getDecorView();
+                    assertNotNull(chooserRoot.findViewWithTag("remoteNewLocalWorkspace"));
+                    assertNotNull(chooserRoot.findViewWithTag("remoteNewSshWorkspace"));
+                    chooserRoot.findViewWithTag("remoteNewLocalWorkspace").performClick();
+                    android.app.Dialog dialog = currentDialog(activity); assertTrue(dialog.isShowing());
                     View root = dialog.getWindow().getDecorView();
                     android.widget.EditText name = root.findViewWithTag("remoteWorkspaceName"), folder = root.findViewWithTag("remoteWorkspacePath");
                     root.findViewWithTag("remoteWorkspaceCreate").performClick(); assertTrue(name.createAccessibilityNodeInfo().isContentInvalid()); assertNull(name.getError()); assertTrue(dialog.isShowing());
                     name.setText("Research"); assertFalse(name.createAccessibilityNodeInfo().isContentInvalid());
                     root.findViewWithTag("remoteWorkspaceCreate").performClick(); assertTrue(folder.createAccessibilityNodeInfo().isContentInvalid()); assertNull(folder.getError()); assertTrue(dialog.isShowing());
                     assertNotNull(findText(root, "Enter the full path of an existing folder on the computer, not this phone.", "填写电脑上已存在文件夹的完整路径，不是手机路径。"));
+                    dialog.dismiss();
+                    invoke(activity, "chooseWorkspaceType"); chooser = currentDialog(activity);
+                    chooser.getWindow().getDecorView().findViewWithTag("remoteNewSshWorkspace").performClick();
+                    dialog = currentDialog(activity); assertTrue(dialog.isShowing());
+                    root = dialog.getWindow().getDecorView();
+                    android.widget.EditText sshHost = root.findViewWithTag("remoteSshHost"), sshPort = root.findViewWithTag("remoteSshPort");
+                    assertNotNull(sshHost); assertNotNull(sshPort);
+                    name = root.findViewWithTag("remoteWorkspaceName"); folder = root.findViewWithTag("remoteWorkspacePath");
+                    name.setText("Remote research"); folder.setText("/data/project");
+                    root.findViewWithTag("remoteWorkspaceCreate").performClick();
+                    assertTrue(sshHost.createAccessibilityNodeInfo().isContentInvalid());
                     dialog.dismiss();
                 } catch (Exception error) { throw new AssertionError(error); }
             });

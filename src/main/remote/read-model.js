@@ -244,7 +244,8 @@ class RemoteReadModel {
     return saved.value;
   }
   workspaces() {
-    return this.manager.workspaces.sessionMeta().workspaces.map(({ id, name }) => ({ id, name }));
+    return this.manager.workspaces.sessionMeta().workspaces.map(({ id, name, kind, host, port }) =>
+      ({ id, name, ...(kind === 'ssh' ? { kind, host, port: Number(port || 22) } : {}) }));
   }
   allowed(device, conversation, meta = this.manager.workspaces.sessionMeta(), includeArchived = false) {
     if (conversation.internal) return false;
@@ -357,7 +358,8 @@ class RemoteReadModel {
   listSnapshot(device) {
     const meta = this.manager.workspaces.sessionMeta();
     const hash = createHash('sha256');
-    hash.update(JSON.stringify(meta.workspaces.filter(workspace => device.allWorkspaces === true || device.workspaceIds.includes(workspace.id)).map(({ id, name }) => ({ id, name }))));
+    hash.update(JSON.stringify(meta.workspaces.filter(workspace => device.allWorkspaces === true || device.workspaceIds.includes(workspace.id)).map(({ id, name, kind, host, port }) =>
+      ({ id, name, ...(kind === 'ssh' ? { kind, host, port: Number(port || 22) } : {}) }))));
     const orders = new Map();
     for (const conversation of this.manager.items.values()) {
       if (this.allowed(device, conversation, meta)) {

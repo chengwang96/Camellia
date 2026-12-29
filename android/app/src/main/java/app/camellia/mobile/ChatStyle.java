@@ -176,6 +176,20 @@ final class ChatStyle {
         return header;
     }
 
+    /**
+     * The conversation list's single creation entry opens a two-row chooser.
+     * Local and SSH workspaces have different forms, so neither path is hidden
+     * behind the other's default.
+     */
+    void addWorkspaceActions(SettingsStyle style, LinearLayout group, Runnable local, Runnable ssh,
+            String localTag, String sshTag) {
+        group.setTag("workspaceTypeMenu");
+        LinearLayout localRow = style.action(group, "新建本地工作区", "选择这台电脑上的文件夹", localTag, false, local);
+        localRow.setTag(localTag);
+        LinearLayout sshRow = style.action(group, "添加 SSH 工作区", "选择 Linux 主机上的目录", sshTag, false, ssh);
+        sshRow.setTag(sshTag);
+    }
+
     ImageButton backButton(String label, Runnable action) {
         ImageButton button = new ImageButton(context); button.setImageDrawable(new LineIcon("back", ink));
         button.setContentDescription(label); button.setTooltipText(label); button.setTag("pageBack");

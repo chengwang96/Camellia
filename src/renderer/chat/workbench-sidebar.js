@@ -5,7 +5,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
   openHistorySession, openDiscussions, forkSession, canFork = () => true, openActionMenu, closePops, noteLocalDelete = () => {} }) {
   const input = $('input');
   let sessionHistory = [], workspaces = [];
-  let renamingWorkspaceId = null, renamingWorkspaceInput = null;
+  let renamingWorkspaceId = null, renamingWorkspaceInput = null, renamingSessionId = null;
   let historyLoadSeq = 0;
   let pagination = {}, limits = {};
   let drag = null, suppressClickUntil = 0, sidebarRenderKey = '';
@@ -79,6 +79,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
     chevron: '<path d="m6 9 6 6 6-6"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    terminal: '<path d="M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/><path d="m6 9 3 3-3 3M13 15h4"/>',
   };
   const SESSION_ENGINE_NAMES = {
     claude: 'Claude Code', codex: 'Codex CLI', dsh: 'DeepSeek Harness',
@@ -153,7 +154,10 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     pathRow.className = 'session-hint-row is-path';
     pathRow.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + SIDEBAR_ICONS.folder + '</svg>';
     const path = document.createElement('span');
-    path.textContent = folder || t('No workspace');
+    const workspace = workspaces.find(item => item.id === workspaceId);
+    path.textContent = workspace?.kind === 'ssh'
+      ? (workspace.host + ':' + folder)
+      : folder || t('No workspace');
     pathRow.append(path);
     card.append(pathRow);
 
@@ -225,7 +229,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
       hasDraft(null), sessionHistory.map(sessionHasDraft)]);
   }
   function renderSessionSidebar(force = false) {
-    if (drag?.active || renamingDiscussionId || renamingWorkspaceId) return;
+    if (drag?.active || renamingDiscussionId || renamingWorkspaceId || renamingSessionId) return;
     const nextKey = currentSidebarKey();
     if (!force && nextKey === sidebarRenderKey) { updateWorkspaceLabel(); return; }
     sidebarRenderKey = nextKey;
@@ -248,7 +252,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
       pinned.forEach((s) => list.appendChild(makeSessionItem(s)));
       appendMore(list, 'pinned');
     }
-    const add = sidebarButton('plus', "Add workspace", () => openWorkspaceDialog());
+    const add = sidebarButton('plus', "Add workspace", (button) => openWorkspaceCreateMenu(button));
     add.id = 'wsCreateBtn';
     appendGroup(list, 'Workspaces', add);
     for (const ws of workspaces) {
@@ -262,7 +266,9 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
       row.tabIndex = 0;
       row.setAttribute('role', 'button');
       row.setAttribute('aria-expanded', String(!ws.collapsed));
-      row.innerHTML = '<span class="ws-chev">' + sidebarIcon('chevron') + '</span>' + sidebarIcon('folder') + '<span class="session-item-text ws-name"></span><span class="ws-count"></span>';
+      row.innerHTML = '<span class="ws-chev">' + sidebarIcon('chevron') + '</span>'
+        + sidebarIcon(ws.kind === 'ssh' ? 'terminal' : 'folder')
+        + '<span class="session-item-text ws-name"></span><span class="ws-count"></span>';
       row.querySelector('.ws-name').textContent = ws.name;
       if (ws.missing) {
         const missing = document.createElement('span');
@@ -309,7 +315,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
       empty.type = 'button';
       empty.dataset.i18n = ''; empty.className = 'ws-create-link';
       empty.textContent = "Add a folder as a workspace";
-      empty.addEventListener('click', () => openWorkspaceDialog());
+      empty.addEventListener('click', (event) => openWorkspaceCreateMenu(empty, { x: event.clientX, y: event.clientY }));
       list.appendChild(empty);
     }
     const standaloneCreate = sidebarButton('plus', "New standalone session", () => void newSession(null));
@@ -468,7 +474,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
           setStatus(error.message);
         }
       } },
-      { label: 'Open in VS Code', disabled: ws.missing || !ws.path, run: async () => {
+      { label: 'Open in VS Code', disabled: ws.missing || !ws.path || ws.kind === 'ssh', run: async () => {
         try {
           const result = await window.dshDesktop.openInVSCode(ws.path);
           if (!result?.ok) throw new Error(result?.error || 'Could not open the workspace in VS Code.');
@@ -478,7 +484,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
         }
       } },
       { label: "Rename workspace", run: () => startWorkspaceRename(ws) },
-      { label: 'Relocate folder…', disabled: contextBusy(), run: () => openWorkspaceDialog(ws, 'relocate') },
+      { label: ws.kind === 'ssh' ? 'Change remote directory…' : 'Relocate folder…', disabled: contextBusy(), run: () => openWorkspaceDialog(ws, 'relocate') },
       { label: "Remove workspace (keep sessions)", disabled: contextBusy(), run: () => removeWorkspace(ws, false) },
       { label: "Remove workspace (archive sessions)", disabled: contextBusy(), run: () => removeWorkspace(ws, true) },
     ]);
@@ -690,7 +696,24 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     openActionMenu(anchor, [
       { label: "No workspace · Standalone session", current: !selected, disabled: contextBusy(), run: () => void assignWorkspace(null) },
       ...workspaces.map((ws) => ({ label: ws.name, title: ws.path, localize: false, current: selected === ws.id, disabled: contextBusy(), run: () => void assignWorkspace(ws.id) })),
-      { label: "Add workspace…", run: () => openWorkspaceDialog() },
+      { label: "Add workspace…", run: () => openWorkspaceCreateMenu(anchor, position) },
+    ], position);
+  }
+  // The workspace plus is a two-way entry point. Keep the two creation forms
+  // separate and let each dialog open in its own mode.
+  function openWorkspaceCreateMenu(anchor, position) {
+    openActionMenu(anchor, [
+      {
+        label: "New local workspace",
+        icon: sidebarIcon('folder'),
+        run: () => openWorkspaceDialog(null, 'create', { kind: 'local' }),
+      },
+      {
+        label: "Add SSH workspace",
+        icon: sidebarIcon('terminal'),
+        separatorBefore: true,
+        run: () => openWorkspaceDialog(null, 'create', { kind: 'ssh' }),
+      },
     ], position);
   }
   async function assignWorkspace(workspaceId) {
@@ -704,6 +727,8 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
 
   let editingWorkspace = null;
   let workspaceDialogMode = 'create';
+  let workspaceDialogKind = 'local';
+  let sshHostVerified = null;
   let workspaceReturnFocus = null;
   function inlineNameField(value, label) {
     const input = document.createElement('input');
@@ -751,6 +776,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
           const res = await chatApi.metaOp({ op: 'rename-workspace', id: ws.id, name: value });
           if (!res.ok) throw new Error(res.error);
           setStatus('Workspace renamed');
+          ws.name = value;
         }
         done = true;
         renamingWorkspaceId = null;
@@ -776,35 +802,106 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     input.focus();
     input.select();
   }
-  function openWorkspaceDialog(ws = null, mode = 'create') {
+  function openWorkspaceDialog(ws = null, mode = 'create', options = {}) {
     closePops();
     editingWorkspace = ws;
     workspaceDialogMode = mode;
+    workspaceDialogKind = ws?.kind === 'ssh' ? 'ssh' : options.kind === 'ssh' ? 'ssh' : 'local';
+    sshHostVerified = ws?.kind === 'ssh' && mode === 'relocate' ? { host: ws.host, port: ws.port || 22 } : null;
     const relocating = mode === 'relocate';
     workspaceReturnFocus = document.activeElement;
-    $('wsDialogTitle').textContent = relocating ? 'Relocate workspace folder' : 'Add workspace';
+    $('wsDialogTitle').textContent = relocating
+      ? 'Relocate workspace folder'
+      : workspaceDialogKind === 'ssh' ? 'Add SSH workspace' : 'New local workspace';
+    $('wsDialogTitle').dataset.i18nSource = $('wsDialogTitle').textContent;
+    $('wsForm').dataset.kind = workspaceDialogKind;
+    setWorkspaceDialogSubtitle();
     $('wsName').value = ws ? ws.name : '';
     $('wsName').disabled = relocating;
     $('wsNameField').hidden = relocating;
-    $('wsPath').value = ws ? ws.path : '';
+    $('wsPath').value = ws ? (ws.remotePath || ws.path) : '';
     $('wsPath').disabled = false;
     $('wsPathField').hidden = false;
-    $('wsHint').hidden = false;
+    $('wsPath').classList.toggle('manual', Boolean(ws));
+    $('wsHost').value = ws?.host || '';
+    $('wsPort').value = String(ws?.port || 22);
+    $('wsHost').disabled = false;
+    $('wsPort').disabled = false;
+    $('wsConnect').disabled = false;
+    $('wsConnect').textContent = 'Connect';
+    $('wsConnect').classList.remove('connected');
+    $('wsSshStatus').textContent = '';
+    $('wsSshStatus').hidden = true;
+    $('wsSshFacts').textContent = '';
+    $('wsSshFacts').hidden = true;
+    $('wsInstallRow').hidden = true;
+    $('wsInstallStatus').textContent = '';
+    $('wsRemoteList').replaceChildren();
+    $('wsRemoteList').hidden = true;
+    $('wsConnectionTitle').hidden = true;
+    updateWorkspaceFolderView();
+    setWorkspaceDialogKind(workspaceDialogKind);
+    updateWorkspaceFolderView();
     $('wsHint').textContent = relocating
       ? 'Choose the renamed or moved folder. Existing conversations will use its new location.'
-      : 'Sessions run in this folder. You can move them out to make them standalone.';
-    $('wsError').textContent = '';
-    $('wsCreate').textContent = relocating ? 'Save' : 'Add';
+      : workspaceDialogKind === 'ssh'
+        ? 'Codex runs on the host. Your SSH keys stay here.'
+        : 'Sessions run in this folder. You can move them out to make them standalone.';
+    $('wsHint').dataset.i18nSource = $('wsHint').textContent;
+    $('wsHint').hidden = false;
+    $('wsError').textContent = ''; $('wsError').hidden = true;
+    $('wsCreate').textContent = relocating ? 'Save changes' : workspaceDialogKind === 'ssh' ? 'Add SSH workspace' : 'Add workspace';
+    $('wsCreate').dataset.i18nSource = relocating ? 'Save changes' : workspaceDialogKind === 'ssh' ? 'Add SSH workspace' : 'Add workspace';
     $('wsMask').classList.add('visible');
-    (relocating ? $('wsPath') : $('wsName')).focus();
+    (workspaceDialogKind === 'ssh' && mode !== 'relocate' ? $('wsHost') : relocating ? $('wsPath') : $('wsName')).focus();
+  }
+  function setWorkspaceDialogSubtitle() {
+    const relocating = workspaceDialogMode === 'relocate';
+    $('wsDialogSubtitle').textContent = relocating
+      ? (workspaceDialogKind === 'ssh' ? 'Choose a new directory on the same Linux host.' : 'Choose the renamed or moved folder.')
+      : workspaceDialogKind === 'ssh' ? 'Connect with OpenSSH, then choose a Linux directory.' : 'Choose a folder on this computer.';
+    $('wsDialogSubtitle').dataset.i18nSource = $('wsDialogSubtitle').textContent;
+  }
+  function setWorkspaceDialogKind(kind) {
+    workspaceDialogKind = kind;
+    $('wsForm').dataset.kind = kind;
+    setWorkspaceDialogSubtitle();
+    $('wsSshField').hidden = kind !== 'ssh' || workspaceDialogMode === 'relocate';
+    $('wsConnectionTitle').hidden = kind !== 'ssh' || workspaceDialogMode === 'relocate';
+    $('wsPathLabel').textContent = kind === 'ssh' ? 'Remote directory' : 'Folder';
+    $('wsPath').placeholder = kind === 'ssh' ? '/data/project' : 'D:\\Code\\…';
+    $('wsPath').setAttribute('aria-label', kind === 'ssh' ? 'Remote directory' : 'Folder');
+    $('wsBrowseLabel').textContent = kind === 'ssh' ? 'Browse the host' : 'Add a local folder';
+    $('wsBrowseLabel').dataset.i18nSource = $('wsBrowseLabel').textContent;
+    $('wsPathPreview').textContent = kind === 'ssh' ? 'Pick a directory on the connected host' : 'Folder contents become project context';
+    updateWorkspaceFolderView();
+    $('wsRemoteList').hidden = true;
+    $('wsHint').textContent = workspaceDialogMode === 'relocate'
+      ? 'Choose the renamed or moved folder. Existing conversations will use its new location.'
+      : kind === 'ssh'
+        ? 'Codex runs on the host. Your SSH keys stay here.'
+        : 'Sessions run in this folder. You can move them out to make them standalone.';
+    $('wsHint').dataset.i18nSource = $('wsHint').textContent;
+    $('wsCreate').textContent = workspaceDialogMode === 'relocate' ? 'Save changes' : kind === 'ssh' ? 'Add SSH workspace' : 'Add workspace';
+    $('wsCreate').dataset.i18nSource = $('wsCreate').textContent;
+  }
+  function updateWorkspaceFolderView() {
+    const path = $('wsPath').value.trim();
+    const local = workspaceDialogKind === 'local';
+    $('wsPathPreview').textContent = path || (local ? 'Folder contents become project context' : 'Pick a directory on the connected host');
+    $('wsPathPreview').dataset.i18nSource = $('wsPathPreview').textContent;
+    if (local) $('wsBrowseLabel').textContent = path ? 'Change local folder' : 'Add a local folder';
+    $('wsBrowseLabel').dataset.i18nSource = $('wsBrowseLabel').textContent;
   }
   function closeWorkspaceDialog() {
     if ($('wsCreate').disabled) return;
     $('wsMask').classList.remove('visible');
+    sshHostVerified = null;
     if (workspaceReturnFocus && workspaceReturnFocus.isConnected) workspaceReturnFocus.focus();
     else $('input').focus();
   }
-  $('wsCancel').addEventListener('click', closeWorkspaceDialog);
+  $('wsClose').addEventListener('click', closeWorkspaceDialog);
+  $('wsCancelFooter').addEventListener('click', closeWorkspaceDialog);
   $('deleteCancel').addEventListener('click', closeDeleteDialog);
   $('deleteMask').addEventListener('click', (e) => { if (e.target === $('deleteMask')) closeDeleteDialog(); });
   $('deleteMask').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); closeDeleteDialog(); } });
@@ -822,24 +919,123 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
   function defaultWorkspaceName() {
     if (!$('wsName').value.trim()) $('wsName').value = $('wsPath').value.trim().replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
   }
-  $('wsPath').addEventListener('change', defaultWorkspaceName);
+  function clearSshVerification() {
+    if (!sshHostVerified) return;
+    sshHostVerified = null;
+    $('wsInstallRow').hidden = true;
+    $('wsInstallStatus').textContent = '';
+    $('wsSshStatus').textContent = '';
+    $('wsSshStatus').hidden = true;
+    $('wsSshFacts').textContent = '';
+    $('wsSshFacts').hidden = true;
+    $('wsHost').disabled = false;
+    $('wsPort').disabled = false;
+    $('wsConnect').disabled = false;
+    $('wsConnect').textContent = 'Connect';
+    $('wsConnect').classList.remove('connected');
+  }
+  $('wsPath').addEventListener('change', () => { defaultWorkspaceName(); updateWorkspaceFolderView(); });
+  $('wsHost').addEventListener('input', clearSshVerification);
+  $('wsPort').addEventListener('input', clearSshVerification);
   $('wsBrowse').addEventListener('click', async () => {
     try {
+      if (workspaceDialogKind === 'ssh') {
+        const host = $('wsHost').value.trim();
+        if (!host) throw new Error('Enter the SSH host first');
+        const folder = $('wsPath').value.trim() || '/';
+        const result = await window.dshDesktop.sshWorkspaceBrowse({ host,
+          port: Number($('wsPort').value) || 22, remotePath: folder, folder });
+        if (!result?.ok) throw new Error(result?.error || 'Could not list the remote directory');
+        $('wsRemoteList').replaceChildren(...(result.directories || []).map(entry => {
+          const button = document.createElement('button');
+          button.type = 'button'; button.className = 'ws-remote-row'; button.textContent = entry.name;
+          button.addEventListener('click', () => {
+            $('wsPath').value = entry.path;
+            $('wsRemoteList').hidden = true;
+            defaultWorkspaceName();
+            updateWorkspaceFolderView();
+          });
+          return button;
+        }));
+        $('wsRemoteList').hidden = false;
+        if (!(result.directories || []).length) $('wsRemoteList').hidden = true;
+        $('wsPath').value = result.path || folder;
+        updateWorkspaceFolderView();
+        return;
+      }
       const res = await window.dshDesktop.pickFile({ kind: 'directory', title: "Choose workspace folder" });
       if (res.canceled) return;
       $('wsPath').value = res.path;
       defaultWorkspaceName();
-    } catch (err) { $('wsError').textContent = err.message; }
+      updateWorkspaceFolderView();
+    } catch (err) { $('wsError').textContent = err.message; $('wsError').hidden = false; }
+  });
+  $('wsConnect').addEventListener('click', async () => {
+    $('wsConnect').disabled = true;
+    $('wsError').textContent = ''; $('wsError').hidden = true;
+    $('wsSshStatus').textContent = 'Connecting…';
+    $('wsSshStatus').hidden = false;
+    $('wsSshFacts').textContent = '';
+    $('wsSshFacts').hidden = true;
+    try {
+      const result = await window.dshDesktop.sshWorkspaceProbe({ host: $('wsHost').value.trim(),
+        port: Number($('wsPort').value) || 22, remotePath: $('wsPath').value.trim() || '/' });
+      if (!result?.ok) throw new Error(result?.error || 'Could not connect to the SSH host');
+      sshHostVerified = { host: result.host.host, port: result.host.port };
+      $('wsSshStatus').textContent = 'Connected';
+      $('wsSshFacts').textContent = [result.host.os, result.host.arch, result.host.home].filter(Boolean).join(' · ');
+      $('wsSshFacts').hidden = !$('wsSshFacts').textContent;
+      $('wsSshStatus').hidden = false;
+      $('wsHost').disabled = true;
+      $('wsPort').disabled = true;
+      $('wsConnect').disabled = false;
+      $('wsConnect').textContent = 'Reconnect';
+      $('wsConnect').classList.add('connected');
+      $('wsInstallRow').hidden = false;
+    } catch (error) {
+      sshHostVerified = null;
+      $('wsSshStatus').textContent = '';
+      $('wsSshStatus').hidden = true;
+      $('wsSshFacts').textContent = '';
+      $('wsSshFacts').hidden = true;
+      $('wsError').textContent = error.message;
+      $('wsError').hidden = false;
+      $('wsConnect').disabled = false;
+      $('wsConnect').textContent = 'Connect';
+      $('wsConnect').classList.remove('connected');
+    }
+  });
+  $('wsInstall').addEventListener('click', async () => {
+    $('wsInstall').disabled = true;
+    $('wsInstallStatus').textContent = 'Installing…';
+    $('wsError').textContent = ''; $('wsError').hidden = true;
+    try {
+      const result = await window.dshDesktop.sshWorkspaceInstall({ host: $('wsHost').value.trim(),
+        port: Number($('wsPort').value) || 22, remotePath: $('wsPath').value.trim() || '/', engine: 'codex' });
+      if (!result?.ok) throw new Error(result?.error || 'Could not install the Codex runtime');
+      $('wsInstallStatus').textContent = 'Codex runtime ready';
+    } catch (error) {
+      $('wsInstallStatus').textContent = '';
+      $('wsError').textContent = error.message;
+      $('wsError').hidden = false;
+    } finally { $('wsInstall').disabled = false; }
   });
   $('wsForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     if ($('wsCreate').disabled) return;
     $('wsCreate').disabled = true;
-    $('wsError').textContent = '';
+    $('wsError').textContent = ''; $('wsError').hidden = true;
     try {
+      if (workspaceDialogKind === 'ssh' && !sshHostVerified) throw new Error('Connect to the SSH host before adding this workspace');
+      const path = $('wsPath').value.trim();
+      if (!path) throw new Error('Choose a folder or enter its full path');
       const payload = workspaceDialogMode === 'relocate'
-        ? { op: 'relocate-workspace', id: editingWorkspace.id, path: $('wsPath').value.trim() }
-        : { op: 'create-workspace', name: $('wsName').value.trim(), path: $('wsPath').value.trim() };
+        ? { op: 'relocate-workspace', id: editingWorkspace.id, path,
+          ...(workspaceDialogKind === 'ssh' ? { kind: 'ssh', host: editingWorkspace.host, port: editingWorkspace.port, remotePath: path } : {}) }
+        : workspaceDialogKind === 'ssh'
+          ? { op: 'create-workspace', kind: 'ssh', name: $('wsName').value.trim(), host: sshHostVerified.host,
+            port: sshHostVerified.port || 22, remotePath: path, path }
+          : { op: 'create-workspace', name: $('wsName').value.trim(), path };
       const res = await chatApi.metaOp(payload);
       if (!res.ok) throw new Error(res.error);
       if (!editingWorkspace && !context.sessionId && !contextBusy()) context.workspaceId = res.workspace.id;
@@ -847,7 +1043,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
       closeWorkspaceDialog();
       await loadSessionHistory();
       setStatus(workspaceDialogMode === 'relocate' ? 'Workspace folder relocated' : "Workspace added");
-    } catch (err) { $('wsError').textContent = err.message; }
+    } catch (err) { $('wsError').textContent = err.message; $('wsError').hidden = false; }
     finally { $('wsCreate').disabled = false; }
   });
   function startInlineRename(item, s) {
@@ -855,6 +1051,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     const inputEl = document.createElement('input');
     inputEl.className = 'session-rename-input';
     inputEl.value = s.title === "(Empty session)" ? '' : s.title;
+    renamingSessionId = s.id;
     titleEl.replaceWith(inputEl);
     inputEl.focus();
     inputEl.select();
@@ -862,11 +1059,13 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     const commit = async (save) => {
       if (done) return;
       done = true;
+      if (renamingSessionId === s.id) renamingSessionId = null;
       if (save) {
         try {
           const res = await chatApi.renameSession({ id: s.id, title: inputEl.value.trim() });
           if (!res.ok) throw new Error(res.error);
           if (context.sessionId === s.id && inputEl.value.trim()) $('headerTitle').textContent = inputEl.value.trim();
+          s.title = inputEl.value.trim();
           setStatus("Session renamed");
         } catch (err) { setStatus(err.message); }
       }

@@ -17,6 +17,8 @@ const { readCodexNativeHistories } = require('./codex-history-inventory');
 const { readJson, readRecoverableJson, writeJson } = require('../../shared/json-store');
 const { kimiCredentialFile, googleDiscussionSpec, extraTextSpec, createTextSession, extraDiscussionDrivers } = require('./text-runtimes');
 const { nativeToolSpec } = require('./tool-runtimes');
+const { memberProfile } = require('../antigravity/profiles');
+const { REFRESH_MARGIN_MS, readAccountToken, credentialLifetime, writeCredential, removeCredential } = require('./antigravity-member-auth');
 const { withSessionAffinity } = require('../../api/session-affinity');
 
 const UUID = /^[0-9a-f-]{36}$/;
@@ -43,7 +45,7 @@ function managedDir(root, ...parts) {
 
 function temporaryFiles(home) {
   const files = [];
-  for (const name of ['auth.json', 'config.toml']) {
+  for (const name of ['auth.json', 'config.toml', 'profile/.gemini/antigravity-cli/antigravity-oauth-token']) {
     const file = path.join(home, name);
     try { if (fs.lstatSync(file).isFile()) files.push(file); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -70,6 +72,7 @@ class DiscussionProduction {
     Object.assign(this, { dataDir, registry, codex, antigravity, runtimes, getRouter, getCatalog, refreshKimi, refreshGrok, log, node, environment });
     this.getNativeConfig = getNativeConfig;
     this.platform = platform;
+    this.refreshes = new Map();
     this.jobs = SUPPORTED_PLATFORMS.includes(platform) ? processJobs(platform) : null;
     this.root = path.join(dataDir, 'discussions'); this.activities = new Map(); this.checks = new Map(); this.closing = false;
     this.verificationFile = path.join(this.root, 'verification-cache', 'connections.json');
@@ -91,6 +94,45 @@ class DiscussionProduction {
       return home;
     });
   }
+  async verifiedAccessToken({ runtimeId, accountRef }) {
+    const account = this.antigravity.accountProfileFor?.(accountRef);
+    if (!account?.tokenFile) throw new Error('Refresh this Google account in Settings before sending.');
+    const source = await this.ensureAccountToken(accountRef);
+    const member = memberProfile({ root: this.root, runtimeId });
+    writeJson(member.settingsFile, { modelProvider: 'antigravity', enableTelemetry: false,
+      permissions: { deny: ['read_file(*)', 'write_file(*)', 'command(*)', 'unsandboxed(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'] },
+      toolPermission: 'request-review', artifactReviewPolicy: 'request-review' });
+    writeCredential(member.tokenFile, source);
+    return member;
+  }
+  async ensureAccountToken(accountRef) {
+    const account = this.antigravity.accountProfileFor?.(accountRef);
+    if (!account?.tokenFile) throw new Error('Refresh this Google account in Settings before sending.');
+    const tokenFile = account.tokenFile;
+    const read = () => readAccountToken(tokenFile);
+    let source = read();
+    if (credentialLifetime(source) >= REFRESH_MARGIN_MS) return source;
+    if (typeof this.antigravity.refreshAccount !== 'function')
+      throw new Error('Refresh this Google account in Settings before sending.');
+    const key = tokenFile;
+    let refresh = this.refreshes.get(key);
+    if (!refresh) {
+      refresh = Promise.resolve().then(async () => {
+        const before = read();
+        if (credentialLifetime(before) >= REFRESH_MARGIN_MS) return before;
+        await this.antigravity.refreshAccount(accountRef);
+        const after = read();
+        if (credentialLifetime(after) < REFRESH_MARGIN_MS)
+          throw new Error('Google sign-in could not be refreshed. Sign in again in Settings.');
+        return after;
+      }).finally(() => { if (this.refreshes.get(key) === refresh) this.refreshes.delete(key); });
+      this.refreshes.set(key, refresh);
+    }
+    source = await refresh;
+    if (credentialLifetime(source) < REFRESH_MARGIN_MS)
+      throw new Error('Google sign-in could not be refreshed. Sign in again in Settings.');
+    return source;
+  }
   inventory() {
     // Live homes are owned by the tracked launch, driver pool and ownership
     // lease. Re-reading their changing SQLite/WAL files would make another
@@ -103,15 +145,25 @@ class DiscussionProduction {
   }
   nativeStorage() {
     const live = [...this.activities.values()].filter(row => row.profile?.engine === 'antigravity' && row.home);
-    const homes = this.nativeHomes('antigravity').filter(home => !live.some(row => row.home === home))
-      .map(home => ({ home, cliDataDir: path.join(home, 'profile/.gemini/antigravity-cli') }));
-    const result = readAntigravityNativeInventory({ homes, cliDataDirs: [], sdkSaveDirs: [] });
+    const result = { bridges: [], histories: [] };
     // Verified after the native prepare handshake, before any model input.
     // The tool-free SDK cannot create/fork other native sessions during a turn.
     for (const row of live) if (row.storageSnapshot) {
       result.bridges.push(...row.storageSnapshot.bridges); result.histories.push(...row.storageSnapshot.histories);
     }
     return result;
+  }
+  memberStorage(home) {
+    return path.join(home, 'profile/.gemini/antigravity-cli');
+  }
+  inspectAntigravity(runtimeIds) {
+    if (!Array.isArray(runtimeIds) || runtimeIds.some(id => !UUID.test(id))) throw new Error('Invalid Antigravity inspection identity');
+    const homes = [...new Set(runtimeIds)].map(runtimeId => {
+      const home = path.join(this.root, 'native-antigravity', runtimeId);
+      if (fs.existsSync(home) && fs.lstatSync(home).isSymbolicLink()) throw new Error('Linked Antigravity member storage');
+      return { home, cliDataDir: this.memberStorage(home) };
+    });
+    return readAntigravityNativeInventory({ homes, cliDataDirs: [], sdkSaveDirs: [] });
   }
   ordinaryStorageSeparate({ nativeId, owners }) {
     if (!this.antigravity) return false;
@@ -124,7 +176,7 @@ class DiscussionProduction {
       const activity = [...this.activities.values()].find(row => row.identity.runtimeId === owner.runtimeId
         && row.profile?.engine === 'antigravity' && row.home);
       if (activity && activity.profile.connection === 'subscription' && /^agy-[0-9a-f-]{36}$/i.test(owner.nativeId))
-        return { connection: 'subscription', storageDir: path.join(activity.home, 'profile/.gemini/antigravity-cli/conversations') };
+        return { connection: 'subscription', storageDir: path.join(this.memberStorage(activity.home), 'conversations') };
       return activity && UUID.test(owner.nativeId) ? { connection: 'api', storageDir: path.join(activity.home, 'sessions', owner.nativeId, 'native') } : null;
     });
     if (storage.some(value => !value || !['api', 'subscription'].includes(value.connection))) return false;
@@ -189,7 +241,7 @@ class DiscussionProduction {
       if (!driver) continue;
       if (this.registry.get(engine)) this.registry.updateRuntime(engine, info);
       else this.registry.register({ engine, driver: { ...driver, ensure: driver.ensureSession || driver.ensure }, runtime: info, policy: {
-        prepare: input => this.prepare(input), verify: input => this.verifySession(input),
+        prepare: input => this.prepare(input), verify: input => this.verifySession(input), beforeDispatch: input => this.beforeDispatch(input),
         confirmStopped: input => this.confirmStopped(input),
       } });
       const adapter = this.registry.get(engine);
@@ -292,6 +344,14 @@ class DiscussionProduction {
         record.route = scope && { ...scope, baseUrl: withSessionAffinity(scope, 'discussion:' + identity.runtimeId).baseUrl };
         if (!record.route) throw new Error('Enable the configured API route before verifying this connection.');
       }
+      let member = null;
+      if (profile.connection === 'subscription' && profile.engine === 'antigravity') {
+        // The account owns sign-in and refresh. A member gets only a copy of
+        // its current access token in its own Gemini profile, never a link to
+        // the account file and never its refresh credential.
+        member = await this.verifiedAccessToken({ runtimeId: identity.runtimeId, accountRef: profile.accountRef });
+        record.credential = member.tokenFile;
+      }
       record.job = await this.jobs.prepare({ identity, journal, signal });
       if (this.closing || signal?.aborted) throw new Error('Discussion cancelled');
       const settings = { model: profile.model, connection: profile.connection,
@@ -305,7 +365,7 @@ class DiscussionProduction {
         // Subscription logins use the resolved subscription proxy rather than
         // the general bridge, whose direct-first attempt can stall Google auth.
         for (const [key, value] of Object.entries(inherited)) if (/^(https?_proxy|all_proxy|no_proxy|CAMELLIA_NETWORK_MODE|CAMELLIA_NETWORK_PROXY|CAMELLIA_SUBSCRIPTION_PROXY|CAMELLIA_KIMI_DIRECT)$/i.test(key)) env[key] = value;
-        const accountProfile = profile.engine === 'antigravity' ? this.antigravity.accountProfileFor?.(profile.accountRef) : null;
+        const accountProfile = profile.engine === 'antigravity' ? member : null;
         const models = profile.engine === 'antigravity' && profile.connection === 'subscription'
           ? (this.antigravity.accountStateFor?.(profile.accountRef) || await this.antigravity.handlers['account-state']()).models : [];
         spec = nativeToolSpec({ runtime, home, cwd, env, node: this.node(), profile, route: record.route, permissionMode,
@@ -318,13 +378,14 @@ class DiscussionProduction {
         if (profile.engine === 'antigravity') {
           if (profile.connection === 'subscription') {
             const account = this.antigravity.accountStateFor?.(profile.accountRef) || await this.antigravity.handlers['account-state']();
+            if (!member) throw new Error('Discussion members require an isolated Antigravity profile.');
             spec = googleDiscussionSpec({ runtime, home, cwd, env, node: this.node(), profile, models: account.models,
-              accountProfile: this.antigravity.accountProfileFor?.(profile.accountRef) });
+              accountProfile: member });
             settings.permissionMode = 'default';
           } else spec = { ...antigravitySpawnSpec({ runtime, home, route: record.route, env, executionPolicy: 'tool-free-v1', thinkingBudget: profile.thinking || '' }), exe: runtime.file, cwd };
         } else spec = extraTextSpec({ runtime, home, cwd, env, node: this.node(), profile, route: record.route });
       }
-      record.accountProfile = profile.engine === 'antigravity' ? this.antigravity.accountProfileFor?.(profile.accountRef) : null;
+      record.accountProfile = profile.engine === 'antigravity' ? member : null;
       spec.env.CAMELLIA_DISCUSSION_HOME = home;
       record.settings = settings;
       return { settings, launch: { spawn: record.job.spawn, buildSpec: ({ runtime: actual }) => {
@@ -341,7 +402,7 @@ class DiscussionProduction {
     if (!record || !isDeepStrictEqual(record.profile, profile) || session.settings.model !== profile.model
       || session.settings.connection !== profile.connection || session.settings.permissionMode !== record.settings.permissionMode) return false;
     if (profile.engine === 'antigravity') record.storageSnapshot = readAntigravityNativeInventory({
-      homes: [{ home, cliDataDir: record.accountProfile?.appDataDir || path.join(home, 'profile/.gemini/antigravity-cli') }],
+      homes: [{ home, cliDataDir: record.accountProfile?.appDataDir || this.memberStorage(home) }],
       cliDataDirs: [], sdkSaveDirs: [] });
     if (profile.connection === 'subscription' && profile.engine === 'codex') {
       const auth = JSON.parse(fs.readFileSync(path.join(record.home, 'auth.json'), 'utf8'));
@@ -354,6 +415,18 @@ class DiscussionProduction {
       if (!auth || (auth.user_id || auth.userId || '') !== record.accountId || session.spec.env.GROK_HOME !== record.home) return false;
     }
     return true;
+  }
+  async beforeDispatch({ identity }) {
+    const record = this.activities.get(identity.deliveryId);
+    if (record?.credential) {
+      removeCredential(record.credential);
+      record.credential = null;
+    }
+    const member = record?.accountProfile;
+    if (member?.tokenFile) {
+      removeCredential(member.tokenFile);
+      if (fs.existsSync(member.tokenFile)) throw new Error('The member token was not released before dispatch');
+    }
   }
   reserveLaunch(identity, verification = false) {
     const journal = verification ? this.checkJournal : this.journal;
@@ -388,8 +461,8 @@ class DiscussionProduction {
       if (temporaryFiles(home).length) throw new Error('Discussion temporary resources were not released');
     }
     if (record.credential) {
-      fs.rmSync(record.credential, { force: true });
-      if (fs.existsSync(record.credential)) throw new Error('Discussion temporary credential was not released');
+      removeCredential(record.credential);
+      record.credential = null;
     }
     this.activities.delete(identity.deliveryId);
     return { ...proof, released: proof?.released === true && (proof.stopped === true) };

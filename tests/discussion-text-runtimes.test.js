@@ -125,14 +125,18 @@ test('Kimi subscriptions use the selected account credential key, including regi
 
 test('Google discussion keeps native subscription auth, selects effort, and has no user extensions or API route', t => {
   const input = setup(t);
+  const member = { geminiRoot: path.join(input.home, 'gemini'), settingsFile: path.join(input.home, 'gemini/antigravity-cli/settings.json'),
+    tokenFile: path.join(input.home, 'gemini/antigravity-cli/antigravity-oauth-token'), settingsShared: false, member: true };
   Object.assign(input.env, { GEMINI_API_KEY: 'must-not-inherit', GOOGLE_API_KEY: 'must-not-inherit' });
   const spec = googleDiscussionSpec({ ...input, runtime: { version: '1.2.3', file: path.join(input.root, 'agy.exe') },
-    profile: { model: 'gemini-test', thinking: '' }, models: [{ id: 'gemini-test', defaultReasoningEffort: 'high', supportedReasoningEfforts: ['low', 'high'] }] });
+    profile: { model: 'gemini-test', thinking: '' }, models: [{ id: 'gemini-test', defaultReasoningEffort: 'high', supportedReasoningEfforts: ['low', 'high'] }],
+    accountProfile: member });
   const config = JSON.parse(spec.env.CAMELLIA_ANTIGRAVITY_CLI);
   assert.equal(config.model, 'gemini-test'); assert.equal(config.effort, 'high');
   assert.equal(config.discussion, true); assert.equal(config.literalInput, true);
+  assert.equal(config.noServer, true);
   assert.equal(spec.env.GEMINI_API_KEY, undefined); assert.equal(spec.env.GOOGLE_API_KEY, undefined);
-  const native = JSON.parse(fs.readFileSync(path.join(input.env.HOME, '.gemini/antigravity-cli/settings.json')));
+  const native = JSON.parse(fs.readFileSync(member.settingsFile));
   assert.equal(native.modelProvider, 'antigravity');
   for (const action of ['read_file', 'write_file', 'command', 'unsandboxed', 'read_url', 'execute_url', 'mcp']) assert.ok(native.permissions.deny.includes(action + '(*)'));
   assert.match(fs.readFileSync(path.join(input.cwd, '.agents/agents/camellia-discussion.md'), 'utf8'), /tools: \[\]/);
@@ -151,8 +155,16 @@ for (const verification of [false, true]) for (const mode of ['auto', 'direct'])
       GEMINI_API_KEY: 'must-not-inherit', CAMELLIA_UNRELATED_SECRET: 'must-not-inherit' };
     const production = new DiscussionProduction({ dataDir: root, node: () => node, environment: () => inherited,
       registry: { get: () => ({}), updateRuntime() {} },
-      antigravity: { ensureSession() {}, handlers: { 'account-state': async () => ({ models: [] }) } },
+      antigravity: { ensureSession() {}, handlers: { 'account-state': async () => ({ models: [] }) },
+        accountProfileFor: () => ({ geminiRoot: path.join(root, 'account-gemini'), settingsFile: path.join(root, 'account-gemini/antigravity-cli/settings.json'),
+          tokenFile: path.join(root, 'account-gemini/antigravity-cli/antigravity-oauth-token'), managed: true }),
+        refreshAccount: async () => {} },
       runtimes: () => ({ locate: engine => engine === 'antigravity' ? runtime : null }), getCatalog: async () => [{ binding: profile }] });
+    const token = 'fixture-only'; const expiry = new Date(Date.now() + 3600000).toISOString();
+    fs.mkdirSync(path.join(root, 'account-gemini/antigravity-cli'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'account-gemini/antigravity-cli/settings.json'), '{"account":"unchanged"}\n');
+    fs.writeFileSync(path.join(root, 'account-gemini/antigravity-cli/antigravity-oauth-token'),
+      JSON.stringify({ auth_method: 'oauth', token: { access_token: token, expiry } }));
     const identity = { runtimeId: randomUUID(), deliveryId: randomUUID(), generation: 1 };
     production.jobs = { prepare: async () => ({ spawn() { assert.fail('Building a launch must not send a prompt'); }, stop: async () => ({ stopped: true }) }) };
     t.after(() => production.confirmStopped({ identity }));
@@ -167,6 +179,13 @@ for (const verification of [false, true]) for (const mode of ['auto', 'direct'])
     assert.equal(spec.env.GEMINI_API_KEY, undefined);
     assert.equal(spec.env.CAMELLIA_UNRELATED_SECRET, undefined);
     assert.equal(spec.env.HOME, path.join(production.root, 'native-antigravity', identity.runtimeId, 'profile'));
+    assert.equal(spec.env.CAMELLIA_DISCUSSION_HOME, path.join(production.root, 'native-antigravity', identity.runtimeId));
+    assert.equal(spec.env.CAMELLIA_ANTIGRAVITY_CLI.includes(path.join(root, 'account-gemini')), false,
+      'The member launch must not point at the account Gemini directory');
+    assert.equal(JSON.parse(spec.env.CAMELLIA_ANTIGRAVITY_CLI).geminiRoot,
+      path.join(production.root, 'native-antigravity', identity.runtimeId, 'profile', '.gemini'));
+    assert.equal(fs.readFileSync(path.join(root, 'account-gemini/antigravity-cli/settings.json'), 'utf8'),
+      '{"account":"unchanged"}\n', 'Preparing a member must not modify the account settings file');
     assert.equal(inherited.HTTPS_PROXY, proxy, 'Preparing a member must not change the parent network route');
   });
 }

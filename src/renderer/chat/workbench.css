@@ -812,6 +812,29 @@
   .message-selection-mode .message-actions,
   .message-selection-mode .turn-actions { visibility: hidden; }
   .message-selection-dragging { user-select: none; -webkit-user-select: none; }
+  .message-delete-dialog {
+    box-sizing: border-box;
+    margin: auto;
+    padding: 24px;
+    width: min(420px, calc(100vw - 32px));
+    border: 1px solid var(--dsw-alias-border-l2);
+    border-radius: 20px;
+    background: var(--dsw-alias-bg-layer-1);
+    color: var(--dsw-alias-label-primary);
+    box-shadow: var(--dsw-shadow-lv3);
+    animation: popIn .15s var(--ds-ease-in-out);
+  }
+  .message-delete-dialog::backdrop { background: var(--dsw-alias-bg-mask-1); backdrop-filter: blur(3px); }
+  .message-delete-form { margin: 0; }
+  .message-delete-dialog .perm-title { margin-bottom: 8px; }
+  .message-delete-body { margin: 0; color: var(--dsw-alias-label-secondary); font: var(--f-s-14); line-height: 1.6; }
+  .message-delete-dialog .perm-actions { margin-top: 22px; }
+  @media (max-width: 480px) {
+    .message-delete-dialog { padding: 20px; border-radius: 16px; }
+  }
+  @media (pointer: coarse) {
+    .message-delete-dialog .perm-actions button { min-height: 44px; }
+  }
   .message-selection-marquee {
     position: fixed;
     z-index: 25;
@@ -893,6 +916,16 @@
     font: var(--f-base-16); line-height: 1.6;
     white-space: normal; word-break: break-word;
   }
+  /* Attachments that a message names only in its metadata, not in its body
+     (for example a phone send), keep their own compact tray. Referenced files
+     stay inline in the bubble so nothing is shown twice. */
+  .msg-user .message-attachments {
+    display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px;
+    width: min(85%, 520px); max-height: min(180px, 25vh);
+    margin-top: 6px; overflow-y: auto; overscroll-behavior: contain;
+  }
+  .msg-user .message-attachments:empty { display: none; }
+  .msg-user .message-attachments .attchip { box-sizing: border-box; min-height: 36px; }
   /* A prompt keeps the same Markdown rules as a reply, on the tinted bubble. */
   .msg-user .bubble > :first-child { margin-top: 0; }
   .msg-user .bubble > :last-child { margin-bottom: 0; }
@@ -2207,31 +2240,218 @@
   button:disabled { cursor: default; opacity: .45; }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
-  /* Workspace create modal (reuses perm-mask look) */
+  /* Workspace create modal. Keep the reference rhythm: one quiet surface,
+     wide breathing room, and a single primary action. */
   .ws-mask {
     position: fixed; inset: 0; z-index: 2000;
     background: var(--dsw-alias-bg-mask-1);
     display: none; align-items: center; justify-content: center;
+    padding: 32px;
   }
   .ws-mask.visible { display: flex; }
   .ws-dialog {
-    width: min(440px, calc(100vw - 64px));
-    background: var(--dsw-alias-bg-layer-1); border-radius: 20px;
+    display: flex; flex-direction: column;
+    width: min(588px, calc(100vw - 48px));
+    max-height: min(760px, calc(100vh - 64px));
+    background: var(--dsw-alias-bg-layer-1); border-radius: 26px;
     box-shadow: var(--dsw-shadow-lv3);
-    padding: 24px;
+    padding: 0; overflow: hidden;
     animation: popIn .15s var(--ds-ease-in-out);
   }
-  .ws-dialog .perm-title { margin-bottom: 20px; }
-  .ws-field { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
-  .ws-field[hidden] { display: none; }
-  .ws-field label { font: var(--f-s-14); color: var(--dsw-alias-label-primary); }
-  .ws-field input {
-    padding: 8px 12px; border: 1px solid var(--dsw-alias-border-l3); border-radius: 8px;
-    font: var(--f-s-14); color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1); outline: none;
+  .ws-dialog-head {
+    display: flex; align-items: flex-start; gap: 18px;
+    padding: 26px 28px 16px;
   }
-  .ws-field input:focus { border-color: var(--dsw-static-deepseek-400); }
-  .ws-field .row-pick { display: flex; gap: 8px; }
-  .ws-field .row-pick input { flex: 1; min-width: 0; }
+  .ws-dialog-heading { flex: 1; min-width: 0; }
+  .ws-dialog .perm-title { margin: 0; font-size: 22px; line-height: 30px; letter-spacing: -.02em; }
+  .ws-dialog-subtitle { margin: 5px 0 0; color: var(--dsw-alias-label-tertiary); font: var(--f-xxs-12); }
+  .ws-close {
+    display: grid; place-items: center; flex: none; width: 32px; height: 32px;
+    padding: 0; border: 0; border-radius: 50%; background: transparent;
+    color: var(--dsw-alias-label-tertiary); cursor: pointer;
+  }
+  .ws-close:hover { background: var(--dsw-alias-bg-muted); color: var(--dsw-alias-label-primary); }
+  .ws-close svg { width: 17px; height: 17px; }
+  .ws-scroll {
+    flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    padding: 0 28px;
+    scrollbar-width: thin;
+  }
+  .ws-scroll > .ws-connection-title { margin-top: 2px; }
+  .ws-kind[hidden] { display: none; }
+  .ws-section { margin-bottom: 22px; }
+  .ws-section[hidden] { display: none; }
+  .ws-section-title {
+    margin-bottom: 10px; color: var(--dsw-alias-label-secondary);
+    font: var(--f-xxs-strong-12);
+  }
+  .ws-section-title[hidden] { display: none; }
+  .ws-field { display: flex; flex-direction: column; gap: 7px; margin-bottom: 12px; }
+  .ws-field[hidden] { display: none; }
+  .ws-field:has(input:disabled) label {
+    color: var(--dsw-alias-label-tertiary);
+  }
+  .ws-field:last-child { margin-bottom: 0; }
+  .ws-field label { color: var(--dsw-alias-label-secondary); font: var(--f-xxs-strong-12); }
+  .ws-field input {
+    box-sizing: border-box; width: 100%; min-height: 42px;
+    padding: 9px 14px; border: 1px solid var(--dsw-alias-border-l3); border-radius: 12px;
+    font: var(--f-s-14); color: var(--dsw-alias-label-primary);
+    background: var(--dsw-alias-bg-base); outline: none;
+  }
+  .ws-field input:focus { border-color: var(--dsw-static-deepseek-400); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-static-deepseek-400) 13%, transparent); }
+  .ws-field input:disabled { color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-soft); }
+  .ws-host-row .ws-soft-button.connected {
+    color: var(--dsw-alias-state-success-primary);
+    background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent);
+    border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 28%, transparent);
+  }
+  .ws-host-row { display: flex; gap: 8px; align-items: stretch; }
+  .ws-host-row input { flex: 1; min-width: 0; }
+  .ws-soft-button {
+    flex: none; min-height: 42px; padding: 0 16px;
+    border: 1px solid var(--dsw-alias-border-l3); border-radius: 12px;
+    background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary);
+    font: var(--f-s-strong-14); cursor: pointer;
+  }
+  .ws-soft-button:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+  .ws-inline-fields { display: flex; align-items: flex-end; gap: 14px; margin-bottom: 14px; }
+  .ws-inline-fields .ws-field { width: 112px; margin-bottom: 0; }
+  .ws-inline-fields .ws-field input { padding: 9px 12px; }
+  .ws-connection-status {
+    display: inline-flex; align-items: center; flex: none;
+    min-height: 24px; margin-bottom: 9px; padding: 0 10px;
+    border-radius: 999px; background: var(--dsw-alias-state-success-tertiary);
+    overflow-wrap: anywhere; color: var(--dsw-alias-state-success-primary);
+    font: var(--f-xxs-strong-12); white-space: nowrap;
+  }
+  .ws-connection-status[hidden] { display: none; }
+  .ws-connection-status:not(:empty)::before {
+    content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 7px;
+    border-radius: 50%; background: var(--dsw-alias-state-success-primary); vertical-align: 1px;
+  }
+  .ws-ssh-facts {
+    flex: 1; min-width: 0; margin: 0 0 9px; padding-bottom: 1px;
+    overflow-wrap: anywhere; color: var(--dsw-alias-label-tertiary); font: var(--f-xxs-12);
+  }
+  .ws-ssh-facts[hidden] { display: none; }
+  .ws-runtime-row {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px;
+    padding: 11px 13px; border-radius: 14px; background: var(--dsw-alias-bg-soft);
+  }
+  .ws-runtime-row[hidden] { display: none; }
+  .ws-runtime-row > div { flex: 1; min-width: 150px; }
+  .ws-runtime-title { font: var(--f-xxs-strong-12); }
+  .ws-runtime-row > .ws-soft-button {
+    color: var(--dsw-alias-label-primary);
+    background: var(--dsw-alias-bg-layer-1);
+  }
+  :root[data-theme="dark"] .ws-runtime-row > .ws-soft-button {
+    background: var(--dsw-alias-bg-layer-3);
+  }
+  .ws-runtime-note, .ws-runtime-status { color: var(--dsw-alias-label-tertiary); font: var(--f-xxxs-11); }
+  .ws-runtime-status { width: 100%; }
+  .ws-icon-input { position: relative; }
+  .ws-icon-input svg {
+    position: absolute; left: 14px; top: 50%; width: 17px; height: 17px;
+    color: var(--dsw-alias-label-caption); transform: translateY(-50%); pointer-events: none;
+  }
+  .ws-icon-input input { padding-left: 41px; }
+  .ws-folder-pick { display: flex; flex-direction: column; gap: 10px; }
+  #wsForm .ws-folder-button {
+    display: flex; align-items: center; gap: 14px; width: 100%;
+    min-height: 64px; padding: 11px 14px; text-align: left;
+    border: 1px solid var(--dsw-alias-border-l2); border-radius: 14px;
+    background: var(--dsw-alias-bg-soft);
+    color: var(--dsw-alias-label-primary); cursor: pointer;
+  }
+  .ws-folder-button:hover { border-color: var(--dsw-alias-border-l3); background: var(--dsw-alias-interactive-bg-hover); }
+  .ws-folder-button:focus-visible,
+  .ws-folder-pick > input:focus-visible {
+    outline: 2px solid var(--dsw-static-deepseek-400); outline-offset: 2px;
+  }
+  .ws-folder-pick > input { max-width: 100%; min-width: 0; }
+  .ws-folder-icon {
+    display: grid; place-items: center; flex: none; width: 42px; height: 42px;
+    border-radius: 13px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary);
+  }
+  #wsForm[data-kind="ssh"] .ws-folder-button { background: transparent; }
+  #wsForm[data-kind="ssh"] .ws-folder-button:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+  :root[data-theme="dark"] .ws-folder-icon {
+    background: var(--dsw-alias-bg-muted);
+    color: var(--dsw-alias-label-primary);
+  }
+  .ws-folder-icon svg { width: 23px; height: 23px; }
+  .ws-folder-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .ws-folder-eyebrow {
+    color: var(--dsw-alias-label-secondary); font: var(--f-xxs-strong-12);
+    letter-spacing: .01em;
+  }
+  :root[data-theme="dark"] .ws-folder-eyebrow {
+    color: var(--dsw-alias-label-primary);
+  }
+  .ws-folder-copy strong {
+    color: var(--dsw-alias-label-tertiary); font: var(--f-xxs-12);
+    overflow-wrap: anywhere;
+  }
+  .ws-folder-pick > input { display: block; background: var(--dsw-alias-bg-base); }
+  .ws-remote-list {
+    max-height: 184px; overflow: auto; overscroll-behavior: contain;
+    border: 1px solid var(--dsw-alias-border-l3); border-radius: 12px; padding: 4px;
+  }
+  .ws-remote-list[hidden] { display: none; }
+  .ws-remote-row {
+    display: flex; align-items: center; gap: 9px; width: 100%; min-height: 38px;
+    text-align: left; padding: 7px 10px; border: 0; border-radius: 8px;
+    background: transparent; color: var(--dsw-alias-label-primary); font: var(--f-s-13); cursor: pointer;
+  }
+  .ws-remote-row:hover, .ws-remote-row:focus-visible { background: var(--dsw-specific-sidebar-nav-item-hover); }
+  .ws-dialog .ws-hint { margin: 0 0 14px; color: var(--dsw-alias-label-tertiary); font: var(--f-xxs-12); line-height: 1.6; }
+  .ws-dialog .ws-error { margin: 0 0 14px; }
+  .ws-error[hidden] { display: none; }
+  .ws-actions {
+    display: flex; justify-content: flex-end; gap: 12px;
+    flex: none; padding: 18px 28px 24px;
+    border-top: 1px solid var(--dsw-alias-border-l2);
+    background: var(--dsw-alias-bg-layer-1);
+  }
+  .ws-cancel-button, .ws-primary-button {
+    min-width: 92px; min-height: 42px; padding: 0 22px;
+    border-radius: 999px; font: var(--f-s-strong-14); cursor: pointer;
+  }
+  .ws-cancel-button {
+    border: 1px solid var(--dsw-alias-border-l3);
+    background: transparent; color: var(--dsw-alias-label-secondary);
+  }
+  .ws-cancel-button:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+  .ws-primary-button {
+    border: 0; background: var(--dsw-static-deepseek-500); color: #fff;
+  }
+  .ws-primary-button:hover:not(:disabled) { background: var(--dsw-static-deepseek-400); }
+  @media (max-width: 560px) {
+    .ws-mask { padding: 12px; align-items: flex-end; }
+    .ws-dialog { width: 100%; max-height: calc(100vh - 24px); border-radius: 24px; }
+    .ws-dialog-head { padding: 22px 20px 14px; }
+    .ws-dialog .perm-title { font-size: 20px; line-height: 28px; }
+    .ws-scroll { padding: 0 20px; }
+    .ws-host-row { flex-wrap: wrap; }
+    .ws-host-row input { flex-basis: 100%; }
+    .ws-host-row .ws-soft-button { width: 100%; }
+    .ws-inline-fields { align-items: flex-end; gap: 10px; }
+    .ws-inline-fields .ws-field { width: 92px; }
+    .ws-connection-status { margin-bottom: 9px; }
+    .ws-ssh-facts { margin-bottom: 9px; }
+    .ws-folder-button { min-height: 72px; padding: 12px 14px; }
+    .ws-actions { padding: 14px 20px 20px; }
+    .ws-cancel-button, .ws-primary-button { flex: 1; min-width: 0; }
+  }
+  @media (max-width: 360px) {
+    .ws-inline-fields { flex-wrap: wrap; }
+    .ws-connection-status { margin-bottom: 0; }
+    .ws-ssh-facts { flex-basis: 100%; margin-bottom: 0; }
+  }
 
   @keyframes popIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
   .pop-row .pop-row-value {

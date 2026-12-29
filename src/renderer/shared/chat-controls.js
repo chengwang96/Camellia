@@ -588,6 +588,9 @@
   }
 
   function renderAttachments(row, files, { preview, remove, reference, selectedNumber = 0, collapsible = false } = {}) {
+    // A transcript tray replaces the chips inside the row itself, while the
+    // composer uses a separate overflow block. Look both in the row and inside
+    // this call's container so a rerender can preserve expansion and scroll.
     const previous = row.querySelector('.attach-overflow');
     const previousPaths = new Set(Array.from(row.querySelectorAll('.attchip'), chip => chip.title));
     const expanded = previous?.open && files.some(file => previousPaths.has(file.path));
@@ -642,8 +645,8 @@
       if (attachmentVideo(file)) chip.append(videoPlayButton(file, preview));
       const name = document.createElement('span'); name.className = 'attchip-name'; name.textContent = file.name;
       name.tabIndex = 0; name.role = 'button'; name.setAttribute('aria-label', window.CamelliaI18n.t('Preview') + ' · ' + file.name);
-      name.onclick = () => preview?.(file.path);
-      name.onkeydown = event => { if (['Enter', ' '].includes(event.key)) { event.preventDefault(); preview?.(file.path); } };
+      name.onclick = () => preview?.(file.path || file);
+      name.onkeydown = event => { if (['Enter', ' '].includes(event.key)) { event.preventDefault(); preview?.(file.path || file); } };
       chip.append(name);
       if (remove) { const button = document.createElement('button'); button.type = 'button'; button.className = 'attchip-x'; button.title = window.CamelliaI18n.t('Remove'); button.textContent = '✕'; button.onclick = () => remove(index); chip.append(button); }
       list.append(chip);

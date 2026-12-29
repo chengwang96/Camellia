@@ -25,8 +25,11 @@ function bridge(t, saved, config = {}) {
     fs.writeFileSync(path.join(home, 'cli-sessions', saved.id + '.json'), JSON.stringify(saved));
   }
   const reader = createInterface({ input: output });
+  const visible = [];
   reader.on('line', line => {
-    const message = JSON.parse(line), reply = replies.get(message.id); if (!reply) return;
+    const message = JSON.parse(line), reply = replies.get(message.id);
+    visible.push(message);
+    if (!reply) return;
     replies.delete(message.id); message.error ? reply.reject(new Error(message.error.message)) : reply.resolve(message.result);
   });
   function close(child) {
@@ -63,7 +66,7 @@ function bridge(t, saved, config = {}) {
     const promise = new Promise((resolve, reject) => { replies.set(id, { resolve, reject }); });
     promise.catch(() => {}); input.write(JSON.stringify({ id, method, params }) + '\n'); return promise;
   }
-  return { rpc, children, timers, metadata: id => JSON.parse(fs.readFileSync(path.join(home, 'cli-sessions', id + '.json'), 'utf8')),
+  return { rpc, children, timers, output: { visible }, metadata: id => JSON.parse(fs.readFileSync(path.join(home, 'cli-sessions', id + '.json'), 'utf8')),
     init(id) { children.at(-1).stdout.write(JSON.stringify({ event: 'init', conversation_id: id }) + '\n'); } };
 }
 
@@ -114,6 +117,43 @@ for (const resume of [false, true]) test(`CLI literal input disables expansion f
   assert.deepEqual(JSON.parse(child.writes[0]).message.content, [{ type: 'text', text }]);
   child.stdout.write(JSON.stringify({ event: 'result', result: { status: 'SUCCESS' } }) + '\n');
   assert.equal((await prompt).stopReason, 'end_turn');
+});
+
+test('completed system notification in a continued turn is not a tool update', async t => {
+  const conversationId = randomUUID(), h = bridge(t, null, { literalInput: true });
+  const { sessionId } = await h.rpc('session/new', { cwd: process.cwd() });
+  const preparation = h.rpc('session/camellia_prepare', { sessionId }); h.init(conversationId); await preparation;
+  const child = h.children[0];
+  const prompt = h.rpc('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'repeat the code' }] });
+  child.stdout.write(JSON.stringify({ event: 'step_update', step_update: { conversation_id: conversationId, step_index: 1,
+    state: 'DONE', step_type: 'system_message', duration_seconds: 0.1 } }) + '\n');
+  child.stdout.write(JSON.stringify({ event: 'step_update', step_update: { step_index: 2, step_type: 'agent_response', text_delta: 'CAM_OK' } }) + '\n');
+  child.stdout.write(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'CAM_OK' } }) + '\n');
+  assert.equal((await prompt).stopReason, 'end_turn');
+  assert.equal(h.output.visible.some(value => value.params?.update?.sessionUpdate === 'tool_call_update'), false);
+});
+
+test('an unknown control-shaped system step is still surfaced as a tool update', async t => {
+  const conversationId = randomUUID(), h = bridge(t, null, { literalInput: true });
+  const { sessionId } = await h.rpc('session/new', { cwd: process.cwd() });
+  const preparation = h.rpc('session/camellia_prepare', { sessionId }); h.init(conversationId); await preparation;
+  const child = h.children[0];
+  const prompt = h.rpc('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'continue' }] });
+  await new Promise(resolve => setImmediate(resolve));
+  const before = h.output.visible.length;
+  child.stdout.write(JSON.stringify({ event: 'step_update', step_update: { conversation_id: conversationId, step_index: 1,
+    state: 'DONE', step_type: 'system_message', duration_seconds: 0.1 } }) + '\n');
+  await new Promise(resolve => setImmediate(resolve));
+  child.stdout.write(JSON.stringify({ event: 'step_update', step_update: { conversation_id: conversationId, step_index: 2,
+    state: 'WAITING', step_type: 'system_message', duration_seconds: 0.1 } }) + '\n');
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  child.stdout.write(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'done' } }) + '\n');
+  assert.equal((await prompt).stopReason, 'end_turn');
+  const values = h.output.visible.slice(before);
+  assert.equal(values.filter(value => value.params?.update?.sessionUpdate === 'tool_call_update').length, 1,
+    JSON.stringify(values.map(value => value.params?.update || value)));
 });
 
 for (const invalid of ['wrong-resume', 'malformed', 'cancel', 'timeout', 'exit', 'auth', 'split-auth', 'headless-auth']) test(`CLI preparation ${invalid} cannot admit input or retry a failed process`, async t => {

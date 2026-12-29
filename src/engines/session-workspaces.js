@@ -85,13 +85,15 @@ async function listSessions({ limits = {}, activeSessionId = null } = {}) {
       id: entry.id, title: title.length > 60 ? title.slice(0, 60) + '…' : title,
       renamed: Boolean(meta.titles[entry.id]), pinned: Boolean(meta.pinned[entry.id]),
       workspaceId: ws?.id || null, workspacePath: ws?.path || null,
+      workspaceKind: ws?.kind || 'local', workspaceHost: ws?.host || null,
       cwd: resolveContext(settings, { sessionId: entry.id }, head.cwd, meta).cwd,
       mtimeMs: entry.mtimeMs,
     };
   }));
   return {
     sessions, pagination,
-    workspaces: meta.workspaces.map(w => ({ ...w, missing: !directoryExists(w.path), collapsed: Boolean(meta.collapsed[w.id]), sessionCount: counts.get(w.id) || 0 })),
+    workspaces: meta.workspaces.map(w => ({ ...w, missing: w.kind === 'ssh' ? false : !directoryExists(w.path),
+      collapsed: Boolean(meta.collapsed[w.id]), sessionCount: counts.get(w.id) || 0 })),
   };
 }
 
@@ -152,8 +154,9 @@ function resolveContext(settings, opts = {}, legacyCwd, meta = sessionMeta()) {
   if (workspaceId) {
     const workspace = meta.workspaces.find((w) => w.id === workspaceId);
     if (!workspace) throw new Error("Workspace no longer exists. Choose another workspace.");
-    if (!workspace.path) throw new Error("Workspace has no directory. Add the folder again.");
-    return { workspaceId, cwd: meta.sessionCwd[opts.sessionId] || workspace.path };
+    if (!workspace.path && !workspace.remotePath) throw new Error("Workspace has no directory. Add the folder again.");
+    return { workspaceId, cwd: meta.sessionCwd[opts.sessionId] || workspace.path,
+      workspaceKind: workspace.kind || 'local', workspaceHost: workspace.host || null };
   }
   // Imported CLI sessions keep their original directory until explicitly moved.
   if (!assigned && opts.sessionId && legacyCwd === undefined) {
@@ -332,16 +335,37 @@ function metaOp(payload) {
       const previous = op === 'relocate-workspace' ? meta.workspaces.find(w => w.id === workspaceId) : null;
       const name = previous ? previous.name : String(payload.name || '').trim();
       if (!name) return { ok: false, error: "Workspace name cannot be empty" };
-      const folder = String(payload.path || '').trim();
+      const remote = payload.kind === 'ssh';
+      let folder, pathKey, canonical;
+      if (remote) {
+        let remoteWorkspace;
+        try { remoteWorkspace = require('./ssh-workspaces').normalizeSshWorkspace(payload); }
+        catch (error) { return { ok: false, error: error.message }; }
+        folder = remoteWorkspace.remotePath;
+        pathKey = (value) => String(value || '');
+        canonical = folder;
+        if (meta.workspaces.some((w) => w.id !== previous?.id && w.kind === 'ssh'
+            && w.host === remoteWorkspace.host && Number(w.port || 22) === remoteWorkspace.port
+            && pathKey(w.remotePath || w.path) === pathKey(canonical))) return { ok: false, error: "This remote folder is already a workspace" };
+        const ws = { id: 'ws-' + randomUUID(), name, kind: 'ssh', host: remoteWorkspace.host,
+          port: remoteWorkspace.port, remotePath: canonical, path: canonical, createdAt: Date.now() };
+        if (previous) {
+          saveSessionMeta(m => { m.workspaces = m.workspaces.map(w => w.id === previous.id ? { ...w, ...ws, id: previous.id } : w); });
+          return { ok: true, workspace: { ...previous, ...ws, id: previous.id }, meta: sessionMeta() };
+        }
+        saveSessionMeta(m => { m.workspaces.push(ws); });
+        return { ok: true, workspace: ws, meta: sessionMeta() };
+      }
+      folder = String(payload.path || '').trim();
       if (!folder || !path.isAbsolute(folder)) return { ok: false, error: "Choose a folder or enter its full path" };
       if (!directoryExists(folder)) return { ok: false, error: "Folder does not exist. Choose another folder." };
-      const canonical = fs.realpathSync(folder);
-      const pathKey = (p) => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
-      if (meta.workspaces.some((w) => w.id !== previous?.id && w.path && pathKey(w.path) === pathKey(canonical))) return { ok: false, error: "This folder is already a workspace" };
+      canonical = fs.realpathSync(folder);
+      pathKey = (p) => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
+      if (meta.workspaces.some((w) => w.id !== previous?.id && w.kind !== 'ssh' && w.path && pathKey(w.path) === pathKey(canonical))) return { ok: false, error: "This folder is already a workspace" };
       if (previous) {
         const previousPath = previous.path;
         saveSessionMeta(m => {
-          m.workspaces = m.workspaces.map(w => w.id === previous.id ? { ...w, path: canonical } : w);
+          m.workspaces = m.workspaces.map(w => w.id === previous.id ? { ...w, kind: 'local', host: undefined, port: undefined, remotePath: undefined, path: canonical } : w);
           m.sessionCwd = { ...m.sessionCwd };
           const ids = new Set([...Object.keys(m.sessionCwd), ...Object.keys(m.sessionWorkspace)]);
           for (const id of ids) {
@@ -355,6 +379,7 @@ function metaOp(payload) {
       const ws = {
         id: 'ws-' + randomUUID(),
         name,
+        kind: 'local',
         path: canonical,
         createdAt: Date.now(),
       };

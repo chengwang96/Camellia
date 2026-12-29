@@ -68,7 +68,9 @@ class CodexSession extends StreamingSession {
   async open() {
     await this.starting;
     const sourceId = this.opts.sessionId;
-    const params = { cwd: this.settings.cwd, model: this.spec.model || this.settings.model,
+    // An SSH workspace runs on its own verified Linux path. Do not leak the
+    // desktop's path (or a standalone fallback) into its native thread.
+    const params = { cwd: this.spec.remoteCwd || this.settings.cwd, model: this.spec.model || this.settings.model,
       ...(this.spec.discussionInstructions ? { baseInstructions: this.spec.discussionInstructions } : {}),
       ...(this.spec.developerInstructions ? { developerInstructions: this.spec.developerInstructions } : {}),
       ...(this.settings.connection === 'subscription' ? { serviceTier: this.settings.serviceTier || null } : {}),

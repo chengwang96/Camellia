@@ -7,7 +7,8 @@ const path = require('node:path');
 const os = require('node:os');
 const { createHash } = require('node:crypto');
 const { removeTree } = require('./test-fs.cjs');
-const { manifestUrl, validateRelease, latestAntigravityCli, upgradeAntigravityCli } = require('../src/main/antigravity-cli-release');
+const { manifestUrl, validateRelease, latestAntigravityCli, upgradeAntigravityCli,
+  MAX_VERIFIED_CLI_VERSION } = require('../src/main/antigravity-cli-release');
 
 const bytes = Buffer.from('verified native CLI fixture');
 const release = { version: '1.3.5', url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.3.5-123/windows-x64/cli_windows_x64.exe',
@@ -27,6 +28,7 @@ function fixture(t, platform = 'win32') {
 }
 
 test('CLI manifests use the official installer platform names and validate Google artifact integrity metadata', () => {
+  assert.equal(MAX_VERIFIED_CLI_VERSION, '1.6.5');
   assert.match(manifestUrl('win32', 'x64'), /\/windows_amd64\.json$/);
   assert.match(manifestUrl('darwin', 'arm64'), /\/darwin_arm64\.json$/);
   assert.match(manifestUrl('linux', 'arm64'), /\/linux_arm64\.json$/);

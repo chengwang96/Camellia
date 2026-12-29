@@ -7,6 +7,7 @@ Start with the [English README](../README.md) or [Simplified Chinese README](../
 | Guide | Covers |
 | --- | --- |
 | [Configuration](configuration.md) | Providers, accounts, same-model routing, settings, usage, and data locations. |
+| [SSH workspaces](ssh-workspaces.md) | Linux workspaces reached through OpenSSH, Codex API execution, and current limits. |
 | [Android](../android/README.md) | Native app, local chat, remote pairing, attachments, build, and tests. |
 | [HarmonyOS](harmonyos.md) | Native ArkTS Android-parity mobile app plan for HarmonyOS 7 and Pura X View. |
 | [Desktop remote access](remote-access.md) | Embedded Tailnet, device approval, protocol, security, and discussion controls. |

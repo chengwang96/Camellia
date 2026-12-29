@@ -251,8 +251,19 @@ with sync_playwright() as p:
     expect(page.locator('#statusLine')).to_contain_text('Exported')
     assert page.evaluate('window.exportPayload.seqs') == expected
 
-    page.once('dialog', lambda dialog: dialog.dismiss())
+    delete_dialog = page.locator('dialog.message-delete-dialog')
     page.locator('[data-ms-action="delete"]').click()
+    expect(delete_dialog).to_be_visible()
+    expect(delete_dialog.locator('.message-delete-body')).to_contain_text(f'Delete {len(expected)} selected messages')
+    page.keyboard.press('Escape')
+    expect(delete_dialog).to_have_count(0)
+    expect(page.locator('.composer-selection-toolbar')).to_be_visible()
+    expect(page.locator('.message-selected')).to_have_count(len(expected))
+    expect(page.locator('#chat')).to_have_class(re.compile('message-selection-mode'))
+    page.locator('[data-ms-action="delete"]').click()
+    expect(delete_dialog).to_be_visible()
+    delete_dialog.locator('button[value="cancel"]').click()
+    expect(delete_dialog).to_have_count(0)
     assert page.evaluate('typeof window.deletedSeqs') == 'undefined'
     expect(page.locator('.message-selected')).to_have_count(len(expected))
     page.keyboard.press('Escape')
@@ -326,8 +337,10 @@ with sync_playwright() as p:
     page.locator('.message-context-menu [data-selection-action="select"]').click()
     expect(latest.locator('.message-select-check')).to_have_attribute('aria-pressed', 'true')
     page.locator('.msg-user[data-seq="6"] .message-select-check').click()
-    page.once('dialog', lambda dialog: dialog.accept())
     page.locator('[data-ms-action="delete"]').click()
+    expect(delete_dialog).to_be_visible()
+    delete_dialog.locator('button[value="delete"]').click()
+    expect(delete_dialog).to_have_count(0)
     expect(page.locator('#statusLine')).to_contain_text('Deleted 2 messages')
     assert page.evaluate('window.deletedSeqs') == [6, 7]
 

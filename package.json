@@ -36,6 +36,7 @@
     "setup:antigravity:subscription": "node scripts/prepare-runtimes.cjs antigravity --google-subscription",
     "test:antigravity:subscription": "node tests/antigravity-subscription-smoke.cjs",
     "setup:codex": "node scripts/prepare-runtimes.cjs codex",
+    "prepare:ssh-runtime": "node scripts/prepare-ssh-runtime.cjs",
     "test:codex": "node tests/codex-smoke.cjs",
     "test:subagents": "node tests/native-subagents-smoke.cjs",
     "test:images": "node tests/native-images-smoke.cjs",
@@ -110,7 +111,8 @@
         "to": "runtimes/codex",
         "filter": [
           "package.json",
-          "package-lock.json"
+          "package-lock.json",
+          "linux-x64.tgz"
         ]
       },
       {

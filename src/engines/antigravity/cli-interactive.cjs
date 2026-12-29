@@ -180,6 +180,7 @@ class InteractiveCli {
     this.logFile = path.join(folder, randomUUID() + '.log');
     const args = [...(this.config.geminiRoot ? ['--gemini_dir', this.config.geminiRoot] : []),
       '--csrf_token', this.csrf, '--log-file', this.logFile, '--model', this.model];
+    if (this.config.noServer) args.push('--no-server');
     if (this.config.effort) args.push('--effort', this.config.effort);
     if (this.config.skipPermissions || this.mode === 'bypassPermissions') args.push('--dangerously-skip-permissions');
     else if (this.mode !== 'default') args.push('--mode', this.mode === 'acceptEdits' ? 'accept-edits' : this.mode);

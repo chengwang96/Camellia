@@ -9,6 +9,7 @@ window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, o
   const current = () => drafts.get(engine);
   function changed() { current().dirty = true; $('saveEngine').disabled = false; $('reloadEngine').textContent = t('Discard and reload'); $('engineSaveHint').textContent = t('You have unsaved changes'); if (['codex', 'kimi', 'antigravity', 'grok'].includes(engine)) renderConnection(); }
   let googleAccount = null, accountBusy = false;
+  let permissionRepair = null, permissionRepairBusy = false;
   let googleSigningOut = false, googleActionVersion = 0;
   let codexAccount = null, codexBusy = false;
   let kimiAccount = null, kimiBusy = false;
@@ -123,6 +124,15 @@ window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, o
     dismissHiddenStatus();
     updateAccountTabCounts();
     if (!$('subscriptionsPage').hidden) onAccountPanelShown(next, $(accountPanelPrefix(next) + 'AccountPanel'));
+    // A blocked deny rule is only visible in the CLI settings, so check once
+    // when the Google account page opens rather than waiting for a failed tool.
+    if (next === 'antigravity' && googleAccount?.installed && permissionRepair === null && !permissionRepairBusy) {
+      permissionRepairBusy = true; renderPermissionRepair();
+      api.antigravityPermissionRepair(false)
+        .then(result => { if (result.files) permissionRepair = result; })
+        .catch(() => {})
+        .finally(() => { permissionRepairBusy = false; renderPermissionRepair(); });
+    }
   }
   function updateAccountTabCounts() {
     const states = { codex: codexAccount, kimi: kimiAccount, grok: grokAccount, antigravity: googleAccount };
@@ -460,7 +470,27 @@ window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, o
     details.hidden = !quotaError;
     $('googleQuotaErrorRaw').textContent = quotaError;
     renderGoogleAccountList();
+    renderPermissionRepair();
     updateAccountTabCounts();
+  }
+  // The deny list an older release could leave behind is not visible in the
+  // account card, and a blocked tool looks like a missing permission level.
+  // Offer a precise repair instead of asking people to hand-edit JSON.
+  function renderPermissionRepair() {
+    const row = $('googlePermissionRepairRow');
+    if (!row) return;
+    const affected = permissionRepair?.affected || 0;
+    row.hidden = !permissionRepair || (!affected && !permissionRepair.failures.length && permissionRepair.applied);
+    const status = $('googlePermissionRepairStatus');
+    status.textContent = permissionRepairBusy ? t('Checking the Antigravity CLI settings…')
+      : !permissionRepair ? ''
+        : permissionRepair.failures.length ? t('Some settings files could not be checked: {0}').replace('{0}', permissionRepair.failures[0].error)
+        : affected ? t('Found the old rule in {0} settings file(s). Your own rules stay unchanged.').replace('{0}', affected)
+        : permissionRepair.applied ? t('No blocked tool rule was found. Nothing changed.')
+        : t('No blocked tool rule was found.');
+    $('googlePermissionScan').disabled = permissionRepairBusy || !googleAccount?.installed;
+    $('googlePermissionRepair').hidden = !affected;
+    $('googlePermissionRepair').disabled = permissionRepairBusy;
   }
   async function loadAccount(version = googleActionVersion) {
     const result = await api.antigravityAccountState();
@@ -877,6 +907,23 @@ window.createEngineSettingsUI = ({ api, status, dismissHiddenStatus, navigate, o
   const googleActiveId = () => googleAccount?.activeId || 'default';
   $('googleSignIn').onclick = () => void googleAccountAction(() => api.antigravitySignIn(googleActiveId()), googleSignInMessage());
   $('googleVerify').onclick = () => void googleAccountAction(() => api.antigravityAccountRefresh(googleActiveId()));
+  const runPermissionRepair = async apply => {
+    if (permissionRepairBusy) return;
+    permissionRepairBusy = true; renderPermissionRepair();
+    try {
+      const result = await api.antigravityPermissionRepair(apply);
+      if (!result.ok && !result.files) throw new Error(result.error || 'Repair failed');
+      permissionRepair = result;
+      if (apply) {
+        const repaired = result.repaired || 0;
+        status(t('Blocked tool rule removed from {0} settings file(s). Restart the Antigravity conversation to apply it.')
+          .replace('{0}', repaired));
+      }
+    } catch (error) { status(error.message, true); }
+    finally { permissionRepairBusy = false; renderPermissionRepair(); }
+  };
+  $('googlePermissionScan').onclick = () => void runPermissionRepair(false);
+  $('googlePermissionRepair').onclick = () => void runPermissionRepair(true);
   $('googleAddAccount').onclick = () => void googleAccountAction(() => api.antigravityAccountAdd(), 'Waiting for Google sign-in. This page updates automatically.');
   $('googleMigrate').onclick = async () => {
     const hasLegacy = (googleAccount?.accounts || []).some(account => account.signedIn || account.stale);

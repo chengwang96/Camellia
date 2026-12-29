@@ -276,7 +276,7 @@ const hostFork03 = `
   }
 `;
 
-const hostForkVersions = new Set(['0.3.0-rc.2', '0.3.0-rc.3']);
+const hostForkVersions = new Set(['0.3.0-rc.2', '0.3.0-rc.3', '0.4.0-rc.2']);
 const supportedVersions = new Set(['0.2.1-rc.2', '0.2.2-rc.1', '0.2.2-rc.5', ...hostForkVersions]);
 
 function patchDshHistory(source, hostFile, version = '0.2.1-rc.2') {

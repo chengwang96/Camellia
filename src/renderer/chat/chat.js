@@ -883,7 +883,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     const message = chip.closest('.msg-user')?.messageData;
     const number = Number(chip.dataset.attachmentNumber);
     const item = attachmentReferences.numbered(message?.attachments).find(item => item.number === number);
-    if (item?.file.path) void openFilePreview(item.file.path);
+    if (item?.file) void openUserAttachment(item.file);
   });
   chat.addEventListener('click', event => {
     if (event.target.closest('video')) return;
@@ -899,7 +899,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     const message = chip.closest('.msg-user')?.messageData;
     const number = Number(chip.dataset.attachmentNumber);
     const item = attachmentReferences.numbered(message?.attachments).find(item => item.number === number);
-    if (item?.file.path) void openFilePreview(item.file.path);
+    if (item?.file) void openUserAttachment(item.file);
   });
   // Resource errors do not bubble. Keep a useful preview link when media was
   // moved, removed, or is unsupported, rather than a broken player or image.
@@ -3134,12 +3134,40 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   }
 
 
+  function renderUserDetachedAttachments(div, text, atts) {
+    const existing = div.querySelector('.message-attachments');
+    const referenced = new Set(attachmentReferences.tokenize(String(text || ''), atts)
+      .filter(part => part.file).map(part => part.file));
+    const detached = atts.filter(file => file && !file.autoOverflow && !referenced.has(file));
+    if (!detached.length) {
+      if (existing && !existing.closest('.editing')) existing.remove();
+      return;
+    }
+    const tray = existing || document.createElement('div');
+    tray.className = 'message-attachments';
+    tray.dataset.attachmentCount = String(detached.length);
+    tray.setAttribute('role', 'group');
+    tray.setAttribute('aria-label', window.CamelliaI18n.t('Message attachments'));
+    window.CamelliaChatControls.renderAttachments(tray, detached, {
+      preview: file => void openUserAttachment(file),
+      collapsible: detached.length > 12,
+    });
+    if (!existing) div.insertBefore(tray, div.querySelector('.message-actions'));
+  }
+
+  function openUserAttachment(file) {
+    if (!file) return;
+    const path = typeof file === 'string' ? file : file.path;
+    if (path) void openFilePreview(path);
+  }
+
   function renderUserBubble(div, text, atts = []) {
     const hasText = Boolean(String(text || '').trim());
     let bubble = div.querySelector('.bubble');
     if (!hasText) {
       bubble?.remove();
       div.classList.add('attachment-only');
+      renderUserDetachedAttachments(div, text, atts);
       return;
     }
     if (!bubble) {
@@ -3150,6 +3178,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
     bubble.innerHTML = mdRender(text);
     window.CamelliaAttachmentEditor.decorate(bubble, atts, path => void openFilePreview(path));
     div.classList.remove('attachment-only');
+    renderUserDetachedAttachments(div, text, atts);
   }
 
   function setUserMessageContent(div, text, at) {
@@ -7209,7 +7238,13 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
             chat.insertBefore(note, before);
           }
           else if (m.role === 'user') {
-            const user = addUser(m.displayText ?? m.text, m.attachments, { ...m, history: true });
+            // A remote transcript names attachments as `attachedFiles` and
+            // deliberately omits host paths. Convert that metadata into the
+            // row's names-only attachment records so its tray still renders.
+            const metadata = Array.isArray(m.attachments) ? m.attachments
+              : Array.isArray(m.attachedFiles) ? m.attachedFiles.filter(file => file && typeof file.name === 'string').slice(0, 20)
+              : m.attachments;
+            const user = addUser(m.displayText ?? m.text, metadata, { ...m, history: true });
             if (before) chat.insertBefore(user, before);
           }
           else {

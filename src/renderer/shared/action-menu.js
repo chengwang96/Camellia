@@ -18,7 +18,14 @@ window.CamelliaActionMenu = (() => {
         + (action.danger ? ' danger' : '') + (action.multiline ? ' multiline' : '')
         + (action.heading ? ' heading' : '');
       row.setAttribute('role', 'menuitem');
+      row.classList.toggle('with-separator', Boolean(action.separatorBefore));
       row.disabled = Boolean(action.disabled);
+      if (action.icon) {
+        const mark = document.createElement('span');
+        mark.className = 'pop-row-icon';
+        mark.innerHTML = action.icon;
+        row.append(mark);
+      }
       const label = document.createElement('span');
       label.textContent = action.label;
       if (action.localize !== false) label.dataset.i18n = '';

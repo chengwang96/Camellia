@@ -38,3 +38,28 @@ test('candidate runtime pins resolve a fresh lock and must pass npm ci', async t
   assert.ok(fs.existsSync(path.join(commands[0].cwd, 'package-lock.json')));
   assert.equal(fs.existsSync(path.join(staging, 'codex/package-lock.json')), true);
 });
+
+test('runtime manifests and documentation pin the verified harness releases', () => {
+  const root = path.join(__dirname, '..');
+  const manifest = engine => JSON.parse(fs.readFileSync(path.join(root, 'runtimes', engine, 'package.json'), 'utf8'));
+  const versions = {
+    claude: ['@anthropic-ai/claude-code', '2.1.358'],
+    codex: ['@openai/codex', '0.180.0'],
+    dsh: ['@deepseek-ai/dsh', '0.4.0-rc.2'],
+    kimi: ['@moonshot-ai/kimi-code', '2.11.1'],
+    grok: ['@xai-official/grok', '1.0.122'],
+  };
+  for (const [engine, [pkg, version]] of Object.entries(versions)) {
+    assert.equal(manifest(engine).dependencies[pkg], version, engine);
+    const lock = JSON.parse(fs.readFileSync(path.join(root, 'runtimes', engine, 'package-lock.json'), 'utf8'));
+    assert.equal(lock.packages[''].dependencies[pkg], version, engine + ' lock');
+    assert.equal(lock.packages['node_modules/' + pkg].version, version, engine + ' resolved lock');
+  }
+  const antigravity = JSON.parse(fs.readFileSync(path.join(root, 'runtimes/antigravity/runtime.json'), 'utf8'));
+  assert.equal(antigravity.sdk, '0.1.24');
+  assert.equal(antigravity.cli.version, '1.6.5');
+  for (const release of Object.values(antigravity.cli.platforms)) assert.equal(release.version, '1.6.5');
+  const development = fs.readFileSync(path.join(root, 'docs/development.md'), 'utf8');
+  for (const [pkg, version] of Object.values(versions)) assert.match(development, new RegExp('`' + pkg + '@' + version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '`'));
+  assert.match(development, /CLI 1\.6\.5 on desktop/);
+});

@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import android.text.TextUtils;
 
 public final class MainActivity extends Activity {
     private static final int PICK_IMAGE_REQUEST = 42;
@@ -325,7 +326,9 @@ public final class MainActivity extends Activity {
     private JSONArray availableWorkspaces = new JSONArray();
     private java.util.List<String> availableEngines = RemoteEngines.available(null);
     private boolean canCreate, canCreateWorkspace, canImage, canMultiImage, allowIndependent, canArchive;
+    private boolean canCreateSshWorkspace;
     private boolean canFork;
+    private boolean canBrowseWorkspaceFolders;
     private String forkReplyTarget;
     private boolean canCodexReset;
     private android.app.AlertDialog codexResetDialog;
@@ -2175,7 +2178,7 @@ public final class MainActivity extends Activity {
             for (JSONObject computer : store.all()) if (address.equals(computer.optString("address")) && computer.has("token")) { target = computer; break; }
             if (target == null) throw new IOException(tr("这台服务器已移除，请刷新首页。", "This server was removed. Refresh Home."));
             persistDraft(); stopNetwork(); store.save(target); credentials = store.load();
-            canCreate = false; canCreateWorkspace = false; canImage = false; availableWorkspaces = new JSONArray();
+            canCreate = false; canCreateWorkspace = false; canCreateSshWorkspace = false; canImage = false; availableWorkspaces = new JSONArray();
             conversationId = conversation.optString("id"); conversationTitle = conversation.optString("title");
             detailReturn = "home"; detailScreen();
             if (foreground) connectEvents();
@@ -2626,7 +2629,7 @@ public final class MainActivity extends Activity {
             JSONObject current = storedComputer(computer.optString("address"));
             if (current == null) throw new IOException("Computer was removed");
             persistDraft();
-            canCreate = false; canCreateWorkspace = false; canImage = false; availableWorkspaces = new JSONArray();
+            canCreate = false; canCreateWorkspace = false; canCreateSshWorkspace = false; canImage = false; availableWorkspaces = new JSONArray();
             stopNetwork(); store.save(current); credentials = store.load();
             if (credentials.has("token")) switchDestination(() -> { listScreen(); loadList(false); });
             else pairScreen();
@@ -4489,7 +4492,7 @@ public final class MainActivity extends Activity {
         if (reuse) { shell("", ""); return; }
         if (!MobileLayout.useTabletRail(getResources().getConfiguration())) discardTabletConversationList();
         conversations.clear(); nextOffset = -1;
-        canCreate = false; canCreateWorkspace = false; canArchive = false; canManageConversations = false;
+        canCreate = false; canCreateWorkspace = false; canCreateSshWorkspace = false; canArchive = false; canManageConversations = false;
         canDiscussions = false;
         selectingConversations = false; selectedConversations.clear();
         availableWorkspaces = new JSONArray(); allowIndependent = false;
@@ -4760,7 +4763,7 @@ public final class MainActivity extends Activity {
                     : canCreateWorkspace ? tr("先新建工作区，再在其中创建会话。", "Create a workspace, then start a conversation inside it.")
                     : tr("授权范围内暂无工作区或会话。", "There are no workspaces or conversations in your authorized scope."));
             if (canCreate && allowIndependent) welcome.addAction(tr("新建独立会话", "New standalone chat"), "newStandalone", () -> createConversation(null));
-            if (canCreateWorkspace) welcome.addAction(tr("新建工作区", "New workspace"), "remoteNewWorkspace", this::createWorkspace);
+            if (canCreateWorkspace) welcome.addAction(tr("添加工作区", "Add workspace"), "remoteNewWorkspace", this::chooseWorkspaceType);
             if (canDiscussions) welcome.addAction(tr("新建讨论群", "New discussion"), "newDiscussion", () -> openDiscussion(null, true, false));
             if (!(canCreate && allowIndependent) && !canCreateWorkspace && !canDiscussions) welcome.addAction(tr("刷新列表", "Refresh conversations"), "emptyStateAction", () -> loadList(false));
             for (int index = 0; index < welcome.getChildCount(); index++) if (welcome.getChildAt(index).isClickable())
@@ -4768,8 +4771,8 @@ public final class MainActivity extends Activity {
             content.addView(welcome); layoutConversationList(true); return;
         }
         if (availableWorkspaces.length() > 0 || canCreateWorkspace) {
-            LinearLayout workspaceHeader = chatStyle.workspaceHeader(availableWorkspaces.length() == 0 ? tr("新建工作区", "New workspace") : tr("工作区", "Workspaces"),
-                tr("新建工作区", "New workspace"), "remoteNewWorkspace", this::createWorkspace);
+            LinearLayout workspaceHeader = chatStyle.workspaceHeader(availableWorkspaces.length() == 0 ? tr("添加工作区", "Add workspace") : tr("工作区", "Workspaces"),
+                tr("添加工作区", "Add workspace"), "remoteNewWorkspace", this::chooseWorkspaceType);
             View create = workspaceHeader.findViewWithTag("remoteNewWorkspace");
             create.setVisibility(canCreateWorkspace ? View.VISIBLE : View.GONE);
             create.setEnabled(!commandBusy && !credentials.has("pendingCreate")); content.addView(workspaceHeader);
@@ -4802,11 +4805,17 @@ public final class MainActivity extends Activity {
      */
     private View conversationGroup(String workspace, String name, boolean visible, ArrayList<JSONObject> entries, String query) {
         String key = credentials.optString("address") + "/" + workspace;
+        JSONObject workspaceInfo = null;
+        for (int index = 0; index < availableWorkspaces.length(); index++) {
+            JSONObject item = availableWorkspaces.optJSONObject(index);
+            if (item != null && workspace.equals(item.optString("id"))) { workspaceInfo = item; break; }
+        }
+        boolean sshWorkspace = workspaceInfo != null && "ssh".equals(workspaceInfo.optString("kind"));
         boolean collapsed = collapsedGroups.computeIfAbsent(key, value -> getPreferences(MODE_PRIVATE).getBoolean("collapsed:" + value, false));
         boolean workspaceGroup = !workspace.isEmpty();
         LinearLayout groupHeader = new LinearLayout(this); groupHeader.setGravity(Gravity.CENTER_VERTICAL);
         if (workspaceGroup) {
-            ImageView folder = new ImageView(this); folder.setImageDrawable(new LineIcon("folder", ink)); folder.setPadding(dp(2), 0, dp(10), 0);
+            ImageView folder = new ImageView(this); folder.setImageDrawable(new LineIcon(sshWorkspace ? "terminal" : "folder", ink)); folder.setPadding(dp(2), 0, dp(10), 0);
             groupHeader.addView(folder, new LinearLayout.LayoutParams(dp(32), dp(24)));
         }
         DisclosureHeader heading = new DisclosureHeader(this, name, workspaceGroup ? ink : muted, muted, collapsed);
@@ -4814,7 +4823,7 @@ public final class MainActivity extends Activity {
         heading.setPadding(0, dp(8), dp(4), dp(8));
         heading.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_CARD), null, new ColorDrawable(Color.WHITE)));
         heading.setTag("group:" + workspace); heading.setFocusable(true);
-        heading.setContentDescription(name + " · " + entries.size() + " · " + (collapsed ? tr("展开", "Expand") : tr("折叠", "Collapse")));
+        heading.setContentDescription(name + (sshWorkspace ? " · SSH" : "") + " · " + entries.size() + " · " + (collapsed ? tr("展开", "Expand") : tr("折叠", "Collapse")));
         heading.setOnClickListener(view -> {
             collapsedGroups.put(key, !collapsed);
             getPreferences(MODE_PRIVATE).edit().putBoolean("collapsed:" + key, !collapsed).apply();
@@ -5327,6 +5336,8 @@ public final class MainActivity extends Activity {
         canCreate = info.optString("permission").equals("control") && capabilities.contains("\"create\"");
         canFork = canCreate && capabilities.contains("\"fork\"");
         canCreateWorkspace = info.optString("permission").equals("control") && capabilities.contains("\"create-workspace\"");
+        canCreateSshWorkspace = capabilities.contains("\"ssh-workspaces\"");
+        canBrowseWorkspaceFolders = canCreateWorkspace && capabilities.contains("\"workspace-folder-browse\"");
         canImage = capabilities.contains("\"image\"");
         canMultiImage = capabilities.contains("\"multi-image\"");
         canAttachments = capabilities.contains("\"expanded-attachments\"");
@@ -5338,33 +5349,209 @@ public final class MainActivity extends Activity {
         availableWorkspaces = info.optJSONArray("workspaces"); if (availableWorkspaces == null) availableWorkspaces = new JSONArray();
     }
 
-    private void createWorkspace() {
-        if (screen.equals("detail") && tabletConversationList != null) { persistDraft(); listScreen(); }
+    /**
+     * One creation button, two explicit destinations. The chooser stays open
+     * until a type is chosen, so the local and SSH forms never compete for the
+     * same label or silently inherit each other's directory picker.
+     */
+    private void chooseWorkspaceType() {
         if (!canCreateWorkspace) {
             setStatusNotice(tr("请更新电脑端，并授权控制所有工作区后再新建。", "Update the desktop and authorize control of all workspaces to create one.")); return;
         }
         if (commandBusy) return;
         if (credentials.has("pendingCreate")) { retryCreate(); return; }
-        LinearLayout panel = computerDialogPanel(tr("新建工作区", "New workspace"),
-            tr("填写电脑上已存在文件夹的完整路径，不是手机路径。", "Enter the full path of an existing folder on the computer, not this phone."));
+        LinearLayout panel = computerDialogPanel(tr("添加工作区", "Add workspace"),
+            tr("本地工作区使用这台电脑上的文件夹；SSH 工作区在已连接的主机上运行。",
+                "Local workspaces use a folder on this computer. SSH workspaces run on a verified host."));
+        android.app.AlertDialog dialog = (android.app.AlertDialog) createComputerDialog(panel);
+        SettingsStyle style = new SettingsStyle(this);
+        LinearLayout menu = style.group(panel, "");
+        chatStyle.addWorkspaceActions(style, menu, () -> {
+            dialog.dismiss();
+            createWorkspace(false);
+        }, () -> {
+            dialog.dismiss();
+            if (canCreateSshWorkspace) createWorkspace(true);
+            else setStatusNotice(tr("这台电脑端的版本还不支持手机新建 SSH 工作区，请先升级并重启。",
+                "This desktop version cannot create SSH workspaces from the phone yet. Update and restart it first."));
+        }, "remoteNewLocalWorkspace", "remoteNewSshWorkspace");
+        showComputerDialog(dialog);
+    }
+
+    private void createWorkspace(boolean ssh) {
+        if (screen.equals("detail") && tabletConversationList != null) { persistDraft(); listScreen(); }
+        if (!canCreateWorkspace) {
+            setStatusNotice(tr("请更新电脑端，并授权控制所有工作区后再新建。", "Update the desktop and authorize control of all workspaces to create one.")); return;
+        }
+        if (ssh && !canCreateSshWorkspace) {
+            setStatusNotice(tr("这台电脑端的版本还不支持手机新建 SSH 工作区，请先升级并重启。",
+                "This desktop version cannot create SSH workspaces from the phone yet. Update and restart it first.")); return;
+        }
+        if (commandBusy) return;
+        if (credentials.has("pendingCreate")) { retryCreate(); return; }
+        LinearLayout panel = computerDialogPanel(ssh ? tr("添加 SSH 工作区", "Add SSH workspace") : tr("新建本地工作区", "New local workspace"),
+            ssh ? tr("填写电脑上 OpenSSH 可连接的主机与 Linux 目录。密钥和主机验证留在电脑端。",
+                "Enter an OpenSSH host and Linux directory available on the computer. Keys and host verification stay on the desktop.")
+                : canBrowseWorkspaceFolders ? tr("选择电脑上的文件夹。名称会自动填入，也可以手动修改。", "Choose a folder on the computer. The name fills in automatically and can be edited.")
+                : tr("填写电脑上已存在文件夹的完整路径，不是手机路径。", "Enter the full path of an existing folder on the computer, not this phone."));
         EditText name = input(panel, tr("工作区名称", "Workspace name"), "", android.text.InputType.TYPE_CLASS_TEXT);
         name.setTag("remoteWorkspaceName"); name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(200)});
-        EditText folder = input(panel, tr("电脑文件夹绝对路径", "Absolute computer folder path"), "", android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        EditText folder = input(panel, ssh ? tr("远程目录", "Remote directory") : canBrowseWorkspaceFolders ? tr("电脑文件夹", "Computer folder") : tr("电脑文件夹绝对路径", "Absolute computer folder path"), "", android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         folder.setTag("remoteWorkspacePath"); folder.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(1024)});
+        final EditText[] sshFields = new EditText[2];
+        final SettingsField[] sshErrors = new SettingsField[2];
+        if (ssh) {
+            sshFields[0] = input(panel, tr("SSH 主机", "SSH host"), "", android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            sshFields[0].setTag("remoteSshHost"); sshFields[0].setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(255)});
+            sshErrors[0] = (SettingsField) sshFields[0].getParent();
+            sshFields[1] = input(panel, tr("端口", "Port"), "22", android.text.InputType.TYPE_CLASS_NUMBER);
+            sshFields[1].setTag("remoteSshPort"); sshFields[1].setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(5)});
+            sshErrors[1] = (SettingsField) sshFields[1].getParent();
+            TextView note = text(tr("使用 OpenSSH 配置、密钥和跳板机规则；不会从手机登录。", "Uses OpenSSH config, keys and jump-host rules. No login happens on this phone."), Palette.TEXT_NOTE, muted);
+            note.setPadding(0, dp(4), 0, dp(8)); panel.addView(note);
+        }
+        if (canBrowseWorkspaceFolders) {
+            LinearLayout browser = column(); browser.setTag("workspaceFolderBrowser");
+            browser.setPadding(0, dp(2), 0, dp(2));
+            browser.addView(text(tr("电脑文件夹", "Computer folder"), Palette.TEXT_SMALL, muted));
+            panel.addView(browser, new LinearLayout.LayoutParams(-1, -2));
+            browseWorkspaceFolders(name, folder, browser);
+        }
         android.app.Dialog dialog = createComputerDialog(panel, tr("创建", "Create"), tr("取消", "Cancel"));
         showComputerDialog(dialog);
         android.app.AlertDialog alert = (android.app.AlertDialog) dialog;
         Button submit = alert.getButton(android.app.AlertDialog.BUTTON_POSITIVE); submit.setTag("remoteWorkspaceCreate");
         alert.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).setTag("remoteWorkspaceCancel");
-        submit.setOnClickListener(view -> {
-            if (name.getText().toString().trim().isEmpty()) { ((SettingsField) name.getParent()).showError(tr("请输入名称", "Enter a name")); return; }
-            if (folder.getText().toString().trim().isEmpty()) { ((SettingsField) folder.getParent()).showError(tr("请输入电脑文件夹路径", "Enter a computer folder path")); return; }
+        submit.setOnClickListener(view -> submitWorkspace(dialog, ssh, name, folder, sshFields, sshErrors));
+    }
+
+    private void submitWorkspace(android.app.Dialog dialog, boolean ssh, EditText name, EditText folder,
+            EditText[] sshFields, SettingsField[] sshErrors) {
+        if (name.getText().toString().trim().isEmpty()) { ((SettingsField) name.getParent()).showError(tr("请输入名称", "Enter a name")); return; }
+        if (folder.getText().toString().trim().isEmpty()) { ((SettingsField) folder.getParent()).showError(ssh ? tr("请输入远程目录", "Enter a remote directory") : tr("请输入电脑文件夹路径", "Enter a computer folder path")); return; }
+        if (ssh && !folder.getText().toString().trim().startsWith("/")) {
+            ((SettingsField) folder.getParent()).showError(tr("请输入 Linux 绝对目录，例如 /home/me/project", "Enter an absolute Linux directory, such as /home/me/project")); return;
+        }
+        try {
+            JSONObject payload = command("create-workspace").put("instanceId", listInstance).put("name", name.getText().toString().trim());
+            if (ssh) {
+                String hostValue = sshFields[0].getText().toString().trim();
+                String portValue = sshFields[1].getText().toString().trim();
+                int portNumber;
+                try { portNumber = portValue.isEmpty() ? 22 : Integer.parseInt(portValue); }
+                catch (NumberFormatException error) { sshErrors[1].showError(tr("端口需在 1–65535 之间", "Port must be between 1 and 65535")); return; }
+                if (hostValue.isEmpty()) { sshErrors[0].showError(tr("请输入 SSH 主机", "Enter an SSH host")); return; }
+                if (portNumber < 1 || portNumber > 65535) { sshErrors[1].showError(tr("端口需在 1–65535 之间", "Port must be between 1 and 65535")); return; }
+                payload.put("kind", "ssh").put("host", hostValue).put("port", portNumber)
+                    .put("remotePath", folder.getText().toString().trim());
+            } else payload.put("path", folder.getText().toString().trim());
+            JSONObject saved = new JSONObject(credentials.toString()).put("pendingCreate", payload); store.save(saved); credentials = saved;
+            dialog.dismiss(); retryCreate();
+        } catch (Exception error) { reportError("无法保存新建请求", "Could not save creation request", error); }
+    }
+
+    /**
+     * A phone should not require the host's absolute path as raw text. The
+     * browser starts at the desktop home directory, narrows to folders, and
+     * keeps the editable path below it for the rare shared-path case.
+     */
+    private void browseWorkspaceFolders(EditText name, EditText folder, LinearLayout browser) {
+        if (!canBrowseWorkspaceFolders) return;
+        browseFolderAt(name, folder, browser, "");
+    }
+
+    private void browseFolderAt(EditText name, EditText folder, LinearLayout browser, String target) {
+        if (!networkActive()) { setStatusNotice(tr("连接已断开，请先重新连接电脑。", "Connection lost. Reconnect to the computer first.")); return; }
+        final RemoteApi client = api == null ? begin() : api;
+        final String token = credentials.optString("token");
+        final String requested = target == null ? "" : target.trim();
+        final int ticket = generation;
+        browser.setTag("workspaceFolderLoading");
+        browser.removeAllViews();
+        TextView loading = text(tr("正在读取电脑文件夹…", "Reading computer folders…"), Palette.TEXT_NOTE, muted);
+        loading.setPadding(dp(4), dp(10), dp(4), dp(10)); loading.setTag("workspaceFolderLoading");
+        browser.addView(loading);
+        worker.submit(() -> {
             try {
-                JSONObject payload = command("create-workspace").put("instanceId", listInstance).put("name", name.getText().toString().trim()).put("path", folder.getText().toString().trim());
-                JSONObject saved = new JSONObject(credentials.toString()).put("pendingCreate", payload); store.save(saved); credentials = saved;
-                dialog.dismiss(); retryCreate();
-            } catch (Exception error) { reportError("无法保存新建请求", "Could not save creation request", error); }
+                String path = "/v1/workspace-folders" + (requested.isEmpty() ? "" : "?path=" + java.net.URLEncoder.encode(requested, java.nio.charset.StandardCharsets.UTF_8.name()));
+                JSONObject result = client.json(path, token, null);
+                deliver(ticket, () -> renderWorkspaceFolderBrowser(name, folder, browser, result));
+            } catch (Exception error) {
+                deliver(ticket, () -> {
+                    browser.removeAllViews();
+                    TextView failed = text(ErrorDetails.withSummary(chinese, tr("无法读取电脑文件夹，请检查连接或手动输入路径。", "Could not read computer folders. Check the connection or enter a path."), error), Palette.TEXT_NOTE, muted);
+                    failed.setPadding(dp(4), dp(10), dp(4), dp(10)); failed.setTag("workspaceFolderError");
+                    browser.addView(failed);
+                });
+            }
         });
+    }
+
+    private void renderWorkspaceFolderBrowser(EditText name, EditText folder, LinearLayout browser, JSONObject result) {
+        browser.removeAllViews(); browser.setTag("workspaceFolderBrowser");
+        String current = result.optString("path", "");
+        LinearLayout bar = new LinearLayout(this); bar.setGravity(Gravity.CENTER_VERTICAL); bar.setMinimumHeight(dp(44));
+        TextView location = text(current.isEmpty() ? tr("电脑", "Computer") : current, Palette.TEXT_NOTE, muted);
+        location.setSingleLine(true); location.setEllipsize(TextUtils.TruncateAt.MIDDLE); location.setTag("workspaceFolderPath");
+        bar.addView(location, new LinearLayout.LayoutParams(0, -2, 1));
+        if (!current.isEmpty()) {
+            TextView select = text(tr("选择此文件夹", "Use this folder"), Palette.TEXT_NOTE, accent);
+            select.setPadding(dp(8), dp(8), dp(4), dp(8)); select.setTag("workspaceFolderCurrent");
+            select.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x22000000), null,
+                new android.graphics.drawable.ColorDrawable(Color.WHITE)));
+            select.setOnClickListener(view -> {
+                folder.setText(current);
+                if (name.getText().toString().trim().isEmpty()) {
+                    String base = current.replace('\\', '/');
+                    int slash = base.lastIndexOf('/');
+                    name.setText(slash >= 0 && slash + 1 < base.length() ? base.substring(slash + 1) : base);
+                }
+                setStatusNotice(tr("已填入此文件夹，可继续修改名称。", "Folder filled in. You can still edit the name."));
+            });
+            bar.addView(select);
+        }
+        String parent = result.optString("parent", "");
+        if (!TextUtils.isEmpty(parent)) {
+            ImageButton up = chatStyle.composerToolButton("up", tr("上一级", "Up one level"), muted,
+                () -> browseFolderAt(name, folder, browser, parent));
+            up.setImageDrawable(new LineIcon("up", muted)); up.setTag("workspaceFolderUp");
+            bar.addView(up, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        }
+        browser.addView(bar);
+        JSONArray entries = result.optJSONArray("entries");
+        if (entries == null || entries.length() == 0) {
+            TextView empty = text(tr("此文件夹没有子文件夹。", "This folder has no subfolders."), Palette.TEXT_NOTE, muted);
+            empty.setPadding(dp(4), dp(8), dp(4), dp(8)); browser.addView(empty);
+        } else {
+            for (int index = 0; index < entries.length(); index++) {
+                JSONObject entry = entries.optJSONObject(index); if (entry == null) continue;
+                String entryPath = entry.optString("path", ""), entryName = entry.optString("name", "");
+                if (entryPath.isEmpty() || entryName.isEmpty()) continue;
+                LinearLayout row = new LinearLayout(this); row.setGravity(Gravity.CENTER_VERTICAL); row.setMinimumHeight(dp(44));
+                row.setPadding(dp(4), dp(2), dp(4), dp(2)); row.setFocusable(true); row.setTag("workspaceFolder:" + entryPath);
+                row.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x22000000), null,
+                    new android.graphics.drawable.ColorDrawable(Color.WHITE)));
+                ImageView icon = new ImageView(this); icon.setImageDrawable(new LineIcon("folder", muted));
+                icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                row.addView(icon, new LinearLayout.LayoutParams(dp(20), dp(20)));
+                TextView label = text(entryName, Palette.TEXT_INPUT, ink); label.setPadding(dp(10), 0, dp(8), 0);
+                label.setSingleLine(true); label.setEllipsize(TextUtils.TruncateAt.END);
+                row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+                row.setContentDescription(entryName + tr("，选择此工作区文件夹", ", choose this workspace folder"));
+                row.setOnClickListener(view -> {
+                    browseFolderAt(name, folder, browser, entryPath);
+                });
+                TextView choose = text(tr("选择", "Choose"), Palette.TEXT_NOTE, accent); choose.setTag("workspaceFolderChoose");
+                choose.setPadding(dp(6), dp(8), dp(4), dp(8));
+                choose.setOnClickListener(view -> {
+                    folder.setText(entryPath);
+                    if (name.getText().toString().trim().isEmpty()) name.setText(entryName);
+                    setStatusNotice(tr("已选择此文件夹，可继续修改名称。", "Folder selected. You can still edit the name."));
+                });
+                row.addView(choose);
+                browser.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            }
+        }
     }
 
     private void createConversation(String workspace) {
@@ -8004,6 +8191,7 @@ public final class MainActivity extends Activity {
                 dialog.dismiss();
                 stopBackgroundWork();
             }, false);
+            stop.setTag("remoteWorkStop");
             panel.addView(stop);
         }
         if (remoteQueue.length() > 0) {
@@ -8019,6 +8207,7 @@ public final class MainActivity extends Activity {
                 row.setPadding(0, dp(5), 0, dp(5)); panel.addView(row);
             }
             TextView open = style.label(tr("管理发送队列", "Manage queued messages"), Palette.TEXT_NOTE, accent);
+            open.setTag("remoteQueueManage");
             open.setPadding(0, dp(6), 0, dp(4)); open.setFocusable(true);
             open.setOnClickListener(view -> { dialog.dismiss(); showQueueSheet(); });
             panel.addView(open);
@@ -9470,7 +9659,7 @@ public final class MainActivity extends Activity {
         Palette palette = Palette.of(this);
         LinearLayout item = column();
         item.setTag("remoteQueue:" + id);
-        item.setPadding(dp(11), dp(9), dp(5), dp(2));
+        item.setPadding(dp(11), dp(9), dp(5), dp(5));
         int tone = state.equals("failed") ? palette.error : state.equals("paused") ? palette.warning
             : palette.cardBorder;
         GradientDrawable face = rounded(goalTint(tone, state.equals("failed") ? 0x0a : state.equals("paused") ? 0x08 : 0));
@@ -9546,10 +9735,7 @@ public final class MainActivity extends Activity {
             item.addView(detail);
         }
 
-        LinearLayout actions = new LinearLayout(this);
-        actions.setGravity(Gravity.END);
-        actions.setClipChildren(false); actions.setClipToPadding(false);
-        actions.setPadding(dp(24), dp(4), 0, dp(1));
+        LinearLayout actions = queueSheetActions();
         View actionRule = new View(this);
         actionRule.setBackgroundColor(palette.cardBorder);
         LinearLayout.LayoutParams ruleParams = new LinearLayout.LayoutParams(-1, dp(1));
@@ -9568,7 +9754,7 @@ public final class MainActivity extends Activity {
         steer.setTag("remoteQueueSteer:" + id);
         steer.setContentDescription(tr("插入当前任务", "Send into the current task"));
         LinearLayout.LayoutParams steerParams = new LinearLayout.LayoutParams(-2, dp(44));
-        steerParams.setMarginStart(dp(4));
+        steerParams.setMarginStart(dp(6));
         actions.addView(steer, steerParams);
 
         TextView remove = queueSheetAction(tr("移出", "Remove"), "delete", 2, enabled && !starting && !editing,
@@ -9576,7 +9762,7 @@ public final class MainActivity extends Activity {
         remove.setTag("remoteQueueRemove:" + id);
         remove.setContentDescription(tr("移出队列：", "Remove from queue: ") + promptText);
         LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(-2, dp(44));
-        removeParams.setMarginStart(dp(4));
+        removeParams.setMarginStart(dp(6));
         actions.addView(remove, removeParams);
         item.addView(actions);
         return item;
@@ -9592,6 +9778,15 @@ public final class MainActivity extends Activity {
         }
         if (files.length() > 2) names.append(" +").append(files.length() - 2);
         return names.toString();
+    }
+
+    /** An inset action row where three quiet controls share the card's width. */
+    private LinearLayout queueSheetActions() {
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        actions.setClipChildren(false); actions.setClipToPadding(false);
+        actions.setPadding(dp(29), dp(3), dp(4), dp(1));
+        return actions;
     }
 
     /** A queue-card action with a compact symbol and a visible 44dp touch target. */
@@ -9612,8 +9807,9 @@ public final class MainActivity extends Activity {
             kind == 1 && enabled ? Palette.RIPPLE_ON_ACCENT_LIGHT : Palette.RIPPLE_ON_CARD),
             face, rounded(Color.WHITE)));
         button.setMinWidth(0); button.setMinHeight(dp(44));
-        button.setPadding(dp(kind == 1 ? 11 : 9), 0, dp(kind == 1 ? 11 : 9), 0);
+        button.setPadding(dp(kind == 1 ? 12 : 10), 0, dp(kind == 1 ? 12 : 10), 0);
         button.setSingleLine(true); button.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        button.setHorizontallyScrolling(false);
         button.setGravity(Gravity.CENTER); button.setFocusable(true);
         button.setEnabled(enabled); button.setAlpha(enabled ? 1f : .5f);
         button.setOnClickListener(view -> { if (enabled) action.run(); });

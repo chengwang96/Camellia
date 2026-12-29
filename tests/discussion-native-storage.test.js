@@ -143,6 +143,26 @@ test('projection cannot silently replace a persisted native storage identity', (
   assert.deepEqual(projected[0].nativeStorage, sa); assert.equal(projected[0].storageVerified, false);
 });
 
+test('a corrupt unrelated member does not block a healthy member whose own database is verified', () => {
+  const healthy = identity(), unrelated = identity(), other = identity();
+  healthy.nativeId = 'agy-' + randomUUID(); unrelated.nativeId = 'agy-' + randomUUID(); other.nativeId = 'agy-' + randomUUID();
+  const healthyStorage = { connection: 'subscription', storageDir: path.join(process.cwd(), 'healthy', 'conversations'), conversationId: randomUUID() };
+  const unrelatedStorage = { connection: 'subscription', storageDir: path.join(process.cwd(), 'unrelated', 'conversations'), conversationId: randomUUID() };
+  const ownerRows = [owner(healthy), owner(unrelated), owner(other)];
+  const ownership = new NativeSessionOwnership({ readOwners: () => [
+    { ...ownerRows[0], nativeStorage: healthyStorage, storageVerified: true },
+    { ...ownerRows[1], nativeStorage: unrelatedStorage, storageVerified: false },
+    ownerRows[2],
+  ], inspect: ids => ids.includes(healthy.runtimeId) ? {
+    bridges: [{ ...bridge(healthy.nativeId, healthyStorage) }],
+    histories: [{ connection: healthyStorage.connection, storageDir: healthyStorage.storageDir, conversationId: healthyStorage.conversationId }],
+  } : { bridges: [], histories: [] } });
+  const lease = ownership.reserve(healthy);
+  assert.deepEqual(ownership.claimNative(lease, healthy.nativeId), healthyStorage);
+  ownership.release(lease);
+  assert.throws(() => ownership.reserve({ ...unrelated, nativeId: randomUUID() }), /retain its native ID|storage belongs to another/);
+});
+
 for (const retired of [false, true]) test(`a ${retired ? 'retired' : 'current'} mapping conflict reserves both histories without blocking independent members`, () => {
   const h = sources(), bad = identity(), healthy = identity(), sa = storage(process.cwd()), observed = storage(process.cwd());
   bad.nativeId = randomUUID(); healthy.nativeId = randomUUID();

@@ -36,15 +36,19 @@ function kimiCredentialFile(home, managed) {
 }
 
 function googleDiscussionSpec({ runtime, home, cwd, env, node, profile, models, accountProfile = null }) {
-  const google = accountProfile?.geminiRoot || path.join(env.HOME, '.gemini');
+  // The member owns this Gemini root. Never fall back to the process HOME,
+  // which would silently point two members at the ordinary account storage.
+  if (!accountProfile?.geminiRoot || accountProfile.settingsShared !== false)
+    throw new Error('Antigravity discussions require an isolated member profile');
+  const google = accountProfile.geminiRoot;
   const native = path.join(google, 'antigravity-cli');
-  writeJson(accountProfile?.settingsFile || path.join(native, 'settings.json'), { modelProvider: 'antigravity', enableTelemetry: false,
+  writeJson(accountProfile.settingsFile, { modelProvider: 'antigravity', enableTelemetry: false,
     permissions: { deny: DENY }, toolPermission: 'request-review', artifactReviewPolicy: 'request-review' });
   const agents = path.join(cwd, '.agents/agents'); fs.mkdirSync(agents, { recursive: true });
   fs.writeFileSync(path.join(agents, 'camellia-discussion.md'), LEGACY_GOOGLE_AGENT);
   const selected = effectiveSelection(models, profile.model, profile.thinking);
   return { ...subscriptionSpawnSpec({ runtime, home, env, model: selected.model, effort: selected.thinking,
-    literalInput: true, discussion: true, profile: accountProfile, accountId: profile.accountRef }), exe: node, cwd };
+    literalInput: true, discussion: true, profile: accountProfile, accountId: profile.accountRef, noServer: true }), exe: node, cwd };
 }
 
 function extraTextSpec({ runtime, home, cwd, env, node, profile, route }) {

@@ -143,6 +143,7 @@ class NativeActivity {
       }
       if (await adapter.policy.verify({ session, profile: structuredClone(input.profile), capability, signal }) !== true) throw new Error('Native enforcement or binding could not be verified');
       this.check(); adapter.gate(input.profile);
+      if (typeof adapter.policy.beforeDispatch === 'function') await adapter.policy.beforeDispatch({ identity, session });
       if (!validSessionId(session.sessionId) || input.nativeId && session.sessionId !== input.nativeId) throw new Error('Native continuation changed without a new generation');
       const storage = adapter.ownership.claimNative(this.ownershipLease, session.sessionId);
       if (adapter.engine === 'antigravity' && storage?.conversationId !== preparedNativeId) throw new Error('Prepared native identity does not match verified storage');

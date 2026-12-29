@@ -1,5 +1,6 @@
 'use strict';
 
+const path = require('node:path');
 const { validSessionId } = require('../claude-history');
 const { nativeStorage, storageKey, sameStorage } = require('./native-storage');
 
@@ -76,9 +77,10 @@ function collectNativeOwners({ discussions = [], conversations = [], external = 
 // process does not make its history available to another member or generation.
 // This is an application boundary, not an OS lock against another CLI process.
 class NativeSessionOwnership {
-  constructor({ readOwners }) {
+  constructor({ readOwners, inspect = null }) {
     if (typeof readOwners !== 'function') throw new Error('Native ownership inventory is required');
-    this.readOwners = readOwners;
+    if (inspect !== null && typeof inspect !== 'function') throw new Error('Native ownership inspector is invalid');
+    this.readOwners = readOwners; this.inspect = inspect;
     this.leases = new Map(); this.active = new Map();
     this.runtimes = new Map(); this.natives = new Map(); this.storages = new Map();
   }
@@ -90,7 +92,59 @@ class NativeSessionOwnership {
     }
     return structuredClone(validateNativeOwners(owners));
   }
+  targeted({ runtimeId, nativeId = null, storage = null }) {
+    if (!this.inspect || typeof runtimeId !== 'string' || !UUID.test(runtimeId)) return null;
+    const topology = this.inspect([runtimeId]);
+    if (!topology || !Array.isArray(topology.bridges) || !Array.isArray(topology.histories)) throw new Error('Targeted native inspection is unavailable');
+    const bridges = topology.bridges.filter(row => row && typeof row.nativeId === 'string');
+    const bridge = nativeId ? bridges.find(row => row.nativeId === nativeId) : null;
+    const conversations = new Set([nativeId, bridge?.conversationId].filter(Boolean));
+    for (const row of bridges) if (row.conversationId && conversations.has(row.conversationId)) conversations.add(row.conversationId);
+    const expected = storage ? storageKey(storage) : bridge?.storageDir
+      ? storageKey({ connection: bridge.connection, storageDir: path.resolve(bridge.storageDir, '..'), conversationId: bridge.conversationId })
+      : null;
+    const histories = topology.histories.filter(row => {
+      if (!row || !row.connection || !row.storageDir || !row.conversationId) return false;
+      if (conversations.has(row.conversationId)) return true;
+      return expected && storageKey({ connection: row.connection, storageDir: path.resolve(row.storageDir, '..'), conversationId: row.conversationId }) === expected;
+    });
+    return { bridges: bridge ? [bridge] : [], histories };
+  }
+  targetVerified(runtimeId, nativeId) {
+    const targeted = this.targeted({ runtimeId, nativeId });
+    const bridge = targeted?.bridges.find(row => row.databaseVerified === true && row.conversationId === nativeId);
+    if (!bridge) return null;
+    // CLI bridge metadata already names its conversations directory. SDK
+    // bridges name a per-session native directory. Resolve by connection so
+    // neither form gets a parent-directory substitution.
+    const storageDir = bridge.connection === 'subscription' ? bridge.storageDir
+      : path.basename(bridge.storageDir) === 'native' ? bridge.storageDir : path.join(bridge.storageDir, 'native');
+    return { connection: bridge.connection, storageDir, conversationId: bridge.conversationId };
+  }
   check(record, owners, nativeId = record.nativeId) {
+    if (record.engine === 'antigravity' && record.nativeId) {
+      const visible = owners.filter(owner => owner.engine === 'antigravity' && sameStoredId(owner.nativeId, nativeId));
+      if (!visible.length) {
+        // The full inventory may be unable to read an unrelated member. Only a
+        // targeted scan of this member may supply a missing current mapping.
+        const targeted = this.targeted({ runtimeId: record.runtimeId, nativeId });
+        const bridge = targeted?.bridges.find(row => row.databaseVerified === true && row.conversationId === nativeId);
+        if (bridge) {
+          const storage = this.targetVerified(record.runtimeId, nativeId);
+          if (!record.nativeStorage || sameStorage(record.nativeStorage, storage)) return storage;
+        } else if (record.nativeStorage && record.storageRequired) {
+          return record.nativeStorage;
+        }
+      } else {
+        // The full inventory observed this member. If its own native database
+        // is readable, a corrupt unrelated member must not disable the send.
+        const storage = this.targetVerified(record.runtimeId, nativeId);
+        const agreed = !record.nativeStorage || sameStorage(record.nativeStorage, storage);
+        const conflict = visible.some(owner => owner.ownerId !== record.ownerId || owner.retired === true
+          || owner.nativeStorage && !sameStorage(owner.nativeStorage, storage));
+        if (storage && agreed && !conflict) return storage;
+      }
+    }
     const runtimeClaim = this.runtimes.get(runtimeKey(record.runtimeId));
     if (runtimeClaim && (runtimeClaim.ownerId !== record.ownerId || runtimeClaim.engine !== record.engine)) throw new Error('Native runtime belongs to another owner');
     if (runtimeClaim?.nativeId && !sameStoredId(runtimeClaim.nativeId, nativeId)) throw new Error('Native runtime continuation must retain its native ID');

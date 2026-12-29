@@ -80,6 +80,9 @@ rl.on('line', async (line) => {
     let result;
     if (method === 'fixtures') result = { ...fixtures, userData: h.userData };
     else if (method === 'openedExternalPaths') result = openedExternalPaths;
+    else if (method === 'sshWorkspaceProbe') result = { ok: true, host: { ...payload, home: '/home/lab', os: 'Linux', arch: 'x86_64' } };
+    else if (method === 'sshWorkspaceBrowse') result = { ok: true, path: payload.folder || '/',
+      directories: [{ name: 'data', path: '/data' }, { name: 'project', path: '/data/project' }] };
     else if (method === 'seedPluginCacheMaintenance') {
       const fs = require('node:fs');
       for (const relative of ['codex/.tmp', 'codex/api/conversations/cache-one/.tmp', 'codex/api/conversations/cache-two/.tmp']) {

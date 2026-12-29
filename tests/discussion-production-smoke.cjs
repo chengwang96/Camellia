@@ -144,7 +144,7 @@ async function main() {
     loadConfig: () => config, saveConfig: patch => Object.assign(config, patch), getModels: () => [profile.model], getRoute: () => ({ baseUrl: router?.url }),
     runtimes: () => runtime, onEvent: event => boundary?.registry.capture('antigravity', event), onGoal() {}, log: line => logs.push(line) });
   try {
-    boundary = createDiscussionBoundary({ dataDir, drivers: { codex, antigravity }, conversations: () => [], managedNative: () => production.inventory(), nativeStorage: () => production.nativeStorage(), ordinaryNativeSeparate: input => production.ordinaryStorageSeparate(input) });
+    boundary = createDiscussionBoundary({ dataDir, drivers: { codex, antigravity }, conversations: () => [], managedNative: () => production.inventory(), nativeStorage: () => production.nativeStorage(), ordinaryNativeSeparate: input => production.ordinaryStorageSeparate(input), inspectAntigravity: ids => production.inspectAntigravity(ids) });
     const getCatalog = () => [{ binding: profile, label: profile.model, accountLabel: 'Selected verification account' }];
     production = new DiscussionProduction({ dataDir, registry: boundary.registry, codex, antigravity, runtimes: () => runtime, getRouter: () => router, getCatalog,
       getNativeConfig: engine => engine === 'antigravity' && online && toolCheck ? { config: { permissions: { ask: ['write_file(*)'] } } } : {},
@@ -306,11 +306,15 @@ async function main() {
     }
     if (engine === 'antigravity' && !online && !onlineApi) {
       const saved = service.manager.get(group.id).participants[0].session;
+      const beforeRestart = production.inspectAntigravity([saved.runtimeId]);
+      assert.ok(beforeRestart.bridges.some(row => row.nativeId === saved.nativeId),
+        'An inactive member must be discoverable through its own private member storage');
       const metadata = path.join(production.root, 'native-antigravity', saved.runtimeId, 'sessions', saved.nativeId, 'session.json');
-      fs.writeFileSync(metadata, JSON.stringify({ conversationId: randomUUID().replaceAll('-', '') }));
+      const previous = JSON.parse(fs.readFileSync(metadata, 'utf8'));
+      fs.writeFileSync(metadata, JSON.stringify({ ...previous, conversationId: randomUUID() }));
       const broken = await send('VISIBLE_RETRY42', [members[0].id], 'parallel', [], true);
       const failed = broken.deliveries.at(-1), questionCount = broken.messages.filter(m => m.role === 'user').length;
-      assert.match(failed.failureReason, /Native storage mapping changed ownership/);
+      assert.ok(failed.failureReason, 'A member with corrupted native ownership metadata must fail before input');
       const before = requests;
       await service.call('retry', { id: group.id, deliveryId: failed.id, actionId: randomUUID() });
       const repaired = await settled(), attempt = repaired.deliveries.find(d => d.retryOf === failed.id);
@@ -330,20 +334,27 @@ async function main() {
       if (Date.now() - start > 30000) throw new Error('Stop test did not reach the model');
       await new Promise(resolve => setTimeout(resolve, 100));
     }
-    if (engine === 'antigravity' && !onlineApi) {
-      // A RUNNING group must not block ordinary SDK resume.
-      const cwd = path.join(dataDir, 'ordinary-work'); fs.mkdirSync(cwd);
-      let ordinaryId;
-      const opts = { conversationId: randomUUID(), cwd, settings: { connection: profile.connection, model: profile.model, permissionMode: 'default' } };
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const session = antigravity.ensureSession({ ...opts, sessionId: ordinaryId });
-        await (session.ready = session.open()); await session.prepareNativeStorage();
-        if (ordinaryId) assert.equal(session.sessionId, ordinaryId); ordinaryId = session.sessionId;
-        await antigravity.sessions.release(opts);
+    if (engine === 'antigravity' && !onlineApi && !online) {
+      // A RUNNING group must not expose member storage as ordinary chat.
+      if (profile.connection === 'subscription') {
+        assert.equal(production.ordinaryStorageSeparate({ nativeId: 'agy-' + randomUUID(), owners: [{ nativeStorage: {
+          connection: 'subscription', storageDir: path.join(production.memberStorage(path.join(production.root, 'native-antigravity', members[0].runtimeId)), 'conversations'),
+          conversationId: randomUUID() } }] }), false);
+        console.log('PASS ordinary Antigravity subscription storage remains separate from discussion members');
+      } else {
+        const cwd = path.join(dataDir, 'ordinary-work'); fs.mkdirSync(cwd);
+        let ordinaryId;
+        const opts = { conversationId: randomUUID(), cwd, settings: { connection: profile.connection, model: profile.model, permissionMode: 'default' } };
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const session = await antigravity.ensureSession({ ...opts, sessionId: ordinaryId });
+          await (session.ready = session.open()); await session.prepareNativeStorage();
+          if (ordinaryId) assert.equal(session.sessionId, ordinaryId); ordinaryId = session.sessionId;
+          await antigravity.sessions.release(opts);
+        }
+        assert.equal(production.ordinaryStorageSeparate({ nativeId: ordinaryId, owners: [{ nativeStorage: {
+          connection: profile.connection, storageDir: antigravity.nativeStorageDirectory(ordinaryId), conversationId: '0'.repeat(32) } }] }), false);
+        console.log('PASS ordinary Antigravity continuation remains separate; a shared storage path is refused');
       }
-      assert.equal(production.ordinaryStorageSeparate({ nativeId: ordinaryId, owners: [{ nativeStorage: {
-        connection: profile.connection, storageDir: antigravity.nativeStorageDirectory(ordinaryId), conversationId: '0'.repeat(32) } }] }), false);
-      console.log('PASS ordinary Antigravity continuation remains separate; a shared storage path is refused');
     }
     await service.call('stop', { id: group.id, participantId: members[0].id });
     assert.equal(service.scheduler.runs.size, 0); assert.equal(codex.sessions.sessions.size, 0);

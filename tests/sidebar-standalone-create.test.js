@@ -46,7 +46,7 @@ function fixture() {
     context: { sessionId: null, workspaceId: 'selected-workspace' },
     contextBusy: () => false,
     hasDraft: id => id === 'draft-session',
-    renamingDiscussionId: null, renamingWorkspaceId: null, renamingWorkspaceInput: null,
+    renamingDiscussionId: null, renamingWorkspaceId: null, renamingWorkspaceInput: null, renamingSessionId: null,
     discussionVisible: () => false, getDiscussionId: () => null,
     sessionHistory: [{ id: 'draft-session', title: 'Unsent task', workspaceId: null, mtimeMs: Date.now() }],
     workspaces: [], pagination: {}, importableCount: 0, drag: null, navigation: null,
