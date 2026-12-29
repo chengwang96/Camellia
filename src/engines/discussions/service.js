@@ -13,6 +13,8 @@ const { resolveArtifacts } = require('../../main/turn-artifacts');
 const { isVisible: subscriptionModelVisible } = require('../../shared/subscription-models');
 const { UNKNOWN_CONTEXT_BUDGET } = require('../../api/context-capacity');
 const { VerificationHub } = require('./verification-hub');
+const { DiscussionSummaryService } = require('./summary-service');
+const { readJson, writeJson } = require('../../shared/json-store');
 const {
   OPEN: OPEN_DELIVERY,
   blockedDelivery,
@@ -38,6 +40,9 @@ class DiscussionService {
     this.platform = platform; this.getCatalog = getCatalog; this.hiddenSubscriptionModels = hiddenSubscriptionModels; this.onEvent = onEvent; this.assertAvailable = assertAvailable;
     this.root = path.join(dataDir, 'discussions');
     this.assets = new DiscussionAssets(this.root);
+    this.templateFile = path.join(dataDir, 'discussion-templates.json');
+    try { this.templates = new Map((readJson(this.templateFile, []) || []).map(template => [template.title, template])); }
+    catch { this.templates = new Map(); }
     this.manager = manager || new DiscussionManager({ dir: this.root, onError });
     this.registry = registry; this.production = production; this.adapters = adapters || {};
     this.memberChecks = new Map();
@@ -51,6 +56,8 @@ class DiscussionService {
     }) : null;
     this.scheduler = new DiscussionScheduler({ manager: this.manager, registry, adapters: this.adapters,
       production,
+      summary: this.summary = new DiscussionSummaryService({ manager: this.manager, root: this.root,
+        adapters: this.adapters, registry, onError, onEvent: event => this.publish(event.discussionId, event) }),
       deferUnavailable: (id, _delivery, participant) => {
         const check = this.memberChecks.get(participant?.id);
         if (check?.id === id && !check.cancelled) return true;
@@ -60,7 +67,7 @@ class DiscussionService {
         return this.pendingFor(id).some(op => op.membersById.has(participant?.id));
       },
       prepareInput: (state, delivery, signal, capability) => {
-        const plan = prepareTextInput(state, delivery, signal, capability);
+        const plan = prepareTextInput(state, delivery, signal, capability, { summaryStore: this.summary.store });
         if (plan.attachments?.length) this.assets.resolve(state.id, plan.attachments, 256);
         return plan;
       }, onError, onEvent: event => this.publish(event.discussionId, event) });
@@ -174,6 +181,53 @@ class DiscussionService {
       canVerify: this.production.canVerify(binding), supported: this.production.canVerify(binding),
       canInstall: this.production.canInstall?.(binding) === true } : value;
   }
+  memberUsage(state, participant) {
+    const completed = state.deliveries.filter(delivery => delivery.participantId === participant.id
+      && delivery.status === 'completed');
+    const sum = key => completed.reduce((total, delivery) => total + (Number(delivery.usage?.[key]) || 0), 0);
+    const input = sum('input_tokens'), cacheRead = sum('cache_read_input_tokens'), cacheWrite = sum('cache_creation_input_tokens');
+    const output = sum('output_tokens'), duration = sum('duration_ms');
+    const latest = [...completed].reverse().find(delivery => delivery.usage?.context_window > 0
+      && Number(delivery.usage.input_tokens || 0) + Number(delivery.usage.cache_read_input_tokens || 0)
+        + Number(delivery.usage.cache_creation_input_tokens || 0) > 0);
+    const contextUsed = latest ? Number(latest.usage.input_tokens || 0) + Number(latest.usage.cache_read_input_tokens || 0)
+      + Number(latest.usage.cache_creation_input_tokens || 0) : 0;
+    return { input, cacheRead, cacheWrite, output, durationMs: duration,
+      total: input + output + cacheRead + cacheWrite,
+      speed: output > 0 && duration > 0 ? output / (duration / 1000) : 0,
+      ...(contextUsed ? { contextUsed, contextWindow: Number(latest.usage.context_window) || participant.contextWindow || 0 } : {}) };
+  }
+  templateView(template) {
+    return {
+      title: template.title,
+      mode: template.mode,
+      members: (template.members || []).map(member => ({
+        name: member.name, engine: member.engine, connection: member.connection, model: member.model,
+        thinking: member.thinking || '', contextWindow: member.contextWindow || 0,
+        canDelegate: member.canDelegate === true, lead: member.lead === true,
+      })),
+    };
+  }
+  applyTemplate(payload) {
+    const title = String(payload.title || '').trim();
+    if (!title || title.length > 120) throw new Error('Enter a discussion title of at most 120 characters.');
+    const template = (this.templates || new Map()).get(payload.template);
+    if (!template) throw new Error('Discussion template not found.');
+    const work = path.join(this.root, 'work', randomUUID()); fs.mkdirSync(work, { recursive: true });
+    const created = this.manager.create({ title, cwd: work });
+    try {
+      for (const member of template.members) {
+        const added = this.manager.addMember(created.id, { ...member, name: member.name });
+        if (member.lead) this.manager.setLead(created.id, added.id);
+      }
+    } catch (error) {
+      try { this.manager.remove(created.id); } catch { /* Preserve the original template failure. */ }
+      try { fs.rmSync(work, { recursive: true, force: true }); } catch { /* A retained work directory is harmless. */ }
+      throw error;
+    }
+    this.publish(created.id);
+    return { group: this.view(this.manager.get(created.id)), mode: template.mode || 'parallel' };
+  }
   async catalog() {
     this.production?.refresh();
     const values = await this.getCatalog();
@@ -218,36 +272,44 @@ class DiscussionService {
     const approvals = this.scheduler.permissions(state.id);
     const verifying = new Set(checks.map(row => row.participantId));
     const workspaceDelivery = [...this.scheduler.runs.values()].find(run => run.identity.discussionId === state.id
-      && run.capability?.mode === 'native-tools')?.identity.deliveryId || null;
+      && run.capability?.mode === 'native-tools'
+      && this.manager.executionModes?.get(run.identity.deliveryId) === 'native-tools')?.identity.deliveryId || null;
     const recoveryWorkspace = state.participants.some(p => !p.removed && p.retiredSessions.some(s => s.recoveryRequired));
     const blocked = delivery => blockedDelivery(state, delivery, { verifying, approvals, requestById, deliveryById, unresolved,
       workspaceBusy: Boolean((workspaceDelivery && workspaceDelivery !== delivery.id) || recoveryWorkspace),
       workspaceDeliveryId: workspaceDelivery });
     return { id: state.id, title: state.title, pinned: Boolean(state.pinned), revision: state.revision, seq: state.seq, stopping: Boolean(state.stopPending),
+      leadParticipantId: state.leadParticipantId || null,
       lastMessageAt: state.lastMessageAt || 0,
       eventSeq: this.eventSeq(state.id),
       cwd: state.cwd, permissionMode: state.permissionMode || 'ask', permissions: approvals,
       preparing: this.pendingFor(state.id).length > 0,
       verifying: checks.length > 0,
       participants: state.participants.map(p => ({ id: p.id, name: p.name, engine: p.engine, connection: p.connection,
-        model: p.model, accountLabel: p.accountLabel || '', identityPrompt: p.identityPrompt || '', thinking: p.thinking, contextWindow: p.contextWindow, removed: p.removed,
+        model: p.model, accountLabel: p.accountLabel || '', identityPrompt: p.identityPrompt || '', canDelegate: p.canDelegate === true,
+        thinking: p.thinking, contextWindow: p.contextWindow, removed: p.removed,
         removalPending: Boolean(p.removalPending), recoveryRequired: p.retiredSessions.some(s => s.recoveryRequired),
         verifying: checks.some(row => row.participantId === p.id),
         verificationError: this.verificationErrors.get(p.id) || null,
-        coveredThroughSeq: p.session.coveredThroughSeq, capability: this.capability(p) })),
+        coveredThroughSeq: p.session.coveredThroughSeq, capability: this.capability(p),
+        usage: this.memberUsage(state, p) })),
       messages: state.messages.map(m => ({ id: m.id, seq: m.seq, role: m.role, speakerId: m.speakerId,
-        speakerName: m.speakerName, requestId: m.requestId, deliveryId: m.deliveryId, text: m.text, attachments: m.attachments || [] })),
+        speakerName: m.speakerName, requestId: m.requestId, deliveryId: m.deliveryId, text: m.text,
+        delegation: m.delegation || null, attachments: m.attachments || [] })),
       deliveries: state.deliveries.map(d => ({ id: d.id, participantId: d.participantId, requestId: d.requestId,
         status: d.status, phase: d.phase, partialText: d.partialText, reason: d.unavailableReason || d.failureReason,
         usage: d.usage,
         serialResolution: d.serialResolution, inputThroughSeq: d.inputThroughSeq, tools: d.tools || [],
+        canDelegate: d.canDelegate === true,
+        contextMode: d.contextMode || 'full', context: d.inputPlan?.context || null,
         blockedReason: blocked(d).reason, blockedBy: blocked(d).blockedBy,
         allowedActions: allowedActions(state, d, { verifying }),
         ...(() => {
           const recovery = recoveryState(state, d, participantById.get(d.participantId));
           return { recovery: recovery.recovery, recoveryRequired: recovery.recoveryRequired };
         })() })),
-      requests: state.requests.map(r => ({ id: r.id, mode: r.mode, messageId: r.messageId, deliveryIds: r.deliveryIds })),
+      requests: state.requests.map(r => ({ id: r.id, mode: r.mode, messageId: r.messageId, deliveryIds: r.deliveryIds,
+        ...(r.debate ? { debate: true, debateRound: r.debateRound || 1 } : {}), ...(r.kind ? { kind: r.kind } : {}) })),
     };
   }
   eventSeq(id) {
@@ -275,6 +337,7 @@ class DiscussionService {
     // Admission runs synchronously before any catalog await. Treat that short
     // window as work so a click on Stop is not rejected as "nothing active".
     return this.pendingFor(id).length > 0 || state.stopPending || state.deliveries.some(d => OPEN.has(d.status))
+      || this.summary.busy(id)
       || [...this.memberChecks.values()].some(row => row.id === id)
       || [...this.scheduler.runs.values()].some(run => run.identity.discussionId === id)
       || state.participants.some(p => this.production?.checks.has(bindingFingerprint(p)) || p.retiredSessions.some(s => s.recoveryRequired));
@@ -454,7 +517,27 @@ class DiscussionService {
       const state = this.manager.create({ title, cwd: work });
       this.publish(state.id); return { group: this.view(state) };
     }
+    if (action === 'templates') return { templates: [...(this.templates || new Map()).values()].map(template => this.templateView(template)) };
+    if (action === 'apply-template') return this.applyTemplate(payload);
     const state = this.manager.get(payload.id);
+    if (action === 'save-template') {
+      const title = String(payload.title || '').trim();
+      if (!title || title.length > 120) throw new Error('Enter a template name of at most 120 characters.');
+      const template = {
+        title,
+        mode: ['parallel', 'serial', 'debate'].includes(payload.mode) ? payload.mode : 'parallel',
+        members: state.participants.filter(p => !p.removed).map(p => ({
+          name: p.name, engine: p.engine, connection: p.connection, model: p.model,
+          accountRef: p.accountRef ?? null, thinking: p.thinking || '', contextWindow: p.contextWindow || 0,
+          identityPrompt: p.identityPrompt || '', canDelegate: p.canDelegate === true,
+          lead: state.leadParticipantId === p.id,
+        })),
+      };
+      this.templates ||= new Map();
+      this.templates.set(template.title, template);
+      writeJson(this.templateFile, [...this.templates.values()]);
+      return { templates: [...this.templates.values()].map(row => this.templateView(row)) };
+    }
     if (action === 'import-attachments') return { attachments: this.assets.import(state.id, payload.paths) };
     if (action === 'artifacts') {
       const delivery = state.deliveries.find(d => d.id === payload.deliveryId);
@@ -462,7 +545,8 @@ class DiscussionService {
       if (!delivery || delivery.status !== 'completed') return { files: [] };
       return { files: resolveArtifacts({ text: message?.text || '', cwd: state.cwd,
         paths: (delivery.tools || []).filter(t => t.status === 'completed' && /write|edit|create|save|output|export|patch/i.test(t.name))
-          .flatMap(t => [t.input?.file_path, t.input?.TargetFile, t.input?.path, t.input?.output_path].filter(p => typeof p === 'string')) }) };
+          .flatMap(t => [t.input?.file_path, t.input?.TargetFile, t.input?.path, t.input?.output_path].filter(p => typeof p === 'string')),
+        explicitPaths: (delivery.tools || []).map(t => t.artifact?.path).filter(Boolean) }) };
     }
     if (action === 'load') {
       if (!payload.refresh) this.production?.refresh();
@@ -502,6 +586,16 @@ class DiscussionService {
       this.manager.rename(state.id, payload.title);
     } else if (action === 'pin') {
       this.manager.setPinned(state.id, payload.pinned);
+    } else if (action === 'set-delegation') {
+      const member = state.participants.find(p => p.id === payload.participantId && !p.removed);
+      if (!member) throw new Error('Member not found');
+      if (payload.canDelegate === false && this.manager.get(state.id).leadParticipantId === member.id)
+        throw new Error('Choose another group lead before disabling this member’s delegation.');
+      this.manager.setDelegation(state.id, member.id, payload.canDelegate);
+    } else if (action === 'set-lead') {
+      const member = state.participants.find(p => p.id === payload.participantId && !p.removed);
+      if (!member) throw new Error('Member not found');
+      this.manager.setLead(state.id, member.id);
     } else if (action === 'set-identity') {
       const member = state.participants.find(p => p.id === payload.participantId && !p.removed);
       if (!member) throw new Error('Member not found');
@@ -520,8 +614,12 @@ class DiscussionService {
       // cannot both consume the last member slot.
       if (this.manager.get(state.id).participants.filter(p => !p.removed).length >= 4) throw new Error('A discussion can have at most 4 members.');
       const name = String(payload.name || row.binding.model).trim();
+      if (payload.canDelegate !== undefined && typeof payload.canDelegate !== 'boolean') throw new Error('Invalid delegation setting');
       if (!name || name.length > 80) throw new Error('Use a member name between 1 and 80 characters.');
-      this.manager.addMember(state.id, { ...row.binding, accountLabel: row.accountLabel, name, identityPrompt: payload.identityPrompt });
+      const member = this.manager.addMember(state.id, { ...row.binding, accountLabel: row.accountLabel, name,
+        identityPrompt: payload.identityPrompt, canDelegate: payload.canDelegate === true });
+      const capability = this.capability(member);
+      if (!capability.available && capability.canVerify) this.startMemberCheck(state.id, member.id);
     } else if (action === 'remove-member') {
       this.abortOperations(state.id, op => (op.kind === 'send' || op.kind === 'retry')
         && op.participantIds.includes(payload.participantId));
@@ -536,11 +634,20 @@ class DiscussionService {
       validateReply(payload.text);
       if (typeof payload.requestId !== 'string' || !payload.requestId.trim() || Buffer.byteLength(JSON.stringify(payload.requestId)) > 1024) throw new Error('Invalid request ID');
       if (!Array.isArray(payload.participantIds) || new Set(payload.participantIds).size !== payload.participantIds.length
-        || !['parallel', 'serial'].includes(payload.mode || 'parallel')) throw new Error('Choose the members to mention.');
+        || !['parallel', 'serial', 'debate'].includes(payload.mode || 'parallel')) throw new Error('Choose the members to mention.');
+      if (payload.mode === 'debate' && payload.participantIds.length < 2) throw new Error('Cross-discussion needs at least two members.');
+      if (payload.contextMode !== undefined && !['full', 'last_agent', 'custom', 'thread'].includes(payload.contextMode)) throw new Error('Invalid discussion context mode');
+      const source = payload.replyToMessageId
+        ? state.messages.find(m => m.id === payload.replyToMessageId && m.role === 'assistant') : null;
+      if (payload.replyToMessageId && !source) throw new Error('Choose a completed member reply to continue from.');
+      const quoted = source ? { sourceDeliveryId: source.deliveryId, sourceParticipantId: source.speakerId, replyToMessageId: source.id,
+        contextMode: 'thread' }
+        : payload.contextMode !== undefined ? { contextMode: payload.contextMode } : {};
       const operation = this.operation(state.id, { participantIds: payload.participantIds, kind: 'send', authorize });
       if (state.requests.some(r => r.id === payload.requestId)) {
         try {
-          this.scheduler.enqueue(state.id, { requestId: payload.requestId, text: payload.text, participantIds: payload.participantIds, mode: payload.mode || 'parallel', attachments }, { pump: false });
+          this.scheduler.enqueue(state.id, { requestId: payload.requestId, text: payload.text, participantIds: payload.participantIds,
+            mode: payload.mode || 'parallel', attachments, ...quoted }, { pump: false });
         } finally { operation.settle(); }
       } else {
         try {
@@ -561,7 +668,7 @@ class DiscussionService {
           // same queued delivery, so a slow check never holds up the group send.
           operation.phase = 'committing';
           this.scheduler.enqueue(state.id, { requestId: payload.requestId, text: payload.text, participantIds: payload.participantIds,
-            mode: payload.mode || 'parallel', attachments }, { pump: false });
+            mode: payload.mode || 'parallel', attachments, ...quoted }, { pump: false });
           // New deliveries may legitimately wait for a connection check. The
           // send itself has committed, so do not leave its own admission
           // operation in the pending set while those checks run.
@@ -648,7 +755,7 @@ class DiscussionService {
     this.publish(state.id); return { group: this.view(this.manager.get(state.id)), groups: this.list() };
   }
   get active() { return this.scheduler.runs.size > 0 || this.memberChecks.size > 0
-    || this.pendingCommands.size > 0 || Boolean(this.production?.checks.size); }
+    || this.pendingCommands.size > 0 || this.summary.tasks.size > 0 || Boolean(this.production?.checks.size); }
   async shutdown() {
     this.abortOperations(null, () => true);
     const token = this.scheduler.suspend({ reason: 'app-exit' });

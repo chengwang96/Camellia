@@ -236,7 +236,7 @@
       }
       const delimiter = index + 1 < lines.length && lines[index + 1].includes('|') ? cells(lines[index + 1]) : [];
       const heading = line.includes('|') ? cells(line) : [];
-      if (delimiter.length && heading.length === delimiter.length && delimiter.every(cell => /^:?-{3,}:?$/.test(cell))) {
+      if (delimiter.length && heading.length === delimiter.length && delimiter.every(cell => /^:?-+:?$/.test(cell))) {
         const wrapper = document.createElement('div'); wrapper.className = 'md-table-wrap';
         const table = document.createElement('table'), head = document.createElement('thead'), body = document.createElement('tbody');
         const appendRow = (values, parent, tag) => {

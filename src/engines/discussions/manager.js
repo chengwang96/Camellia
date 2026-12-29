@@ -9,6 +9,8 @@ const { nativeStorage: validateStorage, sameStorage } = require('./native-storag
 const { validateReply, validateIdentityPrompt, replyDigest } = require('./schema');
 const { validateAttachments } = require('./assets');
 const { UNKNOWN_CONTEXT_BUDGET } = require('../../api/context-capacity');
+const { offloadToolOutput } = require('./tool-artifacts');
+const { UUID } = require('./schema');
 
 const ENGINES = ['claude', 'codex', 'dsh', 'kimi', 'antigravity', 'grok'];
 const ACTIVE = new Set(['preparing', 'running', 'stopping']);
@@ -53,9 +55,10 @@ function append(state, row) {
   const message = { ...row, id: randomUUID(), seq: ++state.seq, threadId: state.threadId };
   state.messages.push(message); return message;
 }
-function retire(participant, reason, recoveryRequired = false) {
+function retire(participant, reason, recoveryRequired = false, summaryRef = null) {
   participant.retiredSessions.push({ ...participant.session, profile: profile(participant), reason, recoveryRequired });
   participant.session = freshSession(participant.session.generation + 1);
+  participant.session.summaryRef = summaryRef;
 }
 function stopped(delivery, proof) {
   if (proof?.stopped !== true || proof.released !== true || proof.runtimeId !== delivery.runtimeId
@@ -117,6 +120,7 @@ class DiscussionManager {
     const identityPrompt = validateIdentityPrompt(input.identityPrompt ?? '');
     return this.store.update(id, state => {
       const participant = { id: randomUUID(), name: required(input.name, 'member name'), ...settings,
+        ...(input.canDelegate === true ? { canDelegate: true } : {}),
         configVersion: 1, removed: false, identityPrompt, session: freshSession(), retiredSessions: [] };
       if (input.accountLabel) participant.accountLabel = String(input.accountLabel).slice(0, 200);
       state.participants.push(participant); return participant;
@@ -132,6 +136,117 @@ class DiscussionManager {
       Object.assign(participant, next, { name: required(input.name ?? participant.name, 'member name') });
       if (input.accountLabel !== undefined) participant.accountLabel = String(input.accountLabel).slice(0, 200);
       participant.configVersion++; return participant;
+    }, { admission: true });
+  }
+  setDelegation(id, participantId, enabled) {
+    if (typeof enabled !== 'boolean') throw new Error('Invalid delegation setting');
+    return this.store.update(id, state => {
+      const participant = availableMember(state, participantId);
+      if (state.deliveries.some(d => d.participantId === participantId && OPEN.has(d.status)))
+        throw new Error('Wait for this member to finish replying before changing delegation.');
+      if (participant.canDelegate === enabled) return participant;
+      participant.canDelegate = enabled; participant.configVersion++;
+      return participant;
+    });
+  }
+  setLead(id, participantId) {
+    return this.store.update(id, state => {
+      const participant = availableMember(state, participantId);
+      if (!participant.canDelegate) throw new Error('Enable task delegation before choosing a group lead');
+      if (state.deliveries.some(d => d.participantId === participantId && OPEN.has(d.status)))
+        throw new Error('Wait for this member to finish replying before changing the group lead.');
+      if (state.leadParticipantId === participantId) return participant;
+      state.leadParticipantId = participantId;
+      return participant;
+    });
+  }
+  beginContinuation(id, participantId) {
+    return this.store.update(id, state => {
+      const participant = availableMember(state, participantId);
+      if (state.deliveries.some(d => d.participantId === participantId && OPEN.has(d.status)))
+        throw new Error('Wait for this member to finish replying before starting a continuation.');
+      if (participant.session.nativeId !== null || participant.session.coveredThroughSeq > 0
+        || participant.session.nativeOwnMessageIds.length > 0) retire(participant, 'configuration');
+      return participant.session;
+    }, { admission: true });
+  }
+  synthesis(id, sourceDeliveryId) {
+    return this.store.update(id, state => {
+      const source = state.deliveries.find(d => d.id === sourceDeliveryId && d.status === 'completed');
+      const sourceRequest = state.requests.find(r => r.id === source?.requestId);
+      if (!source || !sourceRequest) throw new Error('Discussion synthesis source is unavailable');
+      if (sourceRequest.synthesisRequestId) {
+        return state.requests.find(r => r.id === sourceRequest.synthesisRequestId) || null;
+      }
+      const participant = availableMember(state, source.participantId);
+      if (participant.session.nativeId !== null || participant.session.coveredThroughSeq > 0
+        || participant.session.nativeOwnMessageIds.length > 0) retire(participant, 'configuration');
+      const requestId = randomUUID(), text = 'The delegated subtasks are complete. Return one integrated answer for the original request.';
+      const fingerprint = JSON.stringify({ text, participantIds: [participant.id], mode: 'parallel' });
+      const message = append(state, { role: 'user', speakerId: null, requestId, text });
+      const request = { id: requestId, fingerprint, messageId: message.id, mode: 'parallel', deliveryIds: [],
+        kind: 'synthesis', sourceDeliveryId: source.id, sourceParticipantId: participant.id };
+      const delivery = { id: randomUUID(), requestId, participantId: participant.id, status: 'queued',
+        inputThroughSeq: message.seq, generation: null, resultId: null };
+      request.deliveryIds.push(delivery.id); state.deliveries.push(delivery);
+      state.requests.push(request); sourceRequest.synthesisRequestId = request.id;
+      return request;
+    }, { admission: true });
+  }
+  roundup(id, requestId) {
+    return this.store.update(id, state => {
+      const source = state.requests.find(r => r.id === requestId && r.mode === 'parallel' && !r.kind);
+      if (!source) throw new Error('Discussion roundup source is unavailable');
+      if (source.roundupRequestId) {
+        return state.requests.find(r => r.id === source.roundupRequestId) || null;
+      }
+      const lead = state.leadParticipantId
+        ? state.participants.find(p => p.id === state.leadParticipantId && !p.removed && p.canDelegate === true)
+        : state.participants.find(p => !p.removed && p.canDelegate === true);
+      if (!lead) return null;
+      const participants = state.deliveries.filter(d => d.requestId === source.id && !d.retryOf);
+      if (participants.length < 2 || participants.some(d => d.status !== 'completed')) return null;
+      const participant = availableMember(state, lead.id);
+      if (participant.session.nativeId !== null || participant.session.coveredThroughSeq > 0
+        || participant.session.nativeOwnMessageIds.length > 0) retire(participant, 'configuration');
+      const requestIdNext = randomUUID();
+      const text = 'Round up the independent answers for this discussion turn.';
+      const message = append(state, { role: 'user', speakerId: null, requestId: requestIdNext, text });
+      const request = { id: requestIdNext, fingerprint: JSON.stringify({ text, participantIds: [participant.id], mode: 'parallel' }),
+        messageId: message.id, mode: 'parallel', deliveryIds: [], kind: 'roundup', sourceRequestId: source.id };
+      const delivery = { id: randomUUID(), requestId: requestIdNext, participantId: participant.id, status: 'queued',
+        inputThroughSeq: message.seq, generation: null, resultId: null, requestKind: 'roundup' };
+      request.deliveryIds.push(delivery.id); state.deliveries.push(delivery);
+      state.requests.push(request); source.roundupRequestId = request.id;
+      return request;
+    }, { admission: true });
+  }
+  debateRebuttal(id, requestId) {
+    return this.store.update(id, state => {
+      const root = state.requests.find(r => r.id === requestId);
+      if (!root?.debate || root.debateRound !== 1) return null;
+      if (root.debateRebuttalId) return state.requests.find(r => r.id === root.debateRebuttalId) || null;
+      const participants = root.deliveryIds.map(deliveryId => state.deliveries.find(d => d.id === deliveryId))
+        .filter(Boolean).map(d => d.participantId);
+      if (!participants.length) return null;
+      for (const participantId of participants) {
+        const participant = availableMember(state, participantId);
+        if (participant.session.nativeId !== null || participant.session.coveredThroughSeq > 0
+          || participant.session.nativeOwnMessageIds.length > 0) retire(participant, 'configuration');
+      }
+      const text = 'Reconsider your position after reading the other members’ first-round answers. Focus on disagreements and revised evidence.';
+      const fingerprint = JSON.stringify({ text, participantIds: participants, mode: 'parallel', debate: true });
+      const requestIdNext = randomUUID();
+      const message = append(state, { role: 'user', speakerId: null, requestId: requestIdNext, text });
+      const request = { id: requestIdNext, fingerprint, messageId: message.id, mode: 'parallel', deliveryIds: [],
+        debate: true, debateRound: 2, debateRootId: root.id };
+      for (const participantId of participants) {
+        const delivery = { id: randomUUID(), requestId: requestIdNext, participantId, status: 'queued',
+          inputThroughSeq: message.seq, generation: null, resultId: null };
+        request.deliveryIds.push(delivery.id); state.deliveries.push(delivery);
+      }
+      state.requests.push(request); root.debateRebuttalId = request.id;
+      return request;
     }, { admission: true });
   }
   setIdentityPrompt(id, participantId, value) {
@@ -166,6 +281,7 @@ class DiscussionManager {
       if (state.deliveries.some(d => d.participantId === participantId && ACTIVE.has(d.status))) throw new Error('Stop member before removal');
       if (participant.retiredSessions.some(s => s.recoveryRequired)) throw new Error('Member requires native activity recovery');
       for (const delivery of state.deliveries) if (delivery.participantId === participantId && delivery.status === 'queued') delivery.status = 'cancelled';
+      if (state.leadParticipantId === participantId) delete state.leadParticipantId;
       participant.removed = true; delete participant.removalPending; return participant;
     });
     this.control(id).members.delete(participantId);
@@ -180,27 +296,70 @@ class DiscussionManager {
       state.permissionMode = permissionMode;
     });
   }
-  enqueue(id, { requestId, text, participantIds = [], mode = 'parallel', attachments = [] }) {
+  enqueue(id, { requestId, text, participantIds = [], mode = 'parallel', attachments = [], contextMode, delegation,
+    requestKind, sourceDeliveryId, sourceParticipantId, replyToMessageId }) {
     required(requestId, 'request ID'); validateReply(required(text, 'message'));
     validateAttachments(attachments);
-    if (!Array.isArray(participantIds) || new Set(participantIds).size !== participantIds.length || !['parallel', 'serial'].includes(mode)) throw new Error('Invalid discussion targets');
-    const fingerprint = JSON.stringify({ text, participantIds, mode, ...(attachments.length ? { attachments } : {}) });
+    if (!Array.isArray(participantIds) || new Set(participantIds).size !== participantIds.length
+      || !['parallel', 'serial', 'debate'].includes(mode)) throw new Error('Invalid discussion targets');
+    if (mode === 'debate' && participantIds.length < 2) throw new Error('Cross-discussion needs at least two members.');
+    if (contextMode !== undefined && !['full', 'last_agent', 'custom', 'thread'].includes(contextMode)) throw new Error('Invalid discussion context mode');
+    if (delegation !== undefined) {
+      if (!delegation || typeof delegation !== 'object' || Array.isArray(delegation)
+        || !Number.isSafeInteger(delegation.depth) || delegation.depth < 1 || delegation.depth > 4
+        || participantIds.length !== 1 || delegation.targetParticipantId !== participantIds[0]
+        || delegation.participantId === delegation.targetParticipantId || mode !== 'parallel' || attachments.length) {
+        throw new Error('Invalid task delegation');
+      }
+      required(delegation.participantName, 'delegation source name');
+    }
+    if (requestKind !== undefined && !['synthesis', 'roundup'].includes(requestKind)) throw new Error('Invalid discussion request kind');
+    if (sourceDeliveryId !== undefined || sourceParticipantId !== undefined) {
+      if (!UUID.test(sourceDeliveryId || '') || !UUID.test(sourceParticipantId || '')) throw new Error('Invalid discussion request source');
+    }
+    if (replyToMessageId !== undefined && !UUID.test(replyToMessageId)) throw new Error('Invalid discussion reply target');
+    const requestMode = mode === 'debate' ? 'parallel' : mode;
+    const fingerprint = JSON.stringify({ text, participantIds, mode: requestMode, ...(mode === 'debate' ? { debate: true } : {}),
+      ...(attachments.length ? { attachments } : {}) });
     return this.store.update(id, state => {
+      if (delegation) {
+        const source = state.deliveries.find(d => d.id === delegation.deliveryId && d.status === 'completed');
+        const sourceRequest = state.requests.find(r => r.id === source?.requestId);
+        const sourceMessage = state.messages.find(m => m.id === sourceRequest?.messageId);
+        if (!source || source.participantId !== delegation.participantId || source.canDelegate !== true
+          || sourceRequest?.messageId === undefined || (sourceMessage?.delegation?.depth || 0) + 1 !== delegation.depth) {
+          throw new Error('Delegation source is not authorized');
+        }
+      }
       const existing = state.requests.find(r => r.id === requestId);
       if (existing) {
-        if (existing.fingerprint !== fingerprint) throw new Error('Request ID reused with different input');
+        const storedContextMode = state.deliveries.find(d => existing.deliveryIds.includes(d.id))?.contextMode;
+        if (existing.fingerprint !== fingerprint || (storedContextMode ?? undefined) !== contextMode)
+          throw new Error('Request ID reused with different input');
         return existing;
       }
       if (participantIds.length && state.stopPending) throw new Error('Discussion is stopping');
       participantIds.forEach(target => { this.checkAdmission(id, target); availableMember(state, target); });
-      const message = append(state, { role: 'user', speakerId: null, requestId, text, ...(attachments.length ? { attachments: structuredClone(attachments) } : {}) });
-      const request = { id: requestId, fingerprint, messageId: message.id, mode, deliveryIds: [] };
+      const message = append(state, { role: 'user', speakerId: null, requestId, text,
+        ...(delegation ? { delegation: structuredClone(delegation) } : {}), ...(attachments.length ? { attachments: structuredClone(attachments) } : {}) });
+      const source = sourceDeliveryId ? state.deliveries.find(d => d.id === sourceDeliveryId) : null;
+      if (sourceDeliveryId && (!source || source.status !== 'completed' || source.participantId !== sourceParticipantId
+        || source.requestId === requestId)) throw new Error('Discussion request source is unavailable');
+      const replyTo = replyToMessageId ? state.messages.find(m => m.id === replyToMessageId) : null;
+      if (replyToMessageId && (!replyTo || replyTo.role !== 'assistant')) throw new Error('Discussion reply target is unavailable');
+      const request = { id: requestId, fingerprint, messageId: message.id, mode: requestMode, deliveryIds: [],
+        ...(mode === 'debate' ? { debate: true, debateRound: 1 } : {}),
+        ...(requestKind ? { kind: requestKind } : {}),
+        ...(sourceDeliveryId ? { sourceDeliveryId, sourceParticipantId } : {}),
+        ...(replyToMessageId ? { replyToMessageId } : {}) };
       for (const participantId of participantIds) {
         const delivery = { id: randomUUID(), requestId, participantId, status: 'queued',
-          inputThroughSeq: mode === 'parallel' ? message.seq : null, generation: null, resultId: null };
+        inputThroughSeq: requestMode === 'parallel' ? message.seq : null, generation: null, resultId: null,
+          ...(contextMode !== undefined ? { contextMode } : {}) };
         request.deliveryIds.push(delivery.id); state.deliveries.push(delivery);
       }
-      state.requests.push(request); return request;
+      state.requests.push(request);
+      return request;
     }, { admission: true });
   }
   prepare(id, deliveryId, executionMode) {
@@ -210,12 +369,21 @@ class DiscussionManager {
       this.checkAdmission(id, delivery.participantId, deliveryId);
       if (state.stopPending) throw new Error('Discussion is stopping');
       const participant = availableMember(state, delivery.participantId);
-      if (executionMode && participant.session.executionMode !== executionMode) {
+      const request = state.requests.find(r => r.id === delivery.requestId);
+      const message = state.messages.find(m => m.id === request?.messageId);
+      // A plain parallel round is independent text work and may run
+      // concurrently. Serial rounds and attachments keep native tools because
+      // later members may need earlier products or the selected files.
+      const textOnly = executionMode === 'native-tools' && request.mode === 'parallel'
+        && !message?.attachments?.length;
+      const execution = textOnly ? 'tool-free' : executionMode;
+      this.executionModes ||= new Map();
+      this.executionModes.set(delivery.id, execution);
+      if (execution && participant.session.executionMode !== execution) {
         if (participant.session.nativeId) retire(participant, 'configuration');
       }
       if (state.deliveries.some(d => d.participantId === participant.id && ACTIVE.has(d.status))) throw new Error('Member is busy');
       if (state.deliveries.slice(0, state.deliveries.indexOf(delivery)).some(d => d.participantId === participant.id && d.status === 'queued')) throw new Error('Earlier member request is queued');
-      const request = state.requests.find(r => r.id === delivery.requestId);
       if (request.mode === 'serial') {
         const prior = request.deliveryIds.slice(0, request.deliveryIds.indexOf(deliveryId));
         if (prior.some(key => {
@@ -224,16 +392,20 @@ class DiscussionManager {
         })) throw new Error('Previous serial member has not completed');
         delivery.inputThroughSeq = state.seq;
       }
+      if (request.debate && request.debateRound === 2) delivery.debateRound = 2;
       // A queued parallel snapshot can predate this member's last answer.
       // Rebuild rather than leaking future native context into that snapshot.
       const ownFuture = state.messages.some(m => m.seq > delivery.inputThroughSeq && participant.session.nativeOwnMessageIds.includes(m.id));
       if (participant.session.coveredThroughSeq > delivery.inputThroughSeq || ownFuture) retire(participant, 'snapshot');
-      if (executionMode) participant.session.executionMode = executionMode;
+      if (execution) participant.session.executionMode = execution;
       delivery.status = 'preparing'; delivery.generation = participant.session.generation;
       delivery.configVersion = participant.configVersion;
       delivery.profile = profile(participant);
       delivery.identityPrompt = participant.identityPrompt || '';
       delivery.permissionMode = state.permissionMode || 'ask';
+      if (participant.canDelegate === true) delivery.canDelegate = true;
+      if (state.leadParticipantId === participant.id) delivery.lead = true;
+      if (request.kind) delivery.requestKind = request.kind;
       delivery.bindingFingerprint = bindingFingerprint(delivery.profile);
       delivery.runtimeId = participant.session.runtimeId;
       return delivery;
@@ -248,7 +420,9 @@ class DiscussionManager {
       if (plan.attachments !== undefined) validateAttachments(plan.attachments, 256);
       // Exact serialized dispatch text, not merely the intended upper bound.
       // P3 adds coverage, attachment, summary and per-binding budget validation.
-      delivery.inputPlan = { prompt: plan.prompt, inputThroughSeq: plan.inputThroughSeq, ...(plan.attachments?.length ? { attachments: structuredClone(plan.attachments) } : {}) };
+      delivery.inputPlan = { prompt: plan.prompt, inputThroughSeq: plan.inputThroughSeq,
+        ...(plan.attachments !== undefined ? { attachments: structuredClone(plan.attachments) } : {}),
+        ...(plan.context !== undefined ? { context: structuredClone(plan.context) } : {}) };
       return delivery.inputPlan;
     });
   }
@@ -266,9 +440,11 @@ class DiscussionManager {
       const { delivery } = this.active(state, deliveryId, generation);
       if (delivery.status !== 'running') throw new Error('Delivery is not running');
       const tools = delivery.tools ||= [], prior = tools.find(tool => tool.id === value.id);
+      const saved = offloadToolOutput(state.cwd, deliveryId, value.id, value.output ?? prior?.output ?? '');
       const tool = { id: String(value.id), name: String(value.name || prior?.name || 'Tool').slice(0, 500),
-        input: value.input ?? prior?.input ?? {}, output: String(value.output ?? prior?.output ?? '').slice(0, 24000),
+        input: value.input ?? prior?.input ?? {}, output: saved.output,
         status: ['completed', 'failed', 'interrupted'].includes(value.status) ? value.status : 'running',
+        ...(saved.artifact ? { artifact: saved.artifact } : {}),
         ...(value.permissionBlocked ? { permissionBlocked: true } : {}) };
       if (JSON.stringify(tool.input).length > 12000) tool.input = { preview: JSON.stringify(tool.input).slice(0, 12000) };
       if (prior) Object.assign(prior, tool); else tools.push(tool);
@@ -311,6 +487,7 @@ class DiscussionManager {
       for (const participant of removed) {
         if (state.deliveries.some(delivery => delivery.participantId === participant.id && delivery.status === 'queued'))
           throw new Error('Participant still has queued work');
+        if (state.leadParticipantId === participant.id) delete state.leadParticipantId;
         participant.removed = true; delete participant.removalPending;
       }
       let stopped = false;
@@ -417,7 +594,9 @@ class DiscussionManager {
       }
       const retry = { id: randomUUID(), requestId: request.id, participantId: participant.id, status: 'queued',
         inputThroughSeq: request.mode === 'parallel' ? state.messages.find(m => m.id === request.messageId).seq : null,
-        generation: null, resultId: null, retryOf: delivery.id };
+        generation: null, resultId: null, retryOf: delivery.id,
+        ...(delivery.contextMode !== undefined ? { contextMode: delivery.contextMode } : {}),
+        ...(delivery.requestKind !== undefined ? { requestKind: delivery.requestKind } : {}) };
       // Keep the explicit skip/retry resolution durable across a retry.
       // Without this a restart would show the original failure as unresolved
       // and could allow a second resolution to replace the first.
@@ -488,6 +667,37 @@ class DiscussionManager {
       }
       delivery.settlement = intent; return intent;
     });
+  }
+  installSummary(id, participantId, record, deliveryId = null) {
+    return this.store.update(id, state => {
+      const participant = availableMember(state, participantId);
+      if (!record || record.ref !== undefined && typeof record.ref !== 'string'
+        || record.participantId !== participantId || !Number.isSafeInteger(record.throughSeq)
+        || record.throughSeq < 1 || record.throughSeq > state.seq
+        || record.sourceRuntimeId !== participant.session.runtimeId
+        || record.sourceGeneration !== participant.session.generation) throw new Error('Stale discussion summary');
+      const delivery = deliveryId === null ? null : state.deliveries.find(d => d.id === deliveryId);
+      if (deliveryId !== null && (!delivery || delivery.status !== 'preparing' || delivery.inputPlan
+        || delivery.generation !== record.sourceGeneration || delivery.participantId !== participantId)) {
+        throw new Error('Discussion summary arrived after preparation changed');
+      }
+      if (deliveryId === null && state.deliveries.some(d => d.participantId === participantId && ACTIVE.has(d.status))) {
+        throw new Error('Member is busy');
+      }
+      const ref = record.ref;
+      if (typeof ref !== 'string' || !ref || ref.includes('\0')) throw new Error('Invalid discussion summary reference');
+      if (participant.session.summaryRef === ref) return { session: participant.session, delivery, generationChanged: false };
+      const reset = participant.session.nativeId !== null || participant.session.coveredThroughSeq > 0
+        || participant.session.nativeOwnMessageIds.length > 0;
+      if (reset) retire(participant, 'summary', false, ref);
+      else participant.session.summaryRef = ref;
+      if (delivery) {
+        delivery.generation = participant.session.generation;
+        delivery.runtimeId = participant.session.runtimeId;
+        delivery.configVersion = participant.configVersion;
+      }
+      return { session: participant.session, delivery, generationChanged: reset };
+    }, { admission: true });
   }
   recordUsage(id, deliveryId, generation, usage, durationMs) {
     if (!usage || typeof usage !== 'object') return null;
@@ -580,12 +790,32 @@ class DiscussionManager {
           if (!participant.removalPending || participant.removed) continue;
           if (value.deliveries.some(d => d.participantId === participant.id && ACTIVE.has(d.status))) continue;
           if (participant.retiredSessions.some(s => s.recoveryRequired)) continue;
+          if (value.leadParticipantId === participant.id) delete value.leadParticipantId;
           participant.removed = true; delete participant.removalPending;
         }
         return value.id;
       });
     }
     this.store.maintain();
+  }
+  // Plain parallel text may run alongside another read-only text turn, but a
+  // native tool run is the sole writer of the shared group workspace.
+  workspaceOwner(id, deliveryId, mode) {
+    if (mode !== 'native-tools') return false;
+    const state = this.get(id);
+    return state.participants.some(member => !member.removed && member.retiredSessions.some(session => session.recoveryRequired))
+      || this.otherWorkspaceRun(id, deliveryId);
+  }
+  otherWorkspaceRun(id, deliveryId) {
+    for (const key of this.workspaceRuns || []) {
+      if (key.startsWith(id + ':') && key !== id + ':' + deliveryId) return true;
+    }
+    return false;
+  }
+  markWorkspaceRun(id, deliveryId, active = true) {
+    this.workspaceRuns ||= new Set();
+    const key = id + ':' + deliveryId;
+    if (active) this.workspaceRuns.add(key); else this.workspaceRuns.delete(key);
   }
 }
 

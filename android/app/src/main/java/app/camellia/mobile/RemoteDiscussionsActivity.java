@@ -242,6 +242,7 @@ public final class RemoteDiscussionsActivity extends Activity {
         try { ChatAttachments.restore(draft, images, documents); } catch (Exception error) { showError(LocalizedFailure.message(error, chinese)); }
         composerAttachments.replace(images, documents);
         mode = draft.optString("mode", "parallel");
+        if (!mode.equals("parallel") && !mode.equals("serial") && !mode.equals("debate")) mode = "parallel";
         JSONArray ids = draft.optJSONArray("selected"); if (ids != null) for (int i = 0; i < ids.length(); i++) selected.add(ids.optString(i));
     }
     private void openGroup(String id) {
@@ -789,7 +790,8 @@ public final class RemoteDiscussionsActivity extends Activity {
             composer.send.setEnabled(connected && !attachmentReads.active(groupId) && !hasPendingFor(groupId) && (composer.input.length() > 0 || !images.isEmpty() || !documents.isEmpty()));
             composer.stop.setVisibility(active ? View.VISIBLE : View.GONE); composer.stop.setEnabled(connected && active);
             composer.send.setVisibility(View.VISIBLE);
-            composer.model.setText(mode.equals("serial") ? tr("依次回答", "Sequential replies") : tr("并行回答", "Parallel replies"));
+            composer.model.setText(mode.equals("serial") ? tr("依次回答", "Sequential replies")
+                : mode.equals("debate") ? tr("交叉讨论", "Cross-discuss") : tr("并行回答", "Parallel replies"));
             composer.model.setContentDescription(tr("回答方式", "Reply mode")); composer.model.setEnabled(connected);
             if (permissionButton != null) permissionButton.level(
                 group == null ? "ask" : group.optString("permissionMode"),
@@ -806,8 +808,10 @@ public final class RemoteDiscussionsActivity extends Activity {
     }
     private void chooseMode() {
         if (choiceDropdown != null) choiceDropdown.dismiss();
-        choiceDropdown = new ChoiceDropdown(composer.model, tr("回答方式", "Reply mode"), new String[] { tr("并行回答", "Parallel replies"), tr("依次回答", "Sequential replies") },
-            mode.equals("serial") ? 1 : 0, false, index -> { mode = index == 0 ? "parallel" : "serial"; saveDraft(); controls(); });
+        choiceDropdown = new ChoiceDropdown(composer.model, tr("回答方式", "Reply mode"),
+            new String[] { tr("并行回答", "Parallel replies"), tr("依次回答", "Sequential replies"), tr("交叉讨论", "Cross-discuss") },
+            mode.equals("debate") ? 2 : mode.equals("serial") ? 1 : 0, false,
+            index -> { mode = index == 2 ? "debate" : index == 1 ? "serial" : "parallel"; saveDraft(); controls(); });
         choiceDropdown.onDismiss(() -> choiceDropdown = null);
     }
     private void send() {
@@ -1120,6 +1124,11 @@ public final class RemoteDiscussionsActivity extends Activity {
             memberPanel.addView(add, addParams);
         }
     }
+    private String usageText(int value) {
+        if (value < 1000) return Integer.toString(value);
+        return value < 1000000 ? String.format(java.util.Locale.US, "%.1fK", value / 1000d).replace(".0K", "K")
+            : String.format(java.util.Locale.US, "%.1fM", value / 1000000d).replace(".0M", "M");
+    }
     private LinearLayout memberCard(JSONObject participant) {
         String id = participant.optString("id"), name = participant.optString("name");
         LinearLayout card = column(); card.setTag("discussionMemberCard:" + id);
@@ -1165,6 +1174,18 @@ public final class RemoteDiscussionsActivity extends Activity {
         statusRow.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
         LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(-1, -2); statusParams.topMargin = dp(8);
         card.addView(statusRow, statusParams);
+        JSONObject usage = participant.optJSONObject("usage");
+        if (usage != null && usage.optInt("total") > 0) {
+            String text = usageText(usage.optInt("total")) + " tok";
+            if (usage.optInt("contextWindow") > 0)
+                text += " · " + Math.min(100, Math.round(usage.optInt("contextUsed") * 100f / usage.optInt("contextWindow"))) + "% ctx";
+            if (usage.optDouble("speed") > 0)
+                text += " · " + (usage.optDouble("speed") >= 100 ? String.format(java.util.Locale.US, "%.0f", usage.optDouble("speed"))
+                    : String.format(java.util.Locale.US, "%.1f", usage.optDouble("speed"))) + " tok/s";
+            TextView usageView = text(text, Palette.TEXT_SMALL, style.muted);
+            usageView.setTag("discussionMemberUsage:" + id);
+            card.addView(usageView, new LinearLayout.LayoutParams(-1, -2));
+        }
 
         String identity = participant.optString("identityPrompt").trim();
         if (!identity.isEmpty()) {

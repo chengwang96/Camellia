@@ -240,6 +240,11 @@ with tempfile.TemporaryDirectory(prefix='discussion-ui-', ignore_cleanup_errors=
             expect(page.locator('.message.assistant')).to_have_count(2, timeout=15000)
             trace = calls()
             assert len(trace) == 2 and trace[0]['identity']['runtimeId'] != trace[1]['identity']['runtimeId']
+            page.locator('.message.assistant').first.get_by_role('button', name='Continue from this reply', exact=True).click()
+            expect(page.locator('#replyTarget')).to_be_visible()
+            expect(page.locator('#messages')).to_contain_text('请依次审查首版范围。')
+            page.locator('#replyTargetClear').click()
+            expect(page.locator('#replyTarget')).not_to_be_visible()
             assert 'codex reply to' in trace[1]['plan']['prompt'], 'Serial second member receives first reply'
             assert '方案设计' in trace[1]['plan']['prompt']
             assert scientist in trace[0]['plan']['prompt'] and scientist not in trace[1]['plan']['prompt']
@@ -277,6 +282,9 @@ with tempfile.TemporaryDirectory(prefix='discussion-ui-', ignore_cleanup_errors=
             page.evaluate("window.CamelliaI18n.setLanguage('zh-CN')")
             page.screenshot(path=str(preview / 'discussions-light.png'), full_page=True)
             page.evaluate("window.CamelliaI18n.setLanguage('en')")
+            for index in (0, 1):
+                if page.locator('.mention').nth(index).get_attribute('aria-pressed') != 'true':
+                    page.locator('.mention').nth(index).click()
             page.locator('#replyMode').select_option('parallel')
             send('[hold] 用于验证停止')
             expect(page.locator('.message.pending')).to_have_count(2)

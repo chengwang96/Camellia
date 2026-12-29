@@ -6,6 +6,26 @@
 })(typeof window === 'object' ? window : globalThis, function (MarkdownIt, footnote, math, highlighter, markdownPaths) {
   const parser = new MarkdownIt({ html: false, linkify: true, breaks: false });
   parser.use(footnote);
+  // Consume document metadata in place so editor line numbers still match the file.
+  parser.block.ruler.before('hr', 'preview_front_matter', (state, start, end, silent) => {
+    if (start !== 0 || state.level !== 0) return false;
+    const line = i => state.src.slice(state.bMarks[i], state.eMarks[i]);
+    if (!/^\uFEFF?---[ \t]*$/.test(line(0))) return false;
+    let hasKey = false;
+    for (let i = 1; i < end; i++) {
+      const value = line(i);
+      if (/^(?:---|\.\.\.)[ \t]*$/.test(value)) {
+        if (!hasKey) return false;
+        if (!silent) state.line = i + 1;
+        return true;
+      }
+      if (/^\s*(?:#|$)/.test(value)) continue;
+      if (hasKey && /^\s/.test(value)) continue;
+      if (!/^(?:[\p{L}\p{N}_.-]+|"[^"]+"|'[^']+'):(?:\s|$)/u.test(value)) return false;
+      hasKey = true;
+    }
+    return false;
+  });
   parser.use(math.install);
   markdownPaths.preserveDestination(parser);
   const escape = parser.utils.escapeHtml;

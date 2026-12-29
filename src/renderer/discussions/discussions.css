@@ -86,6 +86,9 @@
 .member-model, .member-account { display: block; font: var(--f-xxs-12); color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; margin: 5px 0 0 32px; }
 .member-account:empty { display: none; }
 .member-state { display: block; font: var(--f-xxs-12); color: var(--dsw-alias-label-secondary); margin: 8px 0 0 32px; }
+.member-lead { display: block; width: max-content; margin: 6px 0 0 32px; padding: 2px 7px; border-radius: 999px;
+  background: var(--dsw-alias-bg-l2); color: var(--dsw-alias-label-secondary); font: var(--f-xxs-12); }
+.member-usage { display: block; margin: 5px 0 0 32px; color: var(--dsw-alias-label-tertiary); font: var(--f-xxs-12); }
 .member-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .member-actions button { font: var(--f-xxs-12); }
 .member-actions .danger { color: var(--dsw-alias-state-error-primary); }
@@ -114,3 +117,10 @@
 @media (prefers-reduced-motion: reduce) {
   .discussion-workbench .turn, .discussion-workbench .pulse { animation: none; }
 }
+
+.dialog-check{display:flex;gap:8px;align-items:flex-start;font-weight:400}
+.dialog-check input{margin-top:3px}
+.reply-target{display:flex;align-items:center;gap:8px;padding:7px 10px;border-bottom:1px solid var(--line);font:var(--f-xxs-12);color:var(--dsw-alias-label-secondary)}
+.reply-target span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.reply-target button{margin-left:auto;border:0;background:none;color:inherit;font-size:18px;line-height:1;padding:0 3px;cursor:pointer}
+.reply-target[hidden]{display:none}

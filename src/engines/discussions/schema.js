@@ -66,7 +66,8 @@ function validateIdentityPrompt(value) {
 }
 
 function validateDiscussion(state, id) {
-  shape(state, ['version', 'revision', 'id', 'threadId', 'cwd', 'title', 'seq', 'participants', 'messages', 'deliveries', 'requests'], ['stopPending', 'pinned', 'permissionMode', 'lastMessageAt']);
+  shape(state, ['version', 'revision', 'id', 'threadId', 'cwd', 'title', 'seq', 'participants', 'messages', 'deliveries', 'requests'],
+    ['stopPending', 'pinned', 'permissionMode', 'lastMessageAt', 'leadParticipantId']);
   check(state.version === 1 && state.id === id, 'state version or identity'); uuid(id); uuid(state.threadId);
   integer(state.revision, 1); integer(state.seq, 0, LIMITS.messages);
   if (state.lastMessageAt !== undefined) integer(state.lastMessageAt, 0);
@@ -74,6 +75,7 @@ function validateDiscussion(state, id) {
   if (state.stopPending !== undefined) check(typeof state.stopPending === 'boolean', 'stop state');
   if (state.pinned !== undefined) check(typeof state.pinned === 'boolean', 'pinned state');
   if (state.permissionMode !== undefined) check(['ask', 'auto', 'full'].includes(state.permissionMode), 'permission mode');
+  if (state.leadParticipantId !== undefined) uuid(state.leadParticipantId);
   const members = rows(state.participants, LIMITS.members), messages = rows(state.messages, LIMITS.messages);
   const deliveries = rows(state.deliveries, LIMITS.deliveries), requests = rows(state.requests, LIMITS.requests, false);
   check(state.messages.length === state.seq, 'sequence');
@@ -81,10 +83,11 @@ function validateDiscussion(state, id) {
   const completedBySession = new Map(), unfinishedBySession = new Map(), interruptedBySession = new Map();
   let pending = 0;
   for (const p of state.participants) {
-    shape(p, ['id', 'name', ...PROFILE, 'configVersion', 'removed', 'session', 'retiredSessions'], ['removalPending', 'accountLabel', 'identityPrompt']);
+    shape(p, ['id', 'name', ...PROFILE, 'configVersion', 'removed', 'session', 'retiredSessions'], ['removalPending', 'accountLabel', 'identityPrompt', 'canDelegate']);
     profile(p, false); text(p.name); integer(p.configVersion, 1); check(typeof p.removed === 'boolean', 'member removal');
     if (p.accountLabel !== undefined) text(p.accountLabel);
     if (p.identityPrompt !== undefined) validateIdentityPrompt(p.identityPrompt);
+    if (p.canDelegate !== undefined) check(typeof p.canDelegate === 'boolean', 'member delegation');
     if (p.removalPending !== undefined) check(typeof p.removalPending === 'boolean' && !p.removed, 'member removal');
     array(p.retiredSessions, LIMITS.retiredSessions);
     check(!p.removed || p.retiredSessions.every(s => s && !s.recoveryRequired), 'removed member recovery');
@@ -96,7 +99,7 @@ function validateDiscussion(state, id) {
       check(!sessions.has(s.runtimeId.toLowerCase()), 'duplicate runtime ID');
       const binding = retired ? s.profile : p;
       if (retired) {
-        profile(s.profile); check(['configuration', 'snapshot', 'failed', 'cancelled', 'interrupted'].includes(s.reason), 'retirement reason');
+        profile(s.profile); check(['configuration', 'snapshot', 'summary', 'failed', 'cancelled', 'interrupted'].includes(s.reason), 'retirement reason');
         check(typeof s.recoveryRequired === 'boolean' && (!s.recoveryRequired || s.reason === 'interrupted'), 'recovery state');
         if (s.resourcesReleased !== undefined) check(s.resourcesReleased === true && !s.recoveryRequired && s.reason === 'interrupted', 'resource release');
       }
@@ -118,9 +121,26 @@ function validateDiscussion(state, id) {
       completedBySession.set(s.runtimeId, []);
     }
   }
+  if (state.leadParticipantId !== undefined) {
+    const lead = members.get(state.leadParticipantId);
+    check(lead && !lead.removed && lead.canDelegate === true, 'group lead');
+  }
   for (const [index, m] of state.messages.entries()) {
     check(['user', 'assistant'].includes(m.role), 'message role');
-    shape(m, ['id', 'seq', 'threadId', 'role', 'speakerId', 'requestId', 'text', ...(m.role === 'assistant' ? ['speakerName', 'deliveryId'] : [])], ['attachments']);
+    shape(m, ['id', 'seq', 'threadId', 'role', 'speakerId', 'requestId', 'text', ...(m.role === 'assistant' ? ['speakerName', 'deliveryId'] : [])], ['attachments', 'delegation']);
+    if (m.delegation !== undefined) {
+      shape(m.delegation, ['participantId', 'participantName', 'deliveryId', 'targetParticipantId', 'depth']);
+      check(m.role === 'user' && members.has(m.delegation.participantId) && members.has(m.delegation.targetParticipantId), 'delegation members');
+      text(m.delegation.participantName); uuid(m.delegation.deliveryId); integer(m.delegation.depth, 1, 4);
+      const source = deliveries.get(m.delegation.deliveryId), request = requests.get(m.requestId);
+      const sourceRequest = requests.get(source?.requestId);
+      const sourceMessage = messages.get(sourceRequest?.messageId);
+      check(source && source.status === 'completed' && source.participantId === m.delegation.participantId && source.canDelegate === true
+        && source.resultId !== m.id && messages.get(source.resultId)?.seq < m.seq
+        && (sourceMessage?.delegation?.depth || 0) + 1 === m.delegation.depth
+        && request?.deliveryIds.some(id => deliveries.get(id)?.participantId === m.delegation.targetParticipantId), 'delegation source');
+      check(m.delegation.targetParticipantId !== m.delegation.participantId, 'delegation target');
+    }
     if (m.attachments !== undefined) validateAttachments(m.attachments);
     check(m.seq === index + 1 && m.threadId === state.threadId, 'message sequence or thread'); validateReply(m.text);
     const request = requests.get(m.requestId); check(request, 'message request');
@@ -133,7 +153,46 @@ function validateDiscussion(state, id) {
   }
   const assigned = new Set();
   for (const r of state.requests) {
-    shape(r, ['id', 'fingerprint', 'messageId', 'mode', 'deliveryIds']);
+    shape(r, ['id', 'fingerprint', 'messageId', 'mode', 'deliveryIds'],
+      ['kind', 'sourceDeliveryId', 'sourceParticipantId', 'replyToMessageId', 'synthesisRequestId', 'roundupRequestId',
+        'sourceRequestId', 'debate', 'debateRound', 'debateRootId', 'debateRebuttalId']);
+    if (r.kind !== undefined) check(['synthesis', 'roundup'].includes(r.kind), 'request kind');
+    if (r.debate !== undefined) check(r.debate === true && r.mode === 'parallel', 'debate request');
+    if (r.debate) check(r.debateRound !== undefined && r.fingerprint.includes('"debate":true'), 'debate request');
+    if (r.debateRound !== undefined) integer(r.debateRound, 1, 2);
+    if (r.debateRootId !== undefined) {
+      text(r.debateRootId, 1024);
+      check(requests.has(r.debateRootId), 'debate root');
+    }
+    if (r.debateRebuttalId !== undefined) {
+      text(r.debateRebuttalId, 1024);
+      check(requests.has(r.debateRebuttalId), 'debate rebuttal');
+    }
+    if (r.sourceDeliveryId !== undefined) {
+      uuid(r.sourceDeliveryId); uuid(r.sourceParticipantId);
+      const source = deliveries.get(r.sourceDeliveryId);
+      check(source?.status === 'completed' && source.participantId === r.sourceParticipantId, 'request source');
+    } else check(r.sourceParticipantId === undefined, 'request source fields');
+    if (r.replyToMessageId !== undefined) {
+      uuid(r.replyToMessageId);
+      const replyTo = messages.get(r.replyToMessageId), current = messages.get(r.messageId);
+      check(replyTo?.role === 'assistant' && current && replyTo.seq < current.seq, 'request reply target');
+    }
+    if (r.synthesisRequestId !== undefined) {
+      uuid(r.synthesisRequestId);
+      const synthesis = requests.get(r.synthesisRequestId);
+      check(synthesis?.kind === 'synthesis' && synthesis.sourceDeliveryId !== undefined, 'synthesis request');
+    }
+    if (r.roundupRequestId !== undefined) {
+      uuid(r.roundupRequestId);
+      const roundup = requests.get(r.roundupRequestId);
+      check(roundup?.kind === 'roundup' && roundup.sourceRequestId === r.id, 'roundup request');
+    }
+    if (r.sourceRequestId !== undefined) {
+      uuid(r.sourceRequestId);
+      const source = requests.get(r.sourceRequestId);
+      check(r.kind === 'roundup' && source?.roundupRequestId === r.id, 'roundup source');
+    }
     check(['parallel', 'serial'].includes(r.mode), 'request mode');
     const m = messages.get(r.messageId); check(m?.role === 'user' && m.requestId === r.id, 'request message');
     array(r.deliveryIds, LIMITS.deliveries); unique(r.deliveryIds);
@@ -149,20 +208,36 @@ function validateDiscussion(state, id) {
       }
     }
     unique(originals);
-    check(r.fingerprint === JSON.stringify({ text: m.text, participantIds: originals, mode: r.mode, ...(m.attachments?.length ? { attachments: m.attachments } : {}) }), 'request fingerprint');
+    check(r.fingerprint === JSON.stringify({ text: m.text, participantIds: originals, mode: r.mode,
+      ...(r.debate ? { debate: true } : {}),
+      ...(m.attachments?.length ? { attachments: m.attachments } : {}) }), 'request fingerprint');
   }
   check(assigned.size === deliveries.size, 'unassigned delivery');
   for (const d of state.deliveries) {
     shape(d, ['id', 'requestId', 'participantId', 'status', 'inputThroughSeq', 'generation', 'resultId'],
       ['profile', 'configVersion', 'runtimeId', 'bindingFingerprint', 'inputPlan', 'nativeId', 'nativeStorage', 'phase', 'identityPrompt', 'permissionMode', 'tools',
         'partialText', 'settlement', 'unavailableReason', 'failureReason', 'serialResolution', 'resolutionActionId', 'retryDeliveryId', 'retryOf',
-        'usage']);
+        'usage', 'contextMode', 'canDelegate', 'requestKind', 'replyToMessageId', 'lead', 'debateRound']);
     const p = members.get(d.participantId), r = requests.get(d.requestId), m = messages.get(r?.messageId);
+    if (d.requestKind !== undefined) {
+      check(['synthesis', 'roundup'].includes(d.requestKind), 'delivery request kind');
+      check(r.kind === d.requestKind, 'delivery request kind owner');
+    }
+    if (d.canDelegate !== undefined) check(typeof d.canDelegate === 'boolean', 'delivery delegation');
+    if (d.lead !== undefined) check(d.lead === true, 'delivery lead');
+    if (d.debateRound !== undefined) check(d.debateRound === 2 && r.debateRound === 2, 'delivery debate round');
+    if (d.contextMode !== undefined) check(['full', 'last_agent', 'custom', 'thread'].includes(d.contextMode), 'delivery context mode');
     if (d.identityPrompt !== undefined) validateIdentityPrompt(d.identityPrompt);
     if (d.permissionMode !== undefined) check(['ask', 'auto', 'full'].includes(d.permissionMode), 'delivery permission');
     if (d.tools !== undefined) { array(d.tools, 256); for (const tool of d.tools) {
-      shape(tool, ['id', 'name', 'input', 'output', 'status'], ['permissionBlocked']);
+      shape(tool, ['id', 'name', 'input', 'output', 'status'], ['permissionBlocked', 'artifact']);
       text(tool.id, 1024); text(tool.name, 2048, true); text(tool.output, 131072, true);
+      if (tool.artifact !== undefined) {
+        shape(tool.artifact, ['path', 'name', 'sha256', 'bytes']);
+        text(tool.artifact.path, 32768); check(path.isAbsolute(tool.artifact.path), 'tool artifact path');
+        text(tool.artifact.name, 1024); text(tool.artifact.sha256, 66); integer(tool.artifact.bytes, 1);
+        check(/^[0-9a-f]{64}$/.test(tool.artifact.sha256), 'tool artifact checksum');
+      }
       check(jsonBytes(tool.input) <= 65536 && ['pending', 'running', 'completed', 'failed', 'interrupted'].includes(tool.status), 'tool record');
     } }
     check(p && r && (d.status === 'queued' || ACTIVE.has(d.status) || TERMINAL.has(d.status)), 'delivery owner or status');
@@ -205,8 +280,16 @@ function validateDiscussion(state, id) {
     else if (d.generation === null) check(d.inputThroughSeq === null, 'unprepared snapshot');
     else integer(d.inputThroughSeq, m.seq, state.seq);
     if (d.inputPlan !== undefined) {
-      shape(d.inputPlan, ['prompt', 'inputThroughSeq'], ['attachments']); text(d.inputPlan.prompt, LIMITS.promptBytes);
+      shape(d.inputPlan, ['prompt', 'inputThroughSeq'], ['attachments', 'context']); text(d.inputPlan.prompt, LIMITS.promptBytes);
       if (d.inputPlan.attachments !== undefined) validateAttachments(d.inputPlan.attachments, 256);
+      if (d.inputPlan.context !== undefined) {
+        const context = d.inputPlan.context;
+        shape(context, ['mode', 'retainedMessageCount', 'omittedMessageCount'], ['summaryThroughSeq', 'fallback']);
+        check(['full', 'last_agent', 'custom', 'thread'].includes(context.mode), 'input context mode');
+        integer(context.retainedMessageCount, 0); integer(context.omittedMessageCount, 0);
+        if (context.summaryThroughSeq !== undefined) integer(context.summaryThroughSeq, 1, d.inputThroughSeq);
+        if (context.fallback !== undefined) check(context.fallback === 'last_agent', 'input context fallback');
+      }
       check(d.inputPlan.inputThroughSeq === d.inputThroughSeq, 'input snapshot');
     }
     if (d.partialText !== undefined) { text(d.partialText, LIMITS.messageBytes, true); check(d.nativeId, 'partial reply identity'); }

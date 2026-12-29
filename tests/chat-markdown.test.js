@@ -88,6 +88,17 @@ test('relative links resolve from the conversation directory and retain heading 
   assert.doesNotMatch(chatRenderer('')('[Doc](docs/configuration.md)'), /<a /);
 });
 
+test('short table delimiters preserve alignment and require a dash in every column', () => {
+  const render = chatRenderer();
+  const table = divider => render('| 方案 | 对象 | 产品 | 技术 |\n' + divider + '\n| **A** | B | C | D |');
+  assert.equal(table('| :- | :- | :- | :- |'), table('| :--- | :--- | :--- | :--- |'));
+  const html = table('| :- | :-: | --: | - |');
+  assert.match(html, /<td style="text-align:left"><strong>A<\/strong><\/td><td style="text-align:center">B<\/td><td style="text-align:right">C<\/td><td>D<\/td>/);
+  for (const invalid of ['| :- | : | - | - |', '| - | - | - |', '| - | | - | - |']) {
+    assert.doesNotMatch(table(invalid), /<table/);
+  }
+});
+
 test('code examples remain literal and links in tables render with the same rules as prose', () => {
   const link = '[Doc](D:/Code/DSH/docs/configuration.md:62)';
   const html = chatRenderer()('## Reference\n\n`' + link + '`\n\n```md\n' + link + '\n```\n\n| Guide | Value |\n| --- | ---: |\n| ' + link + ' | **Ready** `a|b` |');

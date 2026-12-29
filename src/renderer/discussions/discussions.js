@@ -17,6 +17,7 @@ const navigation = window.CamelliaWorkbenchNavigation;
 $('discussionNavigation').replaceChildren(navigation.section({ key: 'discussions', title: 'Agent discussions (beta)', content: $('groupList'), add: newGroup, addId: 'newGroup' }));
 let conversationNavigation, navigationRequest = 0, pendingNavigationIntent, navigating = false;
 let groups = [], group = null, bindings = [], runtimeOptions = [], selected = new Set(), loading = 0, refreshTimer, partialTimer, draftTimer;
+let replyTarget = null;
 const pendingSends = new Set(), sendErrors = new Map(), intentPrefix = 'camellia:discussion:intent:';
 const isSending = () => pendingSends.has(group?.id);
 // Snapshots and events use two clocks. A newer revision is authoritative; at
@@ -84,6 +85,7 @@ function insertAttachmentReferences(files) {
   }
   return added;
 }
+$('replyTargetClear').onclick = () => { replyTarget = null; renderReplyTarget(); $('message').focus(); };
 function removeComposerAttachments(numbers, removeText = false) {
   const indexes = [...new Set(numbers.map(Number))].map(number => number - 1)
     .filter(index => index >= 0 && index < attachments.length);
@@ -310,9 +312,16 @@ function readDraft(id) {
     const draft = JSON.parse(localStorage.getItem(draftPrefix + id));
     if (draft) return { text: typeof draft.text === 'string' ? draft.text : '',
       selected: Array.isArray(draft.selected) ? draft.selected.filter(value => typeof value === 'string') : [],
-      mode: draft.mode === 'serial' ? 'serial' : 'parallel', attachments: Array.isArray(draft.attachments) ? draft.attachments : [] };
+      mode: ['serial', 'debate'].includes(draft.mode) ? draft.mode : 'parallel', attachments: Array.isArray(draft.attachments) ? draft.attachments : [] };
   } catch { /* A damaged optional draft must not hide persisted discussion history. */ }
   return null;
+}
+function renderReplyTarget() {
+  const bar = $('replyTarget');
+  bar.hidden = !replyTarget;
+  if (!replyTarget) { $('message').placeholder = t('Share a question or paste material…'); return; }
+  const member = group?.participants.find(p => p.id === replyTarget.speakerId);
+  $('replyTargetText').textContent = t('Continuing from {0}').replace('{0}', member?.name || replyTarget.speakerName || '');
 }
 function upsertGroup(summary) {
   if (!summary) return;
@@ -445,9 +454,26 @@ function renderMembers() {
       actions.append(verify);
     }
     if (active) actions.append(button(t('Stop'), () => mutate('stop', { participantId: p.id }), 'btn-secondary danger'));
+    actions.append(button(t(p.canDelegate ? 'Disallow task delegation' : 'Allow task delegation'),
+      () => mutate('set-delegation', { participantId: p.id, canDelegate: !p.canDelegate }), 'btn-secondary'));
+    if (p.canDelegate) {
+      const lead = button(t(group.leadParticipantId === p.id ? 'Group lead' : 'Make group lead'),
+        () => group.leadParticipantId === p.id ? undefined : mutate('set-lead', { participantId: p.id }), 'btn-secondary');
+      lead.disabled = group.leadParticipantId === p.id;
+      actions.append(lead);
+    }
     actions.append(button(t('Remove'), () => mutate('remove-member', { participantId: p.id })));
     const account = node('span', 'member-account', p.accountLabel); account.title = p.accountLabel;
-    card.append(head, model, account, node('span', 'member-state', t(label)), actions);
+    card.append(head, model, account, node('span', 'member-state', t(label)),
+      ...(group.leadParticipantId === p.id ? [node('span', 'member-lead', t('Group lead'))] : []), actions);
+    if (p.usage?.total > 0) {
+      const usage = p.usage;
+      const metrics = node('span', 'member-usage',
+        t('{0} tok').replace('{0}', compactTokens(usage.total))
+        + (usage.contextWindow > 0 ? ' · ' + Math.min(100, Math.round(usage.contextUsed / usage.contextWindow * 100)) + '% ctx' : '')
+        + (usage.speed > 0 && active && openStatuses.has(active.status) ? ' · ' + (usage.speed >= 100 ? usage.speed.toFixed(0) : usage.speed.toFixed(1)) + ' tok/s' : ''));
+      card.append(metrics);
+    }
     if (!p.capability.available && (verificationError || p.capability.detail)) card.append(node('p', 'dialog-note', t(verifying ? p.capability.detail || 'Verifying connection…' : verificationError || p.capability.detail)));
     return card;
   }));
@@ -463,7 +489,9 @@ function renderMembers() {
     chip.dataset.mentionId = p.id; chip.setAttribute('aria-pressed', String(selected.has(p.id)));
     chip.disabled = p.removalPending || p.recoveryRequired; return chip;
   }));
-  $('sendHint').textContent = selected.size ? t($('replyMode').value === 'serial' ? 'Each member sees the previous reply.' : 'Selected members reply independently.') : t('No mentions: save a note without calling a model.');
+  $('sendHint').textContent = selected.size ? t($('replyMode').value === 'serial' ? 'Each member sees the previous reply.'
+    : $('replyMode').value === 'debate' ? 'Members answer independently, then cross-examine disagreements.'
+    : 'Selected members reply independently.') : t('No mentions: save a note without calling a model.');
   const unchecked = [...selected].map(id => members.find(p => p.id === id)).filter(p => p && !p.capability.available && p.capability.canVerify);
   if (group.verifying) $('sendHint').textContent = t('Verifying selected connections in the background. Ready members reply now.');
   else if (unchecked.length) $('sendHint').textContent = t('Unverified members are checked after sending; their replies start automatically.');
@@ -506,7 +534,12 @@ function renderMessages() {
     const header = node('div', 'message-header turn-meta');
     item.dataset.messageId = m.id;
     if (assistant) header.append(identityButton(m.speakerId, m.speakerName, group.participants.find(p => p.id === m.speakerId)?.engine));
-    if (m.role === 'user') {
+    if (m.role === 'user' && m.delegation) {
+      const source = group.participants.find(p => p.id === m.delegation.participantId);
+      const target = group.participants.find(p => p.id === m.delegation.targetParticipantId);
+      if (source) header.append(identityButton(source.id, source.name, source.engine));
+      header.append(node('span', 'delegation-target', '→ @' + (target?.name || m.delegation.targetParticipantId)));
+    } else if (m.role === 'user') {
       const request = group.requests.find(r => r.id === m.requestId);
       const names = [...new Set((request?.deliveryIds || []).map(id => group.deliveries.find(d => d.id === id)?.participantId))]
         .map(id => group.participants.find(p => p.id === id)?.name).filter(Boolean);
@@ -515,7 +548,23 @@ function renderMessages() {
     const body = node('div', 'message-body md' + (assistant ? '' : ' bubble'));
     body.append(markdown(m.text));
     if (header.childNodes.length) item.append(header);
-    item.append(body, copyAction(m.text, assistant)); messageNodes.set(m.id, item);
+    const actions = copyAction(m.text, assistant);
+    if (assistant) {
+      const continueAction = button(t('Continue from this reply'), () => {
+        replyTarget = m;
+        selected = new Set([m.speakerId]);
+        renderMembers();
+        $('message').value = '';
+        $('message').placeholder = t('Continue the discussion from this reply…');
+        $('message').focus();
+        renderReplyTarget();
+      }, 'message-copy');
+      continueAction.title = t('Continue from this reply');
+      continueAction.setAttribute('aria-label', t('Continue from this reply'));
+      continueAction.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 12a8 8 0 0 1 8-8h5"/><path d="m14 1 3 3-3 3"/><path d="M20 12a8 8 0 0 1-8 8H7"/><path d="m10 23-3-3 3-3"/></svg>';
+      actions.append(continueAction);
+    }
+    item.append(body, actions); messageNodes.set(m.id, item);
     if (m.attachments?.length) { const row = node('div', 'attach-row discussion-message-attachments'); rich.attachments(row, m.attachments); item.append(row); }
     }
     if (m.role === 'assistant') rich.renderTools(item, group.deliveries.find(d => d.id === m.deliveryId));
@@ -591,6 +640,7 @@ function render() {
   rich.render();
   if (!group) return;
   renderMembers(); renderMessages(); renderDiscussionMetrics(); resizeComposer();
+  renderReplyTarget();
 }
 async function load(id, refresh = false) {
   const ticket = ++loading;
@@ -623,12 +673,14 @@ async function load(id, refresh = false) {
     composerEditor.reset();
     for (const state of partialStreams.values()) state.stream.dispose();
     partialStreams.clear(); messageNodes.clear();
-    const draft = readDraft(id); $('message').value = draft?.text || ''; selected = new Set(draft?.selected || []); $('replyMode').value = draft?.mode || 'parallel';
+    const draft = readDraft(id); $('message').value = draft?.text || ''; selected = new Set(draft?.selected || []);
+    $('replyMode').value = ['serial', 'debate'].includes(draft?.mode) ? draft.mode : 'parallel';
     attachments = normalizeAttachments(draft?.attachments || []);
+    replyTarget = null;
     clearNotice();
   }
   if (sendErrors.has(id)) error(sendErrors.get(id));
-  render();
+  render(); renderReplyTarget();
   if (!refresh) scrollToLatest();
 }
 async function mutate(action, payload, throwError = false) {
@@ -706,7 +758,7 @@ function updateBindingStatus() {
   const missingRuntime = canInstallRuntime();
   $('bindingStatus').textContent = installingRuntime ? t('Installing Harness…') : missingRuntime ? t('This harness is not installed. Install it here to continue.')
     : !row ? t('Add an API route or sign in to a subscription in Settings, then refresh models.') : row.capability.available ? t('Ready for discussions.') : t(row.capability.canVerify
-    ? 'You can add this member now. Its connection is checked after you send, without holding up the message.'
+    ? 'Add this member now. Its connection is verified automatically in the background.'
     : row.capability.detail || 'This connection is not verified for discussions yet.');
   $('installRuntime').hidden = !desktop.runtimeEnsure || !missingRuntime && !installingRuntime;
   $('saveMember').hidden = !$('installRuntime').hidden;
@@ -714,9 +766,34 @@ function updateBindingStatus() {
   $('verifyBinding').hidden = Boolean(installingRuntime) || !row?.capability.canVerify;
   updateMemberControls();
 }
-function newGroup() { $('title').value = ''; $('createError').textContent = ''; $('groupDialog').showModal(); $('title').focus(); }
+async function newGroup() {
+  $('title').value = ''; $('createError').textContent = '';
+  try {
+    const { templates } = await call('templates');
+    $('templateSelect').replaceChildren(node('option', '', t('No template')), ...templates.map(template => {
+      const option = node('option', '', template.title); option.value = template.title; return option;
+    }));
+  } catch { $('templateSelect').replaceChildren(node('option', '', t('No template'))); }
+  $('templateSelect').value = '';
+  $('groupDialog').showModal(); $('title').focus();
+}
 $('home').onclick = () => desktop.switchMode('home'); $('settings').onclick = () => desktop.openSettingsWindow();
 $('newGroup').onclick = newGroup; $('firstGroup').onclick = newGroup;
+$('saveTemplate').onclick = async () => {
+  if (!group) return;
+  $('templateName').value = group.title; $('templateError').textContent = '';
+  $('templateDialog').showModal(); $('templateName').focus(); $('templateName').select();
+};
+$('templateForm').onsubmit = async event => {
+  event.preventDefault();
+  if (!group) return;
+  const submit = event.currentTarget.querySelector('[type=submit]'); if (submit.disabled) return; submit.disabled = true;
+  try {
+    await call('save-template', { id: group.id, title: $('templateName').value, mode: $('replyMode').value });
+    $('templateDialog').close();
+  } catch (err) { $('templateError').textContent = t(err.message); }
+  finally { submit.disabled = false; }
+};
 $('deleteConfirm').onclick = async () => {
   const id = deleteTarget; if (!id || $('deleteConfirm').disabled) return;
   $('deleteConfirm').disabled = true; $('deleteError').textContent = '';
@@ -730,11 +807,19 @@ for (const el of root.querySelectorAll('[data-close]')) el.onclick = () => $(el.
 $('createForm').onsubmit = async event => {
   event.preventDefault();
   const submit = event.currentTarget.querySelector('[type=submit]'); if (submit.disabled) return; submit.disabled = true;
-  try { const result = await call('create', { title: $('title').value }); $('groupDialog').close(); groups = (await call('list')).groups; await load(result.group.id); }
+  try {
+    const template = $('templateSelect').value;
+    const result = template
+      ? await call('apply-template', { title: $('title').value, template })
+      : await call('create', { title: $('title').value });
+    $('groupDialog').close(); groups = (await call('list')).groups;
+    await load(result.group.id);
+    if (template && result.mode) { $('replyMode').value = result.mode; rememberDraft(); }
+  }
   catch (err) { if ($('groupDialog').open) $('createError').textContent = t(err.message); else error(err); }
   finally { submit.disabled = false; }
 };
-$('addMember').onclick = async () => { try { await catalog({ preserveDraft: false }); $('memberIdentityPrompt').value = ''; $('memberDialog').showModal(); } catch (err) { error(err); } };
+$('addMember').onclick = async () => { try { await catalog({ preserveDraft: false }); $('memberIdentityPrompt').value = ''; $('memberCanDelegate').checked = false; $('memberDialog').showModal(); } catch (err) { error(err); } };
 $('engine').onchange = renderProviders; $('connection').onchange = renderProviders;
 $('provider').onchange = () => { selectedProvider = $('provider').value; renderBindings(); }; $('binding').onchange = bindingChanged;
 $('refreshModels').onclick = () => catalog().catch(error);
@@ -791,7 +876,8 @@ $('memberDialog').addEventListener('close', () => { if (verifyingBinding) void c
 $('memberForm').onsubmit = async event => {
   event.preventDefault(); if (installingRuntime || verifyingBinding || $('saveMember').disabled) return;
   const id = group.id; $('saveMember').disabled = true;
-  try { const result = await call('add-member', { id, name: $('memberName').value, bindingId: $('binding').value, identityPrompt: $('memberIdentityPrompt').value });
+  try { const result = await call('add-member', { id, name: $('memberName').value, bindingId: $('binding').value,
+      identityPrompt: $('memberIdentityPrompt').value, canDelegate: $('memberCanDelegate').checked });
     if (group?.id === id) group = result.group; if (result.groups) groups = result.groups; $('memberDialog').close(); render(); }
   catch (err) { $('bindingStatus').textContent = t(err.message); }
   finally { $('saveMember').disabled = !bindings.some(row => row.id === $('binding').value && row.capability.supported !== false); }
@@ -835,11 +921,12 @@ $('composer').onsubmit = async event => {
     attachments: sentAttachments.map(file => file.id) });
   rememberDraft(true);
   pendingSends.add(id); sendErrors.delete(id); resizeComposer(); renderMembers(); clearNotice();
-  try { const result = await call('send', { id, requestId, text, participantIds, mode: $('replyMode').value, attachments: sentAttachments });
+  const quoted = replyTarget ? { replyToMessageId: replyTarget.id } : {};
+  try { const result = await call('send', { id, requestId, text, participantIds, mode: $('replyMode').value, attachments: sentAttachments, ...quoted });
     // An intent must be cleared only after the matching public message exists.
     // A rejected or mismatched host result is not proof that nothing committed.
     const committed = Boolean(result.group?.messages?.some(message => message.requestId === requestId));
-    if (committed) clearIntent(id);
+    if (committed) { clearIntent(id); replyTarget = null; renderReplyTarget(); }
     // Verification can finish after the user leaves. Settle only the source
     // draft, preserving anything they typed or attached while it was pending.
     const draft = group?.id === id ? { text: $('message').value, selected: [...selected], mode: $('replyMode').value, attachments } : readDraft(id);

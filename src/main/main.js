@@ -74,7 +74,7 @@ const { createDesktopContextMenu } = require('./desktop-context-menu');
 const { attachExternalNavigation } = require('./external-navigation');
 const { attachContentsDiagnostics, attachWindowLifecycleDiagnostics, instrumentView, conciseUrl } = require('./window-diagnostics');
 const { workspaceImageDataUrl, readVisualizationResponse } = require('../engines/visualize-assets');
-const { describePreview, describePreviewAsync, savePreviewText } = require('./file-preview');
+const { previewMetadata, describePreviewAsync, readPreviewTextChunk, savePreviewText } = require('./file-preview');
 const { isDocx } = require('./docx-edit');
 const gitService = require('./git-service').createGitService();
 const { ENGINES: SUBSCRIPTION_MODEL_ENGINES } = require('../shared/subscription-models');
@@ -4125,6 +4125,7 @@ if (!gotSingleInstanceLock) {
   });
 
   const textPreviewEdits = new WeakMap();
+  const textPreviewSources = new WeakMap();
   const wordPreviewEdits = new WeakMap();
   const docPreviewEdits = new WeakMap();
   let htmlPreview = createHtmlPreviewScopes();
@@ -4157,6 +4158,12 @@ if (!gotSingleInstanceLock) {
     const frame = textPreviewFrame(event), current = previewCancellations.get(requestId);
     if (frame && current?.frame === frame) current.controller.abort();
     return { ok: true };
+  });
+  ipcMain.handle('dsh:preview-text-chunk', async (event, { token, offset }) => {
+    const frame = textPreviewFrame(event);
+    const source = frame && textPreviewSources.get(frame)?.get(token);
+    if (!source) throw new Error('Reopen the file to continue previewing it.');
+    return readPreviewTextChunk(source, offset);
   });
   async function wordPdfPreviewUrl(filePath, signal = null) {
     if (!await wordBridgeAvailable({ signal })) return '';
@@ -4220,7 +4227,17 @@ if (!gotSingleInstanceLock) {
         const token = require('node:crypto').randomUUID();
         textPreviewEdits.set(frame, { token, edit });
         return token;
-      }));
+      }), source => {
+        if (!frame || signal.aborted) throw new Error('Text preview is unavailable in this window.');
+        // Chat and the embedded discussion can both have an open preview.
+        // Keep only metadata, never an open descriptor or a copy of the file.
+        const sources = textPreviewSources.get(frame) || new Map();
+        if (sources.size >= 4) sources.delete(sources.keys().next().value);
+        const token = require('node:crypto').randomUUID();
+        sources.set(token, source);
+        textPreviewSources.set(frame, sources);
+        return token;
+      });
       // The pre-2007 formats are `document`/`spreadsheet` OLE2 binaries rather
       // than ZIP archives, so they route to their own readers. An OLE container
       // that fails its format check falls through to the system-app message
@@ -4295,7 +4312,7 @@ if (!gotSingleInstanceLock) {
         }
       }
       else if (['word', 'presentation', 'spreadsheet'].includes(file.kind)) file.office = await readOfficePreview(file.path, file.kind, normalizeLanguage(loadConfig().language));
-      if (file.kind === 'text' && /\.html?$/i.test(file.path)) file.previewToken = htmlPreview?.allowRoot(documentRoot(file.path, file.text)) || '';
+      if (file.kind === 'text' && !file.textSource && /\.html?$/i.test(file.path)) file.previewToken = htmlPreview?.allowRoot(documentRoot(file.path, file.text)) || '';
       return { ok: true, file };
     }
     catch (error) { return { ok: false, error: error?.message || String(error) }; }
@@ -4439,7 +4456,7 @@ if (!gotSingleInstanceLock) {
 
   ipcMain.handle('dsh:open-file-externally', async (_event, filePath) => {
     try {
-      const preview = describePreview(filePath);
+      const preview = previewMetadata(filePath);
       const error = await shell.openPath(preview.path);
       return error ? { ok: false, error } : { ok: true };
     } catch (error) { return { ok: false, error: error?.message || String(error) }; }

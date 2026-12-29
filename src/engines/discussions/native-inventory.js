@@ -60,8 +60,8 @@ class InventoryScan {
     if (stat?.isSymbolicLink()) throw new Error('Linked ownership paths cannot be verified');
     return stat || null;
   }
-  entries(dir) {
-    const stat = this.stat(dir); this.checked.set(dir, stat);
+  entries(dir, check = true) {
+    const stat = this.stat(dir); if (check) this.checked.set(dir, stat);
     if (!stat) return [];
     if (!stat.isDirectory()) throw new Error('Invalid ownership directory');
     const names = fs.readdirSync(dir);
@@ -134,7 +134,10 @@ class NativeOwnershipInventory {
     for (const journalKind of ['windows-jobs', 'unix-jobs']) {
       const journalDir = path.join(discussionDir, journalKind);
       for (const name of scan.entries(journalDir)) {
-        const dir = path.join(journalDir, name); scan.entries(dir); scan.json(path.join(dir, 'record.json'));
+        // A live job supervisor may create unix-state.json or sealed inside its
+        // delivery directory while a sibling member scans ownership; the
+        // append-once record.json is still verified for identity and stability.
+        const dir = path.join(journalDir, name); scan.entries(dir, false); scan.json(path.join(dir, 'record.json'));
       }
       for (const identity of readJobJournalRecords(journalDir)) {
         const deliveries = discussions.flatMap(group => group.deliveries

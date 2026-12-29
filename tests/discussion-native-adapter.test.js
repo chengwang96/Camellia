@@ -504,3 +504,22 @@ test('application boundary runs duplicate and mixed Codex/ACP members, retaining
   assert.equal(errors.length, 1); assert.match(errors[0].message, /mapping changed/);
   assert.ok(wires.every(w => w.proc.exitCode === 0));
 });
+
+
+test('summary activities request a text-only launch and reject tool activity', async () => {
+  const h = setup();
+  h.adapter.reviewedEvidence = binding => ({ kind: 'real', reference: 'synthetic-test-only',
+    bindingFingerprint: bindingFingerprint(binding), runtimeVersion: 'fixture', policyVersion: 'fixture', mode: 'native-tools',
+    checks: { isolatedSession: true, pinnedBinding: true, continuation: true, stopConfirmed: true,
+      permissionsRouted: true, workspaceQueue: true } });
+  let textOnly = false;
+  const prepare = h.policy.prepare;
+  h.policy.prepare = async input => { textOnly = input.textOnly; return prepare(input); };
+  const run = h.start({ ...h.input, activityKind: 'summary' });
+  await tick();
+  assert.equal(textOnly, true);
+  const session = h.calls[0];
+  session.emit({ type: 'gui:tool', tool: { id: 'tool', name: 'read_file', status: 'completed' } });
+  await assert.rejects(run.done, /Unexpected native tool/);
+  await run.handle.stop();
+});

@@ -46,9 +46,22 @@ function setup(t, options = {}) {
   const scheduler = new DiscussionScheduler({ manager, adapters: { codex: adapter },
     prepareInput: (state, d) => ({ prompt: JSON.stringify(state.messages.filter(m => m.seq <= d.inputThroughSeq)), inputThroughSeq: d.inputThroughSeq }),
     onEvent: event => events.push(event), onError: error => errors.push(error), ...options });
-  const send = (requestId, targets = [a.id, b.id], mode = 'parallel') => scheduler.enqueue(group.id, { requestId, text: 'Question ' + requestId, participantIds: targets, mode });
+  const send = (requestId, targets = [a.id, b.id], mode = 'parallel', text = 'Question ' + requestId) => scheduler.enqueue(group.id, { requestId, text, participantIds: targets, mode });
   return { manager, group, a, b, adapter, scheduler, calls, events, errors, send };
 }
+
+test('a plain parallel round starts several members concurrently', async t => {
+  const h = setup(t), c = h.manager.addMember(h.group.id, { engine: 'codex', connection: 'subscription', model: 'fixture', accountRef: 'fixture-account', name: 'Member C' }), d = h.manager.addMember(h.group.id, { engine: 'codex', connection: 'subscription', model: 'fixture', accountRef: 'fixture-account', name: 'Member D' });
+  const calls = [];
+  h.scheduler.publish = (run, type) => { if (type === 'started') calls.push(run.identity.participantId); };
+  h.manager.executionModes = new Map();
+  h.send('four', [h.a.id, h.b.id, c.id, d.id], 'parallel', 'Four independent reviews'); await tick();
+  assert.deepEqual(new Set(calls), new Set([h.a.id, h.b.id, c.id, d.id]));
+  assert.deepEqual(h.manager.get(h.group.id).deliveries.map(delivery => delivery.status), ['running', 'running', 'running', 'running']);
+  for (const call of h.calls) call.completion.resolve({ text: 'Independent answer' });
+  await tick(); await tick();
+  assert.deepEqual(h.manager.get(h.group.id).deliveries.map(delivery => delivery.status), ['completed', 'completed', 'completed', 'completed']);
+});
 
 test('scheduler denies unverified bindings before planning or launching', async t => {
   const h = setup(t, { adapters: {}, prepareInput() { assert.fail('must not plan'); } });
@@ -217,6 +230,7 @@ test('parallel routing persists exact input, rejects identity mismatches and fil
   const h = setup(t); h.send('parallel'); await tick();
   assert.equal(h.calls.length, 2);
   const [a, b] = h.calls;
+  assert.deepEqual(h.manager.get(h.group.id).deliveries.map(d => d.status), ['running', 'running']);
   assert.notEqual(a.identity.runtimeId, b.identity.runtimeId);
   for (const key of ['discussionId', 'participantId', 'requestId', 'generation', 'runtimeId', 'bindingFingerprint', 'deliveryId', 'threadId']) {
     assert.equal(a.emit({ type: 'answer', text: 'wrong', [key]: 'wrong' }), false);
@@ -578,4 +592,30 @@ test('unavailable serial targets pause successors and restored evidence never si
   assert.equal(h.calls.length, 2);
   h.calls[1].completion.resolve({ text: 'Serial successor' }); await tick();
   assert.equal(h.manager.get(h.group.id).messages.filter(m => m.role === 'user').length, 1);
+});
+
+
+test('stream events expose run attribution, true deltas and file artifacts', async t => {
+  const h = setup(t);
+  h.send('protocol', [h.a.id]); await tick();
+  const call = h.calls[0];
+  call.emit({ type: 'answer', text: 'Hello' });
+  call.emit({ type: 'answer', text: 'Hello world' });
+  call.emit({ type: 'tool', tool: { id: 'large-output', name: 'read_file', input: {}, output: 'x'.repeat(30000), status: 'completed' } });
+  call.completion.resolve({ text: 'Hello world' }); await tick();
+  const started = h.events.find(e => e.type === 'started');
+  const answers = h.events.filter(e => e.type === 'answer');
+  const tool = h.events.find(e => e.type === 'tool');
+  const completed = h.events.find(e => e.type === 'completed');
+  assert.equal(started.protocolEvent, 'TEXT_MESSAGE_START');
+  assert.equal(started.runId, call.identity.deliveryId);
+  assert.equal(started.parentRunId, 'protocol');
+  assert.equal(started.messageId, call.identity.deliveryId);
+  assert.deepEqual(answers.map(e => e.delta), ['Hello', ' world']);
+  assert.deepEqual(answers.map(e => e.text), ['Hello', 'Hello world']);
+  assert.equal(tool.protocolEvent, 'TOOL_CALL_RESULT');
+  assert.equal(tool.artifacts[0].parts[0].kind, 'file');
+  assert.match(tool.artifacts[0].parts[0].file.uri, /^file:/);
+  assert.equal(completed.protocolEvent, 'TEXT_MESSAGE_END');
+  assert.equal(completed.artifacts.length, 1);
 });

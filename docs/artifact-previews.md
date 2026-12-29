@@ -25,17 +25,22 @@ another file opens or the preview closes. Bare file names stay literal; `www.`
 hosts, bare domain names, e-mail addresses, `mailto:` and explicit web or local
 file links become clickable.
 
-Text-based previews read up to 20 MiB (20,971,520 bytes) from disk, including
-Markdown, HTML, source code, logs and structured data. Larger files show the
-available text with a truncation notice; the complete file can be opened with the
-system app. This bounds preview memory and rendering work without changing the
-file or limiting what the conversation engine can read through its own tools.
+Desktop previews read up to 100 MiB (104,857,600 bytes) of text. Plain text,
+code, logs and JSONL have no separate line limit. Files above 20 MiB open
+read-only in 512 KiB chunks. Markdown, HTML and JSON above that threshold
+show their source text. A notice appears when the file exceeds 100 MiB.
+The system app can open the complete file.
+
+Plain text previews from 512 KiB use virtual scrolling. Only nearby lines
+are rendered. Very long lines are split into display rows, while links to a
+source line still use the original line number. Switching files stops pending
+reads. Reopen a file if it changes on disk during loading.
 
 Files open in browse mode. Choose **Edit** in the preview header to load the
 bundled Monaco editor with line numbers, syntax highlighting for supported
 languages, and find and replace. It runs locally and does not require VS Code.
-Use it to edit the source of a writable UTF-8
-text file, including Markdown and HTML. Camellia saves to the original file about
+Use it to edit the source of a writable UTF-8 text file up to 20 MiB,
+including Markdown and HTML. Camellia saves to the original file about
 one second after you stop typing, without leaving the editor. Use **Save**
 (`Ctrl+S` on Windows/Linux, `Cmd+S` on macOS) to save immediately, or **Preview**
 to save and return to the rendered view. Closing the preview, opening another
@@ -69,10 +74,12 @@ anything. This is not LaTeX typesetting — documents, floats, tables, reference
 citations, fonts and page layout are not produced.
 
 CSV and TSV files open as tables with a first-row header toggle, case-insensitive
-search and 100-row pages. Quoted delimiters, escaped quotes and multiline fields
-are supported. Parsing warnings are shown without executing cell contents. The
-table preview is limited to 20,000 rows and 200 columns within the 20 MiB
-text-read limit; it does not stream the full file from disk.
+search and 100-row pages. Enter a page number to jump directly to it. The table
+shows up to 1,000,000 data rows and 200 columns within the 100 MiB text limit.
+The optional header is separate from the row limit. Camellia indexes record
+offsets in batches and builds cells for the current page on demand. Quoted
+delimiters, escaped quotes and multiline fields are supported. Parsing warnings
+are shown without executing cell contents.
 
 JSON files open as collapsible trees. Expanding a node loads 100 children at a
 time. Search matches keys/paths and primitive values, returns at most 100 results,

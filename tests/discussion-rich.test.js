@@ -50,7 +50,9 @@ function setup(t) {
 }
 test('native tool members serialize directory access and permission answers cannot cross groups or runs', async t => {
   const h = setup(t), group = await h.group(), other = await h.group();
-  await h.service.call('send', { id: group.id, requestId: 'write', text: 'ASK_TO_WRITE', participantIds: group.participants.map(p => p.id), mode: 'parallel' });
+  const input = path.join(h.dataDir, 'write-request.txt'); fs.writeFileSync(input, 'Request native tools');
+  const imported = await h.service.call('import-attachments', { id: group.id, paths: [input] });
+  await h.service.call('send', { id: group.id, requestId: 'write', text: 'ASK_TO_WRITE', participantIds: group.participants.map(p => p.id), mode: 'parallel', attachments: imported.attachments });
   await until(() => h.service.scheduler.permissions(group.id).length === 1);
   assert.equal(h.calls.length, 1);
   const first = h.service.scheduler.permissions(group.id)[0];

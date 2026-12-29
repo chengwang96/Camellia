@@ -259,19 +259,19 @@ function autoVerification(h, verify) {
   if (h.service.hub) h.service.hub = null;
 }
 
-test('adding members stays local; sending commits immediately and shares one background check', async t => {
+test('adding members starts one shared background check and sending commits immediately', async t => {
   const h = setup(t); let checks = 0, finish;
   autoVerification(h, () => { checks++; return new Promise(resolve => { finish = resolve; }); });
   const { group } = await h.service.call('create', { title: 'Automatic member checks' });
   const { bindings } = await h.service.call('catalog');
   const added = await h.service.call('add-member', { id: group.id, bindingId: bindings[0].id, name: 'First' });
   const first = added.group.participants[0];
-  assert.equal(added.group.verifying, false); assert.equal(first.verifying, false);
+  assert.equal(added.group.verifying, true); assert.equal(first.verifying, true);
   assert.equal(first.capability.available, false); assert.equal(first.verificationError, null);
   assert.equal(h.service.manager.get(group.id).participants.length, 1);
   assert.deepEqual(added.group.messages, []); assert.equal(h.calls.length, 0);
   await h.service.call('add-member', { id: group.id, bindingId: bindings[0].id, name: 'Second' });
-  assert.equal(checks, 0, 'Adding a member never spends model quota');
+  assert.equal(checks, 1, 'Adding a member starts verification; duplicate members share the same check');
   await h.service.call('send', { id: group.id, requestId: 'send-during-check', text: 'Ready when checked', participantIds: [first.id] });
   for (let i = 0; i < 10 && !checks; i++) await tick();
   const committed = (await h.service.call('load', { id: group.id })).group;
@@ -305,7 +305,7 @@ test('verified members reply immediately while another selected member is still 
   const first = (await h.service.call('add-member', { id: group.id, bindingId: bindings[0].id, name: 'Waiting' })).group.participants.at(-1);
   const second = (await h.service.call('add-member', { id: group.id, bindingId: bindings[1].id, name: 'Ready' })).group.participants.at(-1);
   await h.service.call('verify-member', { id: group.id, participantId: second.id });
-  assert.equal(checks, 1);
+  assert.equal(checks, 2, 'Each distinct binding is verified once in the background');
   await h.service.call('send', { id: group.id, requestId: 'mixed', text: 'Answer as soon as each connection is ready',
     participantIds: [first.id, second.id], mode: 'parallel' });
   for (let i = 0; i < 20 && h.calls.length < 1; i++) await tick();
@@ -323,7 +323,7 @@ test('verified members reply immediately while another selected member is still 
   await h.service.shutdown();
 });
 
-test('the first send checks once, then verified members send without more checks or verification banners', async t => {
+test('adding a member verifies once, then later sends skip verification and banners', async t => {
   const h = setup(t); let checks = 0;
   autoVerification(h, async () => { checks++; });
   const group = await createMembers(h.service, 1), memberId = group.participants[0].id;
@@ -340,7 +340,7 @@ test('the first send checks once, then verified members send without more checks
     for (let i = 0; i < 20 && h.service.active; i++) await tick();
   }
   assert.equal(h.calls.length, 3);
-  assert.equal(checks, 1, 'Only the first send verifies the connection');
+  assert.equal(checks, 1, 'Only adding the first member verifies the connection');
   assert.equal(catalogReads, 0, 'Unchanged verified bindings dispatch directly');
   assert.ok(events.length > 0);
   assert.ok(events.every(verifying => verifying === false), 'Later sends never claim a verification is running');
@@ -1140,4 +1140,80 @@ test('reusing a send request ID with different text is rejected before execution
   assert.equal(after.messages.filter(message => message.requestId === 'same-id' && message.role === 'user').length, 1);
   assert.equal(h.calls.length, 1);
   await h.service.shutdown();
+});
+
+
+test('custom context policy reaches the model input and public delivery metadata', async t => {
+  const h = setup(t), group = await createMembers(h.service, 1);
+  await h.service.call('send', { id: group.id, requestId: 'custom-context', text: 'Short question',
+    participantIds: [group.participants[0].id], contextMode: 'custom' });
+  for (let i = 0; i < 10 && h.service.active; i++) await tick();
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].plan.context.mode, 'custom');
+  const view = (await h.service.call('load', { id: group.id })).group;
+  assert.equal(view.deliveries[0].contextMode, 'custom');
+  assert.equal(view.deliveries[0].context.mode, 'custom');
+});
+
+test('member usage exposes per-member context and token accounting without native state', async t => {
+  const h = setup(t), group = await createMembers(h.service, 1);
+  const member = group.participants[0];
+  const request = h.service.manager.enqueue(group.id, { requestId: 'usage', text: 'Measure', participantIds: [member.id] });
+  const delivery = h.service.manager.prepare(group.id, request.deliveryIds[0]);
+  h.service.manager.saveInput(group.id, delivery.id, delivery.generation, { prompt: 'Measure', inputThroughSeq: delivery.inputThroughSeq });
+  h.service.manager.start(group.id, delivery.id, delivery.generation, randomUUID());
+  h.service.manager.complete(group.id, delivery.id, delivery.generation, 'Measured', { runtimeId: delivery.runtimeId,
+    deliveryId: delivery.id, generation: delivery.generation, stopped: true, released: true });
+  h.service.manager.recordUsage(group.id, delivery.id, delivery.generation, { input_tokens: 100, output_tokens: 40,
+    cache_read_input_tokens: 20, cache_creation_input_tokens: 0, context_window: 1000 }, 2000);
+  const view = h.service.view(h.service.manager.get(group.id));
+  assert.deepEqual(view.participants[0].usage, { input: 100, cacheRead: 20, cacheWrite: 0, output: 40, durationMs: 2000,
+    total: 160, speed: 20, contextUsed: 120, contextWindow: 1000 });
+  assert.ok(!JSON.stringify(view.participants[0].usage).includes('native'));
+});
+
+test('a group can be saved as a template and recreated with its members and modes', async t => {
+  const h = setup(t), group = await createMembers(h.service, 2);
+  const first = group.participants[0];
+  await h.service.call('set-delegation', { id: group.id, participantId: first.id, canDelegate: true });
+  await h.service.call('set-lead', { id: group.id, participantId: first.id });
+  const saved = await h.service.call('save-template', { id: group.id, title: 'Review panel', mode: 'debate' });
+  assert.equal(saved.templates[0].mode, 'debate');
+  assert.equal(saved.templates[0].members.length, 2);
+  assert.ok(!JSON.stringify(saved).includes('private-account-reference'));
+  const applied = await h.service.call('apply-template', { title: 'Template copy', template: 'Review panel' });
+  assert.equal(applied.group.participants.length, 2);
+  assert.equal(applied.group.leadParticipantId, applied.group.participants[0].id);
+  assert.equal(applied.mode, 'debate');
+  const restarted = new DiscussionService(h.options);
+  assert.equal((await restarted.call('templates')).templates.length, 1);
+  const resumed = await restarted.call('apply-template', { title: 'Restart template', template: 'Review panel' });
+  assert.equal(resumed.mode, 'debate');
+  assert.equal(resumed.group.participants.length, 2);
+  await restarted.shutdown();
+});
+test('a template that fails while adding members leaves no partial group', async t => {
+  const h = setup(t), group = await createMembers(h.service, 1);
+  await h.service.call('save-template', { id: group.id, title: 'Broken template' });
+  const template = h.service.templates.get('Broken template');
+  template.members.push({ name: 'Invalid', engine: 'unknown', connection: 'subscription', model: 'x' });
+  const before = (await h.service.call('list')).groups.length;
+  await assert.rejects(h.service.call('apply-template', { title: 'Must roll back', template: 'Broken template' }), /member connection|Invalid member/);
+  assert.equal((await h.service.call('list')).groups.length, before);
+});
+
+test('the artifacts action returns a complete offloaded tool output', async t => {
+  const h = setup(t), group = await createMembers(h.service, 1), manager = h.service.manager;
+  const request = manager.enqueue(group.id, { requestId: 'artifact', text: 'Read a large file', participantIds: [group.participants[0].id] });
+  const delivery = manager.prepare(group.id, request.deliveryIds[0]);
+  manager.saveInput(group.id, delivery.id, delivery.generation, { prompt: 'Read', inputThroughSeq: delivery.inputThroughSeq });
+  manager.start(group.id, delivery.id, delivery.generation, randomUUID());
+  const output = 'complete tool output\n'.repeat(2000);
+  manager.tool(group.id, delivery.id, delivery.generation, { id: 'read', name: 'read_file', input: {}, output, status: 'completed' });
+  manager.complete(group.id, delivery.id, delivery.generation, 'Done', { runtimeId: delivery.runtimeId,
+    deliveryId: delivery.id, generation: delivery.generation, stopped: true, released: true });
+  const result = await h.service.call('artifacts', { id: group.id, deliveryId: delivery.id });
+  assert.equal(result.files.length, 1);
+  assert.equal(result.files[0].explicitDelivery, true);
+  assert.equal(fs.readFileSync(result.files[0].path, 'utf8'), output);
 });

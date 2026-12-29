@@ -273,7 +273,7 @@ test('sending commits immediately while a new member is checked in the backgroun
   const { bindings } = await h.remote.catalog(h.device);
   const add = h.submit('add-member', id, { bindingId: bindings[0].id, name: 'Auto checked' });
   await h.finish(add.payload.requestId);
-  assert.equal(h.remote.snapshot(h.device, id).group.participants[0].verifying, false);
+  assert.equal(h.remote.snapshot(h.device, id).group.participants[0].verifying, true);
   const participantId = h.service.manager.get(id).participants[0].id;
   const send = h.submit('send', id, { text: 'Do not hold this message', participantIds: [participantId], mode: 'parallel' });
   assert.equal((await h.finish(send.payload.requestId)).state, 'completed');
@@ -418,4 +418,39 @@ test('a restarted native interruption stays in the remote control page after his
   assert.equal(control.recovery, 'native');
   assert.ok(control.allowedActions.includes('recover'));
   assert.ok(page.requests.some(row => row.id === 'remote-recover' && row.mode === 'parallel'));
+});
+
+
+test('remote member delegation setting uses the host member record', async t => {
+  const h = fixture(t), id = (await h.execute('create')).groupId;
+  const { bindings } = await h.remote.catalog(h.device);
+  await h.execute('add-member', id, { bindingId: bindings[0].id, name: 'Lead', canDelegate: true });
+  let group = h.remote.snapshot(h.device, id).group;
+  assert.equal(group.participants[0].canDelegate, true);
+  await h.execute('set-delegation', id, { participantId: group.participants[0].id, canDelegate: false });
+  group = h.remote.snapshot(h.device, id).group;
+  assert.equal(group.participants[0].canDelegate, false);
+});
+
+test('remote lead selection and message-scoped continuation use the host discussion record', async t => {
+  const h = fixture(t), groupId = (await h.execute('create')).groupId;
+  const { bindings } = await h.remote.catalog(h.device);
+  await h.execute('add-member', groupId, { bindingId: bindings[0].id, name: 'Lead', canDelegate: true });
+  const memberId = h.remote.snapshot(h.device, groupId).group.participants[0].id;
+  await h.execute('set-lead', groupId, { participantId: memberId });
+  assert.equal(h.service.manager.get(groupId).leadParticipantId, memberId);
+  const group = { id: groupId };
+  const request = h.service.manager.enqueue(group.id, { requestId: 'seed', text: 'Seed', participantIds: [memberId] });
+  const delivery = h.service.manager.prepare(group.id, request.deliveryIds[0]);
+  h.service.manager.saveInput(group.id, delivery.id, delivery.generation, { prompt: 'input', inputThroughSeq: delivery.inputThroughSeq });
+  h.service.manager.start(group.id, delivery.id, delivery.generation, randomUUID());
+  h.service.manager.complete(group.id, delivery.id, delivery.generation, 'Source answer', { runtimeId: delivery.runtimeId,
+    deliveryId: delivery.id, generation: delivery.generation, stopped: true, released: true });
+  const message = h.service.manager.get(group.id).messages.find(row => row.role === 'assistant');
+  await tick();
+  await h.execute('send', group.id, { text: 'Continue this', participantIds: [memberId], replyToMessageId: message.id });
+  const continuation = h.service.manager.get(group.id).requests.find(request => request.replyToMessageId === message.id);
+  assert.ok(continuation);
+  assert.equal(continuation.replyToMessageId, message.id);
+  assert.equal(continuation.sourceDeliveryId, delivery.id);
 });

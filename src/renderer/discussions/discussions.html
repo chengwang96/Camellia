@@ -40,6 +40,7 @@
         <button id="sidebarToggle" class="header-pill sidebar-toggle" type="button" aria-label="Show discussion list" aria-controls="sidebar" aria-expanded="false" data-i18n-attrs="aria-label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
         <span class="header-title" id="groupTitle">New discussion</span>
         <div id="groupActions" class="discussion-header-actions" hidden>
+          <button id="saveTemplate" class="header-pill" type="button" data-i18n>Save template</button>
           <button id="membersToggle" class="header-pill" type="button" aria-haspopup="dialog" aria-controls="membersPanel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6m2 3a5 5 0 0 1 3 4v2"/></svg><span data-i18n>Members</span><span id="memberCount"></span></button>
           <button id="addMember" class="header-pill" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span data-i18n>Add member</span></button>
           <button id="stopAll" class="header-pill" type="button" data-i18n>Stop all</button>
@@ -66,12 +67,13 @@
           <form id="composer">
             <div class="discussion-recipients" id="recipientRow"><span class="recipient-label" data-i18n>Reply from</span><div id="mentions" class="goal-chip-row" role="group" aria-label="Mention members" data-i18n-attrs="aria-label"></div></div>
             <div class="input-card" id="inputCard">
+              <div id="replyTarget" class="reply-target" hidden><span id="replyTargetText"></span><button id="replyTargetClear" type="button" aria-label="Cancel" data-i18n-attrs="aria-label">×</button></div>
               <label class="sr-only" for="message" data-i18n>Message</label>
               <textarea id="message" rows="2" maxlength="60000" placeholder="Share a question or paste material…" data-i18n-attrs="placeholder"></textarea>
               <div class="input-row">
                 <button id="attachFiles" class="btn-attach" type="button" title="Attach files" aria-label="Attach files" data-i18n-attrs="title aria-label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m21 11-8 8a6 6 0 0 1-8-8l9-9a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l8-8"/></svg></button>
                 <span class="pill-select"><select id="groupPermission" aria-label="Permissions" data-i18n-attrs="aria-label"><option value="ask" data-i18n>Ask by default</option><option value="auto" data-i18n>Ask as needed</option><option value="full" data-i18n>Allow all</option></select></span>
-                <span class="pill-select"><svg class="pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><select id="replyMode" aria-label="Replies" data-i18n-attrs="aria-label"><option value="parallel" data-i18n>In parallel</option><option value="serial" data-i18n>In order</option></select></span>
+                <span class="pill-select"><svg class="pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><select id="replyMode" aria-label="Replies" data-i18n-attrs="aria-label"><option value="parallel" data-i18n>In parallel</option><option value="serial" data-i18n>In order</option><option value="debate" data-i18n>Cross-discuss</option></select></span>
                 <span class="input-spacer"></span>
                 <button id="send" class="btn-send" type="submit" disabled title="Send" aria-label="Send" data-i18n-attrs="title aria-label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-7 7 7-7 7 7"/></svg></button>
               </div>
@@ -131,7 +133,7 @@
     <p id="noMembers" class="dialog-note" data-i18n>Add members using the Add member button above the conversation.</p>
   </dialog>
   <dialog id="groupDialog" class="switch-dialog discussion-dialog" aria-labelledby="groupDialogTitle">
-    <form id="createForm"><h2 id="groupDialogTitle" data-i18n>New discussion</h2><div class="ws-field"><label for="title" data-i18n>Discussion topic</label><input id="title" maxlength="120" required autocomplete="off" placeholder="For example: review the research plan" data-i18n-attrs="placeholder"></div><p id="createError" class="dialog-note" role="alert"></p><div class="dialog-actions"><button type="button" data-close="groupDialog" class="btn-secondary" data-i18n>Cancel</button><button class="btn-primary" type="submit" data-i18n>Create group</button></div></form>
+<form id="createForm"><h2 id="groupDialogTitle" data-i18n>New discussion</h2><div class="ws-field"><label for="title" data-i18n>Discussion topic</label><input id="title" maxlength="120" required autocomplete="off" placeholder="For example: review the research plan" data-i18n-attrs="placeholder"></div><div class="ws-field"><label for="templateSelect" data-i18n>Use template</label><select id="templateSelect"><option value="" data-i18n>No template</option></select></div><p id="createError" class="dialog-note" role="alert"></p><div class="dialog-actions"><button type="button" data-close="groupDialog" class="btn-secondary" data-i18n>Cancel</button><button class="btn-primary" type="submit" data-i18n>Create group</button></div></form>
   </dialog>
   <dialog id="memberDialog" class="switch-dialog discussion-dialog" aria-labelledby="memberDialogTitle">
     <form id="memberForm">
@@ -141,6 +143,7 @@
       <p id="providerHint" class="dialog-note" hidden data-i18n>API providers and models come from Settings. Harness selects how the member runs.</p>
       <div class="ws-field"><label id="bindingLabel" for="binding">Model and account</label><select id="binding"></select></div>
       <div class="ws-field"><label for="memberName" data-i18n>Member name</label><input id="memberName" maxlength="80" required autocomplete="off"></div>
+      <div class="ws-field"><label for="memberCanDelegate" data-i18n>Allow task delegation (group lead)</label><label class="dialog-check"><input id="memberCanDelegate" type="checkbox"><span data-i18n>Allow this member to assign self-contained subtasks to other members</span></label></div>
       <div class="ws-field"><label for="memberIdentityPrompt" data-i18n>Identity prompt (optional)</label><textarea id="memberIdentityPrompt" rows="3" maxlength="4096" placeholder="For example: You are a scientist. Examine the evidence and explain uncertainties." data-i18n-attrs="placeholder" aria-describedby="memberIdentityHint"></textarea></div>
       <p id="memberIdentityHint" class="dialog-note" data-i18n>Describe this member's role, expertise, or response style. Leave blank to use the default identity.</p>
       <p id="bindingStatus" class="dialog-note" role="status" aria-live="polite"></p>
@@ -157,6 +160,14 @@
       <p id="identityBusy" class="dialog-note" role="status" hidden></p>
       <p id="identityError" class="ws-error" role="alert"></p>
       <div class="dialog-actions"><button type="button" data-close="identityDialog" class="btn-secondary" data-i18n>Cancel</button><button id="saveIdentity" type="submit" class="btn-primary" data-i18n>Save</button></div>
+    </form>
+  </dialog>
+  <dialog id="templateDialog" class="switch-dialog discussion-dialog" aria-labelledby="templateDialogTitle">
+    <form id="templateForm">
+      <h2 id="templateDialogTitle" data-i18n>Save template</h2>
+      <div class="ws-field"><label for="templateName" data-i18n>Template name</label><input id="templateName" maxlength="120" required autocomplete="off"></div>
+      <p id="templateError" class="dialog-note" role="alert"></p>
+      <div class="dialog-actions"><button type="button" class="btn-secondary" data-close="templateDialog" data-i18n>Cancel</button><button class="btn-primary" type="submit" data-i18n>Save template</button></div>
     </form>
   </dialog>
   <dialog id="discussionPermission" class="switch-dialog discussion-dialog" aria-labelledby="discussionPermissionTitle">
@@ -191,6 +202,7 @@
   <script src="../../../node_modules/@highlightjs/cdn-assets/highlight.min.js"></script>
   <script src="../../../node_modules/papaparse/papaparse.min.js"></script>
   <script src="../chat/markdown-preview.js"></script>
+  <script src="../chat/preview-source.js"></script>
   <script src="../chat/data-preview.js"></script>
   <script src="../chat/html-preview.js"></script>
   <script src="./discussions-rich.js"></script>

@@ -459,7 +459,7 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
   function tableDelimiter(line) {
     if (!line.includes('|')) return null;
     const cells = splitTableRow(line);
-    if (!cells.length || cells.some(cell => !/^:?-{3,}:?$/.test(cell))) return null;
+    if (!cells.length || cells.some(cell => !/^:?-+:?$/.test(cell))) return null;
     return cells.map(cell => cell.startsWith(':') && cell.endsWith(':') ? 'center' : cell.endsWith(':') ? 'right' : cell.startsWith(':') ? 'left' : '');
   }
 

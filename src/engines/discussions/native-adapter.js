@@ -38,6 +38,9 @@ class NativeDiscussionAdapter {
     // Allocation only; no process, account lookup or inference until execute().
     if (!input || ['discussionId', 'threadId', 'participantId', 'deliveryId', 'runtimeId'].some(key => !UUID.test(input[key]))
       || typeof input.requestId !== 'string' || !input.requestId.trim()
+      || input.activityKind !== undefined && input.activityKind !== 'summary'
+      || input.textOnly !== undefined && typeof input.textOnly !== 'boolean'
+      || input.debateRound !== undefined && input.debateRound !== 2
       || !Number.isSafeInteger(input.generation) || input.generation < 1
       || !input.profile || typeof input.cwd !== 'string' || !path.isAbsolute(input.cwd)
       || input.nativeId != null && !validSessionId(input.nativeId)) throw new Error('Invalid native discussion identity');
@@ -96,16 +99,20 @@ class NativeActivity {
       validateAttachments(plan.attachments || [], 256);
       if (plan.attachments?.length && adapter.gate(input.profile).mode !== 'native-tools') throw new Error('Attachments require native tool mode');
       if (adapter.active.has(identity.runtimeId) || adapter.driver.sessions.get(opts)) throw new Error('Native runtime is already occupied');
-      adapter.gate(input.profile);
+      const activityGate = adapter.gate(input.profile);
       this.ownershipLease = adapter.ownership.reserve({ ...identity, engine: adapter.engine, nativeId: input.nativeId });
       adapter.owned.add(identity.runtimeId);
       // Policy preparation may resolve a referenced account, but must not infer
       // or modify global settings. It must return enforced launch settings.
       this.preparing = true;
-      const prepared = await adapter.policy.prepare({ identity, profile: structuredClone(input.profile), cwd: input.cwd, signal, permissionMode: input.permissionMode || 'ask' });
+      const textOnly = input.textOnly === true || input.activityKind === 'summary';
+      this.activityTextOnly = textOnly;
+      const prepared = await adapter.policy.prepare({ identity, profile: structuredClone(input.profile), cwd: input.cwd, signal,
+        permissionMode: textOnly ? 'plan' : input.permissionMode || 'ask', textOnly });
       this.check();
       adapter.ownership.assert(this.ownershipLease);
-      const capability = adapter.gate(input.profile);
+      const capability = { ...adapter.gate(input.profile), mode: textOnly ? 'tool-free' : activityGate.mode };
+      this.capability = capability;
       const settings = prepared?.settings;
       if (!settings || settings.model !== input.profile.model || settings.connection !== input.profile.connection
         || (settings.thinkingBudget || '') !== input.profile.thinking
@@ -169,7 +176,11 @@ class NativeActivity {
     this.lastSeq = event.eventSeq;
     try {
       if (event.type === 'gui:permission') {
-        if (this.started && this.adapter.gate(this.input.profile).mode === 'native-tools') {
+        if (this.input.activityKind === 'summary') {
+          session.answerPermission?.(event.requestId, false);
+          throw new Error('Unexpected native permission request in discussion summary');
+        }
+        if (this.started && this.capability?.mode === 'native-tools') {
           const permission = Object.fromEntries(['requestId', 'runId', 'toolName', 'input', 'options', 'questions', 'reason'].filter(key => event[key] !== undefined).map(key => [key, event[key]]));
           if (this.emit('permission', { permission }) !== true) throw new Error('Native permission request was rejected');
           return;
@@ -179,7 +190,7 @@ class NativeActivity {
         session.answerPermission?.(event.requestId, false);
         throw new Error('Unexpected native permission request in discussion');
       }
-      if (event.type === 'gui:tool' && this.adapter.gate(this.input.profile).mode === 'tool-free') {
+      if (event.type === 'gui:tool' && (this.activityTextOnly || ['tool-free', 'workspace-read-only'].includes(this.capability?.mode || ''))) {
         throw new Error('Unexpected native tool activity in text-only discussion');
       }
       if (!this.started) return;
@@ -192,6 +203,9 @@ class NativeActivity {
       // the normalized GUI tool events used by the other transports.
       if (this.adapter.engine === 'claude' && ['assistant', 'user'].includes(event.type)) {
         for (const block of event.message?.content || []) {
+          if (this.activityTextOnly && ['tool_use', 'tool_result'].includes(block.type)) {
+            throw new Error('Unexpected native tool activity in text-only discussion');
+          }
           if (block.type === 'tool_use') this.emit('tool', { tool: { id: block.id, name: block.name, input: block.input, status: 'running' } });
           if (block.type === 'tool_result') this.emit('tool', { tool: { id: block.tool_use_id, output: typeof block.content === 'string' ? block.content : JSON.stringify(block.content), status: block.is_error ? 'failed' : 'completed' } });
         }

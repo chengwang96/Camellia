@@ -1,7 +1,10 @@
 'use strict';
 
+const { randomUUID } = require('node:crypto');
 const { evaluateCapability } = require('./capabilities');
+const { prepareDelegation } = require('./delegation');
 const { validateReply } = require('./schema');
+const { protocolEnvelope, protocolArtifacts } = require('./events');
 const OPEN = new Set(['queued', 'preparing', 'running', 'stopping']);
 const matchesScope = (profile, scope) => Object.entries(scope).every(([key, value]) => profile?.[key] === value);
 
@@ -21,11 +24,12 @@ function serialReady(state, request, delivery) {
 // No native adapters are registered by default. In particular interrupt() or
 // a result event alone is not proof of termination.
 class DiscussionScheduler {
-  constructor({ manager, adapters = {}, registry = null, prepareInput, production = null, deferUnavailable = () => false,
+  constructor({ manager, adapters = {}, registry = null, prepareInput, production = null, summary = null, deferUnavailable = () => false,
     onEvent = () => {}, onError = () => {} }) {
     if (registry && Object.keys(adapters).length) throw new Error('Choose the discussion registry or injected test adapters');
     this.manager = manager; this.adapters = adapters; this.registry = registry; this.prepareInput = prepareInput;
     this.production = production;
+    this.summary = summary;
     this.deferUnavailable = deferUnavailable;
     this.onEvent = onEvent; this.onError = onError; this.runs = new Map();
     // A send that is still resolving members has no durable delivery yet.
@@ -35,7 +39,7 @@ class DiscussionScheduler {
     this.suspensions = new Map();
   }
   publish(run, type, extra = {}) {
-    try { Promise.resolve(this.onEvent({ ...extra, ...run.identity, type })).catch(error => this.report(error)); }
+    try { Promise.resolve(this.onEvent(protocolEnvelope(run.identity, type, extra))).catch(error => this.report(error)); }
     catch (error) { this.report(error); }
   }
   report(error) {
@@ -111,15 +115,7 @@ class DiscussionScheduler {
       } catch (error) { this.report(error); }
       reject(capability.reason); return;
     }
-    // A native tool run may write or invoke a command. Keep one owner of this
-    // group's directory until its entire process tree has drained. A restarted
-    // process may have lost the live handle while the old native process still
-    // owns the directory; recoveryRequired must keep every writer out until
-    // release is independently confirmed.
-    if (capability.mode === 'native-tools'
-      && current.participants.some(member => member.retiredSessions.some(session => session.recoveryRequired))) return;
-    if ([...this.runs.values()].some(run => run.identity.discussionId === id
-      && (capability.mode === 'native-tools' || run.capability.mode === 'native-tools'))) return;
+    if (capability.mode === 'native-tools' && this.manager.workspaceOwner(id, d.id, capability.mode)) return;
     let delivery;
     try { delivery = this.manager.prepare(id, d.id, capability.mode); }
     catch (error) {
@@ -132,6 +128,7 @@ class DiscussionScheduler {
       bindingFingerprint: delivery.bindingFingerprint });
     const run = { identity, delivery, adapter, capability, abort: new AbortController(), cancelled: false };
     this.runs.set(d.id, run);
+    if (this.manager.executionModes?.get(d.id) !== 'tool-free') this.manager.markWorkspaceRun(id, d.id);
     this.publish(run, 'phase', { phase: 'context' });
     // Defer execution until run.done exists, including synchronous callbacks.
     run.done = Promise.resolve().then(() => this.execute(run)).catch(error => this.report(error));
@@ -149,7 +146,7 @@ class DiscussionScheduler {
       if (event.type === 'started') this.manager.start(id, deliveryId, generation, event.nativeId, event.nativeStorage);
       else if (event.type === 'answer') this.manager.partial(id, deliveryId, generation, event.text);
       else if (event.type === 'phase') this.manager.activity(id, deliveryId, generation, event.phase);
-      else if (event.type === 'tool') this.manager.tool(id, deliveryId, generation, event.tool);
+      else if (event.type === 'tool') event.tool = this.manager.tool(id, deliveryId, generation, event.tool);
       else if (event.type === 'permission') {
         (run.permissions ||= new Map()).set(event.permission.requestId, event.permission);
         this.manager.activity(id, deliveryId, generation, 'approval');
@@ -161,8 +158,16 @@ class DiscussionScheduler {
       run.eventFailure ||= error;
       this.interrupt(run); return false;
     }
-    this.publish(run, event.type, event.type === 'answer' ? { text: event.text }
-      : event.type === 'phase' ? { phase: event.phase } : {});
+    let protocol = {};
+    if (event.type === 'answer') {
+      const previous = run.publicText || '';
+      protocol = { delta: event.text.startsWith(previous) ? event.text.slice(previous.length) : event.text,
+        ...(previous && !event.text.startsWith(previous) ? { reset: true } : {}) };
+      run.publicText = event.text;
+    }
+    this.publish(run, event.type, event.type === 'answer' ? { text: event.text, ...protocol }
+      : event.type === 'phase' ? { phase: event.phase }
+        : event.type === 'tool' ? { tool: event.tool, artifacts: protocolArtifacts(event.tool ? [event.tool] : []) } : {});
     return true;
   }
   permissions(id) {
@@ -180,24 +185,44 @@ class DiscussionScheduler {
     this.publish(run, 'changed');
   }
   async execute(run) {
-    const { discussionId: id, deliveryId, generation } = run.identity;
+    const { discussionId: id, deliveryId } = run.identity;
+    let { generation } = run.identity;
     let result, failure;
     try {
       if (!run.cancelled) {
         if (typeof this.prepareInput !== 'function') throw new Error('Discussion context planner is unavailable');
-        // Planner is pure/cancellable here. Model-backed summary activities must
-        // supply their own drained lifecycle before this interface is extended.
-        const plan = await this.prepareInput(this.manager.get(id), run.delivery, run.abort.signal, run.capability);
+        // Planning may install a managed summary. If it retires the member's
+        // native generation, resume this delivery under the refreshed identity.
+        let plan;
+        try {
+          plan = await this.prepareInput(this.manager.get(id), run.delivery, run.abort.signal, run.capability);
+        } catch (error) {
+          if (error.code !== 'DISCUSSION_CONTEXT_FULL' || !this.summary) throw error;
+          this.publish(run, 'phase', { phase: 'summary' });
+          const maintained = await this.summary.ensure(id, run.delivery, run.abort.signal);
+          if (maintained?.delivery) {
+            run.delivery = maintained.delivery;
+            run.identity = Object.freeze({ ...run.identity, generation: run.delivery.generation, runtimeId: run.delivery.runtimeId });
+            generation = run.delivery.generation;
+          }
+          plan = await this.prepareInput(this.manager.get(id), run.delivery, run.abort.signal, run.capability);
+        }
         if (!run.cancelled) {
           const savedPlan = this.manager.saveInput(id, deliveryId, generation, plan);
           // Recheck after asynchronous planning; never trust a stored flag.
           const gate = evaluateCapability(run.delivery.profile, run.adapter.runtime,
             run.adapter.evidence?.(run.delivery.profile));
           if (!gate.available) throw new Error('Discussion capability changed: ' + gate.reason);
+          if (gate.mode === 'native-tools' && this.manager.workspaceOwner(id, deliveryId, 'native-tools')) {
+            throw new Error('Discussion workspace is busy');
+          }
           const state = this.manager.get(id);
-          const session = state.participants.find(p => p.id === run.identity.participantId).session;
+          const participant = state.participants.find(p => p.id === run.identity.participantId);
+          const session = participant.session;
           run.handle = run.adapter.create({ ...run.identity, profile: structuredClone(run.delivery.profile),
-            nativeId: session.nativeId, nativeStorage: session.nativeStorage, cwd: state.cwd, capability: gate, permissionMode: run.delivery.permissionMode || 'ask' });
+            nativeId: session.nativeId, nativeStorage: session.nativeStorage, cwd: state.cwd, capability: gate,
+            permissionMode: run.delivery.permissionMode || 'ask',
+            textOnly: session.executionMode === 'tool-free', debateRound: run.delivery.debateRound });
           result = await run.handle.execute({ plan: savedPlan, signal: run.abort.signal,
             onEvent: event => this.event(run, event) });
         }
@@ -205,6 +230,12 @@ class DiscussionScheduler {
     } catch (error) { failure = error; }
     run.eventsClosed = true;
     run.failure = run.eventFailure || failure;
+    if (!run.cancelled && !run.failure && typeof result?.text === 'string') {
+      try {
+        const prepared = prepareDelegation(this.manager.get(id), run.delivery, result.text);
+        result.text = prepared.text; run.delegations = prepared.tasks;
+      } catch (error) { run.failure = error; }
+    }
     if (!run.cancelled && !run.failure && (typeof result?.text !== 'string' || !result.text.trim())) {
       run.failure = new Error('Discussion response has no public answer');
     }
@@ -237,12 +268,54 @@ class DiscussionScheduler {
     try { Promise.resolve(run.handle?.cancel?.()).catch(error => this.report(error)); }
     catch (error) { this.report(error); }
   }
+  completion(id, deliveryId) {
+    try {
+      const state = this.manager.get(id);
+      const delivery = state.deliveries.find(d => d.id === deliveryId);
+      const request = state.requests.find(r => r.id === delivery?.requestId);
+      const source = request?.sourceDeliveryId
+        ? state.deliveries.find(d => d.id === request.sourceDeliveryId) : null;
+      if (!request?.sourceDeliveryId || request.synthesisRequestId || !source) return;
+      const siblings = state.deliveries.filter(d => {
+        const sibling = state.requests.find(r => r.id === d.requestId);
+        return sibling?.sourceDeliveryId === request.sourceDeliveryId && !d.retryOf;
+      });
+      if (!siblings.length || siblings.some(d => d.status !== 'completed')) return;
+      this.manager.synthesis(id, request.sourceDeliveryId);
+      this.pump(id);
+    } catch (error) { this.report(error); }
+  }
+  roundup(id, deliveryId) {
+    try {
+      const state = this.manager.get(id);
+      const delivery = state.deliveries.find(d => d.id === deliveryId);
+      const request = state.requests.find(r => r.id === delivery?.requestId);
+      if (!request || request.mode !== 'parallel' || request.kind) return;
+      if (request.debate && request.debateRound !== 2) return;
+      const roundup = this.manager.roundup(id, request.id);
+      if (!roundup) return;
+      this.pump(id);
+    } catch (error) { this.report(error); }
+  }
+  debate(id, deliveryId) {
+    try {
+      const state = this.manager.get(id);
+      const delivery = state.deliveries.find(d => d.id === deliveryId);
+      const request = state.requests.find(r => r.id === delivery?.requestId);
+      if (!request?.debate || request.debateRound !== 1 || request.debateRebuttalId) return;
+      const participants = state.deliveries.filter(d => d.requestId === request.id && !d.retryOf);
+      if (participants.length < 2 || participants.some(d => d.status !== 'completed')) return;
+      this.manager.debateRebuttal(id, request.id);
+      this.pump(id);
+    } catch (error) { this.report(error); }
+  }
   cancel(run) {
     if (!run.outcome) run.cancelled = true;
     this.interrupt(run);
   }
   async settle(run) {
     const { discussionId: id, deliveryId, generation } = run.identity;
+    this.manager.markWorkspaceRun(id, deliveryId, false);
     // Even a successful result must be drained before the member is released.
     // Failure to stop leaves the durable slot occupied, for explicit recovery.
     try {
@@ -262,18 +335,41 @@ class DiscussionScheduler {
       if (run.outcome.status === 'completed') this.manager.complete(id, deliveryId, generation, run.outcome.text, run.proof);
       else this.manager.fail(id, deliveryId, generation, run.outcome.status, run.proof, run.failure?.message);
       this.runs.delete(deliveryId);
-      this.publish(run, run.outcome.status, run.failure ? { reason: run.failure.message } : {});
+      this.manager.markWorkspaceRun(id, deliveryId, false);
+      if (run.outcome.status === 'completed') {
+        const delivery = this.manager.get(id).deliveries.find(d => d.id === deliveryId);
+        this.publish(run, run.outcome.status, { artifacts: protocolArtifacts(delivery?.tools || []) });
+        if (run.delegations?.length) {
+          try {
+            const state = this.manager.get(id);
+            const source = state.participants.find(p => p.id === run.delivery.participantId);
+            for (const task of run.delegations) {
+              if (task.depth > 4) continue;
+              this.enqueue(id, { requestId: randomUUID(), text: task.task,
+                participantIds: [task.targetParticipantId], mode: 'parallel',
+                delegation: { participantId: run.delivery.participantId, participantName: source.name,
+                  deliveryId: run.delivery.id, targetParticipantId: task.targetParticipantId, depth: task.depth },
+                sourceDeliveryId: run.delivery.id, sourceParticipantId: run.delivery.participantId });
+            }
+          } catch (error) { this.report(error); }
+        }
+      } else this.publish(run, run.outcome.status, run.failure ? { reason: run.failure.message } : {});
+      if (run.outcome.status === 'completed') this.completion(id, deliveryId);
+      if (run.outcome.status === 'completed' && !run.delegations?.length) this.debate(id, deliveryId);
+      if (run.outcome.status === 'completed' && !run.delegations?.length) this.roundup(id, deliveryId);
+      if (run.outcome.status === 'completed') this.summary?.schedule(id, run.identity.participantId);
       if (run.failure) this.report(run.failure);
     } catch (error) {
       this.interrupt(run);
       // A failed disk write must not also lose the in-memory recovery handle.
+      this.manager.markWorkspaceRun(id, deliveryId, false);
       try { this.manager.stop(id, deliveryId); } catch (writeError) { this.report(writeError); }
       this.publish(run, 'stopping'); this.report(error); return;
     }
     // A later scheduling error must not relabel an already committed result.
     try {
       const state = this.manager.get(id);
-      if ((state.stopPending || this.manager.isStopping(id)) && !this.hasRuns(id) && !state.deliveries.some(d => OPEN.has(d.status))
+      if ((state.stopPending || this.manager.isStopping(id)) && !this.hasRuns(id) && !this.summary?.busy(id) && !state.deliveries.some(d => OPEN.has(d.status))
         && !state.participants.some(p => p.retiredSessions.some(s => s.recoveryRequired))) this.manager.finishStopAll(id);
       this.pump(id);
     } catch (error) { this.report(error); }
@@ -319,6 +415,7 @@ class DiscussionScheduler {
     // Install the fence before storage access or an await. A failed inventory
     // read must never prevent cancellation of a known activity.
     for (const run of this.runs.values()) if (matchesScope(run.delivery.profile, scope)) this.cancel(run);
+    this.summary?.cancelScope(scope);
     return token;
   }
   async recoverInterrupted(id, participantId) {
@@ -363,6 +460,7 @@ class DiscussionScheduler {
   }
   suspensionStatus(entry) {
     if ([...this.runs.values()].some(run => matchesScope(run.delivery.profile, entry.scope))) return false;
+    if (this.summary?.busyScope(entry.scope)) return false;
     return !this.manager.list().some(state => state.deliveries.some(delivery => OPEN.has(delivery.status)
       && matchesScope(delivery.profile || state.participants.find(p => p.id === delivery.participantId), entry.scope))
       || state.participants.some(participant => participant.retiredSessions.some(session => session.recoveryRequired
@@ -383,6 +481,8 @@ class DiscussionScheduler {
     } catch (error) { errors.push(error); this.report(error); }
     const results = await Promise.allSettled([...targets].map(([deliveryId, id]) => this.stop(id, deliveryId)));
     for (const result of results) if (result.status === 'rejected') errors.push(result.reason);
+    const summaryResults = await this.summary?.drainScope(entry.scope) || [];
+    for (const result of summaryResults) if (result.status === 'rejected') errors.push(result.reason);
     try { entry.drained = this.suspensionStatus(entry) && errors.length === 0; }
     catch (error) { errors.push(error); this.report(error); }
     return { stopped: entry.drained, reason: entry.reason, errors };
@@ -398,6 +498,7 @@ class DiscussionScheduler {
   async stopAll(id, participantId = null) {
     // Install the admission fence before yielding. Abort all known runs even
     // if either persisting intent or reading queued deliveries fails.
+    this.summary?.cancel(id, participantId);
     let storageError;
     if (!participantId) {
       try { this.manager.beginStopAll(id); } catch (error) { storageError = error; this.report(error); }
@@ -413,7 +514,9 @@ class DiscussionScheduler {
       }
     } catch (error) { storageError ||= error; this.report(error); }
     const results = await Promise.allSettled([...ids].map(key => this.stop(id, key)));
-    if (!participantId && !this.hasRuns(id) && !this.manager.get(id).deliveries.some(d => OPEN.has(d.status))) {
+    const summaryResults = await this.summary?.drain(id, participantId) || [];
+    results.push(...summaryResults);
+    if (!participantId && !this.hasRuns(id) && !this.summary?.busy(id) && !this.manager.get(id).deliveries.some(d => OPEN.has(d.status))) {
       this.manager.finishStopAll(id);
     }
     if (storageError) results.push({ status: 'rejected', reason: storageError });

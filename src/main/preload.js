@@ -171,6 +171,7 @@ contextBridge.exposeInMainWorld('dshDesktop', {
   saveClipboardFile: (payload) => ipcRenderer.invoke('dsh:save-clipboard-file', payload),
   savePastedText: (payload) => ipcRenderer.invoke('dsh:save-pasted-text', payload),
   previewFile: (filePath, requestId) => ipcRenderer.invoke('dsh:preview-file', { filePath, requestId }),
+  previewTextChunk: (token, offset) => ipcRenderer.invoke('dsh:preview-text-chunk', { token, offset }),
   previewFileCancel: requestId => ipcRenderer.invoke('dsh:preview-file-cancel', requestId),
   markdownPreview: payload => ipcRenderer.invoke('dsh:markdown-preview', payload),
   markdownPreviewCancel: requestId => ipcRenderer.invoke('dsh:markdown-preview-cancel', requestId),

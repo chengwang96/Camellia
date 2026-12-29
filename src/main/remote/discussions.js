@@ -12,11 +12,13 @@ const { controlDeliveries } = require('../../engines/discussions/delivery-policy
 const UUID = /^[a-f0-9-]{36}$/;
 const fields = {
   create: ['title'], rename: ['title'], pin: ['pinned'], delete: [],
-  'add-member': ['bindingId', 'name', 'identityPrompt'], 'remove-member': ['participantId'],
+  'save-template': ['title', 'mode'], templates: [], 'apply-template': ['title', 'template'],
+  'add-member': ['bindingId', 'name', 'identityPrompt', 'canDelegate'], 'remove-member': ['participantId'],
+  'set-delegation': ['participantId', 'canDelegate'], 'set-lead': ['participantId'],
   'set-identity': ['participantId', 'identityPrompt'], 'verify-member': ['participantId'],
   'cancel-member-verification': ['participantId'],
   'recover-activity': ['participantId'],
-  send: ['text', 'participantIds', 'mode', 'attachments'], stop: ['deliveryId', 'participantId'],
+  send: ['text', 'participantIds', 'mode', 'attachments', 'contextMode', 'replyToMessageId'], stop: ['deliveryId', 'participantId'],
   retry: ['deliveryId'], 'resolve-serial': ['deliveryId', 'resolution'],
   'set-permission': ['permissionMode'],
   'permission-response': ['deliveryId', 'runId', 'approvalId', 'fingerprint', 'allow', 'input', 'optionId'],
@@ -59,6 +61,7 @@ class RemoteDiscussions {
     let bytes = 0;
     for (const message of candidates.slice().reverse()) {
       const safe = { ...pick(message, ['id', 'seq', 'role', 'speakerId', 'speakerName', 'requestId', 'deliveryId', 'text']),
+        ...(message.delegation ? { delegation: pick(message.delegation, ['participantId', 'participantName', 'deliveryId', 'targetParticipantId', 'depth']) } : {}),
         attachments: message.attachments.map(a => pick(a, ['id', 'name', 'isImage', 'size'])) };
       const size = Buffer.byteLength(JSON.stringify(safe));
       if (messages.length && (bytes + size > 512 * 1024 || messages.length >= 80)) break;
@@ -88,7 +91,7 @@ class RemoteDiscussions {
           return { ...pick(t, ['id', 'name', 'status']), inputText, output,
             detailsTruncated: rawInput.length > inputText.length || rawOutput.length > output.length };
         }).reverse() })).reverse();
-    return { group: { ...pick(view, ['id', 'title', 'pinned', 'revision', 'seq', 'stopping', 'verifying', 'permissionMode', 'participants']),
+    return { group: { ...pick(view, ['id', 'title', 'pinned', 'revision', 'seq', 'stopping', 'verifying', 'permissionMode', 'leadParticipantId', 'participants']),
       active: service.busy(id, state), preparing: Boolean(view.preparing), messages, deliveries,
       requests: view.requests.filter(r => requestIds.has(r.id)),
       pendingApprovals: view.permissions.map(p => ({ ...approval(p), ...pick(p, ['participantId', 'deliveryId', 'runId']) })) },
@@ -129,7 +132,7 @@ class RemoteDiscussions {
     if (!UUID.test(requestId || '') || !Object.hasOwn(fields, action) || typeof parameters !== 'object' || !parameters || Array.isArray(parameters)
       || Object.keys(parameters).some(key => !fields[action].includes(key))
       || Object.keys(payload).some(key => !['requestId', 'instanceId', 'action', 'id', 'parameters'].includes(key))
-      || (action === 'create' ? id !== undefined : !UUID.test(id || ''))) fail(400, 'Invalid discussion command');
+      || (['create', 'templates', 'apply-template'].includes(action) ? id !== undefined : !UUID.test(id || ''))) fail(400, 'Invalid discussion command');
     const fingerprint = hash([payload.instanceId, action, id, fields[action].map(key => parameters[key])]);
     const prior = this.entries.find(e => e.deviceId === device.id && e.requestId === requestId);
     if (prior) {

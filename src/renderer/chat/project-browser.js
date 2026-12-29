@@ -467,10 +467,11 @@ window.createProjectBrowser = ({ context, onAnnotations, setStatus, openFilePrev
   }
 
   async function closeFileTab(id) {
-    previewEpoch++;
-    cancelPreview();
     const wasActive = fileActive() && activePreview.id === id;
-    if (wasActive && await closeFilePreview() === false) return false;
+    if (wasActive) {
+      previewEpoch++;
+      if (await closeFilePreview() === false) return false;
+    }
     fileTabs.delete(id);
     forgetTab('file', id);
     if (await closeEmptyWorkspace()) return true;
@@ -632,7 +633,9 @@ window.createProjectBrowser = ({ context, onAnnotations, setStatus, openFilePrev
     visible = true;
     setOpen(true);
     closeGitViewer();
-    cancelPreview();
+    // Reopening the panel can reuse an active file's virtual scroll view.
+    // openFilePreview cancels it when a different file actually loads.
+    if (!fileActive()) cancelPreview();
     previewEpoch++;
     await refresh();
     if (!nativeActive()) await command('hide');

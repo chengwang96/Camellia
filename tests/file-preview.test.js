@@ -6,7 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { removeTree } = require('./test-fs.cjs');
-const { MAX_TEXT_BYTES, describePreview, describePreviewAsync, savePreviewText, previewKind } = require('../src/main/file-preview');
+const { MAX_TEXT_BYTES, MAX_EDIT_BYTES, describePreview, describePreviewAsync, savePreviewText, previewKind } = require('../src/main/file-preview');
+const { createHarness } = require('./main-process-harness.cjs');
 
 function editablePreview(filePath) {
   let edit;
@@ -26,15 +27,15 @@ test('common files map to built-in preview types', () => {
   assert.equal(previewKind('release.DMG'), 'package');
 });
 
-test('text previews are bounded and local media receives file URLs', t => {
+test('large text previews are read-only and local media receives file URLs', t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'camellia-preview-'));
   t.after(() => removeTree(directory));
   const textPath = path.join(directory, 'notes.txt');
-  fs.writeFileSync(textPath, Buffer.alloc(MAX_TEXT_BYTES + 12, 97));
+  fs.writeFileSync(textPath, Buffer.alloc(MAX_EDIT_BYTES + 12, 97));
   const { file: text, edit } = editablePreview(textPath);
   assert.equal(text.kind, 'text');
-  assert.equal(text.text.length, MAX_TEXT_BYTES);
-  assert.equal(text.truncated, true);
+  assert.equal(text.text.length, MAX_EDIT_BYTES + 12);
+  assert.equal(text.truncated, false);
   assert.equal(edit, undefined);
 
   const videoPath = path.join(directory, 'clip.mp4');
@@ -43,6 +44,45 @@ test('text previews are bounded and local media receives file URLs', t => {
   assert.equal(video.kind, 'video');
   assert.match(video.url, /^file:\/\//);
   assert.equal(video.name, 'clip.mp4');
+});
+
+test('desktop IPC reads a bounded 100 MiB snapshot in chunks and rejects stale or foreign reads', async t => {
+  assert.equal(MAX_TEXT_BYTES, 100 * 1024 * 1024);
+  assert.equal(MAX_EDIT_BYTES, 20 * 1024 * 1024);
+  const h = createHarness();
+  t.after(() => h.cleanup());
+  const filePath = path.join(h.folder('documents'), 'large.log');
+  const frame = { url: require('node:url').pathToFileURL(path.resolve(__dirname, '../src/renderer/chat/workbench.html')).href };
+  const sender = { mainFrame: frame };
+  const event = { sender, senderFrame: frame };
+  h.api.setWindow({ isDestroyed: () => false, setTitle() {}, webContents: sender });
+  const fd = fs.openSync(filePath, 'w');
+  try {
+    fs.writeSync(fd, 'first');
+    fs.writeSync(fd, 'last', MAX_TEXT_BYTES - 4);
+  } finally { fs.closeSync(fd); }
+  const { file } = await h.call('preview-file', { filePath }, event);
+  assert.equal(file.truncated, false);
+  assert.equal(file.editToken, undefined);
+  assert.equal(file.text, undefined);
+  assert.equal(file.textSource.length, MAX_TEXT_BYTES);
+  // The main process harness JSON-normalizes IPC results, including buffers.
+  const read = async (offset, token = file.textSource.token, owner = event) =>
+    Buffer.from(await h.call('preview-text-chunk', { token, offset }, owner));
+  const head = await read(0);
+  assert.equal(head.length, 512 * 1024);
+  assert.equal(head.subarray(0, 5).toString(), 'first');
+  assert.equal((await read(MAX_TEXT_BYTES - 4)).toString(), 'last');
+  await assert.rejects(read(-1), /offset/);
+  await assert.rejects(read(MAX_TEXT_BYTES), /offset/);
+  await assert.rejects(read(0, 'unknown'), /Reopen/);
+  await assert.rejects(read(0, undefined, { sender, senderFrame: { ...frame } }), /Reopen/);
+  fs.appendFileSync(filePath, 'outside');
+  await assert.rejects(read(0), /changed on disk/);
+  const next = await h.call('preview-file', filePath, event);
+  assert.equal(next.file.truncated, true);
+  assert.equal(next.file.textSource.length, MAX_TEXT_BYTES);
+  assert.equal((await read(MAX_TEXT_BYTES - 4, next.file.textSource.token)).toString(), 'last');
 });
 
 test('asynchronous text preview preserves content and edit metadata', async t => {
@@ -88,7 +128,7 @@ test('incomplete, binary-like and non-UTF-8 previews cannot be edited', t => {
   fs.writeFileSync(filePath, '');
   const { edit } = editablePreview(filePath);
   assert.throws(() => savePreviewText(edit, 'invalid\0text'), /valid UTF-8/);
-  assert.throws(() => savePreviewText(edit, 'é'.repeat(MAX_TEXT_BYTES / 2 + 1)), /exceeds 20 MB/);
+  assert.throws(() => savePreviewText(edit, 'é'.repeat(MAX_EDIT_BYTES / 2 + 1)), /exceeds 20 MB/);
   assert.equal(fs.statSync(filePath).size, 0);
   savePreviewText(edit, 'First draft\n');
   assert.equal(fs.readFileSync(filePath, 'utf8'), 'First draft\n');

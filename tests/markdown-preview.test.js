@@ -6,6 +6,25 @@ const { EventEmitter } = require('node:events');
 const { render } = require('../src/renderer/chat/markdown-preview');
 const baseUrl = 'file:///C:/project/README.md';
 
+test('document metadata stays out of headings and preserves source lines in both preview paths', async () => {
+  const source = '\uFEFF---\r\ntitle: "PetFinder.my"\r\ntags:\r\n  - demo\r\n---\r\n# 正文\r\n\r\n---';
+  const html = render(source, { sourceLines: true });
+  assert.doesNotMatch(html, /PetFinder|tags|<h2/);
+  assert.match(html, /<h1 data-preview-line="6"/);
+  assert.match(html, /<hr data-preview-line="8"/);
+  let chunks = '';
+  await require('../src/renderer/chat/markdown-preview').renderChunked(source, {
+    sourceLines: true, onChunk: chunk => { chunks += chunk; },
+  });
+  assert.equal(chunks, html);
+});
+
+test('ordinary Markdown separators and unclosed metadata stay visible', () => {
+  assert.match(render('---\nHeading\n---'), /<hr>[\s\S]*<h2/);
+  assert.match(render('---\ntitle: visible\n# Body'), /title: visible/);
+  assert.match(render('Body\n\n---\ntitle: visible\n---'), /title: visible/);
+});
+
 test('preview formulas handle escaped dollars, multiline parentheses, nested containers and table cells', () => {
   for (const formula of [String.raw`$$\text{\$5} + x$$`, String.raw`\[\text{\$5} + x\]`, String.raw`\(x+
 y\)`]) {

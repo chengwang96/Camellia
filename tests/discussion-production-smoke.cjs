@@ -201,16 +201,23 @@ async function main() {
       holdVerification = false;
       console.log('PASS cancellation during real native verification: drained, no binding admitted');
     }
-    console.log('Testing that adding members stays local and the first send performs any required verification:', profile.engine, profile.connection, profile.model);
+    console.log('Testing that adding members starts one shared background verification without posting a message:', profile.engine, profile.connection, profile.model);
     const group = (await service.call('create', { title: 'Production connection verification' })).group;
-    const verificationBeforeSend = verificationSteps.size;
+    const verificationBeforeAdd = verificationSteps.size;
     const added = await service.call('add-member', { id: group.id, name: 'First', bindingId: catalog[0].id });
-    assert.equal(added.group.participants[0].verifying, false);
+    assert.equal(added.group.participants[0].verifying, true);
     await service.call('add-member', { id: group.id, name: 'Second', bindingId: catalog[0].id });
     const pending = (await service.call('load', { id: group.id })).group;
-    assert.ok(pending.participants.every(p => !p.capability.available && !p.verifying && !p.verificationError), JSON.stringify(pending.participants));
-    assert.deepEqual(pending.messages, []); assert.equal(service.memberChecks.size, 0);
-    console.log('PASS new members: no model call or verification quota, public history empty');
+    assert.ok(pending.participants.every(p => !p.capability.available && p.verifying && !p.verificationError), JSON.stringify(pending.participants));
+    assert.deepEqual(pending.messages, []); assert.ok(service.memberChecks.size >= 1);
+    const checkStarted = Date.now();
+    while ((service.memberChecks.size || production.checks.size) && Date.now() - checkStarted < 90000) await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(service.memberChecks.size, 0);
+    const verified = (await service.call('load', { id: group.id })).group;
+    assert.ok(verified.participants.every(p => p.capability.available && !p.verifying && !p.verificationError), JSON.stringify(verified.participants));
+    assert.deepEqual(verified.messages, []);
+    if (!online && !onlineApi) assert.equal(verificationSteps.size - verificationBeforeAdd, 2, 'the shared two-turn verification runs once in the background');
+    console.log('PASS new members: one shared background verification, public history empty');
     const members = service.manager.get(group.id).participants;
     // Older beta groups persisted no context metadata. They must still send
     // through the matching current model/account without being re-created.
@@ -281,8 +288,9 @@ async function main() {
         model: profile.model, dataDir, approvals, toolCount: second.deliveries.reduce((n, d) => n + (d.tools?.length || 0), 0), faults }));
       return;
     }
+    const verifiedSteps = verificationSteps.size;
     const first = await send('Remember VISIBLE_A7 for this discussion. Reply only VISIBLE_A7.', members.map(p => p.id), 'serial');
-    if (!online && !onlineApi) assert.equal(verificationSteps.size - verificationBeforeSend, 2, 'the first send performs one shared two-turn verification for the selected connection');
+    if (!online && !onlineApi) assert.equal(verificationSteps.size, verifiedSteps, 'the first send reuses the completed background verification');
     assert.equal((await service.call('catalog')).bindings[0].capability.available, true);
     assert.equal(first.participants[0].contextWindow, profile.contextWindow);
     console.log('PASS first send: one shared verification, old member metadata repaired, real answer saved');

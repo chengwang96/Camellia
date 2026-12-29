@@ -214,7 +214,7 @@ class DiscussionProduction {
     if (!row) throw new Error('This model or account changed. Refresh models and add the member again.');
     return row.binding;
   }
-  async prepare({ identity, profile, cwd, signal, verification = false, permissionMode = 'ask' }) {
+  async prepare({ identity, profile, cwd, signal, verification = false, permissionMode = 'ask', textOnly = false }) {
     const record = { identity, job: null, route: null, preparation: null, verification };
     this.activities.set(identity.deliveryId, record);
     record.preparation = (async () => {
@@ -298,7 +298,7 @@ class DiscussionProduction {
         permissionMode: profile.engine === 'codex' || profile.engine === 'antigravity' && profile.connection === 'api' ? 'plan' : 'ask', thinkingBudget: profile.thinking || '',
         contextWindow: profile.contextWindow, proxyUrl: '', ...(profile.connection === 'subscription' ? { subscriptionId: profile.accountRef } : {}) };
       let spec;
-      if (!verification) {
+      if (!verification && !textOnly) {
         settings.permissionMode = permissionMode;
         const inherited = this.environment(), env = isolatedEnvironment(path.join(home, 'profile'), this.node(), inherited);
         if (env.SystemRoot && env.SYSTEMROOT) delete env.SYSTEMROOT;

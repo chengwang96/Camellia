@@ -46,6 +46,27 @@ function textPreviewLanguage(monaco, file) {
     language.filenames?.some(filename => filename.toLowerCase() === name) || language.extensions?.includes(extension))?.id || 'plaintext';
 }
 
+// Keep numeric literals, duplicate keys and escapes intact when expanding compact JSON.
+function jsonPreviewText(source) {
+  const compact = source.trim();
+  if (/[\r\n]/.test(compact) || compact.length > 512 * 1024) return source;
+  let depth = 0, length = 0;
+  const parts = [];
+  for (const match of compact.matchAll(/"(?:\\.|[^"\\])*"|\{\s*\}|\[\s*\]|[^\s]/g)) {
+    const token = match[0];
+    const close = token === '}' || token === ']';
+    const open = token === '{' || token === '[';
+    if (close) depth--;
+    if (open) depth++;
+    if (depth > 80 || length > 2_000_000) return source;
+    const newline = close || open || token === ',' ? '\n' + '  '.repeat(depth) : '';
+    const part = close ? newline + token : token + (token === ':' ? ' ' : newline);
+    parts.push(part);
+    length += part.length;
+  }
+  return parts.join('');
+}
+
 function textPreviewTheme() {
   const theme = document.documentElement.dataset.theme;
   return (theme === 'dark' || (theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)) ? 'vs-dark' : 'vs';
@@ -74,7 +95,68 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
   let previewedFile = null;
   let previewRequest = 0;
   let pendingPreviewId = null;
+  let dataRender;
   let previewLocation = {};
+  async function showJson(file, signal) {
+    const source = file.text.replace(/^\uFEFF/, '');
+    const showTree = () => window.CamelliaDataPreview.render(file, signal);
+    const host = document.createElement('div');
+    host.className = 'json-code-preview';
+    host.style.cssText = 'height:100%;overflow:hidden';
+    host.setAttribute('translate', 'no');
+    let model, editor, tree;
+    try {
+      JSON.parse(source);
+      body.append(host);
+      const monaco = await loadTextPreviewMonaco(root);
+      if (signal.aborted) return;
+      model = monaco.editor.createModel(jsonPreviewText(source), 'json');
+      editor = monaco.editor.create(host, {
+        model, theme: textPreviewTheme(), readOnly: true, domReadOnly: true,
+        ariaLabel: file.name, automaticLayout: true, wordWrap: 'on', links: false,
+        fontSize: 14, lineHeight: 22, padding: { top: 10, bottom: 10 },
+        lineNumbersMinChars: 3, glyphMargin: false, showFoldingControls: 'always',
+        foldingStrategy: 'indentation', scrollBeyondLastLine: false,
+        guides: { indentation: true, bracketPairs: true }, stickyScroll: { enabled: false },
+        minimap: { enabled: model.getLineCount() > 80, renderCharacters: false, maxColumn: 55 },
+      });
+    } catch {
+      model?.dispose();
+      if (!signal.aborted) body.replaceChildren(showTree());
+      return;
+    }
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'file-preview-edit-button';
+    const zh = window.CamelliaI18n.language.startsWith('zh');
+    const treeLabel = zh ? '树形' : 'Tree';
+    toggle.textContent = treeLabel;
+    editButton.before(toggle);
+    toggle.onclick = () => {
+      host.hidden = !host.hidden;
+      if (host.hidden) {
+        tree ??= showTree();
+        body.append(tree);
+        toggle.textContent = zh ? '代码' : 'Code';
+      } else {
+        tree.remove();
+        toggle.textContent = treeLabel;
+        editor.layout();
+      }
+    };
+    const preference = matchMedia('(prefers-color-scheme: dark)');
+    const update = () => window.monaco.editor.setTheme(textPreviewTheme());
+    const observer = new MutationObserver(update);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    preference.addEventListener('change', update);
+    signal.addEventListener('abort', () => {
+      toggle.remove();
+      observer.disconnect();
+      preference.removeEventListener('change', update);
+      editor.dispose();
+      model.dispose();
+    }, { once: true });
+  }
   function cancelPendingPreview() {
     const id = pendingPreviewId;
     pendingPreviewId = null;
@@ -83,6 +165,7 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
   function cancelPreview() {
     previewRequest++;
     cancelPendingPreview();
+    dataRender?.abort();
     markdownRender?.controller?.abort();
     markdownRender = null;
   }
@@ -221,6 +304,7 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
     return render.done;
   }
   function renderFilePreview(file) {
+    dataRender?.abort();
     markdownRender?.controller?.abort();
     markdownRender = null;
     previewedFile = file;
@@ -238,8 +322,17 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
     // overrides this once its Markdown render has finished.
     body.scrollTop = 0;
     if (file.kind === 'text') {
+      dataRender = new AbortController();
       const format = window.CamelliaArtifacts.documentFormat(file);
-      if (format === 'html') {
+      const table = /^(csv|tsv)$/i.test(file.extension);
+      if (file.textSource && !table) {
+        if (format || /^json$/i.test(file.extension)) {
+          const notice = document.createElement('p'); notice.className = 'file-preview-notice';
+          notice.dataset.i18n = ''; notice.textContent = 'Showing source text for files over 20 MB.';
+          body.appendChild(notice);
+        }
+        body.appendChild(window.CamelliaPreviewSource.renderText(file, dataRender.signal, previewLocation.line));
+      } else if (format === 'html') {
         body.appendChild(window.CamelliaHtmlPreview.render(file));
       } else if (format === 'markdown') {
         const article = document.createElement('article'); article.className = 'file-preview-markdown md';
@@ -247,15 +340,19 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
         attachPreviewLinks(article);
         body.appendChild(article);
         renderMarkdownPreview(file, article);
+      } else if (!file.truncated && /^json$/i.test(file.extension)) {
+        void showJson(file, dataRender.signal);
       } else if (window.CamelliaDataPreview.supports(file)) {
-        body.appendChild(window.CamelliaDataPreview.render(file));
+        body.appendChild(window.CamelliaDataPreview.render(file, dataRender.signal));
+      } else if (file.size >= 512 * 1024 || file.text?.length >= 512 * 1024) {
+        body.appendChild(window.CamelliaPreviewSource.renderText(file, dataRender.signal, previewLocation.line));
       } else {
         const text = document.createElement('pre'); text.className = 'file-preview-text'; text.textContent = file.text;
         body.appendChild(text);
       }
       if (file.truncated) {
         const notice = document.createElement('p'); notice.className = 'file-preview-notice';
-        notice.dataset.i18n = ''; notice.textContent = 'Text preview is limited to the first 20 MB.';
+        notice.dataset.i18n = ''; notice.textContent = 'Text preview is limited to the first 100 MB.';
         body.appendChild(notice);
       }
     } else if (file.kind === 'image') {
@@ -391,6 +488,7 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
   }
   function focusPreviewLocation({ line = 0, anchor = '' } = {}) {
     if (line) {
+      if (body.querySelector('.virtual-text')) return;
       const candidates = [...body.querySelectorAll('[data-preview-line]')]
         .filter(node => Number(node.dataset.previewLine) <= line && Number(node.dataset.previewEndLine) >= line)
         .sort((a, b) => Number(b.dataset.previewLine) - Number(a.dataset.previewLine));
@@ -948,6 +1046,7 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
     save.setAttribute('aria-keyshortcuts', window.dshDesktop.platform === 'darwin' ? 'Meta+S' : 'Control+S');
     actions.append(save, preview); toolbar.append(status, actions); panel.append(toolbar, host);
     editButton.hidden = true;
+    dataRender?.abort();
     body.replaceChildren(panel);
     body.scrollTop = 0;
     let model, input;
@@ -1008,6 +1107,7 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
     }
     beforeOpen();
     cancelPendingPreview();
+    dataRender?.abort();
     // Reveal the panel and show the filename immediately. The Word PDF
     // export is synchronous from the user's perspective and can take several
     // seconds; an empty hidden aside makes that wait look like a failed click.
@@ -1093,6 +1193,7 @@ window.CamelliaFilePreview = { closeTextEditors: closeTextPreviewEditors, create
     if (textEditor && !await finishTextEdit()) return false;
     previewRequest++;
     cancelPendingPreview();
+    dataRender?.abort();
     markdownRender?.controller?.abort();
     markdownRender = null;
     commentsLoading = false;

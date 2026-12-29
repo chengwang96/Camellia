@@ -6,7 +6,11 @@ const { isUtf8 } = require('node:buffer');
 const { createHash, randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 
-const MAX_TEXT_BYTES = 20 * 1024 * 1024;
+const MAX_TEXT_BYTES = 100 * 1024 * 1024;
+// The editor and rich renderers need a complete document. Larger previews
+// are read-only and cross the desktop bridge in bounded pieces.
+const MAX_EDIT_BYTES = 20 * 1024 * 1024;
+const TEXT_CHUNK_BYTES = 512 * 1024;
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.ico', '.avif']);
 const VIDEO_EXTENSIONS = new Set(['.mp4', '.webm', '.mov', '.m4v', '.ogv']);
 const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.ogg', '.m4a', '.aac', '.flac', '.opus']);
@@ -44,27 +48,32 @@ function previewKind(filePath) {
   return 'unsupported';
 }
 
-function readPreviewText(filePath) {
+function readPreviewText(filePath, limit = MAX_TEXT_BYTES) {
   const handle = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
   try {
     const stat = fs.fstatSync(handle);
     if (!stat.isFile()) throw new Error('The selected path is not a file.');
-    const buffer = Buffer.allocUnsafe(Math.min(stat.size, MAX_TEXT_BYTES) + 1);
+    const buffer = Buffer.allocUnsafe(Math.min(stat.size, limit) + 1);
     let length = 0;
     while (length < buffer.length) {
       const count = fs.readSync(handle, buffer, length, buffer.length - length, null);
       if (!count) break;
       length += count;
     }
-    return { stat, bytes: buffer.subarray(0, Math.min(length, MAX_TEXT_BYTES)), truncated: stat.size > MAX_TEXT_BYTES || length > MAX_TEXT_BYTES };
+    return { stat, bytes: buffer.subarray(0, Math.min(length, limit)), truncated: stat.size > limit || length > limit };
   } finally { fs.closeSync(handle); }
 }
 
-async function readPreviewTextAsync(filePath) {
+async function readPreviewTextAsync(filePath, issueTextSource) {
   const handle = await fs.promises.open(filePath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
   try {
     const stat = await handle.stat();
     if (!stat.isFile()) throw new Error('The selected path is not a file.');
+    if (issueTextSource && stat.size > MAX_EDIT_BYTES) {
+      const length = Math.min(stat.size, MAX_TEXT_BYTES);
+      const token = issueTextSource({ filePath, stat, length });
+      return { stat, source: { token, length }, truncated: stat.size > length };
+    }
     const buffer = Buffer.allocUnsafe(Math.min(stat.size, MAX_TEXT_BYTES) + 1);
     let length = 0;
     while (length < buffer.length) {
@@ -76,12 +85,35 @@ async function readPreviewTextAsync(filePath) {
   } finally { await handle.close(); }
 }
 
+async function readPreviewTextChunk(source, offset) {
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset >= source.length) throw new Error('Invalid preview offset.');
+  const handle = await fs.promises.open(source.filePath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  try {
+    const check = async () => {
+      const stat = await handle.stat();
+      if (!stat.isFile() || ['dev', 'ino', 'size', 'mtimeMs', 'ctimeMs'].some(key => stat[key] !== source.stat[key])) {
+        throw new Error('The file changed on disk. Reopen the preview.');
+      }
+    };
+    await check();
+    const bytes = Buffer.allocUnsafeSlow(Math.min(TEXT_CHUNK_BYTES, source.length - offset));
+    let read = 0;
+    while (read < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, read, bytes.length - read, offset + read);
+      if (!bytesRead) throw new Error('The file changed on disk. Reopen the preview.');
+      read += bytesRead;
+    }
+    await check();
+    return bytes;
+  } finally { await handle.close(); }
+}
+
 function textRevision(stat, bytes) {
   return `${stat.dev}:${stat.ino}:${stat.mode}:${createHash('sha256').update(bytes).digest('hex')}`;
 }
 
 function editableTarget(filePath, { stat, bytes, truncated }) {
-  if (truncated || stat.size !== bytes.length || !isUtf8(bytes) || bytes.includes(0)) return null;
+  if (truncated || stat.size > MAX_EDIT_BYTES || stat.size !== bytes.length || !isUtf8(bytes) || bytes.includes(0)) return null;
   try {
     const target = fs.realpathSync.native(filePath);
     fs.accessSync(target, fs.constants.W_OK);
@@ -92,7 +124,7 @@ function editableTarget(filePath, { stat, bytes, truncated }) {
 function readUnchangedText(edit) {
   let current;
   try {
-    if (fs.realpathSync.native(edit.path) === edit.target) current = readPreviewText(edit.target);
+    if (fs.realpathSync.native(edit.path) === edit.target) current = readPreviewText(edit.target, MAX_EDIT_BYTES);
   } catch (error) {
     if (!['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) throw error;
   }
@@ -104,13 +136,13 @@ function readUnchangedText(edit) {
 
 function savePreviewText(edit, text) {
   if (typeof text !== 'string' || !text.isWellFormed() || text.includes('\0')) throw new Error('Enter valid UTF-8 text without null characters.');
-  if (text.length > MAX_TEXT_BYTES) throw new Error('The edited file exceeds 20 MB.');
+  if (text.length > MAX_EDIT_BYTES) throw new Error('The edited file exceeds 20 MB.');
   const current = readUnchangedText(edit);
   const source = current.bytes.toString('utf8');
   const lineEnding = edit.lineEnding || source.match(/\r\n?|\n/)?.[0] || '\n';
   const savedText = (source.startsWith('\uFEFF') ? '\uFEFF' : '') + text.replace(/\r\n?|\n/g, lineEnding);
   const size = Buffer.byteLength(savedText);
-  if (size > MAX_TEXT_BYTES) throw new Error('The edited file exceeds 20 MB.');
+  if (size > MAX_EDIT_BYTES) throw new Error('The edited file exceeds 20 MB.');
   const file = { text: savedText, size, modifiedAt: current.stat.mtimeMs };
   if (savedText === source) return { edit, file };
 
@@ -137,7 +169,7 @@ function savePreviewText(edit, text) {
   }
 }
 
-function describePreview(filePath, issueEditToken, textContent = null) {
+function previewMetadata(filePath) {
   if (typeof filePath !== 'string' || !filePath.trim()) throw new Error('A file path is required.');
   const resolvedPath = path.resolve(filePath);
   const stat = fs.statSync(resolvedPath);
@@ -155,11 +187,21 @@ function describePreview(filePath, issueEditToken, textContent = null) {
     kind,
     url: pathToFileURL(resolvedPath).href,
   };
-  if (kind === 'text') {
+  return preview;
+}
+
+function describePreview(filePath, issueEditToken, textContent = null) {
+  const preview = previewMetadata(filePath);
+  if (preview.kind === 'text') {
+    const resolvedPath = preview.path;
     const content = textContent || readPreviewText(resolvedPath);
     preview.size = content.stat.size;
     preview.modifiedAt = content.stat.mtimeMs;
     preview.truncated = content.truncated;
+    if (content.source) {
+      preview.textSource = content.source;
+      return preview;
+    }
     preview.text = content.bytes.toString('utf8');
     const edit = issueEditToken && editableTarget(resolvedPath, content);
     const editToken = edit && issueEditToken(edit);
@@ -168,11 +210,12 @@ function describePreview(filePath, issueEditToken, textContent = null) {
   return preview;
 }
 
-async function describePreviewAsync(filePath, issueEditToken) {
+async function describePreviewAsync(filePath, issueEditToken, issueTextSource) {
   if (typeof filePath !== 'string' || !filePath.trim()) throw new Error('A file path is required.');
   if (previewKind(path.resolve(filePath)) !== 'text') return describePreview(filePath, issueEditToken);
-  const content = await readPreviewTextAsync(path.resolve(filePath));
+  const content = await readPreviewTextAsync(path.resolve(filePath), issueTextSource);
   return describePreview(filePath, issueEditToken, content);
 }
 
-module.exports = { MAX_TEXT_BYTES, describePreview, describePreviewAsync, savePreviewText, previewKind, LEGACY_DOCUMENT_EXTENSIONS, BIFF_SPREADSHEET_EXTENSIONS };
+module.exports = { MAX_TEXT_BYTES, MAX_EDIT_BYTES, previewMetadata, describePreview, describePreviewAsync, readPreviewTextChunk,
+  savePreviewText, previewKind, LEGACY_DOCUMENT_EXTENSIONS, BIFF_SPREADSHEET_EXTENSIONS };

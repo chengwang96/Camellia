@@ -35,13 +35,16 @@ function evaluateCapability(binding, runtime, evidence = null) {
   if (evidence.mode === 'native-tools') {
     if (['isolatedSession', 'pinnedBinding', 'continuation', 'stopConfirmed', 'permissionsRouted', 'workspaceQueue']
       .some(key => evidence.checks?.[key] !== true)) return denied('incomplete-enforcement');
-    return { available: true, mode: evidence.mode, reason: null, evidenceRef: evidence.reference, supportsImages: evidence.supportsImages === true };
+    // Tool mode is verified, but a plain discussion turn may use the same
+    // reviewed text-only transports when the request has no attachments.
+    return { available: true, mode: evidence.mode, reason: null, evidenceRef: evidence.reference,
+      textMode: true, supportsImages: evidence.supportsImages === true };
   }
   const required = ['isolatedSession', 'pinnedBinding', 'continuation', 'stopConfirmed',
     'shellRestricted', 'mcpRestricted', 'subagentsRestricted', 'escalationDisabled', 'conversationControlDisabled'];
   required.push(evidence.mode === 'tool-free' ? 'toolsDisabled' : 'workspaceWritesDenied');
   if (required.some(key => evidence.checks?.[key] !== true)) return denied('incomplete-enforcement');
-  return { available: true, mode: evidence.mode, reason: null, evidenceRef: evidence.reference };
+  return { available: true, mode: evidence.mode, reason: null, evidenceRef: evidence.reference, textMode: true };
 }
 
 module.exports = { CONNECTIONS, bindingFingerprint, evaluateCapability };
