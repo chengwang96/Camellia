@@ -90,6 +90,20 @@ test('context snapshot commands expose the current request without changing its 
   assert.equal(h.manager.rows(h.manager.get(run.sessionId)).length, 2);
 });
 
+test('a failed turn persists an actionable status until the reply is handled or a later turn succeeds', async t => {
+  const h = fixture(t);
+  const run = await h.manager.send('kimi', { prompt: 'Use the subscription' });
+  h.finish('kimi', 'error', 'Usage limit reached');
+  await h.flush();
+  assert.equal(h.manager.get(run.sessionId).status.state, 'failed');
+  assert.match(h.manager.get(run.sessionId).status.error, /Usage limit reached/);
+  const restarted = h.restart();
+  assert.equal(restarted.get(run.sessionId).status.state, 'failed');
+  assert.equal(restarted.get(run.sessionId).status.error, 'Usage limit reached');
+  assert.equal(await restarted.command('kimi', 'mark-reply-handled', { id: run.sessionId }).then(result => result.handled), true);
+  assert.equal(restarted.get(run.sessionId).status.state, 'recovered');
+});
+
 test('API route progress stays live-only and records the last failure on an interrupted turn', async t => {
   const h = fixture(t);
   const run = await h.manager.send('codex', { prompt: 'Wait for a route' });

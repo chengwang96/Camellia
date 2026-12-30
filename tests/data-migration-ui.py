@@ -102,7 +102,7 @@ with sync_playwright() as playwright:
     expect(page.locator("#migrateDataDirectory")).to_be_visible()
     expect(page.locator("#dataDirectoryStatus")).to_have_text("Restart to move your data. The old folder is deleted after verification.")
     expect(page.locator("#exportConfig, #importConfig")).to_have_count(0)
-    expect(page.locator("#dataMigrationHint")).to_have_text("Transfer API configuration, settings or conversations. Subscription sign-ins are excluded.")
+    expect(page.locator("#dataMigrationHint")).to_have_text("Subscription sign-ins are excluded.")
     expect(page.locator("#dataScopeAll, #importScopeApi, #importScopeSettings, #importScopeConversations")).to_have_count(4)
 
     page.locator("#exportData").click()
@@ -471,14 +471,13 @@ with sync_playwright() as playwright:
     page.locator("#storageCleanNotice summary").click()
     expect(page.locator("#storageCleanNotice")).to_contain_text("locked.txt")
     assert page.evaluate("storageCalls.slice(-3).map(row=>row.type)") == ["scan","clean","clean"]
-    # Scanning exposes a determinate bar, file counts, and an ETA once verification has totals.
+    # Verification shows file progress while its ETA primarily follows bytes scanned.
     page.evaluate("""renderStorageProgress({ id: 'progress-test', state: 'running', phase: 'verify',
-      scannedFiles: 25, files: 25, totalFiles: 100, scannedBytes: 4096, elapsedMs: 3000, startedAt: Date.now() })""")
+      scannedFiles: 25, files: 25, totalFiles: 100, scannedBytes: 99, totalBytes: 100, elapsedMs: 10000, startedAt: Date.now() })""")
     expect(page.locator("#storageScanProgress")).to_be_visible()
     assert page.evaluate("document.querySelector('#storageProgress').value") == 25
     expect(page.locator("#storageProgressDetail")).to_contain_text("25 of 100 files checked")
-    expect(page.locator("#storageEta")).to_contain_text("About")
-    expect(page.locator("#storageEta")).to_contain_text("left")
+    expect(page.locator("#storageEta")).to_have_text("About 3 seconds left")
     for phase in ["finalizing", "confirming", "cleaning"]:
         page.evaluate("""phase => renderStorageProgress({ id:'progress-test',
           state:phase === 'finalizing' ? 'running' : 'cleaning', phase,

@@ -32,6 +32,11 @@
   --dsw-alias-state-success-tertiary: light-dark(#e6faed, #233c2c);
   --dsw-alias-state-error-primary: light-dark(#ec1313, #f25a5a);
   --dsw-alias-state-error-tertiary: light-dark(#fef2f2, #570c0c);
+  /* The phone palette is the shared status source of truth. */
+  --mobile-state-running: light-dark(#1f8a5b, #61d49e);
+  --mobile-state-attention: light-dark(#a8610a, #f1b45f);
+  --mobile-state-error: light-dark(#c93645, #ff8791);
+  --mobile-state-unread: light-dark(#4d6bfe, #8095ff);
   --dsw-specific-sidebar-fill: light-dark(#f9fafb, #1b1b1c);
   --dsw-specific-sidebar-nav-item-hover: light-dark(#f1f3f5, #2c2c2e);
   --dsw-specific-sidebar-nav-item-active: light-dark(#ebeef2, #43454a);

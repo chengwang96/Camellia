@@ -2599,6 +2599,34 @@ test('a slow native stop stays pending until confirmation and duplicate requests
   assert.equal((await run.done).subtype, 'stopped');
 });
 
+test('a stop for a retired run is acknowledged without touching a newer turn', async context => {
+  const { manager, commands, gateway, access, pair, visible } = fixture(context);
+  const device = access.authenticate(pair().token);
+  manager.sequence = 40;
+  const current = { facade: { gen: 42, running: true }, cancelled: false, permissions: new Map() };
+  manager.active.set(visible.id, current);
+  const stop = runId => commands.execute(device, visible.id, { action: 'stop', runId,
+    requestId: require('node:crypto').randomUUID(), instanceId: gateway.instanceId }, gateway.instanceId);
+  const retired = await stop(41);
+  assert.equal(retired.state, 'accepted');
+  assert.equal(current.cancelled, false);
+  assert.equal(manager.active.get(visible.id), current);
+  const unknown = await stop(43);
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.error, 'This run is no longer active');
+});
+
+test('a stop with no active turn is already complete', async context => {
+  const { manager, commands, gateway, access, pair, visible } = fixture(context);
+  const device = access.authenticate(pair().token);
+  manager.sequence = 40;
+  assert.equal(manager.active.has(visible.id), false);
+  const stopped = await commands.execute(device, visible.id, { action: 'stop', runId: 7,
+    requestId: require('node:crypto').randomUUID(), instanceId: gateway.instanceId }, gateway.instanceId);
+  assert.equal(stopped.ok, true);
+  assert.equal(stopped.state, 'accepted');
+});
+
 test('ordinary remote questions deliver native answers once and reject stale requests', async context => {
   const { gateway, manager, access, reader, visible, pair, root, events } = fixture(context);
   const { token } = pair(), answers = [];

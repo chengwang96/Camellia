@@ -1,5 +1,6 @@
 package app.camellia.mobile;
 
+import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.text.Editable;
@@ -14,29 +15,47 @@ import android.widget.TextView;
 final class SettingsField extends LinearLayout {
     private final EditText input;
     private final TextView feedback;
+    private final TextView label;
+    private final View focusIndicator;
     private final ChatStyle style;
     private final SettingsStyle settings;
     private final int errorColor;
+    private final boolean grouped;
 
     SettingsField(EditText input) {
+        this(input, null);
+    }
+
+    SettingsField(EditText input, String labelText) {
         super(input.getContext());
         this.input = input; style = new ChatStyle(getContext());
         settings = new SettingsStyle(getContext()); errorColor = settings.error;
+        grouped = labelText != null;
         setOrientation(VERTICAL);
-        // Settings cards clip their children to a rounded outline. A field that
-        // spans the full card loses part of its 1dp border along every edge,
-        // most visibly at the corners while focused, so keep a hairline inset.
-        int inset = style.dp(2);
-        setPadding(inset, inset, inset, inset);
+        int inset = style.dp(grouped ? 14 : 2);
+        setPadding(inset, style.dp(grouped ? 11 : 2), inset, style.dp(grouped ? 10 : 2));
+        if (grouped) {
+            if (input.getId() == View.NO_ID) input.setId(View.generateViewId());
+            label = new TextView(getContext());
+            label.setText(labelText); label.setTextSize(Palette.TEXT_SMALL); label.setTextColor(settings.secondary);
+            label.setLabelFor(input.getId());
+            addView(label, new LayoutParams(-1, -2));
+        } else label = null;
         input.setBackgroundTintList(null);
-        input.setPadding(style.dp(16), style.dp(14), style.dp(16), style.dp(14));
-        input.setMinimumHeight(style.dp(52));
+        input.setPadding(style.dp(grouped ? 0 : 16), style.dp(grouped ? 4 : 14),
+            style.dp(grouped ? 0 : 16), style.dp(grouped ? 7 : 14));
+        input.setMinimumHeight(style.dp(grouped ? 40 : 52));
         input.setTextColor(settings.ink);
         input.setHintTextColor(settings.palette().caption);
         input.setHighlightColor((style.accent & 0x00ffffff) | 0x33000000);
         addView(input, new LayoutParams(-1, -2));
+        if (grouped) {
+            focusIndicator = new View(getContext());
+            focusIndicator.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            addView(focusIndicator, new LayoutParams(-1, style.dp(2)));
+        } else focusIndicator = null;
         feedback = new TextView(getContext()); feedback.setTextSize(Palette.TEXT_NOTE); feedback.setTextColor(errorColor);
-        feedback.setPadding(style.dp(12), style.dp(8), style.dp(12), style.dp(4));
+        feedback.setPadding(style.dp(grouped ? 0 : 12), style.dp(8), style.dp(grouped ? 0 : 12), style.dp(4));
         feedback.setTag(input.getTag() + "Error"); feedback.setVisibility(GONE);
         feedback.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         addView(feedback, new LayoutParams(-1, -2));
@@ -56,6 +75,8 @@ final class SettingsField extends LinearLayout {
             }
             @Override public void afterTextChanged(Editable text) {}
         });
+        if (grouped) input.setOnFocusChangeListener((view, focused) ->
+            updateBackground(feedback.getVisibility() == VISIBLE));
         updateBackground(false);
     }
 
@@ -64,6 +85,13 @@ final class SettingsField extends LinearLayout {
     }
 
     private void updateBackground(boolean invalid) {
+        if (grouped) {
+            input.setBackground(null);
+            int color = invalid ? errorColor : input.hasFocus() ? style.accent : Color.TRANSPARENT;
+            focusIndicator.setBackgroundColor(color);
+            label.setTextColor(invalid ? errorColor : input.hasFocus() ? style.accent : settings.secondary);
+            return;
+        }
         StateListDrawable states = new StateListDrawable();
         states.addState(new int[]{android.R.attr.state_focused}, background(invalid ? errorColor : style.accent));
         states.addState(new int[]{}, background(invalid ? errorColor : settings.fieldBorder));

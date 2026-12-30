@@ -9,7 +9,7 @@ with sync_playwright() as playwright:
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.add_init_script("""
-      window.calls = {switches: [], launches: [], settings: []};
+      window.calls = {switches: [], launches: [], settings: [], commands: []};
       window.rows = ['claude', 'codex', 'dsh', 'kimi', 'antigravity', 'grok'].map(id => ({
         id, name: id, status: 'ready', version: '1.0.0', mode: 'api'
       }));
@@ -26,9 +26,13 @@ with sync_playwright() as playwright:
         async openMobileAccess() { return {ok: true}; },
         async switchMode(mode) { calls.launches.push(mode); return {ok: true, canceled: true}; },
         async conversationSwitch(payload) { calls.switches.push(payload); return {ok: true}; },
+        async conversationCommand(payload) { calls.commands.push(payload); return {ok: true}; },
         async homeOverview() { return window.overview; }
       };
       window.overview = {ok: true, workspaces: [], total: 3, active: [
+        {id: 'failed', title: '额度已用完', engine: 'kimi', model: 'kimi-k3', modelName: 'Kimi K3',
+         workspaceName: 'Camellia', updatedAt: Date.now() - 60000, activity: 'failed', lastReplyAt: 0, replyReadAt: 0,
+         failed: true, status: {version: 1, state: 'failed', error: 'Usage limit reached'}},
         {id: 'running', title: '正在构建首页', engine: 'codex', model: 'gpt-5', modelName: 'GPT-5',
          workspaceName: 'Camellia', updatedAt: Date.now() - 120000, activity: 'running', lastReplyAt: 0, replyReadAt: 0},
         {id: 'waiting', title: '等待确认的发布', engine: 'claude', model: 'claude', modelName: 'Claude',
@@ -44,16 +48,23 @@ with sync_playwright() as playwright:
 
     expect(page.locator('h1')).to_have_text('继续工作')
     expect(page.locator('#newSession')).to_have_text('新会话')
-    expect(page.locator('#activeSessions .session-card')).to_have_count(2)
+    expect(page.locator('#activeSessions .session-card')).to_have_count(3)
     expect(page.locator('#recentSessions .session-card')).to_have_count(2)
-    expect(page.locator('#activeSessions .session-card').first).to_contain_text('正在构建首页')
-    expect(page.locator('#activeSessions .session-state').first).to_have_text('运行中')
-    expect(page.locator('#activeSessions .session-state').nth(1)).to_have_text('等待确认')
-    expect(page.locator('#recentSessions .session-state')).to_have_text('未读回复')
+    expect(page.locator('#activeSessions .session-card').first).to_contain_text('额度已用完')
+    expect(page.locator('#activeSessions .session-state').first).to_have_class('session-state is-error')
+    expect(page.locator('#activeSessions .session-state').first).to_have_attribute('title', 'Usage limit reached')
+    expect(page.locator('#activeSessions .session-state').nth(1)).to_have_class('session-state is-running')
+    expect(page.locator('#activeSessions .session-state').nth(2)).to_have_class('session-state is-attention')
+    expect(page.locator('#recentSessions .session-state')).to_have_class('session-state is-unread')
     expect(page.locator('#recentSessions .session-card').nth(1)).to_contain_text('整理文档')
 
+    page.locator('#activeSessions .session-card').first.click()
+    assert page.evaluate('calls.commands') == [{'engine': 'kimi', 'action': 'mark-reply-handled', 'payload': {'id': 'failed'}}]
     page.locator('#recentSessions .session-card').first.click()
-    assert page.evaluate('calls.switches') == [{'engine': 'kimi', 'sessionId': 'unread', 'navigate': True}]
+    assert page.evaluate('calls.switches') == [
+        {'engine': 'kimi', 'sessionId': 'failed', 'navigate': True},
+        {'engine': 'kimi', 'sessionId': 'unread', 'navigate': True},
+    ]
     page.reload(wait_until='networkidle')
     page.evaluate("rows[0].status = 'ready'; runtimeChanged(structuredClone(rows))")
     page.locator('#newSession').click()
@@ -87,7 +98,7 @@ with sync_playwright() as playwright:
     page.evaluate("CamelliaI18n.setLanguage('en')")
     expect(page.locator('h1')).to_have_text('Continue working')
     expect(page.locator('#newSession')).to_have_text('New conversation')
-    expect(page.locator('#activeSessions .session-state').first).to_have_text('Running')
+    expect(page.locator('#activeSessions .session-state').first).to_have_text('Needs attention')
     expect(page.locator('#recentSessions .session-state')).to_have_text('Unread reply')
     expect(page.locator('#enterClaude .engine-state')).to_contain_text('Open Claude')
 

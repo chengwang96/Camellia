@@ -28,3 +28,37 @@ test('desktop home excludes archived and malformed rows without dropping the res
   ] });
   assert.deepEqual(view.recent.map(row => row.id), ['visible']);
 });
+
+test('desktop home raises a terminal failure above running work and keeps it out of recent', () => {
+  const view = homeOverview({ conversations: [
+    { id: 'running', title: 'Running', updatedAt: 300, activity: 'running' },
+    { id: 'failed', title: 'Quota exhausted', updatedAt: 200,
+      status: { version: 1, state: 'failed', error: 'Usage limit reached' } },
+    { id: 'recovered', title: 'Recovered', updatedAt: 100, lastReplyAt: 10,
+      status: { version: 1, state: 'recovered' } },
+  ] });
+  assert.deepEqual(view.active.map(row => row.id), ['failed', 'running']);
+  assert.equal(view.active[0].failed, true);
+  assert.deepEqual(view.recent.map(row => row.id), ['recovered']);
+});
+
+test('desktop home reads a status object even on a cached snapshot that lacks a derived flag', () => {
+  const view = homeOverview({ conversations: [
+    { id: 'cached', title: 'Cached failure', updatedAt: 2,
+      status: { version: 1, state: 'failed', error: 'Token expired' } },
+    { id: 'idle', title: 'Idle', updatedAt: 1 },
+  ] });
+  assert.deepEqual(view.active.map(row => row.id), ['cached']);
+  assert.equal(view.active[0].failed, true);
+});
+
+test('desktop home prioritizes a failure over background work and labels unknown work', () => {
+  const view = homeOverview({ conversations: [
+    { id: 'failed', title: 'Failed', updatedAt: 3, backgroundTaskCount: 2,
+      status: { version: 1, state: 'failed', error: 'Quota exhausted' } },
+    { id: 'unknown', title: 'Unknown', updatedAt: 2, backgroundTaskCount: 1, backgroundUnknown: true },
+  ] });
+  assert.deepEqual(view.active.map(row => row.id), ['failed', 'unknown']);
+  assert.equal(view.active[0].failed, true);
+  assert.equal(view.active[1].backgroundUnknown, true);
+});

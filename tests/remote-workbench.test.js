@@ -98,3 +98,25 @@ test('workbench carries reply timestamps and changes version when a reply arrive
   assert.equal(read.conversations.find(row => row.id === conversation.id).replyReadAt, 1000);
   assert.notEqual(read.listVersion, unread.listVersion);
 });
+
+test('workbench raises a terminal failure and exposes its reason', async context => {
+  const h = await fixture(context);
+  const conversation = h.manager.create('codex', 'visible', 'Quota exhausted');
+  conversation.status = { version: 1, state: 'failed', at: 1234, engine: 'codex', error: 'Usage limit reached' };
+  for (let i = 0; i < 40; i++) { const row = h.manager.create('codex', 'visible', `Recent ${i}`); row.updatedAt = 10_000 + i; }
+  const page = h.reader.workbench(h.device);
+  const row = page.conversations.find(item => item.id === conversation.id);
+  assert.equal(row.activity, 'failed');
+  assert.equal(row.status.error, 'Usage limit reached');
+  assert.equal(page.conversations[0].id, conversation.id);
+});
+
+test('workbench carries the unknown background flag for the same warning label', async context => {
+  const h = await fixture(context);
+  const conversation = h.manager.create('kimi', 'visible', 'Unknown background');
+  h.manager.backgroundStatus = id => id === conversation.id
+    ? { tasks: [{ id: 'task', status: 'unknown' }] } : null;
+  const row = h.reader.workbench(h.device).conversations.find(item => item.id === conversation.id);
+  assert.equal(row.backgroundTaskCount, 1);
+  assert.equal(row.backgroundUnknown, true);
+});

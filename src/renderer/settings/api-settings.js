@@ -391,24 +391,10 @@ function setView(next, engine, focus) {
 }
 function renderPageHeader() {
   const t = text => window.CamelliaI18n?.t ? window.CamelliaI18n.t(text) : text;
-  const pageSubtitles = {
-    providers: "Manage provider keys, model availability, and the local shared route.",
-    general: "Language, appearance, conversations, tools, and shared resources.",
-    data: "Inspect local storage, move or back up data, and manage diagnostics.",
-    engines: "Install runtimes and configure how each engine behaves.",
-    archived: "Review, restore, or permanently delete archived conversations.",
-  };
   const title = titles[view] || titles.general;
   const titleNode = $('pageTitle');
   if (titleNode.dataset) titleNode.dataset.i18nSource = title;
   titleNode.textContent = t(title);
-  const subtitle = pageSubtitles[view] || '';
-  const subtitleNode = $('pageSubtitle');
-  subtitleNode.hidden = !subtitle;
-  if (subtitle) {
-    if (subtitleNode.dataset) subtitleNode.dataset.i18nSource = subtitle;
-  } else subtitleNode.removeAttribute?.('data-i18n-source');
-  subtitleNode.textContent = subtitle ? t(subtitle) : '';
 }
 function navigateSettings(target = {}) {
   if (target.subscriptionId) balanceKey = target.subscriptionId;
@@ -531,8 +517,8 @@ function renderEditor() {
     ${p.type.startsWith('mimo-token-plan-') ? '<p class="hint" id="mimoTokenPlanHint" data-i18n>Use your Token Plan tp- key and the region shown in your console. Coding use only. Do not add a pay-as-you-go route for the same model unless you want paid fallback. Check remaining Credits in the MiMo console.</p>' : ''}
     ${p.type === 'mimo' ? '<p class="hint" id="mimoApiHint" data-i18n>Use a regular MiMo API key, not a Token Plan tp- key. Requests are billed to your API balance. Adding this provider alongside Token Plan for the same model allows paid fallback.</p>' : ''}
     <div class="section-head key-pool-head"><h2 data-i18n>${p.type === 'qclaw' ? 'Connection' : 'Key pool'}<span class="section-count" id="keyCount"></span></h2><div class="section-actions"><button id="showImport" ${p.type === 'qclaw' ? 'hidden' : ''} data-i18n>Import keys</button><button id="addKey" ${p.type === 'qclaw' ? 'hidden' : ''} data-i18n>+ Add key</button></div></div>
-    <p class="hint key-pool-hint" id="keyOrderHint" ${p.type === 'qclaw' ? 'hidden' : ''} data-i18n>Keys are tried in order. Open Details for usage and actions.</p>
-    <div id="keyImport" class="key-import" hidden><label for="bulkKeys" data-i18n>One key per line</label><textarea id="bulkKeys" placeholder="Paste API keys" spellcheck="false" aria-describedby="bulkKeysHint" data-i18n-attrs="placeholder"></textarea><button id="importKeys" data-i18n>Add to key pool</button><p class="hint" id="bulkKeysHint" data-i18n>Duplicate keys for this provider are merged on save.</p></div>
+    <p class="hint key-pool-hint" id="keyOrderHint" ${p.type === 'qclaw' ? 'hidden' : ''} data-i18n>Keys are tried in order.</p>
+    <div id="keyImport" class="key-import" hidden><label for="bulkKeys" data-i18n>One key per line</label><textarea id="bulkKeys" placeholder="Paste API keys" spellcheck="false" data-i18n-attrs="placeholder"></textarea><button id="importKeys" data-i18n>Add to key pool</button></div>
     <div id="keyRows" class="key-list"></div>
     <div class="section"><div class="section-head"><h2 data-i18n>Models</h2><button id="mapModels" data-i18n>Map model aliases</button><button id="discoverModels" data-i18n>Fetch models</button></div><div id="modelChips" class="model-chips"></div>
       <div class="validation-panel"><div class="row verify-row"><label data-i18n>Validation model<select id="verifyModel" aria-label="Validation model" data-i18n-attrs="aria-label"></select></label><button id="verifyNow" data-verify-now aria-describedby="verifyHint" data-i18n>Validate</button></div><p class="hint" id="verifyHint" data-i18n>Validate sends a short model request and may incur a charge. Fetching the catalog only checks catalog access.</p></div>
@@ -3059,22 +3045,22 @@ function storageProgressSnapshot(state) {
     storageEtaKey = ''; storageEtaMs = null;
   }
   const fileFraction = scannedFiles / totalFiles;
-  const totalBytes = Number(state.totalBytes) || 0;
-  const byteFraction = totalBytes > 0 ? Math.min(1, (Number(state.scannedBytes) || 0) / totalBytes) : 0;
-  const fraction = fileFraction >= 1 ? 1 : totalBytes && state.phase === 'verify'
-    ? 0.75 * byteFraction + 0.25 * fileFraction : fileFraction;
-  const percent = Math.min(99, Math.round(fraction * 100));
-  if (fraction >= 1) return { indeterminate: false, percent: 100, text: t('Finishing up…') };
+  const percent = Math.min(99, Math.round(fileFraction * 100));
+  if (fileFraction >= 1) return { indeterminate: false, percent: 100, text: t('Finishing up…') };
   const elapsed = Number(state.elapsedMs) > 0 ? Number(state.elapsedMs)
     : Math.max(0, Date.now() - (Number(state.startedAt) || Date.now()));
-  if (elapsed < 600 || fraction < 0.005) {
+  const totalBytes = Math.max(0, Number(state.totalBytes) || 0);
+  const scannedBytes = Math.min(totalBytes, Math.max(0, Number(state.scannedBytes) || 0));
+  const etaFraction = state.phase === 'verify' && scannedBytes > 0
+    ? 0.75 * (scannedBytes / totalBytes) + 0.25 * fileFraction : fileFraction;
+  if (elapsed < 600 || etaFraction < 0.005) {
     storageEtaKey = ''; storageEtaMs = null;
     return { indeterminate: false, percent, text: t('Estimating time remaining…') };
   }
   const key = [state.id || '', state.phase, Math.round(elapsed / 500), scannedFiles, totalFiles].join('|');
   if (key !== storageEtaKey) {
     storageEtaKey = key;
-    const raw = Math.max(0, elapsed * (1 - fraction) / fraction);
+    const raw = Math.max(0, elapsed * (1 - etaFraction) / etaFraction);
     storageEtaMs = storageEtaMs == null ? raw : storageEtaMs * 0.6 + raw * 0.4;
   }
   return { indeterminate: false, percent, text: t('About {0} left').replace('{0}', () => storageDuration(storageEtaMs ?? 0)) };

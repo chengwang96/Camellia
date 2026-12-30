@@ -5,6 +5,17 @@
   if (typeof module === 'object' && module.exports) module.exports = messages;
   else root.CamelliaMessages = messages;
 })(typeof window === 'object' ? window : globalThis, {
+  "Leave blank to disable.": "留空关闭。",
+  "Applies to the next message.": "从下一条消息开始生效。",
+  "Uses additional memory and network at launch.": "启动时会占用额外内存和网络。",
+  "Subscription sign-ins are excluded.": "不包含订阅登录。",
+  "Unused attachments and expired import backups are cleaned when idle.": "空闲时自动清理无用附件和过期导入备份。",
+  "Restarts Camellia; keeps conversations and accounts.": "需要重启 Camellia；会话与账号不变。",
+  "Lets Camellia operate websites or native apps in the background without taking over the foreground.": "允许 Camellia 在后台操作网页或原生应用，不抢占前台。",
+  "New websites and file uploads still need approval.": "访问新网站和上传文件仍需确认。",
+  "Leave empty for automatic detection. macOS must use the installed CuaDriver app identity for its Accessibility and Screen Recording grants.": "留空即自动检测。macOS 的辅助功能与屏幕录制权限必须授予已安装的 CuaDriver 应用身份。",
+  "Leave empty for the managed installation or automatic detection.": "留空则使用托管安装或自动检测。",
+  "Keys are tried in order.": "按顺序尝试 Key。",
   "Startup resources and routing behavior that stay active in the background.": "配置启动时预加载的资源和后台路由方式。",
   "The model and reasoning level used when you double-click the composer model menu.": "双击输入框的模型菜单时，切换到这里设置的模型和推理等级。",
   "How long loaded sessions stay ready and how many each engine keeps.": "设置已加载会话的保留时长和每个引擎可保留的会话数。",
@@ -246,6 +257,7 @@
   "No workspace folder is associated with this conversation.": "当前对话没有关联工作区文件夹。",
   "Retry": "重试",
   "Subtasks": "子任务",
+  "{0} working": "{0} 个运行中",
   "Conversation turns": "对话轮次",
   "Jump to turn {0}: {1}": "跳转到第 {0} 轮：{1}",
   "Turn {0}": "第 {0} 轮",

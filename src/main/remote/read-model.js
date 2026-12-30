@@ -311,7 +311,8 @@ class RemoteReadModel {
       engine: conversation.currentEngine, model, modelName, pinned: Boolean(meta.pinned[conversation.id]), workspaceId: meta.sessionWorkspace[conversation.id] || null,
       workspaceName: meta.workspaces.find(workspace => workspace.id === meta.sessionWorkspace[conversation.id])?.name || null,
       updatedAt: conversation.updatedAt, seq: conversation.seq, lastReplyAt: conversation.lastReplyAt || 0, replyReadAt: conversation.replyReadAt || 0,
-      activity: this.manager.activity(conversation.id), ...(meta.archived[conversation.id] ? { archivedAt: meta.archived[conversation.id] } : {}),
+      activity: this.manager.activity(conversation.id), ...(conversation.status ? { status: conversation.status } : {}),
+      ...(meta.archived[conversation.id] ? { archivedAt: meta.archived[conversation.id] } : {}),
       ...(backgroundWork ? { backgroundWork } : {}), ...(filePreview ? { filePreview } : {}) };
   }
   list(device, offset = 0, limit = 100, query = '') {
@@ -337,19 +338,26 @@ class RemoteReadModel {
   }
   workbench(device) {
     const meta = this.manager.workspaces.sessionMeta();
+    const failed = value => value?.version === 1 && value.state === 'failed';
     const entries = [...this.manager.items.values()]
       .filter(conversation => this.allowed(device, conversation, meta))
       .sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id));
     const active = [], recent = [];
     for (const conversation of entries) {
       const activity = this.manager.activity(conversation.id);
-      const backgroundTaskCount = (this.manager.backgroundStatus?.(conversation.id)?.tasks || []).filter(task => task?.id).length;
-      const running = ['running', 'permission', 'question'].includes(activity) || backgroundTaskCount > 0;
+      const tasks = (this.manager.backgroundStatus?.(conversation.id)?.tasks || []).filter(task => task?.id);
+      const backgroundTaskCount = tasks.length;
+      const backgroundUnknown = tasks.some(task => task.status === 'unknown');
+      const failure = failed(conversation.status);
+      const working = ['running', 'permission', 'question'].includes(activity);
+      const running = working || backgroundTaskCount > 0 || failure;
       if (!running && recent.length >= 30) continue;
       const summary = this.summary(conversation, meta);
       // Home never needs transcripts, file previews, task commands or stream counters.
-      const { id, title, engine, model, modelName, workspaceName, updatedAt, lastReplyAt, replyReadAt } = summary;
-      (running ? active : recent).push({ id, title, engine, model, modelName, workspaceName, updatedAt, lastReplyAt, replyReadAt, activity, backgroundTaskCount });
+      const { id, title, engine, model, modelName, workspaceName, updatedAt, lastReplyAt, replyReadAt, status } = summary;
+      (running ? active : recent).push({ id, title, engine, model, modelName, workspaceName, updatedAt, lastReplyAt, replyReadAt,
+        ...(status ? { status } : {}), activity: failure && !working ? 'failed' : activity, backgroundTaskCount,
+        ...(backgroundUnknown ? { backgroundUnknown } : {}) });
     }
     const conversations = [...active, ...recent];
     const listVersion = createHash('sha256').update(JSON.stringify(conversations)).digest('hex');

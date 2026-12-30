@@ -182,12 +182,16 @@ final class ChatStyle {
      * behind the other's default.
      */
     void addWorkspaceActions(SettingsStyle style, LinearLayout group, Runnable local, Runnable ssh,
-            String localTag, String sshTag) {
+            String localTag, String sshTag, boolean chinese) {
         group.setTag("workspaceTypeMenu");
-        LinearLayout localRow = style.action(group, "新建本地工作区", "选择这台电脑上的文件夹", localTag, false, local);
+        LinearLayout localRow = style.action(group, chinese ? "新建本地工作区" : "New local workspace",
+            chinese ? "选择这台电脑上的文件夹" : "Choose a folder on this computer", localTag, false, local);
         localRow.setTag(localTag);
-        LinearLayout sshRow = style.action(group, "添加 SSH 工作区", "选择 Linux 主机上的目录", sshTag, false, ssh);
+        localRow.setContentDescription(chinese ? "新建本地工作区，选择这台电脑上的文件夹" : "New local workspace, choose a folder on this computer");
+        LinearLayout sshRow = style.action(group, chinese ? "添加 SSH 工作区" : "Add SSH workspace",
+            chinese ? "选择 Linux 主机上的目录" : "Choose a directory on a Linux host", sshTag, false, ssh);
         sshRow.setTag(sshTag);
+        sshRow.setContentDescription(chinese ? "添加 SSH 工作区，选择 Linux 主机上的目录" : "Add SSH workspace, choose a directory on a Linux host");
     }
 
     ImageButton backButton(String label, Runnable action) {

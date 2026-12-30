@@ -250,6 +250,7 @@ public enum ConversationActivity: String, Sendable {
     case running
     case permission
     case question
+    case failed
 
     public static func of(_ json: JSONObject) -> ConversationActivity? {
         guard let text = json.string("activity") else { return nil }
@@ -363,6 +364,10 @@ public struct RemoteConversation: Sendable, Identifiable, Hashable {
     /// Work still running after the reply. A live activity keeps the row's one
     /// state slot, as it does on the desktop; this is what the row falls back to.
     public let backgroundWork: RemoteBackgroundWork?
+    /// A host that predates the per-task list still reports a count and an
+    /// unknown flag. Keep both so the row can say the same thing as Android.
+    public let backgroundTaskCount: Int
+    public let backgroundUnknown: Bool
     public let pinned: Bool
     public let workspaceId: String?
     /// Nil when the row omitted it; an explicit empty name must not be
@@ -371,29 +376,66 @@ public struct RemoteConversation: Sendable, Identifiable, Hashable {
     public let lastReplyAt: Int64
     public let replyReadAt: Int64
     public let updatedAt: Int64
+    /// The host's latest terminal failure. Kept even when `activity` is idle
+    /// so a subscription or provider error is not mistaken for an unread reply.
+    public let status: JSONObject?
 
     public init(_ json: JSONObject) {
         id = json.text("id")
         title = json.text("title")
         seq = json.long("seq")
+        // Older hosts send the failure only in `status`; newer hosts also put
+        // it in `activity` so every client's one-line state agrees.
+        let status = json.object("status")
         activity = ConversationActivity.of(json)
+            ?? (status?.long("version") == 1 && status?.text("state") == "failed" ? .failed : nil)
         backgroundWork = json.object("backgroundWork").flatMap(RemoteBackgroundWork.init)
+        backgroundTaskCount = json.int("backgroundTaskCount")
+        backgroundUnknown = json.bool("backgroundUnknown")
         pinned = json.bool("pinned")
         workspaceId = json.string("workspaceId")
         workspaceName = json.isNull("workspaceName") ? nil : json.text("workspaceName")
         lastReplyAt = json.long("lastReplyAt")
         replyReadAt = json.long("replyReadAt")
         updatedAt = json.long("updatedAt")
+        self.status = status
+    }
+
+    public static func == (lhs: RemoteConversation, rhs: RemoteConversation) -> Bool {
+        lhs.id == rhs.id && lhs.title == rhs.title && lhs.seq == rhs.seq && lhs.activity == rhs.activity
+            && lhs.backgroundWork == rhs.backgroundWork && lhs.backgroundTaskCount == rhs.backgroundTaskCount
+            && lhs.backgroundUnknown == rhs.backgroundUnknown && lhs.pinned == rhs.pinned
+            && lhs.workspaceId == rhs.workspaceId && lhs.workspaceName == rhs.workspaceName
+            && lhs.lastReplyAt == rhs.lastReplyAt && lhs.replyReadAt == rhs.replyReadAt
+            && lhs.updatedAt == rhs.updatedAt && lhs.status == rhs.status
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id); hasher.combine(title); hasher.combine(seq); hasher.combine(activity)
+        hasher.combine(backgroundWork); hasher.combine(backgroundTaskCount); hasher.combine(backgroundUnknown)
+        hasher.combine(pinned); hasher.combine(workspaceId); hasher.combine(workspaceName)
+        hasher.combine(lastReplyAt); hasher.combine(replyReadAt); hasher.combine(updatedAt)
+        // JSONObject implements equality but not Hashable; equal status payloads
+        // share these fields, so folding them keeps the hash contract.
+        hasher.combine(status?.long("version"))
+        hasher.combine(status?.text("state"))
+        hasher.combine(status?.text("error"))
     }
 
     public var isIdle: Bool { activity == nil }
+    public var backgroundCount: Int { backgroundWork?.tasks.count ?? max(0, backgroundTaskCount) }
+    public var backgroundStatusUnknown: Bool { backgroundWork?.statusUnknown == true || backgroundUnknown }
+    public var isFailed: Bool { status?.long("version") == 1 && status?.text("state") == "failed"
+        && ![.running, .permission, .question].contains(activity) }
+    public var failureReason: String { status?.text("error") ?? "" }
 
     /// A version signature for the prefetch cache.
     ///
     /// Background work is part of it because a task finishing changes what the
     /// row draws without moving `seq` or `updatedAt`.
     public var signature: String {
-        "\(seq):\(updatedAt):\(activity?.rawValue ?? ""):\(backgroundWork?.signature ?? "")"
+        let state = status.map { "\($0.text("state")):\($0.text("error"))" } ?? ""
+        return "\(seq):\(updatedAt):\(activity?.rawValue ?? ""):\(backgroundWork?.signature ?? ""):\(state):\(backgroundTaskCount):\(backgroundUnknown)"
     }
 
     /// The dock's one-line note for work that outlived its reply, or nil when
@@ -421,7 +463,10 @@ public struct RemoteConversation: Sendable, Identifiable, Hashable {
             "updatedAt": updatedAt,
         ]
         if let activity { value["activity"] = activity.rawValue }
+        if let status { value["status"] = status }
         if let backgroundWork { value["backgroundWork"] = backgroundWork.json }
+        if backgroundTaskCount > 0 { value["backgroundTaskCount"] = backgroundTaskCount }
+        if backgroundUnknown { value["backgroundUnknown"] = true }
         if let workspaceId { value["workspaceId"] = workspaceId }
         if let workspaceName { value["workspaceName"] = workspaceName }
         return value

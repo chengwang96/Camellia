@@ -85,7 +85,6 @@ Object.assign(copy.zh, {
   overviewPending: '{0} 个请求待批准',
   pendingApproval: '等待批准',
   remoteAccess: '远程访问',
-  remoteAccessHint: '跨网络访问，不需要公网 IP',
   localNetwork: '本机网络',
 });
 Object.assign(copy.en, {
@@ -129,7 +128,6 @@ Object.assign(copy.en, {
   overviewPending: 'Pending approval: {0}',
   pendingApproval: 'Pending approval',
   remoteAccess: 'Remote access',
-  remoteAccessHint: 'Reach this computer across networks without a public IP',
   localNetwork: 'Local network',
 });
 const element = id => document.getElementById(embedded ? `mobile-${id}` : id);

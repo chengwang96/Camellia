@@ -86,6 +86,17 @@ final class SettingsStyle {
         shape.setStroke(dp(1), border); return shape;
     }
 
+    android.widget.EditText field(LinearLayout group, String label, String hint, String value, int type, String tag) {
+        separator(group);
+        android.widget.EditText input = new EditorInput(context);
+        input.setSingleLine(true); input.setTextSize(Palette.TEXT_INPUT);
+        input.setInputType(type); input.setText(value); input.setHint(hint);
+        input.setTag(tag); input.setContentDescription(label);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        group.addView(new SettingsField(input, label), new LinearLayout.LayoutParams(-1, -2));
+        return input;
+    }
+
     void sheetSurface(View panel) {
         GradientDrawable shape = new GradientDrawable(); shape.setColor(background); shape.setCornerRadius(dp(Palette.RADIUS_SHEET));
         shape.setStroke(dp(1), palette.cardBorder); panel.setBackground(shape);
@@ -406,7 +417,7 @@ final class SettingsStyle {
         row.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE_ON_CARD), null, new android.graphics.drawable.ColorDrawable(Color.WHITE)));
         row.setContentDescription(value.isEmpty() ? title : title + ", " + value);
         row.setOnClickListener(view -> action.run());
-        ImageView icon = new ImageView(context); icon.setImageDrawable(new LineIcon(iconName, ink)); icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        ImageView icon = new ImageView(context); icon.setImageDrawable(LineIcon.settingsRow(iconName, ink)); icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         row.addView(icon, new LinearLayout.LayoutParams(dp(21), dp(21)));
         TextView label = new TextView(context); label.setText(title); label.setTextColor(ink); label.setTextSize(Palette.TEXT_ROW_STRONG);
         label.setPadding(dp(11), 0, dp(8), 0); label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -439,7 +450,7 @@ final class SettingsStyle {
         row.setTag(tag);
         row.setContentDescription(value.isEmpty() ? title : title + ", " + value);
         ImageView icon = new ImageView(context);
-        icon.setImageDrawable(new LineIcon(iconName, ink));
+        icon.setImageDrawable(LineIcon.settingsRow(iconName, ink));
         icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         row.addView(icon, new LinearLayout.LayoutParams(dp(21), dp(21)));
         TextView label = new TextView(context);

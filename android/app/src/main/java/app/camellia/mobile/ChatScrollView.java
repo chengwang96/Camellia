@@ -14,6 +14,8 @@ class ChatScrollView extends ScrollView {
     private boolean followingOutput = true;
     private boolean positioning;
     private boolean userScrolling;
+    private View readingAnchor;
+    private int readingAnchorOffset, readingAnchorScroll;
     private float touchY;
     private long interactionRevision;
     private Runnable onReading;
@@ -151,15 +153,76 @@ class ChatScrollView extends ScrollView {
         // proximity after an update must never opt a history reader back in.
         boolean following = isFollowingOutput() && laidOut && !touching;
         int previousY = getScrollY();
+        boolean restoreReading = laidOut && followBottomOnLayout && !followingOutput;
+        if (restoreReading) {
+            if (readingAnchor != null && readingAnchor.isAttachedToWindow()
+                    && readingAnchorScroll == previousY) captureReadingAnchor(previousY, readingAnchor);
+            else captureReadingAnchor(previousY, null);
+        }
         positioning = true;
         super.onLayout(changed, left, top, right, bottom);
         int contentHeight = getChildCount() == 0 ? 0 : getChildAt(0).getHeight();
         previousBottom = Math.max(0, contentHeight + getPaddingTop() + getPaddingBottom() - getHeight());
         laidOut = true;
         if (following) scrollTo(0, previousBottom);
-        else if (followBottomOnLayout && !followingOutput) scrollTo(0, previousY);
+        else if (restoreReading) scrollTo(0, readingAnchor == null || !readingAnchor.isAttachedToWindow()
+            ? previousY : absoluteTop(readingAnchor) - readingAnchorOffset);
+        readingAnchorScroll = getScrollY();
         positioning = false;
         notifyOverflowChanged();
+    }
+
+    private void captureReadingAnchor(int scrollY, View preferred) {
+        View content = getChildAt(0);
+        if (!(content instanceof android.view.ViewGroup)) { readingAnchor = null; return; }
+        if (preferred != null && preferred.getParent() != null && preferred.isShown()) {
+            int top = absoluteTop(preferred);
+            readingAnchor = preferred; readingAnchorOffset = top - scrollY;
+            return;
+        }
+        readingAnchor = null;
+        android.view.ViewGroup group = (android.view.ViewGroup) content;
+        for (int index = 0; index < group.getChildCount(); index++) {
+            View child = group.getChildAt(index);
+            if (child.getVisibility() != VISIBLE) continue;
+            int top = content.getTop() + child.getTop(), bottom = top + child.getHeight();
+            if (bottom > scrollY) {
+                readingAnchor = top <= scrollY ? deepestReadingDescendant(child, top, scrollY) : child;
+                if (readingAnchor == null) readingAnchor = child;
+                readingAnchorOffset = absoluteTop(readingAnchor) - scrollY;
+                return;
+            }
+        }
+    }
+
+    private int absoluteTop(View view) {
+        int top = view.getTop();
+        android.view.ViewParent parent = view.getParent();
+        while (parent instanceof View) {
+            View container = (View) parent;
+            top += container.getTop();
+            if (container == getChildAt(0)) break;
+            parent = container.getParent();
+        }
+        return top;
+    }
+
+    private View deepestReadingDescendant(View parent, int parentTop, int scrollY) {
+        View result = parent;
+        while (parent instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) parent;
+            View next = null;
+            for (int index = 0; index < group.getChildCount(); index++) {
+                View child = group.getChildAt(index);
+                if (child.getVisibility() != VISIBLE) continue;
+                int top = parentTop + child.getTop();
+                if (top > scrollY) break;
+                next = child; parentTop = top;
+            }
+            if (next == null) break;
+            result = next; parent = next;
+        }
+        return result;
     }
 
     private void notifyOverflowChanged() {

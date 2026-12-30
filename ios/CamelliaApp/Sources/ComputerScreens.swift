@@ -1036,13 +1036,13 @@ struct SettingsView: View {
                         SettingsDivider()
                         NavigationLink(destination: RemoteUsageView().environmentObject(model),
                                        isActive: launchBinding("usage")) {
-                            SettingsRowLabel(icon: "chart.bar", title: "额度与用量", detail: "查看电脑端订阅与 API")
+                            SettingsRowLabel(icon: "usage", title: "额度与用量")
                         }
                         .buttonStyle(.plain)
                         SettingsDivider()
                         NavigationLink(destination: GeneralSettingsView().environmentObject(model),
                                        isActive: launchBinding("general")) {
-                            SettingsRowLabel(icon: "slider.horizontal.3", title: "通用")
+                            SettingsRowLabel(icon: "sliders", title: "通用")
                         }
                         .buttonStyle(.plain)
                     }
@@ -1064,7 +1064,7 @@ struct SettingsView: View {
                         .buttonStyle(.plain)
                         SettingsDivider()
                         Button { openNameEditor() } label: {
-                            SettingsRowLabel(icon: "slider.horizontal.3",
+                            SettingsRowLabel(icon: UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone",
                                              title: deviceNameTitle,
                                              value: model.preferences.deviceName)
                         }

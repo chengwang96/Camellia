@@ -97,7 +97,6 @@ try:
 
         page.evaluate("CamelliaI18n.setLanguage('zh-CN')")
         expect(choice.locator('option[value=""]')).to_have_text('自动检测')
-        expect(page.locator('.vscode-setting .hint').first).to_have_text('选择用于打开工作区的已安装版本，或输入可执行文件的绝对路径。')
         if args.screenshot:
             args.screenshot.parent.mkdir(parents=True, exist_ok=True)
             page.screenshot(path=str(args.screenshot), full_page=True)

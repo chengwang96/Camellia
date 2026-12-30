@@ -6,6 +6,14 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class RemoteWorkStatusTest {
+    @Test public void terminalFailureUsesTheErrorToneAndKeepsItsReason() throws Exception {
+        JSONObject conversation = new JSONObject().put("activity", "failed")
+            .put("status", new JSONObject().put("version", 1).put("state", "failed").put("error", "Usage limit reached"));
+        assertTrue(RemoteWorkStatus.failed(conversation));
+        assertEquals("Usage limit reached", RemoteWorkStatus.failureReason(conversation));
+        assertFalse(RemoteWorkStatus.failed(new JSONObject().put("status", new JSONObject().put("version", 1).put("state", "recovered"))));
+    }
+
     @Test public void unknownBackgroundStatusRetainsStopTargetsAndRecoversWithoutClaimingCompletion() throws Exception {
         JSONObject task = new JSONObject().put("id", "task").put("status", "unknown").put("engine", "kimi").put("runId", 7).put("canStop", true);
         JSONObject conversation = new JSONObject().put("backgroundWork", new JSONObject().put("tasks", new JSONArray().put(task)));

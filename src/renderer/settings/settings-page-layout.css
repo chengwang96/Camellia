@@ -44,14 +44,6 @@
   letter-spacing: 0;
 }
 
-.settings-group-heading p {
-  max-width: 72ch;
-  margin: 0;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 12px;
-  line-height: 1.55;
-}
-
 :is(#generalPage, #dataPage, #enginesPage) .settings-group :is(.setting-row, .engine-field) {
   padding: 9px 0;
 }
@@ -1266,10 +1258,6 @@
 
 #enginesPage #engineContent .settings-group-heading h2 {
   font-size: 14px;
-}
-
-#enginesPage #engineContent .settings-group-heading p {
-  font-size: 11.5px;
 }
 
 #enginesPage .engine-connection {

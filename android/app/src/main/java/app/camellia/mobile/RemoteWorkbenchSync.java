@@ -261,7 +261,7 @@ final class RemoteWorkbenchSync implements AutoCloseable {
                 if (deadline != null) deadline.cancel(false);
                 int status = error instanceof RemoteApi.Failure ? ((RemoteApi.Failure) error).status : 0;
                 long delay;
-                if (status == 404 && mode < 2 || (error instanceof MissingReplyState || error instanceof ShortRecentSummary) && mode == 0) { mode++; delay = 0; }
+                if (status == 404 && mode < 3 || (error instanceof MissingReplyState || error instanceof ShortRecentSummary) && mode == 0) { mode++; delay = 0; }
                 else if (status == 401 || status == 403) {
                     state = State.UNAUTHORIZED; emit(null); cancel(api); return;
                 } else if (error != null) {
@@ -301,7 +301,7 @@ final class RemoteWorkbenchSync implements AutoCloseable {
                 for (JSONObject row : sorted) {
                     if (!active(row) && recent++ >= 30) continue;
                     JSONObject summary = new JSONObject();
-                    for (String key : new String[] { "id", "title", "engine", "currentEngine", "model", "modelName", "workspaceName", "updatedAt", "activity", "lastReplyAt", "replyReadAt" })
+                    for (String key : new String[] { "id", "title", "engine", "currentEngine", "model", "modelName", "workspaceName", "updatedAt", "activity", "lastReplyAt", "replyReadAt", "status" })
                         if (row.has(key)) summary.put(key, row.get(key));
                     summary.put("backgroundTaskCount", RemoteWorkStatus.backgroundCount(row));
                     selected.put(summary);
@@ -314,7 +314,7 @@ final class RemoteWorkbenchSync implements AutoCloseable {
     static boolean active(JSONObject row) {
         String activity = row.optString("activity");
         return activity.equals("running") || activity.equals("permission") || activity.equals("question")
-            || RemoteWorkStatus.backgroundCount(row) > 0;
+            || activity.equals("failed") || RemoteWorkStatus.failed(row) || RemoteWorkStatus.backgroundCount(row) > 0;
     }
     private static void cancel(RemoteApi api) {
         if (api == null) return;

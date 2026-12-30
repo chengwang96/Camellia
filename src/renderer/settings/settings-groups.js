@@ -8,57 +8,50 @@
   const get = id => document.getElementById(id);
   const groupCopy = {
     generalPage: {
-      appearance: ['Look and feel', 'Language, theme, and interface motion.'],
-      interface: ['Conversation and interface', 'How conversations are sized, navigated, and displayed.'],
-      'conversation-handoff': ['Conversation handoff', 'Defaults for continuing a conversation across engines.'],
-      'quota-refresh': ['Balance refresh', 'Control subscription and quota updates.'],
-      'workspace-tools': ['Workspace tools', 'Editor and Python paths used by workspace features.'],
-      'shared-resources': ['Shared resources', 'Memory folders and skills available to every engine.'],
-      'background-routing': ['Background behavior', 'Startup resources and routing behavior that stay active in the background.'],
-      'local-data': ['Local data', 'Data folder controls from older installations.'],
-      'data-transfer': ['Data transfer', 'Export or import settings and conversations.'],
-      version: ['About', 'Application version.'],
+      appearance: 'Look and feel',
+      interface: 'Conversation and interface',
+      'conversation-handoff': 'Conversation handoff',
+      'quota-refresh': 'Balance refresh',
+      'workspace-tools': 'Workspace tools',
+      'shared-resources': 'Shared resources',
+      'background-routing': 'Background behavior',
+      'local-data': 'Local data',
+      'data-transfer': 'Data transfer',
+      version: 'About',
     },
     dataPage: {
-      'local-data': ['Local data', 'Open or relocate the folder that stores Camellia data.'],
-      storage: ['Storage cleanup', 'Clean up unused local files and merge duplicate plugin caches.'],
-      'data-transfer': ['Transfer to another installation', 'Export a package or import one into this installation.'],
-      diagnostics: ['Diagnostics', 'Optional logs for troubleshooting without conversation content.'],
+      'local-data': 'Local data',
+      storage: 'Storage cleanup',
+      'data-transfer': 'Transfer to another installation',
+      diagnostics: 'Diagnostics',
     },
     enginesPage: {
-      'engine-installation': ['Installation', 'Runtime version, update status, and executable path.'],
-      'engine-configuration': ['Engine behavior', 'Accounts, defaults, and advanced configuration.'],
+      'engine-installation': 'Installation',
+      'engine-configuration': 'Engine behavior',
     },
     modelsPage: {
-      'quick-switch': ['Quick-switch defaults', 'The model and reasoning level used when you double-click the composer model menu.'],
-      'model-sessions': ['Model sessions', 'How long loaded sessions stay ready and how many each engine keeps.'],
+      'quick-switch': 'Quick-switch defaults',
+      'model-sessions': 'Model sessions',
     },
     engineCommon: {
-      permissions: ['Permissions', 'Approval and sandbox behavior.'],
-      'model-behavior': ['Model behavior', 'Reasoning, context, and model-specific options.'],
-      responses: ['Responses', 'Language, output style, and instructions.'],
-      'tasks-and-tools': ['Tasks and tools', 'Concurrency, retries, and available tools.'],
-      'session-history': ['Session history', 'Retention and cleanup for session data.'],
-      'usage-statistics': ['Usage statistics', 'Optional telemetry and usage reporting.'],
-      'workbench-sessions': ['Session directory', 'Default folder for standalone sessions.'],
-      'engine-preferences': ['Other preferences', 'Additional options for this engine.'],
+      permissions: 'Permissions',
+      'model-behavior': 'Model behavior',
+      responses: 'Responses',
+      'tasks-and-tools': 'Tasks and tools',
+      'session-history': 'Session history',
+      'usage-statistics': 'Usage statistics',
+      'workbench-sessions': 'Session directory',
+      'engine-preferences': 'Other preferences',
     },
   };
   function translateGroupHeadings(root = document) {
     root.querySelectorAll('.settings-group-heading').forEach(heading => {
       const title = heading.querySelector('[data-settings-group-title]');
-      const description = heading.querySelector('[data-settings-group-description]');
       if (title) {
         const original = title.dataset.settingsGroupTitle;
         title.textContent = title.dataset.settingsGroupTitle;
         title.dataset.i18nSource = original;
         title.dataset.i18n = '';
-      }
-      if (description) {
-        description.textContent = description.dataset.settingsGroupDescription;
-        description.dataset.i18nSource = description.dataset.settingsGroupDescription;
-        description.dataset.i18n = '';
-        description.hidden = !description.dataset.settingsGroupDescription;
       }
     });
   }
@@ -69,15 +62,11 @@
     if (!heading) {
       heading = document.createElement('header');
       heading.className = 'settings-group-heading';
-      heading.innerHTML = '<h2 data-settings-group-title></h2><p class="hint" data-settings-group-description></p>';
+      heading.innerHTML = '<h2 data-settings-group-title></h2>';
       const title = heading.querySelector('[data-settings-group-title]');
-      const description = heading.querySelector('[data-settings-group-description]');
-      title.dataset.settingsGroupTitle = copy[0];
-      title.dataset.i18nSource = copy[0];
-      description.dataset.settingsGroupDescription = copy[1];
-      description.dataset.i18nSource = copy[1];
+      title.dataset.settingsGroupTitle = copy;
+      title.dataset.i18nSource = copy;
       title.textContent = '';
-      description.textContent = '';
       section.prepend(heading);
     }
     translateGroupHeadings(section);

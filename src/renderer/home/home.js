@@ -33,8 +33,10 @@ function relativeTime(ms) {
 function stateLabel(row) {
   if (row.activity === 'permission') return { label: t('Needs approval'), tone: 'attention' };
   if (row.activity === 'question') return { label: t('Needs input'), tone: 'attention' };
-  if (row.activity) return { label: t('Running'), tone: 'running' };
-  if (row.backgroundTaskCount) return { label: t('Background tasks'), tone: 'running' };
+  if (row.activity === 'running') return { label: t('Running'), tone: 'running' };
+  if (row.failed) return { label: t('Needs attention'), tone: 'error', detail: row.status?.error };
+  if (row.backgroundTaskCount) return { label: t(row.backgroundUnknown ? 'Background status unknown' : 'Background tasks'),
+    tone: row.backgroundUnknown ? 'attention' : 'running' };
   if (row.unread) return { label: t('Unread reply'), tone: 'unread' };
   return null;
 }
@@ -52,8 +54,11 @@ function sessionCard(row, running) {
     + (brand ? '<img src="../../../assets/brands/' + esc(brand.logo) + '" alt="">' : esc((row.engine || '?').slice(0, 1).toUpperCase()))
     + '</span><span class="session-copy"><span class="session-title">' + esc(row.title || t('(Empty session)')) + '</span>'
     + '<span class="session-meta">' + meta + '</span></span>'
-    + (state ? '<span class="session-state is-' + state.tone + '">' + esc(state.label) + '</span>' : '')
+    + (state ? '<span class="session-state is-' + state.tone + '"' + (state.detail
+      ? ' title="' + esc(state.detail) + '" aria-label="' + esc(state.label + ': ' + state.detail) + '"' : '')
+      + '>' + esc(state.label) + '</span>' : '')
     + '<span class="session-time">' + esc(relativeTime(row.updatedAt)) + '</span>';
+  if (state?.detail) button.title = state.detail;
   button.addEventListener('click', () => openConversation(row));
   return button;
 }
@@ -65,6 +70,9 @@ function renderOverview() {
   document.getElementById('activeCount').hidden = !active.length;
   document.getElementById('recentCount').hidden = !recent.length;
   document.getElementById('activeCount').textContent = String(active.length);
+  document.getElementById('workHeadingLabel').textContent =
+    t(active.some(row => row.failed && !['running', 'permission', 'question'].includes(row.activity))
+      ? 'Needs attention' : 'Running');
   document.getElementById('recentCount').textContent = String(overview.total || recent.length);
   // Before the first response, an empty view means "not loaded yet", not
   // "no conversations". Keep the skeleton in place so Home never flashes the
@@ -106,6 +114,9 @@ function openConversation(row) {
   const request = window.dshDesktop.conversationSwitch({
     engine: row.engine, sessionId: row.id, navigate: true,
   });
+  if (row.failed) void window.dshDesktop.conversationCommand({
+    engine: row.engine, action: 'mark-reply-handled', payload: { id: row.id },
+  }).then(() => void refreshOverview());
   request.then(result => { if (!result?.ok) throw new Error(result?.error); })
     .catch(error => { status.textContent = error.message; status.className = 'error'; });
 }

@@ -550,8 +550,13 @@ class RemoteCommands {
       return { ok: true, state: 'accepted' };
     }
     const active = manager.recovering.get(id) || manager.active.get(id);
+    if (payload.action === 'stop') {
+      if (!Number.isSafeInteger(payload.runId)) fail(409, 'This run is no longer active');
+      if (!active || active.facade.gen > payload.runId) return { ok: true, state: 'accepted' };
+      if (active.facade.gen < payload.runId) fail(409, 'This run is no longer active');
+      return manager.cancel({ sessionId: id, runId: payload.runId });
+    }
     if (!Number.isSafeInteger(payload.runId) || !active || active.facade.gen !== payload.runId || active.cancelled) fail(409, 'This run is no longer active');
-    if (payload.action === 'stop') return manager.cancel({ sessionId: id, runId: payload.runId });
     const event = active.permissions.get(payload.approvalId);
     if (!event) fail(409, 'This request is no longer active');
     const response = answer(event, payload);

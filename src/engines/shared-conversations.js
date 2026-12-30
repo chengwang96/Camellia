@@ -45,6 +45,7 @@ const { retainEvent, isStreamingToolEvent, replaceToolSnapshot } = require('./to
 const { appendText } = require('../shared/file-open');
 const { compactHistoryInWorker } = require('./history-compaction-worker');
 const { fullAccess } = require('./permission-levels');
+const { failedStatus, resolveStatus, replyState } = require('../shared/chat-status');
 
 const ENGINES = ['claude', 'codex', 'dsh', 'kimi', 'antigravity', 'grok'];
 const SESSION_STATS_ENGINES = new Set(['dsh', 'kimi']);
@@ -340,6 +341,7 @@ class SharedConversations {
     this.visualizeEnabled = visualize !== false;
     this.visualize = createVisualizeStore({ dir: path.join(dir, 'visualize'), log });
     const onLoadError = error => this.recordLoadError(error);
+    this.initialLoad = true;
     this.tasks = new ScheduledTasks({ file: path.join(dir, 'tasks', 'state.json'), log,
       onLoadError,
       busy: task => this.taskWaitReason(task.sessionId),
@@ -372,10 +374,18 @@ class SharedConversations {
       if (LEGACY_ENGINES.has(item.origin)) { this.legacyConversations.set(item.id, item); continue; }
       try {
         let changed = false;
+        // A record saved by an older build predates the explicit reply status.
+        // Keep a recovered error visible until a later successful turn clears it.
+        item.status = resolveStatus(item.status);
+        if (!item.status && item.interrupted && item.pending == null) {
+          item.status = { ...failedStatus('', item.currentEngine), at: item.updatedAt || 0 };
+          changed = true;
+        }
         for (const entry of item.controlSends || []) {
           if (!['starting', 'running'].includes(entry.state)) continue;
           entry.state = 'interrupted'; entry.error = 'Application restarted before this request completed';
           item.interrupted = true;
+          item.status = { ...failedStatus(entry.error, item.currentEngine), at: item.updatedAt || 0 };
           changed = true;
         }
         if (item.pending) { item.interrupted = true; item.pending = null; changed = true; }
@@ -388,6 +398,7 @@ class SharedConversations {
       this.clock = Math.max(this.clock, item.updatedAt || 0);
       this.items.set(item.id, item);
     }
+    this.initialLoad = false;
     this.rebuildCodexLinkIndex();
     this.history = {
       list: async () => [...this.items.values()].filter(c => !c.internal).map(c => ({ id: c.id, file: this.file(c.id), mtimeMs: c.updatedAt })),
@@ -427,6 +438,17 @@ class SharedConversations {
   recordLoadError(error) {
     this.recoveryWarnings.push({ error: error.message, backupFile: error.backupFile });
     this.log('Saved data recovery: ' + error.message);
+    // A history file or its index can be unreadable while the conversation
+    // record itself is intact. Mark the affected records so Home shows that
+    // data needs attention instead of presenting them as idle.
+    if (this.initialLoad && this.items?.size) {
+      const message = 'Saved conversation data could not be read: ' + error.message;
+      for (const conversation of this.items.values()) {
+        if (replyState(conversation.status) === 'failed') continue;
+        conversation.status = failedStatus(message, conversation.currentEngine);
+        try { this.save(conversation); } catch (failure) { this.log('Status save failed: ' + failure.message); }
+      }
+    }
   }
   goalFor(id) {
     this.get(id);
@@ -1093,6 +1115,19 @@ class SharedConversations {
     }
     return { ok: true, replyReadAt };
   }
+  // A status is cleared only by a new message or a successful turn. Opening
+  // an older reply must not hide a provider failure the person still needs to
+  // resolve (for example an exhausted subscription).
+  markReplyHandled(id) {
+    const conversation = this.get(id);
+    if (replyState(conversation.status) !== 'failed') return { ok: true, handled: false };
+    conversation.status = { ...resolveStatus(conversation.status), state: 'recovered', at: Date.now(),
+      engine: conversation.currentEngine };
+    this.save(conversation);
+    this.onEvent({ type: 'conversation:status', session_id: id, status: conversation.status });
+    this.publishActivity(id);
+    return { ok: true, handled: true, status: conversation.status };
+  }
   // Usage is persisted per user request. Runs are keyed so a replayed result
   // overwrites its own record, and child samples are keyed by native task and
   // run so status updates cannot count the same child twice.
@@ -1679,7 +1714,8 @@ class SharedConversations {
       return { ...s, origin: conversation.origin, showOrigin: prefs.showOrigin, currentEngine: conversation.currentEngine,
         imported: Boolean(conversation.importThreadId || conversation.codexSyncLink?.threadId),
         codexSync: conversation.codexSyncLink || conversation.importThreadId ? 'sync' : null,
-        activity: this.activity(s.id), backgroundWork: this.backgroundStatus(s.id), lastReplyAt: conversation.lastReplyAt || 0, replyReadAt: conversation.replyReadAt || 0 };
+        activity: this.activity(s.id), backgroundWork: this.backgroundStatus(s.id), lastReplyAt: conversation.lastReplyAt || 0,
+        replyReadAt: conversation.replyReadAt || 0, ...(conversation.status ? { status: conversation.status } : {}) };
     }) };
   }
   load(engine, id, pageOptions) {
@@ -3010,6 +3046,9 @@ class SharedConversations {
     const result = { type: 'result', subtype: 'error', is_error: true, result: message,
       session_id: c.id, engine, runId: a.facade.gen, userSeq: a.userSeq, eventSeq: ++a.eventSeq };
     c.pending = null; c.interrupted = true;
+    // The terminal result below is also delivered through `capture`; record
+    // the failure here so a persistence error is still visible after restart.
+    c.status = failedStatus(message, engine);
     a.cancelled = true; a.finished = true; a.facade.running = false;
     for (const abort of a.webCalls || []) abort.abort();
     if (this.active.get(a.activeKey || c.id) === a) this.active.delete(a.activeKey || c.id);
@@ -3410,7 +3449,16 @@ class SharedConversations {
       if (!a.internal && !a.ephemeral) out.composerMetrics = this.composerMetricsView(c);
       c.pending = null; c.updatedAt = this.stamp();
       if (!a.ephemeral) c.interrupted = Boolean(event.is_error || event.subtype === 'stopped');
-      if (!a.internal && !c.interrupted) c.lastReplyAt = c.updatedAt;
+      if (!a.internal && !c.interrupted) {
+        c.lastReplyAt = c.updatedAt;
+        c.status = { ...failedStatus('', engine), state: 'recovered', at: c.updatedAt };
+      }
+      // A provider or protocol failure is not an unread reply: the user must
+      // act on it. Keep the reason with the conversation so Home and the phone
+      // can show it after the engine process has exited.
+      if (!a.internal && event.is_error) {
+        c.status = failedStatus(String(event.result || text || 'The response failed.'), engine);
+      }
       // An acknowledged Codex interruption retains its native thread. Advancing
       // this cursor prevents the next question from replaying hours of tool
       // output that the native context already contains. Process loss or a stop
@@ -5183,6 +5231,7 @@ class SharedConversations {
         return { ok: true, sessionId: draftId };
       }
       case 'mark-reply-read': return this.markReplyRead(payload.id, payload.at);
+      case 'mark-reply-handled': return this.markReplyHandled(payload.id);
       case 'fork-session': {
         const source = this.get(payload.sessionId), child = this.fork(engine, payload);
         await this.prepareNativeFork(source, child);

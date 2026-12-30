@@ -68,6 +68,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     $('sessionList').querySelectorAll('[data-sid]').forEach(item => {
       if (item.dataset.sid !== id) return;
       item.classList.remove('unread');
+      item.dataset.status = '';
       if (session) updateDraftStatus(item, session);
     });
   }
@@ -104,15 +105,18 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     const folder = session?.cwd || session?.workspacePath
       || workspaces.find(workspace => workspace.id === workspaceId)?.path || '';
     const activity = session?.activity;
-    const background = !activity && Boolean(session?.backgroundWork?.tasks?.length);
+    const failed = session?.status?.version === 1 && session.status.state === 'failed'
+      && !['running', 'permission', 'question'].includes(activity);
+    const background = !failed && !activity && Boolean(session?.backgroundWork?.tasks?.length);
     const uncertain = background && session.backgroundWork.tasks.some(task => task.status === 'unknown');
     const unread = Boolean(session?.unread);
     const draft = sessionHasDraft(session);
     const parts = [];
     let tone = '';
-    if (activity === 'permission') { parts.push(t('Needs approval')); tone = 'attention'; }
+    if (failed) { parts.push(t('Needs attention')); tone = 'error'; }
+    else if (activity === 'permission') { parts.push(t('Needs approval')); tone = 'attention'; }
     else if (activity === 'question') { parts.push(t('Needs input')); tone = 'attention'; }
-    else if (activity) { parts.push(t('Running')); tone = 'busy'; }
+    else if (activity === 'running') { parts.push(t('Running')); tone = 'busy'; }
     else if (uncertain) { parts.push(t('Background status unknown')); tone = 'attention'; }
     else if (background) { parts.push(t('Background tasks')); tone = 'busy'; }
     else if (unread) { parts.push(t('Unread reply')); tone = 'unread'; }
@@ -146,6 +150,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
       const state = document.createElement('span');
       state.className = 'session-hint-state is-' + tone;
       state.textContent = status;
+      if (failed && session.status.error) state.title = session.status.error;
       head.append(state);
     }
     card.append(head);
@@ -370,15 +375,18 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
   function updateDraftStatus(item, session) {
     const t = value => window.CamelliaI18n?.t?.(value) || value;
     const activity = session?.activity;
-    const background = !activity && Boolean(session?.backgroundWork?.tasks?.length);
+    const failed = session?.status?.version === 1 && session.status.state === 'failed'
+      && !['running', 'permission', 'question'].includes(activity);
+    const background = !failed && !activity && Boolean(session?.backgroundWork?.tasks?.length);
     const uncertain = background && session.backgroundWork.tasks.some(task => task.status === 'unknown');
     const unread = Boolean(session?.unread);
     const draft = sessionHasDraft(session);
     const parts = [];
     let tone = '';
-    if (activity === 'permission') { parts.push(t('Needs approval')); tone = 'attention'; }
+    if (failed) { parts.push(t('Needs attention')); tone = 'error'; }
+    else if (activity === 'permission') { parts.push(t('Needs approval')); tone = 'attention'; }
     else if (activity === 'question') { parts.push(t('Needs input')); tone = 'attention'; }
-    else if (activity) { parts.push(t('Running')); tone = 'busy'; }
+    else if (activity === 'running') { parts.push(t('Running')); tone = 'busy'; }
     else if (uncertain) { parts.push(t('Background status unknown')); tone = 'attention'; }
     else if (background) { parts.push(t('Background tasks')); tone = 'busy'; }
     else if (unread) { parts.push(t('Unread reply')); tone = 'unread'; }
@@ -387,6 +395,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     if (session?.pinned) parts.push(t('Pinned'));
     const status = item.querySelector('.session-item-time');
     status.textContent = parts.join(' · ') || (session ? t(relTime(session.mtimeMs)) : t('Now'));
+    status.title = failed && session.status.error ? session.status.error : '';
     status.classList.toggle('is-unread', tone === 'unread');
     status.classList.toggle('is-draft', tone === 'draft');
   }
@@ -427,6 +436,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     const uncertain = background && s.backgroundWork.tasks.some(task => task.status === 'unknown');
     item.dataset.activity = activity || '';
     item.dataset.background = uncertain ? 'unknown' : background ? 'running' : '';
+    item.dataset.status = s?.status?.version === 1 && s.status.state === 'failed' ? 'failed' : '';
     updateDraftStatus(item, s);
     const open = () => {
       const wrongHarness = Boolean(s?.currentEngine && s.currentEngine !== harnessId);

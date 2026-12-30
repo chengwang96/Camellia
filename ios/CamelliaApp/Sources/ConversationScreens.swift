@@ -853,18 +853,19 @@ struct ConversationRowView: View {
         case .running: parts.append(model.usesChinese ? "运行中" : "Running")
         case .permission: parts.append(model.usesChinese ? "等待确认" : "Needs approval")
         case .question: parts.append(model.usesChinese ? "等待回答" : "Needs input")
+        case .failed: parts.append(model.usesChinese ? "需处理" : "Needs attention")
         case nil:
             // Work that outlives its reply is the only sign a row is busy while
             // the desktop is not replying. Android draws the same word here;
             // the desktop puts it where the row's clock would be.
-            if conversation.backgroundWork != nil {
-                parts.append(conversation.backgroundWork?.statusUnknown == true
+            if conversation.backgroundCount > 0 {
+                parts.append(conversation.backgroundStatusUnknown
                     ? (model.usesChinese ? "后台状态未知" : "Background status unknown")
                     : (model.usesChinese ? "后台任务" : "Background tasks"))
             }
         }
         if unread { parts.append(model.usesChinese ? "未读回复" : "Unread reply") }
-        else if conversation.activity == nil, conversation.backgroundWork == nil, model.hasDraft(conversation) {
+        else if conversation.activity == nil, conversation.backgroundCount == 0, model.hasDraft(conversation) {
             parts.append(model.usesChinese ? "草稿" : "Draft")
         }
         if conversation.pinned { parts.append(model.usesChinese ? "置顶" : "Pinned") }
@@ -879,9 +880,12 @@ struct ConversationRowView: View {
             return Palette.success
         case .permission, .question:
             return Palette.warning
+        case .failed:
+            return Palette.error
         case nil:
-            if let work = conversation.backgroundWork {
-                return work.statusUnknown ? Palette.warning : Palette.success
+            if conversation.isFailed { return Palette.error }
+            if conversation.backgroundCount > 0 {
+                return conversation.backgroundStatusUnknown ? Palette.warning : Palette.success
             }
             if unread { return Palette.accent }
             if model.hasDraft(conversation) { return Palette.error }
@@ -1392,6 +1396,10 @@ struct ConversationDetailView: View {
                 pendingFollow = true
                 model.open(conversation.id)
             }
+            model.failureHandled(conversation)
+        }
+        .onChange(of: model.openId) { value in
+            if value == conversation.id { model.failureHandled(conversation) }
         }
         .onDisappear {
             showAttachPanel = false

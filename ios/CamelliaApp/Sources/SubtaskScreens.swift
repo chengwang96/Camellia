@@ -14,35 +14,122 @@ struct SubtaskTurnCard: View {
     private var isExpanded: Binding<Bool> {
         Binding(get: { expanded ?? tasks.contains(where: \.active) }, set: { expanded = $0 })
     }
+    private var running: Int { tasks.filter(\.active).count }
+    private var attention: Int { tasks.filter(\.needsAttention).count }
+    private var completed: RemoteSubtask? { tasks.first { $0.status == "completed" } }
+    private var hint: String {
+        if running > 0 { return model.usesChinese ? "\(running) 个运行中" : "\(running) working" }
+        if attention > 0 { return model.usesChinese ? "待处理" : "Needs attention" }
+        if let completed = completed {
+            let line = completed.result.split(separator: "\n").first.map(String.init) ?? completed.result
+            if !line.isEmpty { return String(line.prefix(72)) }
+        }
+        return model.usesChinese ? "已完成" : "Completed"
+    }
     var body: some View {
-        DisclosureGroup(isExpanded: isExpanded) {
-            ForEach(Array(tasks.prefix(3)), id: \.identity) { task in
-                Button { onOpen(task.identity) } label: {
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack {
-                            Text(verbatim: task.title).lineLimit(1)
-                            Spacer()
-                            Text(subtaskStatus(task.status, chinese: model.usesChinese)).font(.caption).foregroundColor(Palette.muted)
+        VStack(alignment: .leading, spacing: 0) {
+            Button { expanded = !(expanded ?? tasks.contains(where: \.active)) } label: {
+                HStack(spacing: 10) {
+                    SubtaskMark()
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            Text(model.usesChinese ? "子任务" : "Subtasks")
+                                .font(.system(size: Palette.textNote, weight: .semibold))
+                            Text(String(tasks.count))
+                                .font(.system(size: Palette.textTiny))
+                                .foregroundColor(Palette.caption)
                         }
-                        Text(verbatim: task.progress).font(.caption).lineLimit(2).foregroundColor(Palette.muted)
-                    }.padding(.vertical, 8).contentShape(Rectangle())
-                }.buttonStyle(.plain)
-            }
-            Button(model.usesChinese ? "查看全部子任务" : "View all subtasks") { onOpen(nil) }
-                .frame(minHeight: 44)
-        } label: {
-            HStack {
-                Text(model.usesChinese ? "子任务 · \(tasks.count)" : "Subtasks · \(tasks.count)")
-                let attention = tasks.filter(\.needsAttention).count
-                if attention > 0 {
-                    Text(model.usesChinese ? "待处理 \(attention)" : "Needs attention \(attention)")
-                        .font(.caption).foregroundColor(Palette.accent)
+                        Text(verbatim: hint)
+                            .font(.system(size: Palette.textSmall))
+                            .foregroundColor(Palette.caption)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    if attention > 0 {
+                        Text(model.usesChinese ? "待处理 \(attention)" : "Needs attention \(attention)")
+                            .font(.system(size: Palette.textTiny))
+                            .foregroundColor(Palette.warning)
+                            .padding(.horizontal, 7).padding(.vertical, 2)
+                            .background(Capsule().fill(Palette.warning.opacity(0.1)))
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(Palette.faint)
+                        .rotationEffect(.degrees(isExpanded.wrappedValue ? 180 : 0))
                 }
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if isExpanded.wrappedValue {
+                Divider().overlay(Palette.cardBorder)
+                VStack(spacing: 0) {
+                    ForEach(tasks, id: \.identity) { task in
+                        Button { onOpen(task.identity) } label: {
+                            SubtaskCompactRow(task: task)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        if task.identity != tasks.last?.identity {
+                            Divider().overlay(Palette.cardBorder).padding(.horizontal, 10)
+                        }
+                    }
+                }.padding(6)
             }
         }
-        .padding(12).background(Palette.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .background(Palette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: Palette.groupRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Palette.groupRadius, style: .continuous)
+                .stroke(Palette.cardBorder, lineWidth: 1)
+        )
         .foregroundColor(Palette.ink)
+    }
+}
+
+private struct SubtaskMark: View {
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Palette.accent.opacity(0.1))
+            Circle().stroke(Palette.accent, lineWidth: 1.4).frame(width: 7, height: 7)
+                .offset(x: -3, y: 2)
+            Circle().stroke(Palette.accent.opacity(0.62), lineWidth: 1.4).frame(width: 7, height: 7)
+                .offset(x: 3, y: -2)
+        }.frame(width: 28, height: 28)
+    }
+}
+
+private struct SubtaskCompactRow: View {
+    @EnvironmentObject private var model: AppModel
+    let task: RemoteSubtask
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(verbatim: task.title)
+                    .font(.system(size: Palette.textNote, weight: .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                let state = subtaskStatus(task.status, chinese: model.usesChinese)
+                Text(verbatim: state)
+                    .font(.system(size: Palette.textTiny))
+                    .foregroundColor(task.needsAttention ? Palette.warning
+                                     : task.status == "failed" ? Palette.error
+                                     : task.active ? Palette.accent : Palette.caption)
+                    .lineLimit(1)
+            }
+            if !task.progress.isEmpty {
+                Text(verbatim: task.progress)
+                    .font(.system(size: Palette.textSmall))
+                    .foregroundColor(Palette.caption)
+                    .lineLimit(2)
+            }
+            Text(verbatim: task.engine.capitalized)
+                .font(.system(size: Palette.textTiny))
+                .foregroundColor(Palette.faint)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

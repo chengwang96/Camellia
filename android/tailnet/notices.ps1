@@ -5,7 +5,7 @@ try {
     if ($LASTEXITCODE) { throw 'Cannot list dependencies' }
     $entries = ('[' + ($modules -replace '}\s*\{', '},{') + ']') | ConvertFrom-Json
     $output = [System.Text.StringBuilder]::new()
-    [void]$output.AppendLine('Camellia embedded networking — third-party notices')
+    [void]$output.AppendLine('Camellia embedded networking ' + [char]0x2014 + ' third-party notices')
     [void]$output.AppendLine('Tailscale is a separate service. Camellia is not an official Tailscale application.')
     foreach ($entry in $entries) {
         if ($entry.Main -or -not $entry.Dir) { continue }

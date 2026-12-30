@@ -99,6 +99,24 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
   const engineName = engine => ({ codex: 'Codex', claude: 'Claude', kimi: 'Kimi', grok: 'Grok', antigravity: 'Antigravity', dsh: 'DSH' })[engine] || engine || '';
   const state = task => ['ready', 'starting', 'running', 'waiting', 'completed', 'failed', 'stopped', 'unavailable'].includes(task.status) ? task.status : 'unavailable';
   function stateBadge(task) { return el('span', 'work-state work-' + state(task), t(state(task))); }
+  function taskDuration(task) {
+    const started = Number(task.createdAt);
+    const finished = ['completed', 'failed', 'stopped'].includes(task.status);
+    const ended = finished ? Number(task.updatedAt) : Date.now();
+    if (!Number.isFinite(started) || !Number.isFinite(ended) || ended < started) return '';
+    const seconds = Math.max(0, Math.round((ended - started) / 1000));
+    if (seconds < 60) return seconds + 's';
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return minutes + 'm';
+    const hours = Math.floor(minutes / 60);
+    return hours + 'h' + (minutes % 60 ? ' ' + (minutes % 60) + 'm' : '');
+  }
+  function taskStatusLabel(task) {
+    const status = state(task);
+    const duration = taskDuration(task);
+    if (!duration) return t(status);
+    return t(status) + ' · ' + duration;
+  }
   function disclosure(label, key, open = true) {
     const node = el('details', 'work-group'); node.dataset.workDisclosure = key; node.open = detailExpanded.get(key) ?? open;
     const summary = el('summary', '', t(label)); summary.dataset.workFocus = 'section:' + key; node.append(summary);
@@ -302,17 +320,22 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
     }
     body.append(form);
   }
-  function taskRow(task) {
-    const row = button('', () => { selected = taskKey(task); setOpen(true); render(); }, 'work-task');
+  function taskRow(task, { compact = false } = {}) {
+    const row = button('', () => { selected = taskKey(task); setOpen(true); render(); }, 'work-task' + (compact ? ' is-compact' : ''));
     row.dataset.workFocus = 'task:' + taskKey(task);
     row.dataset.taskKey = taskKey(task);
     row.dataset.state = state(task);
-    const heading = el('span', 'work-task-heading'); heading.append(el('strong', '', task.title || t('Subtask')), stateBadge(task));
-    const preview = taskPreview(task);
-    row.append(heading, el('small', 'work-task-preview', preview || t('No progress reported yet')));
+    const heading = el('span', 'work-task-heading');
+    heading.append(el('strong', '', task.title || t('Subtask')));
     const meta = el('span', 'work-task-meta', engineName(task.engine));
-    if (task.approvals?.length) meta.append(el('span', 'work-attention', t('Needs attention')));
-    row.append(meta); return row;
+    if (compact) heading.append(el('span', 'work-task-inline-state', taskStatusLabel(task)));
+    const preview = taskPreview(task);
+    if (preview) heading.append(el('small', 'work-task-preview', preview));
+    const foot = el('span', 'work-task-foot');
+    foot.append(meta);
+    if (!compact) foot.append(el('span', 'work-task-status', taskStatusLabel(task)));
+    row.append(heading, foot);
+    return row;
   }
   function computerUseCard() {
     if (!computerUse) return null;
@@ -732,13 +755,15 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
     const users = new Map([...document.querySelectorAll('.msg-user')].map(node => [node.messageData?.seq, node]));
     const groups = new Map();
     for (const task of tasks) { const group = groups.get(task.userSeq) || []; group.push(task); groups.set(task.userSeq, group); }
+    const signatureFor = children => JSON.stringify([window.CamelliaI18n.language, children.map(task => [taskKey(task), task.status, task.title,
+      task.result, task.progress, task.goal, task.engine, task.approvals?.length || 0, task.createdAt,
+      ['completed', 'failed', 'stopped'].includes(task.status) ? task.updatedAt : 0])]);
     const seen = new Set(), changes = [], stale = [];
     for (const [seq, children] of groups) {
       const user = users.get(seq);
       if (!user) continue;
       seen.add(seq);
-      const signature = JSON.stringify(children.map(task => [taskKey(task), task.status, task.title,
-        task.result, task.progress, task.goal, task.engine, task.approvals?.length || 0]));
+      const signature = signatureFor(children);
       const current = renderedCards.get(seq);
       if (current?.node.isConnected && current.signature === signature && user.nextElementSibling === current.node) continue;
       changes.push({ seq, children, user, current, signature });
@@ -759,9 +784,27 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
         node = el('details', 'subtask-turn-card'); node.dataset.seq = seq;
         node.open = expanded.get(seq) ?? children.some(task => ['starting', 'running', 'waiting'].includes(task.status));
         const attention = children.filter(task => task.approvals?.length || task.status === 'waiting').length;
-        node.append(el('summary', '', `${t('Subtasks')} · ${children.length}${attention ? ' · ' + t('Needs attention') + ' ' + attention : ''}`));
-        for (const task of children) node.append(taskRow(task));
-        node.querySelector('summary').onclick = () => expanded.set(seq, !node.open);
+        const running = children.filter(task => ['starting', 'running'].includes(task.status)).length;
+        const completed = children.find(task => task.status === 'completed');
+        const hint = running ? t('{0} working').replace('{0}', String(running))
+          : attention ? t('Needs attention')
+            : completed ? (taskPreview(completed).split('\n').find(Boolean) || '').slice(0, 72)
+              : t('Completed');
+        const summary = el('summary', ''), lead = el('span', 'subtask-turn-lead');
+        const mark = el('span', 'subtask-turn-mark'); mark.setAttribute('aria-hidden', 'true');
+        mark.append(el('span'), el('span'));
+        const title = el('span', 'subtask-turn-copy');
+        const head = el('span', 'subtask-turn-title');
+        head.append(el('strong', '', t('Subtasks')), el('span', 'subtask-turn-count', String(children.length)));
+        title.append(head, el('span', 'subtask-turn-hint', hint));
+        lead.append(mark, title);
+        summary.append(lead);
+        if (attention) summary.append(el('span', 'subtask-turn-attention', t('Needs attention') + ' ' + attention));
+        summary.append(el('span', 'subtask-turn-chevron'));
+        const list = el('div', 'subtask-turn-list');
+        for (const task of children) list.append(taskRow(task, { compact: true }));
+        node.append(summary, list);
+        summary.onclick = () => expanded.set(seq, !node.open);
         if (current?.node.isConnected) current.node.replaceWith(node); else user.after(node);
       } else if (user.nextElementSibling !== node) user.after(node);
       renderedCards.set(seq, { node, signature });
@@ -797,7 +840,13 @@ window.createWorkPanel = ({ context, setStatus, openFilePreview, shouldFollow, g
     }
     for (const item of tasks) {
       const row = body.querySelector(`[data-task-key="${CSS.escape(taskKey(item))}"]`);
-      if (row) row.querySelector('.work-task-preview').textContent = taskPreview(item) || t('No progress reported yet');
+      if (row) {
+        let preview = row.querySelector('.work-task-preview');
+        const text = taskPreview(item);
+        if (!text) { preview?.remove(); continue; }
+        if (!preview) { preview = el('small', 'work-task-preview'); row.querySelector('.work-task-heading')?.append(preview); }
+        preview.textContent = text;
+      }
     }
     for (const entry of body.querySelectorAll('.work-computer-use-observation')) {
       const text = computerUse?.lastObservation?.snapshot || computerUse?.lastObservation?.text || '';

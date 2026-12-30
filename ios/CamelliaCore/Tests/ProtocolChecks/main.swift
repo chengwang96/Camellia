@@ -1323,6 +1323,18 @@ do {
     checkEqual(running.activity, .running, "known remote activity still shows its status")
     checkEqual(empty.activity, nil, "an explicit empty activity is idle like Android")
     checkEqual(future.activity, nil, "an unknown activity does not claim the chat is running")
+    let failed = RemoteConversation(JSONObject(dictionary: ["id": "failed", "activity": "failed",
+        "status": ["version": 1, "state": "failed", "error": "Usage limit reached"]]))
+    checkEqual(failed.activity, .failed, "a provider failure is its own terminal state")
+    checkEqual(failed.status?.int("version") ?? 0, 1, "a JSON status object keeps its numeric version")
+    check(failed.isFailed, "the failure remains visible after the live run exits")
+    checkEqual(failed.failureReason, "Usage limit reached", "and keeps the reason for the row")
+    let recoveredWithRun = RemoteConversation(JSONObject(dictionary: ["id": "rework",
+        "activity": "running", "status": ["version": 1, "state": "failed"]]))
+    check(!recoveredWithRun.isFailed, "a live turn wins over a stale terminal failure")
+    let recovered = RemoteConversation(JSONObject(dictionary: ["id": "recovered",
+        "status": ["version": 1, "state": "recovered", "error": "Usage limit reached"]]))
+    checkEqual(recovered.activity, nil, "a recovered status returns to idle")
 
     let missingName = RemoteConversation(JSONObject(dictionary: ["id": "missing", "workspaceId": "w1"]))
     let emptyName = RemoteConversation(JSONObject(dictionary: ["id": "empty-name", "workspaceId": "w1", "workspaceName": ""]))

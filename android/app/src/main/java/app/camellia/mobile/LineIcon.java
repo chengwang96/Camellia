@@ -19,6 +19,14 @@ final class LineIcon extends Drawable {
         paint.setStrokeWidth(1.55f); paint.setStrokeCap(Paint.Cap.SQUARE); paint.setStrokeJoin(Paint.Join.ROUND);
     }
 
+    // Only the leading icons in the settings list use rounded terminals.
+    static LineIcon settingsRow(String kind, int color) {
+        LineIcon icon = new LineIcon(kind, color);
+        icon.paint.setStrokeWidth(1.6f);
+        icon.paint.setStrokeCap(Paint.Cap.ROUND);
+        return icon;
+    }
+
     @Override public void draw(Canvas canvas) {
         canvas.save(); canvas.translate(getBounds().left, getBounds().top);
         canvas.scale(getBounds().width() / 24f, getBounds().height() / 24f);
@@ -111,6 +119,16 @@ final class LineIcon extends Drawable {
                 path.moveTo(12, 2); path.lineTo(21, 6); path.lineTo(20, 15); path.quadTo(18, 20, 12, 23);
                 path.quadTo(6, 20, 4, 15); path.lineTo(3, 6); path.close(); canvas.drawPath(path, paint);
                 canvas.drawLine(8, 12, 11, 15, paint); canvas.drawLine(11, 15, 16, 9, paint); break;
+            case "usage":
+                canvas.drawArc(3, 3, 21, 21, 135, 270, false, paint);
+                canvas.drawLine(12, 12, 16, 8, paint);
+                canvas.drawLine(8, 20, 16, 20, paint); break;
+            case "bell":
+                path.moveTo(6, 9); path.cubicTo(6, .6f, 18, .6f, 18, 9);
+                path.quadTo(18, 13, 20, 15.5f); path.quadTo(21, 17, 19, 17);
+                path.lineTo(5, 17); path.quadTo(3, 17, 4, 15.5f);
+                path.quadTo(6, 13, 6, 9); path.close(); canvas.drawPath(path, paint);
+                canvas.drawArc(9, 16, 15, 22, 45, 90, false, paint); break;
             case "wifi":
                 path.moveTo(3, 9); path.quadTo(12, 0, 21, 9);
                 path.moveTo(6.5f, 13); path.quadTo(12, 7, 17.5f, 13);
@@ -192,6 +210,14 @@ final class LineIcon extends Drawable {
                 path.moveTo(8.5f, 7); path.lineTo(10, 4); path.lineTo(14, 4); path.lineTo(15.5f, 7); canvas.drawPath(path, paint);
                 canvas.drawCircle(12, 13.5f, 4, paint); break;
             case "phone": canvas.drawRoundRect(6, 2, 18, 22, 3, 3, paint); canvas.drawLine(10, 18, 14, 18, paint); break;
+            case "sliders":
+                path.moveTo(4, 6); path.lineTo(6, 6); path.moveTo(10, 6); path.lineTo(20, 6);
+                path.moveTo(4, 12); path.lineTo(14, 12); path.moveTo(18, 12); path.lineTo(20, 12);
+                path.moveTo(4, 18); path.lineTo(8, 18); path.moveTo(12, 18); path.lineTo(20, 18);
+                canvas.drawPath(path, paint);
+                canvas.drawCircle(8, 6, 2.1f, paint);
+                canvas.drawCircle(16, 12, 2.1f, paint);
+                canvas.drawCircle(10, 18, 2.1f, paint); break;
             case "settings":
                 path.moveTo(4.5f, 7); path.lineTo(19.5f, 7);
                 path.moveTo(4.5f, 12); path.lineTo(19.5f, 12);

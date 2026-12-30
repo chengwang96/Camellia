@@ -76,6 +76,7 @@ struct HomeView: View {
                             systemImage: "desktopcomputer",
                             enabled: model.remoteReady,
                             busy: model.remoteEntryState == .connecting,
+                            problem: model.remoteEntryState == .failed,
                             action: onRemoteControl)
 
                         if model.remoteEntryState == .offline || model.remoteEntryState == .failed {
@@ -155,7 +156,7 @@ struct HomeView: View {
     }
 
     private func homeCard(title: String, detail: String, actionTitle: String,
-                          systemImage: String, enabled: Bool, busy: Bool,
+                          systemImage: String, enabled: Bool, busy: Bool, problem: Bool = false,
                           action: @escaping () -> Void) -> some View {
         Button(action: { if enabled { action() } }) {
             VStack(alignment: .leading, spacing: 0) {
@@ -180,7 +181,7 @@ struct HomeView: View {
                 HStack(spacing: 8) {
                     Text(LocalizedStringKey(actionTitle))
                         .font(.system(size: Palette.textInput))
-                        .foregroundColor(enabled ? Palette.accent : Palette.muted)
+                        .foregroundColor(problem ? Palette.error : enabled ? Palette.accent : Palette.muted)
                         .multilineTextAlignment(.leading)
                     Spacer(minLength: 8)
                     if busy {

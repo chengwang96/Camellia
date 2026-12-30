@@ -82,6 +82,25 @@ public class RemoteControlRecoveryTest extends RemoteFeedbackTest {
             assertEquals(8, ((JSONObject) get("lastLive")).getLong("runId"));
         });
     }
+    public void testLegacyStopRefusalDoesNotOpenTheGenericOperationDialog() throws Exception {
+        ui(() -> {
+            call("updateWorkStatus", new Class<?>[0]);
+            JSONObject stop = pending("stop", ID, true).put("runId", 7).put("instanceId", "server");
+            call("finishCommand", new Class<?>[]{JSONObject.class, JSONObject.class}, stop,
+                new JSONObject().put("ok", false).put("state", "failed").put("error", "This run is no longer active"));
+            assertNull(RemotePendingCommands.find((JSONObject) get("credentials"), stop.optString("requestId")));
+            String notice = ((android.widget.TextView) get("status")).getText().toString();
+            assertTrue(notice.contains("任务已停止") || notice.contains("The run is already stopped"));
+        });
+        getInstrumentation().waitForIdleSync();
+        assertFalse(hasDialogTitle("操作未确认成功") || hasDialogTitle("Operation not confirmed successful"));
+    }
+    private boolean hasDialogTitle(String title) throws Exception {
+        android.app.Dialog dialog = DialogWindows.focused(activity());
+        if (dialog == null || dialog.getWindow() == null) return false;
+        android.view.View heading = dialog.getWindow().getDecorView().findViewWithTag("camelliaDialogTitle");
+        return heading instanceof android.widget.TextView && title.contentEquals(((android.widget.TextView) heading).getText());
+    }
     public void testLateReceiptFromTheRetiredHostCannotReplaceTheCurrentRunOrPermission() throws Exception {
         ui(() -> {
             JSONObject stop = pending("stop", ID, true).put("runId", 7); set("instance", "new-host"); set("cursor", 8L);

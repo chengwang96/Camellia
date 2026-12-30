@@ -1,6 +1,10 @@
 # Camellia for Android
 
-The current Android client uses the fixed version name `1.3.0`, build 250. The Android version code advances independently for installability.
+The current Android client uses the fixed version name `1.3.0`, build 251. The Android version code advances independently for installability.
+
+Build 251 aligns local and SSH workspace creation with the workspace-type chooser: a folder or terminal header, one grouped form card with labeled inputs and examples, type-specific submit labels, and chooser rows that follow the app language. Selecting **Add SSH workspace** on a desktop without the `ssh-workspaces` capability now keeps the chooser open and shows the update instruction inline instead of closing it and writing only to the page status. Supported desktops open the SSH form directly, with the desktop-folder browser kept local-only; validation and pending-command recovery are unchanged.
+
+All 375 Android unit tests, Lint, and 13 `NavigationTest` emulator cases passed. The three creation states were rendered at 1080×2400 with 1.0× and 1.3× fonts, including scrolling to the SSH port and note at the larger scale. The desktop SSH capability/command test passed. The signed ARM64 package is `dist/android-1.3.0-build251-workspace-ui-20261230/Camellia-Android-1.3.0-arm64-v8a.apk` (23,158,750 bytes, SHA-256 `d3610bd422d10cf02ceb9b88cf0e4fa753e502ac6b923830d7cc2881da77ad47`). Physical-phone and real SSH-host acceptance remain pending.
 
 Build 250 separates the phone's workspace creation entry into **New local workspace** and **Add SSH workspace**. The local path keeps the existing desktop-folder browser. The SSH path collects host, port and an absolute Linux directory, then sends `kind/host/port/remotePath` through the authenticated remote command endpoint; desktop versions that do not advertise `ssh-workspaces` keep the chooser but refuse the SSH form with an update message. Workspace summaries include `kind` for SSH entries so the phone can show a terminal mark. Mobile unit tests and remote-access tests passed; instrumentation was compiled but not run on a physical device.
 

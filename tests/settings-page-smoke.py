@@ -643,8 +643,6 @@ with sync_playwright() as playwright:
         "els => els.map(el => el.dataset.settingsGroup)")
     assert groups == ["appearance", "interface", "conversation-handoff", "quota-refresh", "workspace-tools",
                       "shared-resources", "background-routing", "version"], groups
-    expect(page.locator('#pageSubtitle')).to_have_text(
-        'Language, appearance, conversations, tools, and shared resources.')
     assert page.locator('#generalPage > .settings-group .settings-group-heading h2').all_text_contents() == [
         'Look and feel', 'Conversation and interface', 'Conversation handoff', 'Balance refresh',
         'Workspace tools', 'Shared resources', 'Background behavior', 'About']
@@ -665,8 +663,6 @@ with sync_playwright() as playwright:
     page.locator('[data-view=data]').click()
     assert page.locator('#dataPage > .settings-group').evaluate_all(
         "els => els.map(el => el.dataset.settingsGroup)") == ['local-data', 'storage', 'data-transfer', 'diagnostics']
-    expect(page.locator('#pageSubtitle')).to_have_text(
-        'Inspect local storage, move or back up data, and manage diagnostics.')
     assert page.locator('#dataPage > .settings-group .settings-group-heading h2').all_text_contents() == [
         'Local data', 'Storage cleanup', 'Transfer to another installation', 'Diagnostics']
     # Unused-file cleanup and duplicate-cache merging share one storage group:
@@ -714,8 +710,6 @@ with sync_playwright() as playwright:
     # protected bulk actions instead of a bare list with one global delete.
     page.locator('[data-view=archived]').click()
     expect(page.locator('#pageTitle')).to_have_text('Archived')
-    expect(page.locator('#pageSubtitle')).to_have_text(
-        'Review, restore, or permanently delete archived conversations.')
     expect(page.locator('#archivedCount')).to_have_text('3')
     expect(page.locator('#archivedFilterAll')).to_have_text('3')
     expect(page.locator('#archivedFilterWeek')).to_have_text('2')
@@ -848,8 +842,6 @@ with sync_playwright() as playwright:
 
     page.locator('[data-view=engines]').click()
     expect(page.locator('#pageTitle')).to_have_text('Engine Settings')
-    expect(page.locator('#pageSubtitle')).to_have_text(
-        'Install runtimes and configure how each engine behaves.')
     expect(page.locator('.engine-tabs [data-engine]')).to_have_count(6)
     underlined_tabs['engines'] = page.locator('.engine-tabs').evaluate(read_tablist)
     assert underlined_tabs['subscriptions'] == underlined_tabs['providers'] == underlined_tabs['engines'], underlined_tabs

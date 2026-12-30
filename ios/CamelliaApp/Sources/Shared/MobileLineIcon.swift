@@ -23,7 +23,7 @@ private struct MobileIconPath: Shape {
     let name: String
     static let names: Set<String> = ["pencil", "edit", "checkmark.circle", "select", "pin",
         "arrow.triangle.branch", "branch", "trash", "delete", "key", "archivebox", "archive",
-        "sun.max", "appearance", "moon", "globe", "language", "slider.horizontal.3", "gearshape", "settings",
+        "sun.max", "appearance", "moon", "globe", "language", "slider.horizontal.3", "gearshape", "settings", "sliders", "usage", "bell",
         "chevron.left", "back", "chevron.right", "right", "chevron.down", "down", "xmark", "close",
         "magnifyingglass", "search", "folder", "checkmark", "check", "desktopcomputer", "computer",
         "copy", "share",
@@ -87,6 +87,25 @@ private struct MobileIconPath: Shape {
             }
         case "globe", "language":
             ellipse(3,3,18,18); ellipse(8,3,8,18); line([(3,12),(21,12)])
+        case "sliders":
+            line([(4,6),(6,6)]); line([(10,6),(20,6)])
+            line([(4,12),(14,12)]); line([(18,12),(20,12)])
+            line([(4,18),(8,18)]); line([(12,18),(20,18)])
+            ellipse(5.9,3.9,4.2,4.2); ellipse(13.9,9.9,4.2,4.2); ellipse(7.9,15.9,4.2,4.2)
+        case "usage":
+            p.addArc(center: CGPoint(x: 12, y: 12), radius: 9, startAngle: .degrees(45),
+                      endAngle: .degrees(315), clockwise: false)
+            line([(12,12),(16.8,7.2)])
+        case "bell":
+            p.move(to: CGPoint(x: 5, y: 17.5))
+            p.addLine(to: CGPoint(x: 7, y: 15.5)); p.addLine(to: CGPoint(x: 7.5, y: 13.5))
+            p.addLine(to: CGPoint(x: 7.5, y: 10))
+            p.addCurve(to: CGPoint(x: 16.5, y: 10),
+                       control1: CGPoint(x: 7.5, y: 3.5), control2: CGPoint(x: 16.5, y: 3.5))
+            p.addLine(to: CGPoint(x: 16.5, y: 13.5)); p.addLine(to: CGPoint(x: 17, y: 15.5))
+            p.addLine(to: CGPoint(x: 19, y: 17.5)); p.closeSubpath()
+            p.move(to: CGPoint(x: 10, y: 20.5))
+            p.addQuadCurve(to: CGPoint(x: 14, y: 20.5), control: CGPoint(x: 12, y: 21.8))
         case "slider.horizontal.3", "gearshape", "settings":
             line([(3,6),(21,6)]); line([(3,12),(21,12)]); line([(3,18),(21,18)])
             ellipse(6,4,4,4); ellipse(14,10,4,4); ellipse(8,16,4,4)

@@ -120,6 +120,8 @@ public final class MainActivity extends Activity {
     private LinearLayout workInline;
     private boolean canListQuery;
     private String capabilityAddress = "", capabilityToken = "", remoteListQuery = "";
+    private String creationCapabilityAddress = "", creationCapabilityToken = "";
+    private boolean knownCanCreate, knownCanCreateWorkspace, knownCanCreateSshWorkspace;
     private JSONObject remotePreparation;
     private Future<?> listRefreshJob;
     private JSONObject listRefreshSnapshot;
@@ -1935,6 +1937,7 @@ public final class MainActivity extends Activity {
                     JSONObject reply = replyRows.get(row.optString("id"));
                     for (String key : new String[] { "lastReplyAt", "replyReadAt" })
                         if (reply != null && reply.has(key)) summary.put(key, Math.max(summary.optLong(key), reply.optLong(key)));
+                    if (reply != null && reply.has("status")) summary.put("status", reply.opt("status"));
                     merged.add(summary.put("homeAddress", computer.optString("address"))
                         .put("homeComputerName", computerName(computer))
                         .put("homeFresh", homeSync.state(computer) == RemoteWorkbenchSync.State.LIVE));
@@ -1996,12 +1999,16 @@ public final class MainActivity extends Activity {
             items.add(new WorkbenchList.Item("running", "0", () -> homeRunningHeader(0)));
             items.add(new WorkbenchList.Item("activeEmpty", "", () -> text(tr("暂无进行中的任务", "No work in progress"), Palette.TEXT_BODY, muted))); return;
         }
+        boolean failure = false;
+        for (JSONObject row : active) if (RemoteWorkStatus.failed(row)) { failure = true; break; }
+        final boolean hasFailure = failure;
         if (tabletShell) active.sort(java.util.Comparator.comparingInt(row -> {
-            String activity = row.optString("activity"); return activity.equals("permission") || activity.equals("question") ? 0 : 1;
+            if (RemoteWorkStatus.failed(row)) return 0;
+            String activity = row.optString("activity"); return activity.equals("permission") || activity.equals("question") ? 1 : 2;
         }));
         if (active.isEmpty()) return;
         items.add(new WorkbenchList.Item("running", active.size() > 3 ? active.size() + ":" + homeRunningExpanded : "",
-            () -> homeRunningHeader(active.size())));
+            () -> homeRunningHeader(active.size(), hasFailure)));
         int count = tabletShell || homeRunningExpanded ? active.size() : Math.min(3, active.size());
         for (int index = 0; index < count; index++) {
             JSONObject conversation = active.get(index);
@@ -2011,13 +2018,16 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private View homeRunningHeader(int count) {
+    private View homeRunningHeader(int count) { return homeRunningHeader(count, false); }
+
+    private View homeRunningHeader(int count, boolean failure) {
         LinearLayout section = new LinearLayout(this);
         section.setTag("homeRunningSection");
         section.setGravity(Gravity.CENTER_VERTICAL);
         section.setPadding(0, dp(2), 0, dp(2));
         section.setMinimumHeight(dp(52));
-        TextView label = text(tabletShell ? tr("进行中", "Running") : tr("运行中", "Running"), Palette.TEXT_CARD, ink);
+        TextView label = text(failure ? tr("需处理", "Needs attention")
+            : tabletShell ? tr("进行中", "Running") : tr("运行中", "Running"), Palette.TEXT_CARD, ink);
         label.setTag("homeRunningTitle");
         label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         section.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
@@ -2367,19 +2377,19 @@ public final class MainActivity extends Activity {
         shell(tr("设置", "Settings"), "");
         SettingsStyle settingsStyle = new SettingsStyle(this);
         LinearLayout summary = settingsStyle.group(content, tr("账户与连接", "Account & connection"));
-        settingsStyle.row(summary, "key", tr("模型服务", "Model services"),
-            tr("API、订阅与 Key", "APIs & keys"), "settings:summaryModels", () -> openSettingsSection("providers"));
-        settingsStyle.row(summary, "archive", tr("额度与用量", "Quota & usage"),
-            tr("订阅与 API 用量", "Usage & APIs"), "settings:usage", () -> openAccountUsage(null));
+        settingsStyle.row(summary, "key", tr("模型服务", "Model services"), "",
+            "settings:summaryModels", () -> openSettingsSection("providers"));
+        settingsStyle.row(summary, "usage", tr("额度与用量", "Quota & usage"), "",
+            "settings:usage", () -> openAccountUsage(null));
         settingsStyle.row(summary, "phone", tr("手机访问", "Mobile access"), mobileAccessState(), "settings:network", this::showNetwork);
         settingsRowMobileAccess = (LinearLayout) summary.findViewWithTag("settings:network");
 
         LinearLayout application = settingsStyle.group(content, tr("应用与权限", "Application & permissions"));
-        settingsStyle.row(application, "settings", tr("通用与外观", "General & appearance"), "", "settings:general",
+        settingsStyle.row(application, "sliders", tr("通用与外观", "General & appearance"), "", "settings:general",
             () -> openSettingsSection("general"));
-        settingsStyle.row(application, "file", tr("阅读与显示", "Reading & display"),
-            tr("字号、代码与过程", "Text & code"), "settings:reading", () -> openSettingsSection("reading"));
-        settingsStyle.row(application, "settings", tr("通知控制", "Notifications"), "", "settings:notifications",
+        settingsStyle.row(application, "file", tr("阅读与显示", "Reading & display"), "",
+            "settings:reading", () -> openSettingsSection("reading"));
+        settingsStyle.row(application, "bell", tr("通知控制", "Notifications"), "", "settings:notifications",
             () -> openSettingsSection("notifications"));
         settingsStyle.row(application, "phone", tr("本机名称", "Phone name"), MobilePreferences.deviceName(this),
             "settings:deviceName", this::editDeviceName);
@@ -4492,7 +4502,8 @@ public final class MainActivity extends Activity {
         if (reuse) { shell("", ""); return; }
         if (!MobileLayout.useTabletRail(getResources().getConfiguration())) discardTabletConversationList();
         conversations.clear(); nextOffset = -1;
-        canCreate = false; canCreateWorkspace = false; canCreateSshWorkspace = false; canArchive = false; canManageConversations = false;
+        restoreCreationCapabilities();
+        canArchive = false; canManageConversations = false;
         canDiscussions = false;
         selectingConversations = false; selectedConversations.clear();
         availableWorkspaces = new JSONArray(); allowIndependent = false;
@@ -4898,7 +4909,7 @@ public final class MainActivity extends Activity {
             String title = group.optString("title"), id = group.optString("id");
             if (!query.isEmpty() && !title.toLowerCase(Locale.ROOT).contains(query)) continue;
             found = true; if (collapsed && query.isEmpty()) continue;
-            String indicator = group.optBoolean("active") ? tr("运行中", "Running") : "";
+            String indicator = group.optBoolean("failed") ? tr("需处理", "Needs attention") : "";
             if (group.optBoolean("pinned")) indicator += (indicator.isEmpty() ? "" : " · ") + tr("置顶", "Pinned");
             section.addView(new ConversationRow(this, chatStyle, false, title, indicator, "discussion:" + id, "discussionStatus:" + id,
                 () -> openDiscussion(id, false, false), () -> openDiscussion(id, false, true)));
@@ -5337,6 +5348,13 @@ public final class MainActivity extends Activity {
         canFork = canCreate && capabilities.contains("\"fork\"");
         canCreateWorkspace = info.optString("permission").equals("control") && capabilities.contains("\"create-workspace\"");
         canCreateSshWorkspace = capabilities.contains("\"ssh-workspaces\"");
+        if (info.length() > 0) {
+            creationCapabilityAddress = credentials.optString("address");
+            creationCapabilityToken = credentials.optString("token");
+            knownCanCreate = canCreate;
+            knownCanCreateWorkspace = canCreateWorkspace;
+            knownCanCreateSshWorkspace = canCreateSshWorkspace;
+        }
         canBrowseWorkspaceFolders = canCreateWorkspace && capabilities.contains("\"workspace-folder-browse\"");
         canImage = capabilities.contains("\"image\"");
         canMultiImage = capabilities.contains("\"multi-image\"");
@@ -5347,6 +5365,15 @@ public final class MainActivity extends Activity {
         canManageConversations = info.optString("permission").equals("control") && capabilities.contains("\"conversation-actions\"");
         listInstance = info.optString("instanceId"); allowIndependent = info.optBoolean("includeUnassigned");
         availableWorkspaces = info.optJSONArray("workspaces"); if (availableWorkspaces == null) availableWorkspaces = new JSONArray();
+    }
+
+    private void restoreCreationCapabilities() {
+        boolean samePairing = !creationCapabilityToken.isEmpty()
+            && creationCapabilityAddress.equals(credentials.optString("address"))
+            && creationCapabilityToken.equals(credentials.optString("token"));
+        canCreate = samePairing && knownCanCreate;
+        canCreateWorkspace = samePairing && knownCanCreateWorkspace;
+        canCreateSshWorkspace = samePairing && knownCanCreateSshWorkspace;
     }
 
     /**
@@ -5370,11 +5397,23 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
             createWorkspace(false);
         }, () -> {
-            dialog.dismiss();
-            if (canCreateSshWorkspace) createWorkspace(true);
-            else setStatusNotice(tr("这台电脑端的版本还不支持手机新建 SSH 工作区，请先升级并重启。",
-                "This desktop version cannot create SSH workspaces from the phone yet. Update and restart it first."));
-        }, "remoteNewLocalWorkspace", "remoteNewSshWorkspace");
+            if (canCreateSshWorkspace) {
+                dialog.dismiss();
+                createWorkspace(true);
+                return;
+            }
+            TextView feedback = panel.findViewWithTag("workspaceTypeFeedback");
+            if (feedback == null) {
+                feedback = text(tr("这台电脑端还不支持手机新建 SSH 工作区。请更新并重启电脑端，然后再试。",
+                    "This desktop cannot create SSH workspaces from the phone yet. Update and restart it, then try again."),
+                    Palette.TEXT_NOTE, muted);
+                feedback.setTag("workspaceTypeFeedback");
+                feedback.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+                panel.addView(feedback);
+            }
+            feedback.setVisibility(View.VISIBLE);
+            feedback.announceForAccessibility(feedback.getText());
+        }, "remoteNewLocalWorkspace", "remoteNewSshWorkspace", chinese);
         showComputerDialog(dialog);
     }
 
@@ -5393,31 +5432,42 @@ public final class MainActivity extends Activity {
             ssh ? tr("填写电脑上 OpenSSH 可连接的主机与 Linux 目录。密钥和主机验证留在电脑端。",
                 "Enter an OpenSSH host and Linux directory available on the computer. Keys and host verification stay on the desktop.")
                 : canBrowseWorkspaceFolders ? tr("选择电脑上的文件夹。名称会自动填入，也可以手动修改。", "Choose a folder on the computer. The name fills in automatically and can be edited.")
-                : tr("填写电脑上已存在文件夹的完整路径，不是手机路径。", "Enter the full path of an existing folder on the computer, not this phone."));
-        EditText name = input(panel, tr("工作区名称", "Workspace name"), "", android.text.InputType.TYPE_CLASS_TEXT);
-        name.setTag("remoteWorkspaceName"); name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(200)});
-        EditText folder = input(panel, ssh ? tr("远程目录", "Remote directory") : canBrowseWorkspaceFolders ? tr("电脑文件夹", "Computer folder") : tr("电脑文件夹绝对路径", "Absolute computer folder path"), "", android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        folder.setTag("remoteWorkspacePath"); folder.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(1024)});
+                : tr("填写电脑上已存在文件夹的完整路径，不是手机路径。", "Enter the full path of an existing folder on the computer, not this phone."),
+            ssh ? "terminal" : "folder");
+        SettingsStyle style = new SettingsStyle(this);
+        LinearLayout form = style.group(panel, tr("工作区信息", "Workspace details")); form.setTag("workspaceForm");
+        EditText name = style.field(form, tr("工作区名称", "Workspace name"),
+            tr("例如：研究工作", "e.g. Research"), "", android.text.InputType.TYPE_CLASS_TEXT, "remoteWorkspaceName");
+        name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(200)});
+        String folderLabel = ssh ? tr("远程目录", "Remote directory") : canBrowseWorkspaceFolders ? tr("电脑文件夹", "Computer folder") : tr("电脑文件夹绝对路径", "Absolute computer folder path");
+        String folderHint = ssh ? "/home/me/project" : canBrowseWorkspaceFolders
+            ? tr("从下方选择，或输入完整路径", "Choose below or enter a full path")
+            : tr("例如：/Users/me/Project 或 D:\\Code\\Project", "e.g. /Users/me/Project or D:\\Code\\Project");
+        EditText folder = style.field(form, folderLabel, folderHint, "",
+            android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, "remoteWorkspacePath");
+        folder.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(1024)});
         final EditText[] sshFields = new EditText[2];
         final SettingsField[] sshErrors = new SettingsField[2];
         if (ssh) {
-            sshFields[0] = input(panel, tr("SSH 主机", "SSH host"), "", android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-            sshFields[0].setTag("remoteSshHost"); sshFields[0].setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(255)});
+            sshFields[0] = style.field(form, tr("SSH 主机", "SSH host"), tr("user@host 或 SSH 配置别名", "user@host or SSH config alias"), "",
+                android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, "remoteSshHost");
+            sshFields[0].setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(255)});
             sshErrors[0] = (SettingsField) sshFields[0].getParent();
-            sshFields[1] = input(panel, tr("端口", "Port"), "22", android.text.InputType.TYPE_CLASS_NUMBER);
-            sshFields[1].setTag("remoteSshPort"); sshFields[1].setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(5)});
+            sshFields[1] = style.field(form, tr("端口", "Port"), "22", "22", android.text.InputType.TYPE_CLASS_NUMBER, "remoteSshPort");
+            sshFields[1].setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(5)});
             sshErrors[1] = (SettingsField) sshFields[1].getParent();
             TextView note = text(tr("使用 OpenSSH 配置、密钥和跳板机规则；不会从手机登录。", "Uses OpenSSH config, keys and jump-host rules. No login happens on this phone."), Palette.TEXT_NOTE, muted);
-            note.setPadding(0, dp(4), 0, dp(8)); panel.addView(note);
+            note.setPadding(0, dp(12), 0, dp(8)); panel.addView(note);
         }
-        if (canBrowseWorkspaceFolders) {
+        if (!ssh && canBrowseWorkspaceFolders) {
             LinearLayout browser = column(); browser.setTag("workspaceFolderBrowser");
             browser.setPadding(0, dp(2), 0, dp(2));
             browser.addView(text(tr("电脑文件夹", "Computer folder"), Palette.TEXT_SMALL, muted));
             panel.addView(browser, new LinearLayout.LayoutParams(-1, -2));
             browseWorkspaceFolders(name, folder, browser);
         }
-        android.app.Dialog dialog = createComputerDialog(panel, tr("创建", "Create"), tr("取消", "Cancel"));
+        android.app.Dialog dialog = createComputerDialog(panel,
+            ssh ? tr("添加 SSH 工作区", "Add SSH workspace") : tr("创建本地工作区", "Create local workspace"), tr("取消", "Cancel"));
         showComputerDialog(dialog);
         android.app.AlertDialog alert = (android.app.AlertDialog) dialog;
         Button submit = alert.getButton(android.app.AlertDialog.BUTTON_POSITIVE); submit.setTag("remoteWorkspaceCreate");
@@ -6361,6 +6411,7 @@ public final class MainActivity extends Activity {
         if (activity.equals("running")) return tr("运行中", "Running");
         if (activity.equals("permission")) return tr("等待确认", "Needs approval");
         if (activity.equals("question")) return tr("等待回答", "Needs input");
+        if (activity.equals("failed") || RemoteWorkStatus.failed(conversation)) return tr("需处理", "Needs attention");
         return RemoteWorkStatus.backgroundUnknown(conversation) ? tr("后台状态未知", "Background status unknown")
             : RemoteWorkStatus.backgroundCount(conversation) > 0 ? tr("后台任务", "Background tasks") : tr("空闲", "Idle");
     }
@@ -6368,7 +6419,9 @@ public final class MainActivity extends Activity {
     private String conversationStatusBase(JSONObject conversation, boolean unread, boolean draft) {
         String state = conversation.optString("activity");
         boolean working = state.equals("running") || state.equals("permission") || state.equals("question");
-        if (working || RemoteWorkStatus.backgroundCount(conversation) > 0) return activity(conversation);
+        if (working) return activity(conversation);
+        if (RemoteWorkStatus.failed(conversation)) return activity(conversation);
+        if (RemoteWorkStatus.backgroundCount(conversation) > 0) return activity(conversation);
         return draft && !unread ? tr("草稿", "Draft") : "";
     }
 
@@ -6378,7 +6431,7 @@ public final class MainActivity extends Activity {
         String state = conversation.optString("activity");
         if (state.equals("running")) return palette.success;
         if (state.equals("permission") || state.equals("question")) return palette.warning;
-        if (state.equals("failed") || state.equals("error")) return palette.error;
+        if (state.equals("failed") || state.equals("error") || RemoteWorkStatus.failed(conversation)) return palette.error;
         if (RemoteWorkStatus.backgroundCount(conversation) > 0)
             return RemoteWorkStatus.backgroundUnknown(conversation) ? palette.warning : palette.success;
         if (unread) return palette.accent;
@@ -6908,6 +6961,7 @@ public final class MainActivity extends Activity {
         renderAutomation(snapshot);
         if (foreground && snapshot.optJSONArray("messages") != null && snapshot.optJSONArray("messages").length() > 0) replies().markRead(credentials, conversation);
         syncReplyRead(conversation);
+        syncReplyHandled(conversation);
         renderApprovals(); updateControls();
         updateOlderControl();
         if (following && (!olderLoading || olderAutomatic)) positionMessages(Integer.MAX_VALUE);
@@ -6928,6 +6982,30 @@ public final class MainActivity extends Activity {
         String target = conversation.optString("id");
         RemoteReadSync.Request request = replyReadSync.observe(replyReadScope(target), reply, conversation.optLong("replyReadAt", 0));
         sendReplyRead(request, api, credentials.optString("token"), target, generation);
+    }
+
+    private void syncReplyHandled(JSONObject conversation) {
+        if (archivedConversation != null || !foreground || api == null || !RemoteWorkStatus.failed(conversation)) return;
+        String target = conversation.optString("id");
+        if (target.isEmpty() || !target.equals(conversationId)) return;
+        // The activity is derived live, so a stale snapshot between the
+        // acknowledgement and the next refresh must not send it again.
+        conversation.remove("status");
+        try { conversation.put("activity", ""); } catch (org.json.JSONException ignored) { }
+        int ticket = generation;
+        statusWorker.submit(() -> {
+            if (ticket != generation) return;
+            try {
+                JSONObject payload = command("mark-reply-handled").put("id", target);
+                JSONObject result = api.json("/v1/conversations/" + target + "/commands", credentials.optString("token"), payload);
+                if (!result.optBoolean("ok")) throw new java.io.IOException(result.optString("error", "Could not acknowledge the failure"));
+                deliver(ticket, () -> {
+                    if (!target.equals(conversationId)) return;
+                });
+            } catch (Exception ignored) {
+                // A repeated snapshot offers the same acknowledgement again.
+            }
+        });
     }
 
     private String replyReadScope(String target) {
@@ -11116,6 +11194,15 @@ public final class MainActivity extends Activity {
                     queueFeedback = tr("操作未完成：", "Not completed: ") + result.optString("error");
                     queueFeedbackError = true;
                     if (queueDialog != null && queueDialog.isShowing()) refreshQueueSheet();
+                } else if (payload.optString("action").startsWith("stop")
+                        && result.optString("error").contains("no longer active")) {
+                    // The run finished between the tap and this receipt. On an
+                    // older desktop the stop is already satisfied; report that
+                    // once in the status line rather than opening a second dialog.
+                    if (currentState && conversationId.equals(target)) {
+                        if (lastLive == null || lastLive.optLong("runId") == payload.optLong("runId")) lastLive = null;
+                        setStatusNotice(tr("任务已停止", "The run is already stopped"));
+                    }
                 } else new CamelliaDialog.Builder(this).setTitle(tr("操作未确认成功", "Operation not confirmed successful"))
                     .setMessage(tr("请先检查最新会话状态，再决定是否重新操作。", "Inspect the latest conversation before deciding whether to submit a new operation.") + "\n" + result.optString("error"))
                     .setPositiveButton(tr("知道了", "OK"), null).show();

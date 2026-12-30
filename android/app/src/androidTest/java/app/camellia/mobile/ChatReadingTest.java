@@ -90,6 +90,53 @@ public class ChatReadingTest extends InstrumentationTestCase {
         ui(() -> assertTrue(scroll.isFollowingOutput()));
     }
 
+    public void testReadingKeepsVisibleRowAnchoredWhenEarlierMediaExpands() throws Exception {
+        int[] before = new int[1];
+        int[] anchorIndex = {-1};
+        ui(() -> {
+            View footer = new View(activity);
+            content.addView(footer, new LinearLayout.LayoutParams(-1, Math.round(3000 * activity.getResources().getDisplayMetrics().density)));
+        });
+        settle();
+        ui(() -> {
+            int max = Math.max(0, content.getHeight() - scroll.getHeight());
+            int target = -1;
+            for (int index = 1; index < content.getChildCount(); index++) {
+                View child = content.getChildAt(index);
+                if (child.getHeight() > 0 && child.getTop() < max) {
+                    target = Math.min(max, child.getTop() + Math.max(1, child.getHeight() / 2));
+                    if (target < child.getTop() + child.getHeight()) break;
+                }
+            }
+            assertTrue("The fixture needs room to scroll into a message row", target > 0);
+            scroll.scrollTo(0, target);
+            before[0] = scroll.getScrollY();
+            for (int index = 0; index < content.getChildCount(); index++) {
+                View child = content.getChildAt(index);
+                if (child.getTop() <= before[0] && child.getTop() + child.getHeight() > before[0]) {
+                    anchorIndex[0] = index; break;
+                }
+            }
+            assertTrue("The fixture must start inside a visible message", anchorIndex[0] > 0);
+            scroll.readHistory();
+        });
+        settle();
+        int[] offset = new int[1];
+        ui(() -> {
+            View anchor = content.getChildAt(anchorIndex[0]);
+            offset[0] = anchor.getTop() - scroll.getScrollY();
+            content.getChildAt(0).getLayoutParams().height += Math.round(180 * activity.getResources().getDisplayMetrics().density);
+            content.getChildAt(0).requestLayout();
+        });
+        settle();
+        ui(() -> {
+            View anchor = content.getChildAt(anchorIndex[0]);
+            assertEquals("Media above the reader must preserve the same visible row offset", offset[0],
+                anchor.getTop() - scroll.getScrollY());
+            assertFalse(scroll.isFollowingOutput());
+        });
+    }
+
     public void testJumpToLatestControlFollowsDistanceFromEnd() throws Exception {
         ui(() -> {
             scroll.scrollTo(0, 0);

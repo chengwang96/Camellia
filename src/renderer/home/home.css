@@ -72,9 +72,18 @@ h1 { margin: 0 0 8px; font-size: 30px; line-height: 40px; font-weight: 500; lett
   flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 999px;
   font: var(--f-xxxs-11); white-space: nowrap; color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-muted);
 }
-.session-state.is-running { background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-state-business-primary); }
-.session-state.is-attention { background: light-dark(#fff7e6, #42331d); color: light-dark(#b45309, #fbbf24); }
-.session-state.is-unread { background: var(--dsw-alias-state-business-tertiary); color: var(--dsw-alias-state-business-primary); }
+.session-state.is-running {
+  background: color-mix(in srgb, var(--mobile-state-running) 12%, transparent); color: var(--mobile-state-running);
+}
+.session-state.is-attention {
+  background: color-mix(in srgb, var(--mobile-state-attention) 12%, transparent); color: var(--mobile-state-attention);
+}
+.session-state.is-error {
+  background: color-mix(in srgb, var(--mobile-state-error) 12%, transparent); color: var(--mobile-state-error);
+}
+.session-state.is-unread {
+  background: color-mix(in srgb, var(--mobile-state-unread) 12%, transparent); color: var(--mobile-state-unread);
+}
 .session-time { flex: none; min-width: 54px; text-align: right; font: var(--f-xxxs-11); color: var(--dsw-alias-label-caption); }
 .home-empty { margin: 4px 0 0; padding: 22px 18px; border: 1px dashed var(--dsw-alias-border-l2); border-radius: 16px; color: var(--dsw-alias-label-tertiary); }
 .home-engines { margin-bottom: 30px; }

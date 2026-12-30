@@ -7050,6 +7050,11 @@ let discussionVisible = false, discussionOpening = false, discussionSurface, dis
       if (!res.live && !await renderHistoryMessages(res.messages, res.historyPage, historyOptions)) return false;
       if (!res.live) {
         const last = res.messages.findLast(message => ['user', 'assistant'].includes(message.role));
+        const failedReply = last?.role === 'assistant' && last.runResult?.subtype === 'error'
+          && last.runResult.is_error !== false;
+        if (failedReply) void window.dshDesktop.conversationCommand({
+          engine: res.currentEngine || harnessId, action: 'mark-reply-handled', payload: { id },
+        });
         if (last?.role === 'assistant' && (!last.runResult || last.runResult.subtype === 'success'))
           offerTextChoice([...chat.querySelectorAll('.turn')].at(-1),
             answerText(last.outputBlocks?.filter(block => block.phase === 'final_answer').at(-1)?.text || last.text));

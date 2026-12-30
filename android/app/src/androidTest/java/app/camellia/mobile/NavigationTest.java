@@ -117,6 +117,21 @@ public class NavigationTest extends InstrumentationTestCase {
                 try {
                     invoke(activity, "stopNetwork"); invoke(activity, "chooseWorkspaceType"); assertNull(currentDialog(activity));
                     var update = MainActivity.class.getDeclaredMethod("updateCapabilities", JSONObject.class); update.setAccessible(true);
+                    update.invoke(activity, new JSONObject().put("permission", "control").put("capabilities", new org.json.JSONArray().put("create-workspace")));
+                    invoke(activity, "chooseWorkspaceType"); android.app.Dialog unsupported = currentDialog(activity); assertTrue(unsupported.isShowing());
+                    View unsupportedRoot = unsupported.getWindow().getDecorView();
+                    unsupportedRoot.findViewWithTag("remoteNewSshWorkspace").performClick();
+                    assertTrue(unsupported.isShowing());
+                    TextView upgrade = unsupportedRoot.findViewWithTag("workspaceTypeFeedback");
+                    assertEquals(View.VISIBLE, upgrade.getVisibility());
+                    assertNotNull(findText(unsupportedRoot, "This desktop cannot create SSH workspaces from the phone yet. Update and restart it, then try again.",
+                        "这台电脑端还不支持手机新建 SSH 工作区。请更新并重启电脑端，然后再试。"));
+                    boolean english = upgrade.getText().toString().startsWith("This desktop");
+                    assertTrue(unsupportedRoot.findViewWithTag("remoteNewLocalWorkspace").getContentDescription().toString()
+                        .startsWith(english ? "New local workspace" : "新建本地工作区"));
+                    assertTrue(unsupportedRoot.findViewWithTag("remoteNewSshWorkspace").getContentDescription().toString()
+                        .startsWith(english ? "Add SSH workspace" : "添加 SSH 工作区"));
+                    unsupported.dismiss();
                     update.invoke(activity, new JSONObject().put("permission", "control").put("capabilities", new org.json.JSONArray().put("create-workspace").put("ssh-workspaces")));
                     invoke(activity, "chooseWorkspaceType"); android.app.Dialog chooser = currentDialog(activity); assertTrue(chooser.isShowing());
                     View chooserRoot = chooser.getWindow().getDecorView();
@@ -125,19 +140,27 @@ public class NavigationTest extends InstrumentationTestCase {
                     chooserRoot.findViewWithTag("remoteNewLocalWorkspace").performClick();
                     android.app.Dialog dialog = currentDialog(activity); assertTrue(dialog.isShowing());
                     View root = dialog.getWindow().getDecorView();
+                    assertNotNull(root.findViewWithTag("workspaceForm"));
                     android.widget.EditText name = root.findViewWithTag("remoteWorkspaceName"), folder = root.findViewWithTag("remoteWorkspacePath");
+                    assertTrue("例如：研究工作".contentEquals(name.getHint()) || "e.g. Research".contentEquals(name.getHint()));
+                    assertTrue(name.getParent() instanceof SettingsField);
                     root.findViewWithTag("remoteWorkspaceCreate").performClick(); assertTrue(name.createAccessibilityNodeInfo().isContentInvalid()); assertNull(name.getError()); assertTrue(dialog.isShowing());
                     name.setText("Research"); assertFalse(name.createAccessibilityNodeInfo().isContentInvalid());
                     root.findViewWithTag("remoteWorkspaceCreate").performClick(); assertTrue(folder.createAccessibilityNodeInfo().isContentInvalid()); assertNull(folder.getError()); assertTrue(dialog.isShowing());
                     assertNotNull(findText(root, "Enter the full path of an existing folder on the computer, not this phone.", "填写电脑上已存在文件夹的完整路径，不是手机路径。"));
                     dialog.dismiss();
+                    update.invoke(activity, new JSONObject().put("permission", "control").put("capabilities", new org.json.JSONArray()
+                        .put("create-workspace").put("ssh-workspaces").put("workspace-folder-browse")));
                     invoke(activity, "chooseWorkspaceType"); chooser = currentDialog(activity);
                     chooser.getWindow().getDecorView().findViewWithTag("remoteNewSshWorkspace").performClick();
                     dialog = currentDialog(activity); assertTrue(dialog.isShowing());
                     root = dialog.getWindow().getDecorView();
+                    assertNotNull(root.findViewWithTag("workspaceForm"));
+                    assertNull(root.findViewWithTag("workspaceFolderBrowser"));
                     android.widget.EditText sshHost = root.findViewWithTag("remoteSshHost"), sshPort = root.findViewWithTag("remoteSshPort");
                     assertNotNull(sshHost); assertNotNull(sshPort);
                     name = root.findViewWithTag("remoteWorkspaceName"); folder = root.findViewWithTag("remoteWorkspacePath");
+                    assertEquals("/home/me/project", folder.getHint().toString());
                     name.setText("Remote research"); folder.setText("/data/project");
                     root.findViewWithTag("remoteWorkspaceCreate").performClick();
                     assertTrue(sshHost.createAccessibilityNodeInfo().isContentInvalid());
@@ -145,6 +168,55 @@ public class NavigationTest extends InstrumentationTestCase {
                 } catch (Exception error) { throw new AssertionError(error); }
             });
         } finally { getInstrumentation().runOnMainSync(activity::finish); }
+    }
+
+    public void testWorkspaceDialogVisuals() throws Exception {
+        Activity activity = getInstrumentation().startActivitySync(new Intent(getInstrumentation().getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try {
+            getInstrumentation().runOnMainSync(() -> {
+                try {
+                    invoke(activity, "stopNetwork");
+                    var update = MainActivity.class.getDeclaredMethod("updateCapabilities", JSONObject.class); update.setAccessible(true);
+                    update.invoke(activity, new JSONObject().put("permission", "control").put("capabilities", new org.json.JSONArray().put("create-workspace")));
+                    invoke(activity, "chooseWorkspaceType");
+                    currentDialog(activity).getWindow().getDecorView().findViewWithTag("remoteNewSshWorkspace").performClick();
+                } catch (Exception error) { throw new AssertionError(error); }
+            });
+            captureWorkspaceDialog(activity, "workspace-ssh-feedback.png");
+            getInstrumentation().runOnMainSync(() -> {
+                try {
+                    var update = MainActivity.class.getDeclaredMethod("updateCapabilities", JSONObject.class); update.setAccessible(true);
+                    update.invoke(activity, new JSONObject().put("permission", "control").put("capabilities", new org.json.JSONArray().put("create-workspace").put("ssh-workspaces")));
+                    invoke(activity, "chooseWorkspaceType");
+                    currentDialog(activity).getWindow().getDecorView().findViewWithTag("remoteNewLocalWorkspace").performClick();
+                } catch (Exception error) { throw new AssertionError(error); }
+            });
+            captureWorkspaceDialog(activity, "workspace-local.png");
+            getInstrumentation().runOnMainSync(() -> {
+                try {
+                    invoke(activity, "chooseWorkspaceType");
+                    currentDialog(activity).getWindow().getDecorView().findViewWithTag("remoteNewSshWorkspace").performClick();
+                } catch (Exception error) { throw new AssertionError(error); }
+            });
+            captureWorkspaceDialog(activity, "workspace-ssh.png");
+            getInstrumentation().runOnMainSync(() -> {
+                try {
+                    View body = currentDialog(activity).getWindow().getDecorView().findViewWithTag("camelliaDialogBody");
+                    ((android.widget.ScrollView) body.getParent()).fullScroll(View.FOCUS_DOWN);
+                } catch (Exception error) { throw new AssertionError(error); }
+            });
+            captureWorkspaceDialog(activity, "workspace-ssh-scrolled.png");
+        } finally { getInstrumentation().runOnMainSync(activity::finish); }
+    }
+
+    private void captureWorkspaceDialog(Activity activity, String name) throws Exception {
+        android.app.Dialog dialog = currentDialog(activity);
+        android.graphics.Bitmap screenshot = RenderedFrameFixture.screenshot(getInstrumentation(), dialog.getWindow().getDecorView());
+        java.io.File directory = new java.io.File(activity.getExternalFilesDir(null), "workspace-visuals");
+        assertTrue(directory.isDirectory() || directory.mkdirs());
+        try (var output = new java.io.FileOutputStream(new java.io.File(directory, name))) {
+            screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output);
+        } finally { screenshot.recycle(); }
     }
 
     public void testStyledRenameValidationCancelAndSave() throws Exception {

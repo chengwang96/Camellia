@@ -2198,7 +2198,6 @@ dialog > button { display: block; margin: 20px 0 0 auto; }
 
 .page-head-copy { min-width: 0; }
 .page-head-copy h1 { margin-bottom: 0; }
-.page-subtitle { max-width: 72ch; margin: 6px 0 0; color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 1.5; }
 
 .api-page {
   --api-blue: var(--settings-accent);
@@ -2935,7 +2934,6 @@ dialog > button { display: block; margin: 20px 0 0 auto; }
 }
 
 @media (max-width: 760px) {
-  .page-subtitle { font-size: 12.5px; }
   .api-quota-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .api-quota-metric { padding: 10px; }
   .api-quota-metric strong { font-size: 16px; }

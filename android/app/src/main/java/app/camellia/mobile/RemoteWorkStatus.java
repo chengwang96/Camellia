@@ -9,6 +9,19 @@ final class RemoteWorkStatus {
     private static String label(boolean zh, String chinese, String english) { return zh ? chinese : english; }
     private static int size(JSONArray value) { return value == null ? 0 : value.length(); }
 
+    private static String failure(JSONObject conversation) {
+        JSONObject status = conversation == null ? null : conversation.optJSONObject("status");
+        if (status == null || status.optInt("version") != 1 || !status.optString("state").equals("failed")) return "";
+        return status.optString("error", "").trim();
+    }
+
+    static boolean failed(JSONObject conversation) {
+        JSONObject status = conversation == null ? null : conversation.optJSONObject("status");
+        return status != null && status.optInt("version") == 1 && status.optString("state").equals("failed");
+    }
+
+    static String failureReason(JSONObject conversation) { return failure(conversation); }
+
     static String approval(JSONArray requests, boolean zh) {
         for (int i = 0; i < size(requests); i++) {
             JSONObject request = requests.optJSONObject(i);

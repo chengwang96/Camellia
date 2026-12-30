@@ -320,6 +320,9 @@ final class AppModel: ObservableObject {
     /// Which replies this phone has already shown, so the desktop's unread
     /// mark can be cleared once and not once per snapshot.
     private var readState = RemoteReadState()
+    /// A failure acknowledgement is sent once per open; a repeated detail
+    /// snapshot would otherwise re-post the same handled transition.
+    private var failureHandledIds: Set<String> = []
     /// Whether the app is on screen. A conversation nobody is looking at has
     /// not been read, so the cursor is not moved while backgrounded.
     private var foregrounded = true
@@ -1927,6 +1930,20 @@ final class AppModel: ObservableObject {
         return readState.unread(address: computer.address, token: token, conversation: conversation)
     }
 
+    /// The desktop has a terminal failure for this reply. Opening the
+    /// transcript acknowledges it without a new request from the user.
+    func failureHandled(_ conversation: RemoteConversation) {
+        guard conversation.isFailed, let session, let id = openId, id == conversation.id,
+              let computer = current, computer.isPaired, computer.token != nil,
+              !failureHandledIds.contains(id)
+        else { return }
+        let state = conversation.status?.text("state") ?? ""
+        guard state == "failed" || conversation.activity == .failed else { return }
+        failureHandledIds.insert(id)
+        let body: [String: Any] = ["id": id]
+        session.command("mark-reply-handled", conversationId: id, payload: body) { _ in }
+    }
+
     /// Whether this computer has an unfinished composer for the conversation.
     /// Attachments and edit targets count even when the text itself is empty.
     func hasDraft(_ conversation: RemoteConversation) -> Bool {
@@ -2222,6 +2239,7 @@ final class AppModel: ObservableObject {
     }
 
     func close() {
+        failureHandledIds.removeAll()
         codexResetPresented = false
         codexResetPreview = nil
         codexResetContext = nil
@@ -3673,7 +3691,9 @@ final class AppModel: ObservableObject {
                     self.notice = Notice(text: "停止结果尚未确认，请查询同一请求。", serious: false)
                 default:
                     resolved = true
-                    if !value.ok { self.notice = Notice(text: value.error, serious: false) }
+                    if !value.ok && !value.error.contains("no longer active") {
+                        self.notice = Notice(text: value.error, serious: false)
+                    }
                 }
             case .failure(let error):
                 let status = (error as? RemoteHttpError)?.status

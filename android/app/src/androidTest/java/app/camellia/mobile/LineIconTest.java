@@ -6,6 +6,25 @@ import android.graphics.Color;
 import android.test.InstrumentationTestCase;
 
 public class LineIconTest extends InstrumentationTestCase {
+    public void testSettingsRowsHaveDistinctGlyphsAtPhoneSize() {
+        // Include the fallback plus so a missing drawing also fails this check.
+        String[] kinds = {"plus", "key", "usage", "wifi", "sliders", "file", "bell", "phone", "download", "archive"};
+        Bitmap[] icons = new Bitmap[kinds.length];
+        try {
+            for (int i = 0; i < kinds.length; i++) {
+                icons[i] = Bitmap.createBitmap(42, 42, Bitmap.Config.ARGB_8888);
+                LineIcon icon = LineIcon.settingsRow(kinds[i], Color.BLACK);
+                icon.setBounds(0, 0, 42, 42);
+                icon.draw(new Canvas(icons[i]));
+                for (int j = 0; j < i; j++) {
+                    assertFalse(kinds[i] + " duplicates " + kinds[j], icons[i].sameAs(icons[j]));
+                }
+            }
+        } finally {
+            for (Bitmap icon : icons) if (icon != null) icon.recycle();
+        }
+    }
+
     public void testFolderHasLowerCenteredProfile() {
         Bitmap bitmap = Bitmap.createBitmap(240, 240, Bitmap.Config.ARGB_8888);
         try {

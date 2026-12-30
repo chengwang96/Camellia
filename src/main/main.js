@@ -2803,11 +2803,16 @@ if (!gotSingleInstanceLock) {
         .map(conversation => {
           const workspaceId = meta.sessionWorkspace[conversation.id] || null;
           const workspace = meta.workspaces.find(item => item.id === workspaceId);
-          let backgroundTaskCount = 0;
+          let backgroundTaskCount = 0, backgroundUnknown = false;
           try {
-            backgroundTaskCount = (sharedConversations.backgroundStatus(conversation.id)?.tasks || [])
-              .filter(task => task?.id).length;
+            const tasks = (sharedConversations.backgroundStatus(conversation.id)?.tasks || [])
+              .filter(task => task?.id);
+            backgroundTaskCount = tasks.length;
+            backgroundUnknown = tasks.some(task => task.status === 'unknown');
           } catch { /* stale background groups are omitted from Home */ }
+          const activity = sharedConversations.activity(conversation.id);
+          const working = ['running', 'permission', 'question'].includes(activity);
+          const failed = conversation.status?.version === 1 && conversation.status.state === 'failed';
           return {
             id: conversation.id,
             title: meta.titles[conversation.id] || conversation.title || '',
@@ -2818,8 +2823,10 @@ if (!gotSingleInstanceLock) {
             updatedAt: conversation.updatedAt || 0,
             lastReplyAt: conversation.lastReplyAt || 0,
             replyReadAt: conversation.replyReadAt || 0,
-            activity: sharedConversations.activity(conversation.id),
+            activity: failed && !working ? 'failed' : activity,
             backgroundTaskCount,
+            ...(backgroundUnknown ? { backgroundUnknown } : {}),
+            ...(conversation.status ? { status: conversation.status } : {}),
           };
         });
       const view = homeOverview({ conversations, workspaces: meta.workspaces, limit: 12 });
