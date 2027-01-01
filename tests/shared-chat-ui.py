@@ -1872,17 +1872,41 @@ with sync_playwright() as p:
     sync_idle()
     expect(second.locator('.sync-row-action')).to_be_enabled()
     page.close()
+    # Flat confirmations need their own insets even when the workspace form has none.
+    def check_session_confirmation(dialog):
+        expect(dialog.locator('.perm-deny')).to_be_focused()
+        insets = dialog.evaluate("""el => {
+          const box = el.getBoundingClientRect();
+          const heading = el.querySelector('.perm-title').getBoundingClientRect();
+          const confirm = el.querySelector('.perm-allow').getBoundingClientRect();
+          return [heading.top - box.top, heading.left - box.left, box.right - confirm.right, box.bottom - confirm.bottom];
+        }""")
+        assert min(insets) >= 16, insets
+        assert dialog.evaluate("el => [el, el.querySelector('p')].every(node => node.scrollWidth <= node.clientWidth)")
+
     # Imported sessions offer a guarded manual sync from their action menu.
     page = browser.new_page(viewport={'width':1200,'height':820})
     page.on('pageerror',lambda e:errors.append(str(e)))
-    page.add_init_script(bridge.replace("id:'another-session',title:'Another task'","id:'another-session',title:'Another task',imported:true")
+    page.add_init_script(bridge.replace("id:'another-session',title:'Another task'","id:'another-session',title:'Another task '+'W'.repeat(160),imported:true")
         .replace("apiRouterGetState:async()=>({enabled:true,models:['fixture-model']}),",
         "apiRouterGetState:async()=>({enabled:true,models:['fixture-model']}),codexDesktopSessions:async()=>({ok:true,sessions:[]}),codexSyncSessions:async()=>({ok:true,sessions:[]}),codexSyncPreview:async id=>({ok:true,id,action:'pull',addedMessages:2,token:'preview-token'}),codexDesktopSync:async (id,token)=>{window.synced=id;window.syncToken=token;return {ok:true,id,messages:7,addedMessages:2};},"))
     page.goto((repo/'src/renderer/chat/workbench.html').as_uri()+'?harness=claude',wait_until='networkidle')
     page.wait_for_function('uiReady')
     page.locator('[data-sid="another-session"] .session-more').click()
+    page.get_by_role('menuitem', name='Delete conversation', exact=True).click()
+    check_session_confirmation(page.locator('#deleteMask [role=dialog]'))
+    page.set_viewport_size({'width':360,'height':800})
+    page.evaluate("window.CamelliaI18n.setLanguage('zh-CN')")
+    expect(page.locator('#deleteDialogTitle')).to_have_text('删除对话')
+    check_session_confirmation(page.locator('#deleteMask [role=dialog]'))
+    page.keyboard.press('Escape')
+    expect(page.locator('#deleteMask')).to_be_hidden()
+    page.evaluate("window.CamelliaI18n.setLanguage('en')")
+    page.set_viewport_size({'width':1200,'height':820})
+    page.locator('[data-sid="another-session"] .session-more').click()
     page.locator('.dsh-pop .pop-row',has_text='Sync with Codex desktop').click()
     expect(page.locator('#syncMask')).to_be_visible()
+    check_session_confirmation(page.locator('#syncMask [role=dialog]'))
     expect(page.locator('#syncTitle')).to_contain_text('Another task')
     expect(page.locator('#syncMask')).to_contain_text('Only the verified new messages shown in this preview will be transferred.')
     page.keyboard.press('Escape')

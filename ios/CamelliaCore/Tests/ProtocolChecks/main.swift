@@ -3938,6 +3938,13 @@ do {
     check(!LocalToolLoop.completedToolCall(
         try JSONBody.object(Data(#"{"content":[],"stop_reason":"max_tokens"}"#.utf8)),
         wireProtocol: "anthropic"), "a truncated response is not a completed tool call")
+    check(LocalToolLoop.outputTruncated(
+        try JSONBody.object(Data(#"{"content":[],"stop_reason":"max_tokens"}"#.utf8)),
+        wireProtocol: "anthropic"), "and it is recognized as truncated output")
+    check(LocalToolLoop.outputTruncated(
+        try JSONBody.object(Data(#"{"choices":[{"finish_reason":"length","message":{"content":"half"}}]}"#.utf8)),
+        wireProtocol: "openai"), "an OpenAI length stop is also truncated output")
+    check(!LocalToolLoop.outputTruncated(textOnly, wireProtocol: "openai"), "an ordinary stop is complete")
 }
 
 do {

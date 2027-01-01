@@ -95,6 +95,7 @@ public final class LocalChatActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        ComposerSpeech.permissionResult(this, requestCode, grantResults, chinese);
         locationConsent.permissionResult(requestCode);
         InlineImageGallery.permissionResult(this, requestCode, grantResults);
     }
@@ -356,7 +357,9 @@ public final class LocalChatActivity extends Activity {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); root.addView(status, new LinearLayout.LayoutParams(-1, -2));
         storageRetry = button(tr("重试保存", "Retry saving"), "localStorageRetry", this::retryStorage);
         storageRetry.setVisibility(storageError.isEmpty() ? View.GONE : View.VISIBLE); root.addView(storageRetry);
-        status.addTextChangedListener(new TextWatcher() {
+        // Only the list hides quiet notices. A watcher makes the chat footer use a
+        // different text layout and baseline than the other two composers.
+        if (conversationId == null) status.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
             public void onTextChanged(CharSequence value, int start, int before, int count) {}
             public void afterTextChanged(Editable value) {

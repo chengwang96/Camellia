@@ -74,7 +74,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
   }
   // ---------- Workspaces and session history ----------
   const SIDEBAR_ICONS = {
-    chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+    project: '<path d="M3 8V6a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8z"/>',
     folder: '<path d="M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
     more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
@@ -86,8 +86,8 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     claude: 'Claude Code', codex: 'Codex CLI', dsh: 'DeepSeek Harness',
     kimi: 'Kimi Code', antigravity: 'Antigravity', grok: 'Grok Build',
   };
-  function sidebarIcon(name) {
-    return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + SIDEBAR_ICONS[name] + '</svg>';
+  function sidebarIcon(name, size = 15) {
+    return '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + SIDEBAR_ICONS[name] + '</svg>';
   }
   function relTime(ms) {
     const min = Math.max(0, Math.floor((Date.now() - ms) / 60000));
@@ -272,7 +272,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
       row.setAttribute('role', 'button');
       row.setAttribute('aria-expanded', String(!ws.collapsed));
       row.innerHTML = '<span class="ws-chev">' + sidebarIcon('chevron') + '</span>'
-        + sidebarIcon(ws.kind === 'ssh' ? 'terminal' : 'folder')
+        + sidebarIcon(ws.kind === 'ssh' ? 'terminal' : 'project', 15)
         + '<span class="session-item-text ws-name"></span><span class="ws-count"></span>';
       row.querySelector('.ws-name').textContent = ws.name;
       if (ws.missing) {
@@ -420,7 +420,7 @@ function createClaudeSidebar({ $, context, contextBusy, canChangeContext, canRea
     if (hintPath) item.title = hintPath;
     item.dataset.tooltipPlacement = 'right';
     window.CamelliaTooltip?.bind?.(item, () => sessionHint(s));
-    item.innerHTML = sidebarIcon('chat') + '<span class="session-item-text"><span></span></span><span class="session-unread" title="Unread agent reply" aria-label="Unread agent reply" data-i18n-attrs="title aria-label"></span><span class="session-item-time" data-i18n></span>';
+    item.innerHTML = '<span class="session-item-slot" aria-hidden="true"></span><span class="session-item-text"><span></span></span><span class="session-unread" title="Unread agent reply" aria-label="Unread agent reply" data-i18n-attrs="title aria-label"></span><span class="session-item-time" data-i18n></span>';
     item.classList.toggle('unread', Boolean(s?.unread));
     const titleLabel = item.querySelector('.session-item-text > span');
     // Never translate a saved session name, even if it matches a UI label.

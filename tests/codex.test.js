@@ -610,6 +610,55 @@ test('Codex bounds announcement continuations and reports an incomplete turn', a
   assert.equal(result.outputBlocks.at(-1).phase, 'final_answer');
 });
 
+test('Codex continues a final answer that stopped at the output limit instead of promoting half a sentence', async context => {
+  const { session, events, notify, message, wire } = await outputFixture(context);
+  const firstTurn = session.turnId;
+  message('partial', '先做会议通知截图 → 识', 'final_answer');
+  notify('turn/completed', { turn: { status: 'completed', incomplete: true } });
+  await new Promise(resolve => setImmediate(resolve));
+  const starts = wire.messages.filter(row => row.method === 'turn/start');
+  assert.equal(starts.length, 2);
+  assert.match(starts[1].params.input[0].text, /Continue exactly where/);
+  notify('turn/started', { turn: { id: 'continued-answer' } });
+  notify('turn/completed', { turn: { id: firstTurn, status: 'completed' } });
+  assert.equal(events.some(event => event.type === 'result'), false);
+  message('rest', '别时间和字段，再写进事项卡。', 'final_answer', false);
+  notify('turn/completed', { turn: { id: 'continued-answer', status: 'completed' } });
+  const result = events.at(-1);
+  assert.equal(result.subtype, 'success');
+  assert.equal(result.result, '先做会议通知截图 → 识别时间和字段，再写进事项卡。');
+  assert.equal(result.outputBlocks.filter(block => block.phase === 'final_answer').length, 2);
+});
+
+test('Codex treats a tiny final reply with a large output count as a possible truncation', async context => {
+  const { session, events, notify, message, wire } = await outputFixture(context);
+  const turn = session.turnId;
+  const usage = { last: { inputTokens: 100, cachedInputTokens: 80, outputTokens: 4515 },
+    total: { inputTokens: 100, cachedInputTokens: 80, outputTokens: 4515 } };
+  notify('thread/tokenUsage/updated', { turnId: turn, tokenUsage: usage });
+  message('partial', '先做会议通知截图 → 识', 'final_answer');
+  notify('turn/completed', { turn: { status: 'completed' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(wire.messages.filter(row => row.method === 'turn/start').length, 2);
+  notify('turn/started', { turn: { id: 'continued-small' } });
+  notify('turn/completed', { turn: { id: turn, status: 'completed' } });
+  message('rest', '别时间和字段，再写进事项卡。', 'final_answer', false);
+  notify('turn/completed', { turn: { id: 'continued-small', status: 'completed' } });
+  assert.equal(events.at(-1).result, '先做会议通知截图 → 识别时间和字段，再写进事项卡。');
+});
+
+test('Codex keeps a normal short answer successful when the output count is small', async context => {
+  const { session, events, notify, message, wire } = await outputFixture(context);
+  const usage = { last: { inputTokens: 100, cachedInputTokens: 80, outputTokens: 8 },
+    total: { inputTokens: 100, cachedInputTokens: 80, outputTokens: 8 } };
+  notify('thread/tokenUsage/updated', { turnId: session.turnId, tokenUsage: usage });
+  message('answer', '好的。', 'final_answer');
+  notify('turn/completed', { turn: { status: 'completed' } });
+  assert.equal(events.at(-1).subtype, 'success');
+  assert.equal(events.at(-1).result, '好的。');
+  assert.equal(wire.messages.filter(row => row.method === 'turn/start').length, 1);
+});
+
 for (const ending of ['interrupted', 'failed', 'tool', 'plan']) test('Codex does not promote process-only output on ' + ending, async context => {
   const { session, events, notify, message } = await outputFixture(context);
   message('progress', 'I will check.');

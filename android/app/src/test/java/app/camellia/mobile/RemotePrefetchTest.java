@@ -43,7 +43,8 @@ public class RemotePrefetchTest {
         computers.put(owner("one"), unread);
         cache.unread(computers);
         assertEquals(0, fake.calls.get());
-        cache.interaction(); await(() -> fake.calls.get() == 4);
+        cache.interaction(); idle(cache);
+        assertEquals(4, fake.calls.get());
         assertEquals(Arrays.asList(50, 51, 52, 53), fake.order);
         assertEquals(4, map(cache, "unreadDesired").size());
         assertEquals(4, map(cache, "entries").size());

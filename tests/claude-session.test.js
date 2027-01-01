@@ -636,6 +636,27 @@ test('Claude empty successful replies become errors while restored background wo
   assert.equal(f.session.backgroundTasks.get('prevalidate').description, 'Prevalidate round 109');
 });
 
+test('Claude marks a successful result with a max_tokens stop as incomplete', t => {
+  const f = fixture(t, { sessionId: 'native-session' });
+  f.session.sendUserMessage('Write a long answer');
+  f.session.emitLine(JSON.stringify({ type: 'result', subtype: 'success',
+    result: 'The answer starts here', stop_reason: 'max_tokens' }));
+  assert.equal(f.results[0].subtype, 'incomplete');
+  assert.equal(f.results[0].is_error, true);
+  assert.match(f.results[0].result, /truncated/);
+  assert.equal(f.results[0].stop_reason, 'max_tokens');
+});
+
+test('Claude tracks an assistant-message max_tokens stop even when the result omits it', t => {
+  const f = fixture(t, { sessionId: 'native-session' });
+  f.session.sendUserMessage('Write a long answer');
+  f.session.emitLine(JSON.stringify({ type: 'assistant', message: {
+    role: 'assistant', content: [{ type: 'text', text: 'The answer starts here' }], stop_reason: 'max_tokens' } }));
+  f.session.emitLine(JSON.stringify({ type: 'result', subtype: 'success', result: 'The answer starts here' }));
+  assert.equal(f.results[0].subtype, 'incomplete');
+  assert.equal(f.results[0].is_error, true);
+});
+
 test('Claude retains valid text and tool turns but rejects blank, thinking-only or child-only replies', t => {
   for (const kind of ['text', 'stream', 'tool', 'result', 'blank', 'whitespace', 'thinking', 'child']) {
     const f = fixture(t);

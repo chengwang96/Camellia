@@ -119,9 +119,11 @@ public class RemoteWorkStatusTest {
         work.getJSONArray("tasks").put(new JSONObject()).put(new JSONObject().put("id", JSONObject.NULL));
         assertEquals(2, RemoteWorkStatus.backgroundCount(conversation));
         assertEquals("生成报告\n\nt2", RemoteWorkStatus.backgroundDescriptions(conversation));
+        assertEquals(java.util.Arrays.asList("生成报告", "t2"), RemoteWorkStatus.backgroundRows(conversation));
         JSONObject countOnly = new JSONObject().put("backgroundTaskCount", 3);
         assertEquals("3 个后台任务运行中", RemoteWorkStatus.background(countOnly, true));
         assertEquals("", RemoteWorkStatus.backgroundDescriptions(countOnly));
+        assertTrue(RemoteWorkStatus.backgroundRows(countOnly).isEmpty());
     }
 
     @Test public void discussionVerifyingAndStoppingAreNotGenericReplies() throws Exception {

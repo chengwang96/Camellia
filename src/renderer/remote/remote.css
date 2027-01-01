@@ -107,4 +107,4 @@ main.mobile-access .pair-code-actions { margin-top: 10px; }
 .mobile-tailscale-form input { width: 100%; min-width: 0; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-alias-bg-layer-1); color: inherit; padding: 8px 12px; font: inherit; }
 @media (max-width: 620px) { main { padding: 22px; } .device { flex-wrap: wrap; } .device-inline-rename .device-actions { flex: 1 1 100%; justify-content: flex-end; } .pair-layout { grid-template-columns: minmax(0, 1fr); } .pair-layout .qr { min-height: 0; padding: 10px; } }
 main.mobile-access { padding-bottom: 0; }
-main.mobile-access > :last-child { margin-bottom: 0; }
+main.mobile-access > :last-child:not(dialog) { margin-bottom: 0; }

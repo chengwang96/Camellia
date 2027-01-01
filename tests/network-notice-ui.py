@@ -44,6 +44,10 @@ try:
         page.evaluate("() => __emitNetworkHealth({ degraded: true, proxy: '<img src=x onerror=alert(1)>http://127.0.0.1:14128' })")
         notice = page.locator('dialog.network-notice')
         expect(notice).to_be_visible()
+        assert notice.evaluate("""el => {
+          const r = el.getBoundingClientRect();
+          return Math.abs(r.left + r.right - innerWidth) < 2 && Math.abs(r.top + r.bottom - innerHeight) < 2;
+        }""")
         expect(notice.locator('.notice-badge svg')).to_have_count(1)
         expect(notice.locator('h2')).to_have_text('System proxy unavailable')
         expect(notice.locator('#networkNoticeMode')).to_contain_text('Auto')

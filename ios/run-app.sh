@@ -128,13 +128,14 @@ if [ "$KIND" = "client" ]; then
   cp ../android/app/src/main/assets/third-party-notices.txt "$APP/third-party-notices.txt"
   cp ../android/app/src/main/assets/markdown-notices.txt "$APP/markdown-notices.txt"
 fi
-ICON_SOURCE="../assets/icon-1024.png"
+ICON_SOURCE="../assets/icon-fullbleed-1024.png"
 if [ ! -f "$ICON_SOURCE" ]; then
   echo "error: $ICON_SOURCE is missing; the simulator would show a blank icon." >&2
   exit 1
 fi
-# Match the device IPA: iOS icons must be opaque, and iPad needs its own
-# 76-point asset. Without the latter the simulator shows a grey placeholder.
+# Match the device IPA: full-bleed opaque artwork for the iOS Home Screen mask
+# (flattened defensively to guarantee no alpha channel), and iPad's 76-point
+# asset so the simulator never falls back to a grey placeholder.
 swiftc -O -o "$BUILD/flatten-icon" tools/flatten-icon.swift
 "$BUILD/flatten-icon" "$ICON_SOURCE" "$BUILD/icon-opaque.png"
 sips -s format png -z 120 120 "$BUILD/icon-opaque.png" --out "$APP/AppIcon60x60@2x.png" >/dev/null

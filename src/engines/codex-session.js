@@ -24,6 +24,8 @@ const MAX_ANNOUNCEMENT_CONTINUATIONS = 2;
 const CONTINUATION_INSTRUCTIONS = 'Continue the same task from the current native conversation and tool state. '
   + 'Perform the next step instead of describing or announcing it, then finish with a final answer. '
   + 'If something genuinely blocks you, state the blocker plainly.';
+const OUTPUT_CONTINUATION_INSTRUCTIONS = 'Continue exactly where the previous answer stopped. '
+  + 'Do not repeat the visible prefix, do not add a preamble, and finish the answer.';
 
 function displayUsage({ input, output, cacheRead, cacheWrite }) {
   return { input_tokens: Math.max(0, input - cacheRead - cacheWrite), output_tokens: output,
@@ -106,7 +108,7 @@ class CodexSession extends StreamingSession {
       const text = users[0]?.content?.filter(item => item.type === 'text').map(item => item.text).join('\n');
       // Automatic announcement continuations are not editable user turns.
       // Look through them to the turn that carried the original prompt.
-      if (users.length === 1 && text === CONTINUATION_INSTRUCTIONS) continue;
+      if (users.length === 1 && (text === CONTINUATION_INSTRUCTIONS || text === OUTPUT_CONTINUATION_INSTRUCTIONS)) continue;
       if (users.length !== 1 || !text || text.includes('Conversation context from earlier turns follows as JSON data.')
           || !(text === prompt || text.endsWith('\n\n' + prompt))) return null;
       return turns[index - 1]?.id || null;
@@ -122,7 +124,8 @@ class CodexSession extends StreamingSession {
     // A native turn can stop after an interim announcement. Track what the
     // protocol told us so a new turn can resume the work without inventing a
     // final answer from commentary.
-    this.continuations = 0; this.awaitingContinuation = false;
+    this.continuations = 0; this.awaitingContinuation = false; this.outputIncomplete = false;
+    this.outputContinuation = false; this.outputContinued = false;
     this.turnHadActivity = false; this.interruptRequestedFor = null;
     this.attemptBlockStart = 0; this.continuationParams = null; this.promoteTerminalOnFailure = false;
     void this.run(prompt, attachments); return true;
@@ -238,14 +241,18 @@ class CodexSession extends StreamingSession {
       // it in the same native thread, bounded so a model that will not act
       // cannot loop forever. The previous turn ID is already complete, so this
       // is a new turn rather than a steer.
+      if (success && this.outputIncomplete && (this.continuations || 0) < MAX_ANNOUNCEMENT_CONTINUATIONS) {
+        this.continueAnnouncement(true); return;
+      }
       if (success && (this.continuations || 0) < MAX_ANNOUNCEMENT_CONTINUATIONS && this.shouldContinueAnnouncement(hasFinalAnswer)) {
         this.continueAnnouncement(); return;
       }
       // After a continuation, only a final answer or tool activity shows the
       // task moved on. Otherwise report the stop instead of claiming Done.
-      if (result.subtype === 'success' && !hasFinalAnswer && this.continuations > 0 && !this.turnHadActivity) {
+      if (result.subtype === 'success' && (this.outputIncomplete && this.continuations > 0 || !hasFinalAnswer && this.continuations > 0 && !this.turnHadActivity)) {
         result = { ...result, subtype: 'incomplete', is_error: true,
-          result: 'Codex stopped after announcing the next step without finishing the task.' };
+          result: this.outputIncomplete && this.continuations > 0 ? 'Codex output was still incomplete after the automatic continuation limit.'
+            : 'Codex stopped after announcing the next step without finishing the task.' };
         this.promoteTerminalOnFailure = true;
       }
       const finalSuccess = result.subtype === 'success' && !result.is_error && !this.cancelled;
@@ -258,7 +265,9 @@ class CodexSession extends StreamingSession {
         for (const index of block.indices) this.emit({ type: 'gui:message-phase', index, phase });
         return { type: 'text', text: block.text, phase };
       });
-      this.text = outputBlocks.filter(block => block.phase === 'final_answer').map(block => block.text).join('\n\n');
+      this.text = this.outputContinuation
+        ? outputBlocks.filter(block => block.phase === 'final_answer').map(block => block.text).join('')
+        : outputBlocks.filter(block => block.phase === 'final_answer').map(block => block.text).join('\n\n');
       result = { ...result, outputBlocks };
     }
     const childPermissions = [...this.permissions].filter(([, request]) => this.children.has(request.params.threadId));
@@ -274,21 +283,24 @@ class CodexSession extends StreamingSession {
     if (this.cancelled || this.turnHadActivity || hasFinalAnswer) return false;
     return this.lastOutputItem?.kind === 'agentMessage' && announcesPendingWork(this.lastOutputItem.text);
   }
-  continueAnnouncement() {
+  continueAnnouncement(outputIncomplete = false) {
     const params = this.continuationParams;
     if (!params || !this.client) {
       this.finish({ subtype: 'incomplete', is_error: true,
-        result: 'Codex stopped after announcing the next step, and the session cannot continue it automatically.' });
+        result: outputIncomplete ? 'Codex output was truncated and the session cannot continue it automatically.'
+          : 'Codex stopped after announcing the next step, and the session cannot continue it automatically.' });
       return;
     }
     this.continuations = (this.continuations || 0) + 1;
+    this.outputIncomplete = outputIncomplete;
+    if (outputIncomplete) this.outputContinuation = true;
     this.awaitingContinuation = true;
     this.turnHadActivity = false;
     this.attemptBlockStart = this.outputBlocks.length;
     this.lastOutputItem = null;
     this.endBlock();
-    this.log(`Codex: continuing after an announced step (${this.continuations}/${MAX_ANNOUNCEMENT_CONTINUATIONS})`);
-    void this.client.request('turn/start', { ...params, input: [{ type: 'text', text: CONTINUATION_INSTRUCTIONS }] })
+    this.log(`Codex: continuing after ${outputIncomplete ? 'an output limit' : 'an announced step'} (${this.continuations}/${MAX_ANNOUNCEMENT_CONTINUATIONS})`);
+    void this.client.request('turn/start', { ...params, input: [{ type: 'text', text: outputIncomplete ? OUTPUT_CONTINUATION_INSTRUCTIONS : CONTINUATION_INSTRUCTIONS }] })
       .then(result => {
         const startedHere = this.awaitingContinuation;
         this.awaitingContinuation = false;
@@ -418,6 +430,13 @@ class CodexSession extends StreamingSession {
       // must not start a second continuation or settle the run early.
       const turn = params.turn, failed = turn.status === 'failed';
       if (this.awaitingContinuation || turn.id && this.turnId && turn.id !== this.turnId) return;
+      this.outputIncomplete = Boolean(turn.incomplete || turn.error?.code === 'max_output_tokens'
+        || turn.incomplete_details?.reason === 'max_output_tokens');
+      if (!this.outputIncomplete && turn.status === 'completed') {
+        const answer = this.text.trim();
+        const output = Number(this.turnUsage?.output || 0);
+        if (answer && answer.length <= 24 && output >= 1024) this.outputIncomplete = true;
+      }
       this.finish({ subtype: this.cancelled || turn.status === 'interrupted' ? 'stopped' : failed ? 'error' : 'success',
         ...(!failed && turn.id === this.turnId ? { nativeContextRetained: true } : {}),
         is_error: failed, ...(failed ? { result: turn.error?.message || 'Codex turn failed', codexErrorInfo: turn.error?.codexErrorInfo } : {}) });

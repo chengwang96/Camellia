@@ -84,6 +84,21 @@ public class ChatDockLayoutTest extends InstrumentationTestCase {
         assertGapAbove(queue, "the queue tray");
     }
 
+    public void testReturnControlAlignsWithComposerEdgeInset() throws Exception {
+        getInstrumentation().runOnMainSync(() -> {
+            View latest = root.findViewWithTag("composerBarLatest");
+            View stage = root.findViewWithTag("composerBarStage");
+            assertNotNull("The conversation must offer a return control", latest);
+            assertNotNull("The return control must live in the conversation stage", stage);
+            int[] latestPosition = new int[2], stagePosition = new int[2];
+            latest.getLocationOnScreen(latestPosition);
+            stage.getLocationOnScreen(stagePosition);
+            int inset = stagePosition[0] + stage.getWidth() - latestPosition[0] - latest.getWidth();
+            assertEquals("The control shares the composer's page-side inset",
+                style.dp(ChatStyle.PAGE_SIDE_DP), inset);
+        });
+    }
+
     private void assertGapAbove(View anchor, String label) {
         getInstrumentation().runOnMainSync(() -> {
             View latest = root.findViewWithTag("composerBarLatest");

@@ -203,6 +203,7 @@ final class LocalChatClient {
     private String stream(BufferedReader reader, String protocol, Listener listener) throws Exception {
         StringBuilder text = new StringBuilder(), thinking = new StringBuilder(), event = new StringBuilder(), line = new StringBuilder();
         boolean completed = false;
+        String finishReason = "";
         JSONObject reportedUsage = new JSONObject();
         long lastUpdate = 0;
         int character;
@@ -233,6 +234,7 @@ final class LocalChatClient {
                 if (protocol.equals("anthropic")) {
                     if (chunk.optString("type").equals("message_stop")) { completed = true; break; }
                     JSONObject delta = chunk.optJSONObject("delta");
+                    if (delta != null && !delta.isNull("stop_reason")) finishReason = delta.optString("stop_reason");
                     if (delta != null && delta.optString("type").equals("text_delta")) text.append(delta.optString("text"));
                     if (delta != null && delta.optString("type").equals("thinking_delta")) thinking.append(delta.optString("thinking"));
                     JSONObject block = chunk.optJSONObject("content_block");
@@ -248,7 +250,10 @@ final class LocalChatClient {
                             if (!(reasoning instanceof String)) reasoning = delta.opt("reasoning");
                             if (reasoning instanceof String) thinking.append((String) reasoning);
                         }
-                        if (!choice.isNull("finish_reason")) completed = true;
+                        if (!choice.isNull("finish_reason")) {
+                            completed = true;
+                            finishReason = choice.optString("finish_reason");
+                        }
                     }
                 }
                 if (text.length() + thinking.length() > LIMIT) throw new LocalizedFailure.IO("API 回复过大", "API response too large");
@@ -261,6 +266,8 @@ final class LocalChatClient {
         if (cancelled) throw new LocalizedFailure.IO("已取消", "Cancelled");
         listener.onThinking(thinking.toString()); listener.onText(text.toString());
         if (!completed) throw new LocalizedFailure.IO("回复连接中断，未自动重发", "Reply interrupted; not automatically resent");
+        if (finishReason.equals("length") || finishReason.equals("max_tokens"))
+            throw new LocalizedFailure.IO("输出达到上限，回答未完整结束", "Output limit reached; the answer is incomplete");
         listener.onUsage(turnUsage.add(LocalTurnUsage.normalize(reportedUsage, protocol.equals("anthropic"))));
         if (text.length() == 0) throw new LocalizedFailure.IO("API 未返回文字", "API returned no text");
         return text.toString();

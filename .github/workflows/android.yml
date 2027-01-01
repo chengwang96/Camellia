@@ -231,7 +231,7 @@ jobs:
             RemoteStartupTest WorkbenchRefreshTest RemoteAutomationTest RemoteComputerUseTest PendingCommandTest
             RemoteRichControlsTest MobileLayoutRefinementTest RemoteSettingsTest RemoteConnectionTest
             RemoteDiscussionRecoveryTest
-            ComputerSelectionTest ConnectionTestDialogTest RemoteComposerInputTest RemoteViewportTest
+            ComputerSelectionTest ConnectionTestDialogTest ComposerInputTest RemoteComposerInputTest ComposerDictationTest RemoteViewportTest
             RemoteMessageQueueTest NavigationTest PopupPowerSaveTest ArtifactNotificationTest
             DownloadDirectoryTest RemoteConversationStatusTest RemoteAttachmentRenderingTest RemoteKeepAliveTest
             MessageAttachmentProviderTest RemoteAttachmentDocumentsTest StartupPageTest

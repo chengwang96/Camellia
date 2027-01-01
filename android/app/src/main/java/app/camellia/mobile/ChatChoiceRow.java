@@ -31,7 +31,10 @@ final class ChatChoiceRow extends LinearLayout {
         setLayoutParams(new LayoutParams(-1, -2));
         LinearLayout words = new LinearLayout(context); words.setOrientation(VERTICAL);
         name = label(title, Palette.TEXT_ROW_STRONG, ink); name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        name.setSingleLine(true); words.addView(name);
+        // Model ids can be longer than a phone-width menu. Two lines show the
+        // distinguishing tail instead of ending at an ellipsis; short labels
+        // stay on one line because the view is content-sized.
+        name.setMaxLines(2); name.setEllipsize(TextUtils.TruncateAt.END); words.addView(name);
         if (!description.isEmpty()) {
             TextView detail = label(description, Palette.TEXT_SMALL, muted); detail.setMaxLines(3); detail.setPadding(0, dp(3), 0, 0); words.addView(detail);
         }

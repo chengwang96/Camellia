@@ -104,7 +104,11 @@ final class AttachSheet {
             label.setPadding(dp(2), dp(8), dp(2), 0); label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             cell.addView(label, new LinearLayout.LayoutParams(-1, -2));
             if (tile.enabled) cell.setOnClickListener(view -> tile.action.run());
-            row.addView(cell, new LinearLayout.LayoutParams(0, dp(96), 1));
+            // The group stays one equal-width row. A 96dp minimum keeps the
+            // tap surface, while WRAP_CONTENT lets a raised font grow it rather
+            // than clipping the second label line.
+            cell.setMinimumHeight(dp(96));
+            row.addView(cell, new LinearLayout.LayoutParams(0, -2, 1));
         }
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.bottomMargin = dp(12);

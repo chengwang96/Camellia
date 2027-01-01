@@ -37,7 +37,7 @@ final class ChatDockLayout {
             latest.setVisibility(View.GONE);
             FrameLayout.LayoutParams latestParams = new FrameLayout.LayoutParams(style.dp(44), style.dp(44),
                 Gravity.END | Gravity.BOTTOM);
-            latestParams.setMargins(0, 0, style.dp(ChatStyle.PAGE_SIDE_DP + 12), 0);
+            latestParams.setMargins(0, 0, style.dp(ChatStyle.PAGE_SIDE_DP), 0);
             stage.addView(latest, latestParams);
             latest.setOnClickListener(view -> {
                 MobileHaptics.perform(view, HapticFeedbackConstants.KEYBOARD_TAP);

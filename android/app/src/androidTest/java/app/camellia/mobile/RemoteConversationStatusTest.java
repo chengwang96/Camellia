@@ -34,6 +34,8 @@ public class RemoteConversationStatusTest extends InstrumentationTestCase {
             ((View) inlineField.get(activity)).setVisibility(View.VISIBLE);
         });
         getInstrumentation().waitForIdleSync();
+        android.os.SystemClock.sleep(300);
+        getInstrumentation().waitForIdleSync();
         ui(() -> {
             View root = activity.getWindow().getDecorView(), bar = root.findViewWithTag("remoteBackgroundWork");
             PageTransitions transitions = root.findViewWithTag("pageTransitions");
@@ -59,10 +61,25 @@ public class RemoteConversationStatusTest extends InstrumentationTestCase {
                 assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output));
             } finally { bitmap.recycle(); }
             assertTrue(footer.performClick());
+        });
+        getInstrumentation().waitForIdleSync();
+        android.os.SystemClock.sleep(300);
+        getInstrumentation().waitForIdleSync();
+        ui(() -> {
             var workDialog = MainActivity.class.getDeclaredField("workDialog"); workDialog.setAccessible(true);
             android.app.Dialog dialog = (android.app.Dialog) workDialog.get(activity);
             TextView details = dialog.findViewById(android.R.id.content).findViewWithTag("workBackgroundDescriptions");
             assertEquals(description, details.getText().toString());
+            View tasks = dialog.findViewById(android.R.id.content).findViewWithTag("workBackgroundTasks");
+            View stopRow = dialog.findViewById(android.R.id.content).findViewWithTag("workBackgroundStopRow");
+            assertNotNull("Background descriptions belong to their own card", tasks);
+            assertNotNull("The stop action keeps its own row", stopRow);
+            assertNotSame(details.getParent(), stopRow.getParent());
+            assertNotNull(details.getLayout());
+            // A wrapped command must get a real paragraph width, not one glyph
+            // per line. Measure the text against its own card, not a stale
+            // full-width line from before the sheet's scroll child was laid out.
+            assertTrue(details.getLayout().getLineWidth(0) > 80 * activity.getResources().getDisplayMetrics().density);
             dialog.dismiss();
         });
     }
@@ -87,6 +104,55 @@ public class RemoteConversationStatusTest extends InstrumentationTestCase {
             assertEquals(View.GONE, root.findViewWithTag("remoteBackgroundWork").getVisibility());
             field("canStopBackgroundWork", true); field("displayedConversation", new JSONObject().put("id", "status-test")); update.invoke(activity);
             assertEquals(View.GONE, root.findViewWithTag("remoteBackgroundWork").getVisibility());
+        });
+    }
+
+    public void testBackgroundStopRowsStayStackedWithLargeFonts() {
+        ui(() -> {
+            field("chinese", true); field("conversationId", "status-test");
+            var detail = MainActivity.class.getDeclaredMethod("detailScreen"); detail.setAccessible(true); detail.invoke(activity);
+            JSONObject conversation = new JSONObject().put("id", "status-test").put("backgroundWork",
+                new JSONObject().put("tasks", new org.json.JSONArray()
+                    .put(new JSONObject().put("id", "first").put("engine", "codex").put("runId", 1).put("canStop", true)
+                        .put("description", "Bash: \"/c/Program Files/PowerShell/7/pwsh.exe\" -NoProfile -Command ..."))
+                    .put(new JSONObject().put("id", "second").put("engine", "codex").put("runId", 2).put("canStop", true)
+                        .put("description", "等待定时报告完成，然后检查生成的文件并继续整理结果"))));
+            field("displayedConversation", conversation);
+            field("canStopBackgroundWork", true); field("connected", true); field("controlAllowed", true);
+            var update = MainActivity.class.getDeclaredMethod("updateControls"); update.setAccessible(true); update.invoke(activity);
+            View root = activity.getWindow().getDecorView();
+            TextView footer = root.findViewWithTag("connectionStatus");
+            assertTrue(footer.performClick());
+        });
+        getInstrumentation().waitForIdleSync();
+        android.os.SystemClock.sleep(300);
+        getInstrumentation().waitForIdleSync();
+        ui(() -> {
+            var workDialog = MainActivity.class.getDeclaredField("workDialog"); workDialog.setAccessible(true);
+            android.app.Dialog dialog = (android.app.Dialog) workDialog.get(activity);
+            View root = dialog.getWindow().getDecorView();
+            View first = root.findViewWithTag("workBackgroundDescriptions");
+            View second = root.findViewWithTag("workBackgroundTask:1");
+            TextView details = (TextView) first;
+            View stop = root.findViewWithTag("remoteWorkStop");
+            View tasks = root.findViewWithTag("workBackgroundTasks");
+            assertNotNull(first); assertNotNull(second); assertNotNull(stop); assertNotNull(tasks);
+            assertEquals(3, ((android.view.ViewGroup) tasks).getChildCount());
+            assertEquals(root.getWidth() - ((View) tasks.getParent()).getPaddingLeft()
+                - ((View) tasks.getParent()).getPaddingRight(), tasks.getWidth(), 1);
+            assertTrue("Each task row needs room for wrapped text", details.getHeight() > 40 * activity.getResources().getDisplayMetrics().density);
+            assertTrue(stop.getWidth() > 0);
+            assertEquals(View.VISIBLE, stop.getVisibility());
+            int[] taskLocation = new int[2], stopLocation = new int[2];
+            tasks.getLocationOnScreen(taskLocation); stop.getLocationOnScreen(stopLocation);
+            assertTrue("Stop must not overlap the task card",
+                stopLocation[1] >= taskLocation[1] + tasks.getHeight());
+            android.graphics.Rect visible = new android.graphics.Rect();
+            dialog.getWindow().getDecorView().getWindowVisibleDisplayFrame(visible);
+            int stopBottom = stopLocation[1] + stop.getHeight();
+            assertTrue("The stop action must stay above the system navigation area, bottom="
+                + stopBottom + ", visible=" + visible, stopBottom <= visible.bottom);
+            dialog.dismiss();
         });
     }
 

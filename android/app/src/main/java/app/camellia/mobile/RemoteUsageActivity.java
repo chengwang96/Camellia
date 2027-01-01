@@ -74,7 +74,7 @@ public final class RemoteUsageActivity extends Activity {
         selector.addView(computerIcon, new LinearLayout.LayoutParams(dp(22), dp(22)));
         LinearLayout identity = column(); identity.setPadding(dp(12), 0, dp(4), 0);
         computerName = style.label("", Palette.TEXT_BODY, style.ink); computerName.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        computerName.setMaxLines(1); computerName.setEllipsize(android.text.TextUtils.TruncateAt.END); identity.addView(computerName);
+        computerName.setMaxLines(2); computerName.setEllipsize(android.text.TextUtils.TruncateAt.END); identity.addView(computerName);
         status = style.label("", Palette.TEXT_SMALL, style.secondary); status.setTag("usageStatus");
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); identity.addView(status);
         selector.addView(identity, new LinearLayout.LayoutParams(0, -2, 1));

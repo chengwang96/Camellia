@@ -909,6 +909,7 @@ td { border-top: 1px solid var(--dsw-alias-border-l2); padding: 10px 8px; overfl
 #status.error { color: var(--dsw-alias-state-error-primary); }
 dialog { border: 1px solid var(--settings-card-stroke); border-radius: var(--settings-card-radius); background: var(--settings-surface); color: inherit; padding: 24px; width: 440px; max-width: 90vw; max-height: calc(100dvh - 32px); overflow-y: auto; box-shadow: var(--dsw-shadow-lv3); }
 dialog::backdrop { background: #15203438; }
+#deleteArchivedTitle { max-height: 4lh; overflow: auto; }
 .dialog-head { display: flex; align-items: center; margin: 0 0 14px; }
 .dialog-head h2 { flex: 1; margin: 0; font-size: 18px; }
 .dialog-head button { border: 0; padding: 0 8px; font-size: 20px; }

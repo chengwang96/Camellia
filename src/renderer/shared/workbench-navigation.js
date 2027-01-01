@@ -6,15 +6,17 @@ window.CamelliaWorkbenchNavigation = (() => {
   const engines = ['claude', 'codex', 'dsh', 'kimi', 'antigravity', 'grok'];
   const paths = { plus: 'M12 5v14M5 12h14', chevron: 'm6 9 6 6 6-6',
     chat: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z',
+    // Workspaces own the list glyph; sessions stay iconless and rely on their indent.
+    project: 'M3 8V6a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8z',
     folder: 'M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z',
     more: 'M5 12h.01M12 12h.01M19 12h.01', pin: 'm16 3 5 5-4 1-3 5-1 4-7-7 4-1 5-3 1-4ZM9 15l-6 6' };
   function node(tag, className, text) {
     const el = document.createElement(tag); if (className) el.className = className;
     if (text !== undefined) el.textContent = text; return el;
   }
-  function icon(name) {
+  function icon(name, size = 15) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    for (const [key, value] of Object.entries({ width: '15', height: '15', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    for (const [key, value] of Object.entries({ width: String(size), height: String(size), viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
       'stroke-width': name === 'more' ? '3' : '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(key, value);
     const path = document.createElementNS(svg.namespaceURI, 'path'); path.setAttribute('d', paths[name]); svg.append(path); return svg;
   }
@@ -72,7 +74,7 @@ window.CamelliaWorkbenchNavigation = (() => {
     const create = (workspaceId = null, addWorkspace = false) => navigate({ newSession: true, workspaceId, addWorkspace });
     function row(session) {
       const el = node('div', 'session-item'); el.tabIndex = 0; el.setAttribute('role', 'button'); el.dataset.conversationId = session.id;
-      el.append(icon('chat'), node('span', 'session-item-text', session.title));
+      el.append(node('span', 'session-item-slot'), node('span', 'session-item-text', session.title));
       el.onclick = () => navigate({ sessionId: session.id, engine: session.currentEngine });
       el.onkeydown = event => { if (['Enter', ' '].includes(event.key)) { event.preventDefault(); el.click(); } }; return el;
     }
@@ -98,7 +100,7 @@ window.CamelliaWorkbenchNavigation = (() => {
           const heading = node('div', 'session-item ws-row' + (ws.collapsed ? ' collapsed' : '')); heading.tabIndex = 0; heading.setAttribute('role', 'button');
           heading.setAttribute('aria-expanded', String(!ws.collapsed));
           const chevron = node('span', 'ws-chev'); chevron.append(icon('chevron'));
-          heading.append(chevron, icon('folder'), node('span', 'session-item-text ws-name', ws.name), node('span', 'ws-count', ws.sessionCount || ''));
+          heading.append(chevron, icon('project', 15), node('span', 'session-item-text ws-name', ws.name), node('span', 'ws-count', ws.sessionCount || ''));
           const toggle = () => command('meta-op', { op: 'toggle-collapse', workspaceId: ws.id }).then(load).catch(error);
           heading.onclick = toggle; heading.onkeydown = event => { if (event.target === heading && ['Enter', ' '].includes(event.key)) { event.preventDefault(); void toggle(); } };
           heading.append(action('New session in ' + ws.name, 'plus', () => create(ws.id))); section.append(heading);

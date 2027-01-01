@@ -1,0 +1,51 @@
+/* Native dialogs and legacy mask children share a shell. Sectioned forms
+   and preview surfaces override padding and own their scroll regions. */
+dialog, :where(.ws-mask, .perm-mask) > :is([role="dialog"], .perm-dialog) {
+  --dialog-padding: 24px;
+  box-sizing: border-box;
+  margin: auto;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-shadow-lv3);
+}
+dialog::backdrop, .ws-mask, .perm-mask {
+  background: var(--dsw-alias-bg-mask-1);
+  backdrop-filter: blur(3px);
+}
+.ws-mask, .perm-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+}
+.ws-mask.visible, .perm-mask.visible { display: flex; }
+.message-delete-dialog, .session-confirm-dialog, .perm-dialog {
+  width: min(420px, calc(100vw - 32px));
+  padding: var(--dialog-padding);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 20px;
+  overflow: auto;
+  animation: popIn .15s var(--ds-ease-in-out);
+}
+.perm-dialog { width: min(520px, calc(100vw - 32px)); }
+.session-confirm-name { max-height: 4lh; overflow: auto; }
+.session-confirm-hint { margin-top: 6px; color: var(--dsw-alias-label-secondary); font: var(--f-xs-13); }
+.session-confirm-dialog .ws-error { margin: 8px 0 0; }
+:is(.message-delete-dialog, .session-confirm-dialog) .perm-actions { margin-top: 22px; }
+:is(dialog, .session-confirm-dialog, .perm-dialog) .perm-actions { flex-wrap: wrap; }
+@media (max-width: 480px) {
+  :is(.message-delete-dialog, .session-confirm-dialog, .perm-dialog) {
+    --dialog-padding: 20px;
+    border-radius: 16px;
+  }
+}
+@media (pointer: coarse) {
+  :is(dialog, .session-confirm-dialog, .perm-dialog) .perm-actions button { min-height: 44px; }
+}

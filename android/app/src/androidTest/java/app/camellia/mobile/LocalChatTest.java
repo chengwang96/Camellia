@@ -316,6 +316,23 @@ public class LocalChatTest extends InstrumentationTestCase {
         }
     }
 
+    public void testStreamingOutputLimitIsNotPresentedAsComplete() throws Exception {
+        for (String protocol : new String[]{"openai", "anthropic"}) {
+            String stream = protocol.equals("openai")
+                ? "data: {\"choices\":[{\"delta\":{\"content\":\"Half\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n"
+                : "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Half\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n";
+            try (MockApi api = new MockApi(200, "text/event-stream", stream)) {
+                try {
+                    new LocalChatClient().chat(route(api.url(), protocol), request(), text -> {});
+                    fail("A truncated stream was presented as complete");
+                } catch (java.io.IOException error) {
+                    String message = error.getMessage();
+                    assertTrue(message.contains("未完整结束") || message.contains("answer is incomplete"));
+                }
+            }
+        }
+    }
+
     public void testLocalStatusOpensSharedErrorDetails() throws Throwable {
         Activity activity = LocalChatFixture.start(getInstrumentation(), new Intent(getInstrumentation().getTargetContext(), LocalChatActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

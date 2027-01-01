@@ -174,7 +174,7 @@ final class SettingsStyle {
             int available = visible.height() > 0 ? visible.height() : context.getResources().getDisplayMetrics().heightPixels;
             int limit = Math.max(dp(160), available - dp(32));
             int target = fillContent && ratio <= 0f
-                ? contentSheetHeight(available)
+                ? Math.max(dp(160), contentSheetHeight(available))
                 : fillContent ? (ratio > .58f ? tallContentSheetHeight(available) : contentSheetHeight(available)) : limit;
             panel.measure(View.MeasureSpec.makeMeasureSpec(currentWidth, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(target, fillContent ? View.MeasureSpec.EXACTLY : View.MeasureSpec.AT_MOST));
@@ -182,7 +182,12 @@ final class SettingsStyle {
             if (fillContent && ratio <= 0f) {
                 View overview = panel.findViewWithTag("workSheet");
                 if (overview != null && overview.getVisibility() == View.VISIBLE) {
-                    overview.measure(View.MeasureSpec.makeMeasureSpec(currentWidth, View.MeasureSpec.AT_MOST),
+                    // The adaptive work overview starts at the full usable
+                    // height and then fits its own measured sections, instead
+                    // of the old 58% viewport slice that clipped the footer at
+                    // a large font. Measure at the real width so the task rows
+                    // cannot wrap into one glyph per line.
+                    overview.measure(View.MeasureSpec.makeMeasureSpec(currentWidth, View.MeasureSpec.EXACTLY),
                         View.MeasureSpec.makeMeasureSpec(limit, View.MeasureSpec.AT_MOST));
                     height = Math.max(dp(160), Math.min(limit, overview.getMeasuredHeight()));
                 }
@@ -213,9 +218,10 @@ final class SettingsStyle {
         View overview = panel.findViewWithTag("workSheet");
         int contentHeight = 0;
         if (overview != null && overview.getVisibility() == View.VISIBLE) {
-            overview.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.AT_MOST),
+            overview.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(limit, View.MeasureSpec.AT_MOST));
-            contentHeight = Math.min(limit, overview.getMeasuredHeight());
+            contentHeight = Math.min(limit, panel.getPaddingTop() + panel.getPaddingBottom()
+                + overview.getMeasuredHeight());
         }
         View questions = panel.findViewWithTag("workQuestionView");
         if (questions != null && questions.getVisibility() == View.VISIBLE) {
@@ -225,7 +231,7 @@ final class SettingsStyle {
             contentHeight = tallContentSheetHeight(available);
         }
         int target = ratio <= 0f
-            ? Math.max(dp(160), contentHeight) : tallContentSheetHeight(available);
+            ? Math.max(dp(160), Math.min(limit, contentHeight)) : tallContentSheetHeight(available);
         panel.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(target, View.MeasureSpec.EXACTLY));
         var attributes = window.getAttributes();

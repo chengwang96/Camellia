@@ -7,6 +7,8 @@ import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputType;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
@@ -17,8 +19,89 @@ final class ComposerInput extends EditorInput {
     private LongPasteHandler longPaste;
     private boolean enterDown, held;
     private long enterDownAt;
+    private ComposerDictation dictation;
+    private boolean fingerDown, voiceGesture;
+    private float downX, downY;
 
     ComposerInput(Context context) { super(context); }
+
+    void enableDictation(ChatStyle style, boolean chinese, String hint, ComposerSpeech speech) {
+        cancelDictation();
+        dictation = new ComposerDictation(this, style, chinese, hint, speech);
+        dictation.updateHint();
+    }
+
+    // Let EditText handle the original events, including taps, double taps and scrolling.
+    // Only a stationary finger can claim its long press for speech. Mouse, stylus and
+    // accessibility long clicks keep the system editing menu.
+    @android.annotation.SuppressLint("ClickableViewAccessibility") // All clicks go through EditText's native touch path.
+    @Override public boolean onTouchEvent(MotionEvent event) {
+        if (dictation == null) return super.onTouchEvent(event);
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            voiceGesture = false;
+            fingerDown = isEnabled() && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER;
+            downX = event.getX();
+            downY = event.getY();
+        } else if (voiceGesture) {
+            if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
+                dictation.slide(downY - event.getY());
+                if (action == MotionEvent.ACTION_UP) dictation.release();
+            } else if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN) {
+                dictation.cancel();
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) voiceGesture = false;
+            return true;
+        } else if (fingerDown) {
+            int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+            if (action != MotionEvent.ACTION_MOVE || Math.hypot(event.getX() - downX, event.getY() - downY) > slop) {
+                fingerDown = false;
+            }
+        }
+        return super.onTouchEvent(event);
+    }
+
+    @Override public boolean performLongClick() {
+        if (!fingerDown || !isEnabled() || !hasWindowFocus() || !dictation.start()) return super.performLongClick();
+        fingerDown = false;
+        voiceGesture = true;
+        // End the native press without moving the caret, opening Paste or raising the IME.
+        long now = SystemClock.uptimeMillis();
+        MotionEvent cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, downX, downY, 0);
+        try { super.onTouchEvent(cancel); } finally { cancel.recycle(); }
+        return true;
+    }
+
+    private void cancelDictation() {
+        fingerDown = false;
+        if (dictation != null) dictation.cancel();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (!focused) cancelDictation();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        cancelDictation();
+        super.onDetachedFromWindow();
+    }
+
+    @Override protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (visibility != VISIBLE) cancelDictation();
+    }
+
+    @Override public void setEnabled(boolean enabled) {
+        if (!enabled) cancelDictation();
+        super.setEnabled(enabled);
+    }
+
+    @Override protected void onTextChanged(CharSequence text, int start, int before, int count) {
+        super.onTextChanged(text, start, before, count);
+        // A send, edit or newly typed draft supersedes a pending recognition result.
+        if (dictation != null) dictation.cancel();
+    }
 
     void setSendAction(Runnable action) { send = action; }
 
@@ -135,6 +218,7 @@ final class ComposerInput extends EditorInput {
     @Override protected void onFocusChanged(boolean focused, int direction, android.graphics.Rect previous) {
         enterDown = false; held = false;
         super.onFocusChanged(focused, direction, previous);
+        if (dictation != null) dictation.updateHint();
         if (focused) EditorFocusState.watch(this);
     }
 

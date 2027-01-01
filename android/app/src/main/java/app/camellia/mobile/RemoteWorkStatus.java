@@ -126,6 +126,19 @@ final class RemoteWorkStatus {
         return String.join("\n\n", descriptions);
     }
 
+    /** One entry per running task, preserving the host's order. */
+    static ArrayList<String> backgroundRows(JSONObject conversation) {
+        JSONArray tasks = backgroundTasks(conversation);
+        ArrayList<String> rows = new ArrayList<>();
+        for (int i = 0; i < size(tasks); i++) {
+            JSONObject task = tasks.optJSONObject(i);
+            if (!hasTaskId(task)) continue;
+            String description = task.isNull("description") ? "" : task.optString("description");
+            rows.add(description.isEmpty() ? task.optString("id") : description);
+        }
+        return rows;
+    }
+
     private static boolean workingTool(JSONArray process, boolean typed) {
         for (int i = 0; i < size(process); i++) {
             JSONObject item = process.optJSONObject(i); if (item == null) continue;

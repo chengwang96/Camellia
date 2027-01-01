@@ -301,6 +301,7 @@ public final class LocalChatClient: @unchecked Sendable {
         var replyLength = 0
         var line: [UInt8] = []
         var completed = false
+        var finishReason = ""
         var reportedUsage: [String: Any] = [:]
         // Android starts at zero so the first event is visible immediately;
         // only subsequent events are throttled to 80 ms.
@@ -347,6 +348,9 @@ public final class LocalChatClient: @unchecked Sendable {
                 }
                 if wireProtocol == "anthropic" {
                     if chunk.text("type") == "message_stop" { completed = true; break }
+                    if let delta = chunk.object("delta"), !delta.isNull("stop_reason") {
+                        finishReason = delta.text("stop_reason")
+                    }
                     if let delta = chunk.object("delta") {
                         if delta.text("type") == "text_delta" {
                             let piece = delta.text("text")
@@ -376,7 +380,10 @@ public final class LocalChatClient: @unchecked Sendable {
                             replyLength += reasoning.utf16.count
                         }
                     }
-                    if !choice.isNull("finish_reason") { completed = true }
+                    if !choice.isNull("finish_reason") {
+                        completed = true
+                        finishReason = choice.text("finish_reason")
+                    }
                 }
                 if replyLength > Self.limit { throw LocalChatError.tooLarge }
                 let now = DispatchTime.now().uptimeNanoseconds
@@ -397,6 +404,9 @@ public final class LocalChatClient: @unchecked Sendable {
         listener.onThinking(thinking)
         listener.onText(text)
         if !completed { throw LocalChatError.interrupted }
+        if ["length", "max_tokens"].contains(finishReason.lowercased()) {
+            throw LocalToolError.incompleteAnswer
+        }
         listener.onUsage(turnUsage.add(LocalTurnUsage.normalize(JSONObject(dictionary: reportedUsage), anthropic: wireProtocol == "anthropic")))
         if text.isEmpty { throw LocalChatError.noText }
         return text
@@ -531,6 +541,9 @@ public final class LocalChatClient: @unchecked Sendable {
 
             guard let response else { throw LocalToolError.requiresJSON }
             if !LocalToolLoop.hasCalls(response, wireProtocol: route.wireProtocol) {
+                if LocalToolLoop.outputTruncated(response, wireProtocol: route.wireProtocol) {
+                    throw LocalToolError.incompleteAnswer
+                }
                 if answer.isEmpty { throw LocalToolError.noFinalAnswer }
                 listener.onText(LocalToolLoop.finishing(answer, sources: sources))
                 return LocalToolLoop.finishing(answer, sources: sources)

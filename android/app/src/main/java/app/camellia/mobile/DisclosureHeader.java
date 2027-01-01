@@ -21,7 +21,7 @@ final class DisclosureHeader extends LinearLayout {
         title.setText(name);
         title.setTextSize(Palette.TEXT_ROW);
         title.setTextColor(textColor);
-        title.setSingleLine(true);
+        title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         title.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         addView(title, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));

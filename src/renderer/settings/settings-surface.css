@@ -66,7 +66,7 @@ html[data-settings-window] :is(.page-head, .settings-brand) { -webkit-app-region
 .scroll-content::-webkit-scrollbar { display: none; }
 .page { position: relative; width: 100%; }
 /* The frame owns the bottom inset; final child margins must not add scroll space. */
-.settings-main .page > :nth-last-child(1 of :not([hidden])) { margin-bottom: 0; }
+.settings-main .page > :nth-last-child(1 of :not([hidden], dialog)) { margin-bottom: 0; }
 #generalPage, #shortcutsPage, #dataPage { max-width: 1080px; }
 .settings-main h2 { font-weight: 500; }
 .settings-main .hint { color: var(--dsw-alias-label-tertiary); font-size: var(--settings-text-body); }

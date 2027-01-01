@@ -66,7 +66,9 @@ public class LocalImageComposerTest extends InstrumentationTestCase {
                 for (int index = 0; index < tiles.getChildCount(); index++) {
                     View tile = tiles.getChildAt(index);
                     assertTrue("Source actions must share equal-width columns", tile.getLayoutParams().width == 0);
-                    assertEquals(dp(activity, 96), tile.getLayoutParams().height);
+                    assertTrue("Source actions grow with a raised font scale",
+                        tile.getLayoutParams().height == android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                            && tile.getMinimumHeight() >= dp(activity, 96));
                 }
                 assertNotNull("The capability rows must include web search", decor.findViewWithTag("localAttachTools"));
                 ViewGroup row = (ViewGroup) decor.findViewWithTag("localAttachTools");

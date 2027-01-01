@@ -73,7 +73,7 @@ final class ConversationMenu {
         panel.setTag(dividers ? "detailConversationMenu" : "conversationMenu");
         LinearLayout rows = new LinearLayout(context); rows.setOrientation(LinearLayout.VERTICAL);
         rows.setPadding(dp(anchor, 8), dp(anchor, 8), dp(anchor, 8), dp(anchor, 8));
-        ScrollView scroll = ScrollViews.plain(context); scroll.setFillViewport(true); scroll.setVerticalScrollBarEnabled(false);
+        ScrollView scroll = ScrollViews.plain(context); scroll.setFillViewport(false); scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(rows); panel.addView(scroll);
         popup = new PopupWindow(panel, -2, -2, true);
         GradientDrawable shape = new GradientDrawable(); shape.setColor(color); shape.setCornerRadius(dp(anchor, 26));
@@ -85,7 +85,6 @@ final class ConversationMenu {
             if (action != null && computerPickerAction) panel.post(action);
         });
         int preferredWidth = dp(anchor, 192);
-        int notesShown = 0;
         for (int index = 0; index < names.length; index++) {
             if (dividers && (index == 1 || index == 2 || index == names.length - 1)) {
                 View divider = new View(context); divider.setBackgroundColor(new SettingsStyle(context).divider);
@@ -123,18 +122,19 @@ final class ConversationMenu {
             if (notes != null && index < notes.length && notes[index] != null && !notes[index].isEmpty()) {
                 TextView note = new TextView(context); note.setText(notes[index]); note.setTextSize(Palette.TEXT_SMALL);
                 note.setTextColor(style.muted); note.setPadding(dp(anchor, 53), 0, dp(anchor, 16), dp(anchor, 10));
+                note.setMaxLines(3); note.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 note.setTag("conversationActionNote:" + icons[index]);
                 note.setLabelFor(row.getId());
                 rows.addView(note, new LinearLayout.LayoutParams(-1, -2));
-                notesShown++;
             }
         }
         Rect visible = PopupSurface.visibleFrame(anchor);
         int[] location = new int[2]; anchor.getLocationOnScreen(location);
         int width = Math.min(preferredWidth, PopupSurface.menuWidth(context, visible, PopupSurface.COMPACT_MENU_MAX_WIDTH_DP));
-        int lineCount = dividers ? (names.length > 1 ? 1 : 0) + (names.length > 2 ? 1 : 0) + (names.length > 1 ? 1 : 0) : 0;
-        int height = Math.min(dp(anchor, names.length * 56 + lineCount * 14 + notesShown * 48 + 16),
-            visible.height() - dp(anchor, 16));
+        int heightLimit = Math.max(dp(anchor, 160), visible.height() - dp(anchor, 16));
+        rows.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(heightLimit, View.MeasureSpec.AT_MOST));
+        int height = Math.min(heightLimit, rows.getMeasuredHeight());
         int left = Math.max(visible.left + dp(anchor, 12), Math.min(location[0], visible.right - width - dp(anchor, 12)));
         int top = Math.max(visible.top + dp(anchor, 8), Math.min(location[1] + anchor.getHeight(), visible.bottom - height - dp(anchor, 8)));
         popup.setWidth(width); popup.setHeight(height);

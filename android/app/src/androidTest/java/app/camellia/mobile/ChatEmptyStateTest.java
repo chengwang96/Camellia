@@ -235,6 +235,23 @@ public class ChatEmptyStateTest extends InstrumentationTestCase {
         });
     }
 
+    public void testCachedListKeepsConfirmedCreationButtonsUntilHostRevokesThem() throws Exception {
+        remote();
+        ui(() -> {
+            snapshot(info(workspace(), true, true, new JSONArray()));
+            invoke("cacheConversations");
+            assertEquals(View.VISIBLE, view("newWorkspace:research").getVisibility());
+            assertEquals(View.VISIBLE, view("remoteNewWorkspace").getVisibility());
+            invoke("listScreen");
+            assertNotNull(view("group:research"));
+            assertEquals("Cached workspace creation must stay visible", View.VISIBLE, view("remoteNewWorkspace").getVisibility());
+            assertEquals("Cached conversation creation must stay visible", View.VISIBLE, view("newWorkspace:research").getVisibility());
+            snapshot(info(workspace(), false, false, new JSONArray()));
+            assertEquals(View.GONE, view("newWorkspace:research").getVisibility());
+            assertEquals(View.GONE, view("remoteNewWorkspace").getVisibility());
+        });
+    }
+
     public void testRemoteNewChatWelcomeHasNoDuplicateComposerAction() throws Exception {
         remote();
         ui(() -> {

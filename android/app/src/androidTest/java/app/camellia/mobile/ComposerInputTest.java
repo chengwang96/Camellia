@@ -109,15 +109,33 @@ public class ComposerInputTest extends InstrumentationTestCase {
         });
     }
 
-    public void testLongPasteGoesToTheAttachmentHandler() throws Exception {
+    // Android only lets a foreground window read the system clipboard.
+    private void withClipboard(java.util.function.Consumer<ComposerInput> test) throws Throwable {
         var context = getInstrumentation().getTargetContext();
+        var activity = LocalChatFixture.start(getInstrumentation(), new android.content.Intent(context, MainActivity.class)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        try {
+            getInstrumentation().waitForIdleSync();
+            long deadline = android.os.SystemClock.uptimeMillis() + 3000;
+            while (!activity.hasWindowFocus() && android.os.SystemClock.uptimeMillis() < deadline)
+                android.os.SystemClock.sleep(20);
+            runTestOnUiThread(() -> {
+                assertTrue(activity.hasWindowFocus());
+                ComposerInput input = new ComposerInput(activity);
+                activity.setContentView(input);
+                input.requestFocus();
+                test.accept(input);
+            });
+        } finally { NativeActivityCleanup.finish(getInstrumentation(), activity); }
+    }
+
+    public void testLongPasteGoesToTheAttachmentHandler() throws Throwable {
         String longText = "a".repeat(LongPaste.MIN_CHARS);
-        getInstrumentation().runOnMainSync(() -> {
-            ComposerInput input = new ComposerInput(context);
+        withClipboard(input -> {
             StringBuilder received = new StringBuilder();
             input.setLongPasteHandler(received::append);
             android.content.ClipboardManager clipboard = (android.content.ClipboardManager)
-                context.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+                input.getContext().getSystemService(android.content.Context.CLIPBOARD_SERVICE);
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("paste", longText));
             assertTrue(input.onTextContextMenuItem(android.R.id.paste));
             assertEquals(longText, received.toString());
@@ -125,16 +143,14 @@ public class ComposerInputTest extends InstrumentationTestCase {
         });
     }
 
-    public void testShortPasteStaysInTheDraft() throws Exception {
-        var context = getInstrumentation().getTargetContext();
+    public void testShortPasteStaysInTheDraft() throws Throwable {
         String shortText = "short paste";
-        getInstrumentation().runOnMainSync(() -> {
-            ComposerInput input = new ComposerInput(context);
+        withClipboard(input -> {
             StringBuilder received = new StringBuilder();
             input.setLongPasteHandler(received::append);
             input.setText(shortText); input.setSelection(input.length());
             android.content.ClipboardManager clipboard = (android.content.ClipboardManager)
-                context.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+                input.getContext().getSystemService(android.content.Context.CLIPBOARD_SERVICE);
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("paste", shortText));
             input.onTextContextMenuItem(android.R.id.paste);
             assertEquals("", received.toString());

@@ -16,6 +16,7 @@ public enum LocalToolError: Error, Equatable, CustomStringConvertible {
     case requiresJSON
     case ignoredStopRequest
     case noFinalAnswer
+    case incompleteAnswer
     case providerUnavailable
 
     public var description: String {
@@ -45,6 +46,8 @@ public enum LocalToolError: Error, Equatable, CustomStringConvertible {
         case .ignoredStopRequest:
             return chinese ? "供应商忽略了停止工具调用的要求" : "Provider requested tools after tools were disabled"
         case .noFinalAnswer: return chinese ? "API 未返回最终答复" : "API returned no final answer"
+        case .incompleteAnswer:
+            return chinese ? "输出达到上限，回答未完整结束" : "Output limit reached; the answer is incomplete"
         case .providerUnavailable:
             return "Search providers are temporarily unavailable. Do not repeat the same search in this turn; explain the limitation or use web_fetch only if a known URL is available."
         }
@@ -167,6 +170,11 @@ public enum LocalToolLoop {
     public static func stopReason(_ response: JSONObject, wireProtocol: String) -> String {
         if wireProtocol == "anthropic" { return response.text("stop_reason") }
         return response.objects("choices").first?.text("finish_reason") ?? ""
+    }
+
+    public static func outputTruncated(_ response: JSONObject, wireProtocol: String) -> Bool {
+        let reason = stopReason(response, wireProtocol: wireProtocol)
+        return ["max_tokens", "length", "max_output_tokens"].contains(reason.lowercased())
     }
 
     /// Whether the provider stopped *because* it wanted a tool.

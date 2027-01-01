@@ -68,6 +68,8 @@
 #dismissNotice:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
 #dismissNotice svg { width: 16px; height: 16px; }
 .discussion-dialog { max-height: calc(100dvh - 40px); overflow-y: auto; }
+.discussion-dialog #deleteTitle, .discussion-dialog #deleteError { max-height: 4lh; overflow: auto; }
+.discussion-dialog .perm-actions { flex-wrap: wrap; }
 .discussion-dialog .ws-field label { display: block; margin: 0; }
 .discussion-dialog .ws-field select { min-width: 0; max-width: 100%; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .discussion-dialog .ws-field textarea { box-sizing: border-box; width: 100%; min-height: 96px; resize: vertical; padding: 8px 12px; border: 1px solid var(--dsw-alias-border-l3); border-radius: 8px; font: var(--f-s-14); line-height: 1.6; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1); outline: none; }

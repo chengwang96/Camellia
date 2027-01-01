@@ -62,6 +62,11 @@ public class LocalToolsTest extends InstrumentationTestCase {
         return "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"Final answer\"}}]}";
     }
 
+    private String truncated(String protocol) throws Exception {
+        if (protocol.equals("anthropic")) return "{\"stop_reason\":\"max_tokens\",\"content\":[{\"type\":\"text\",\"text\":\"Half an answer\"}]}";
+        return "{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"role\":\"assistant\",\"content\":\"Half an answer\"}}]}";
+    }
+
     private JSONObject body(LocalChatConfig.Route route) throws Exception {
         return LocalChatClient.request(route, new JSONArray().put(new JSONObject().put("role", "user").put("content", "Find evidence")));
     }
@@ -84,6 +89,18 @@ public class LocalToolsTest extends InstrumentationTestCase {
             assertTrue(messages.toString().contains("call-1")); assertTrue(messages.toString().contains("Public evidence"));
             assertTrue(messages.toString().contains(protocol.equals("anthropic") ? "opaque-signature" : "reasoning_content"));
             assertFalse(second.toString().contains("model-secret"));
+        }
+    }
+
+    public void testOutputLimitIsNotAcceptedAsAFinalAnswer() throws Exception {
+        for (String protocol : new String[]{"openai", "anthropic"}) try (Api api = new Api(truncated(protocol))) {
+            try {
+                new LocalChatClient().chatWithTools(api.route(protocol), body(api.route(protocol)), text -> {}, new Tools());
+                fail("A truncated final answer was accepted");
+            } catch (java.io.IOException expected) {
+                String message = expected.getMessage();
+                assertTrue(message.contains("未完整结束") || message.contains("answer is incomplete"));
+            }
         }
     }
 

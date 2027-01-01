@@ -184,6 +184,10 @@ def exercise(browser, theme, language, width, full_workflow):
         expect(page.locator('.git-commit-input')).to_have_value('')
         page.locator('.git-push-button').click()
         expect(page.locator('.git-confirm-dialog')).to_be_visible()
+        assert page.locator('.git-confirm-dialog').evaluate("""el => {
+          const r = el.getBoundingClientRect();
+          return Math.abs(r.left + r.right - innerWidth) < 2 && Math.abs(r.top + r.bottom - innerHeight) < 2;
+        }""")
         expect(page.locator('.git-confirm-body')).to_contain_text('main → origin/main')
         page.locator('.git-confirm-actions button[type="submit"]').click()
         page.wait_for_function('gitCalls.some(call => call.type === "push")')

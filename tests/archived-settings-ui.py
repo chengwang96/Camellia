@@ -74,7 +74,7 @@ with sync_playwright() as playwright:
     assert page.evaluate("document.querySelector('#archivedList .archived-row') === firstArchivedRow")
     expect(page.locator("#archivedList .archived-row")).to_have_count(23)
     page.evaluate("finishBulkDelete()")
-    expect(page.locator("#archivedList .empty")).to_be_visible()
+    expect(page.locator("#archivedList").get_by_role("heading", name="没有已归档的对话")).to_be_visible()
     expect(page.locator("#archivedDeleteActivity")).to_be_hidden()
     expect(page.locator("#archivedList")).to_have_attribute("aria-busy", "false")
     assert not errors, errors

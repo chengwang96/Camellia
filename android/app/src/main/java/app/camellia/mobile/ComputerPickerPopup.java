@@ -48,7 +48,11 @@ final class ComputerPickerPopup {
             LinearLayout row = row(rows, "computer", "switchComputer:" + entry.address, entry.open);
             LinearLayout copy = new LinearLayout(anchor.getContext()); copy.setOrientation(LinearLayout.VERTICAL);
             copy.setPadding(dp(14), 0, dp(8), 0);
-            TextView name = label(entry.name, 17, style.ink); name.setSingleLine(true); name.setEllipsize(TextUtils.TruncateAt.END);
+            // Device names can be long; two lines keep the part that tells two
+            // similarly named computers apart instead of ending every row in
+            // an ellipsis.
+            TextView name = label(entry.name, 17, style.ink);
+            name.setMaxLines(2); name.setEllipsize(TextUtils.TruncateAt.END);
             copy.addView(name);
             TextView state = label(entry.state, 12, style.muted); state.setMaxLines(2); state.setEllipsize(TextUtils.TruncateAt.END);
             state.setPadding(0, dp(3), 0, 0); state.setTag("pickerState:" + entry.address);
@@ -85,7 +89,9 @@ final class ComputerPickerPopup {
         int belowSpace = Math.max(0, visible.bottom - dp(8) - belowTop);
         int aboveSpace = Math.max(0, aboveBottom - visible.top - dp(8));
         boolean below = belowSpace >= dp(96) || belowSpace >= aboveSpace;
-        int limit = Math.max(1, Math.min(dp(520), below ? belowSpace : aboveSpace));
+        // Leave the same 12dp screen gutter as the other anchored menus. The
+        // old 8dp gap could put the last row against the navigation bar.
+        int limit = Math.max(1, Math.min(dp(520), below ? belowSpace : aboveSpace) - dp(4));
         panel.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(limit, View.MeasureSpec.AT_MOST));
         int height = Math.min(limit, panel.getMeasuredHeight());
         int left = Math.max(visible.left + dp(12), Math.min(position[0] + anchor.getWidth() - width, visible.right - width - dp(12)));

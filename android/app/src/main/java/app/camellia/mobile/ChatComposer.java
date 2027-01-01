@@ -50,7 +50,8 @@ final class ChatComposer {
         input = new ComposerInput(context); input.setTextColor(style.ink); input.setTextSize(MobilePreferences.chatTextSize(context, Palette.TEXT_ROW));
         ChatFonts.apply(context, input, android.graphics.Typeface.NORMAL);
         input.setMaxLines(INPUT_MAX_LINES); input.setMinHeight(dp(48)); input.setVerticalScrollBarEnabled(false);
-        input.setHint(hint); input.setHintTextColor(style.muted);
+        input.setHintTextColor(style.muted);
+        input.enableDictation(style, chinese, hint, new ComposerSpeech());
         input.setContentDescription(chinese ? "消息输入框" : "Message input");
         input.setGravity(Gravity.TOP | Gravity.START);
         input.useMultiLineInput();

@@ -47,11 +47,11 @@ test('settings reserve their bottom inset outside the scroll range', () => {
   assert.match(surface, /\.scroll-content \{ padding: 0 36px; scrollbar-width: none; \}/);
   assert.doesNotMatch(surface, /\.scroll-content[^}]*margin-bottom/);
   assert.doesNotMatch(surface, /\.scroll-content[^}]*padding-bottom/);
-  assert.match(surface, /\.settings-main \.page > :nth-last-child\(1 of :not\(\[hidden\]\)\) \{ margin-bottom: 0; \}/);
+  assert.match(surface, /\.settings-main \.page > :nth-last-child\(1 of :not\(\[hidden\], dialog\)\) \{ margin-bottom: 0; \}/);
   const remote = fs.readFileSync(path.join(__dirname, '../src/renderer/remote/remote.css'), 'utf8');
   assert.match(remote, /#error:empty \{ display: none; \}/);
   assert.match(remote, /main\.mobile-access \{ padding-bottom: 0; \}/);
-  assert.match(remote, /main\.mobile-access > :last-child \{ margin-bottom: 0; \}/);
+  assert.match(remote, /main\.mobile-access > :last-child:not\(dialog\) \{ margin-bottom: 0; \}/);
 });
 
 test('hidden accessible text stays inside the settings page', () => {

@@ -81,7 +81,12 @@ final class LocalToolLoop {
             });
             check(client, deadline);
             if (response[0] == null) throw new LocalizedFailure.IO("工具模式需要完整 JSON 回复，供应商返回了流式数据", "Tool mode requires a JSON response; provider ignored stream=false");
+            String reason = route.protocol.equals("anthropic")
+                ? response[0].optString("stop_reason")
+                : response[0].getJSONArray("choices").getJSONObject(0).optString("finish_reason");
             if (!hasCalls(response[0], route.protocol)) {
+                if (reason.equals("max_tokens") || reason.equals("length"))
+                    throw new LocalizedFailure.IO("输出达到上限，回答未完整结束", "Output limit reached; the answer is incomplete");
                 if (answer.isEmpty()) throw new IOException("API returned no final answer");
                 if (sources.length() > 0) {
                     StringBuilder links = new StringBuilder("\n\n---\nSources / 来源\n");
@@ -98,7 +103,6 @@ final class LocalToolLoop {
             boolean anthropic = route.protocol.equals("anthropic");
             JSONObject assistant = anthropic ? new JSONObject().put("role", "assistant").put("content", response[0].getJSONArray("content"))
                 : response[0].getJSONArray("choices").getJSONObject(0).getJSONObject("message");
-            String reason = anthropic ? response[0].optString("stop_reason") : response[0].getJSONArray("choices").getJSONObject(0).optString("finish_reason");
             if (!(anthropic ? reason.equals("tool_use") : reason.equals("tool_calls"))) throw new LocalizedFailure.IO("工具参数未完整生成，不执行", "Incomplete tool response; nothing executed");
             JSONArray wireCalls = assistant.getJSONArray(anthropic ? "content" : "tool_calls"), calls = new JSONArray();
             for (int index = 0; index < wireCalls.length(); index++) {

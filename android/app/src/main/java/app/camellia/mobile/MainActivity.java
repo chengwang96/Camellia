@@ -68,6 +68,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        ComposerSpeech.permissionResult(this, requestCode, grantResults, chinese);
         locationConsent.permissionResult(requestCode);
         InlineImageGallery.permissionResult(this, requestCode, grantResults);
         if (requestCode == TASK_CALENDAR_REQUEST && pendingTaskCalendar != null) {
@@ -77,6 +78,7 @@ public final class MainActivity extends Activity {
             else taskCalendarNotice("请在系统设置中允许 Camellia 访问日历。", "Allow Camellia to access your calendar in system settings.");
         }
     }
+
     private final ExecutorService worker = Executors.newFixedThreadPool(2);
     // Attachment imports own their pool: they are CPU and storage heavy and
     // must never queue behind list, history or device-name network requests.
@@ -8253,24 +8255,49 @@ public final class MainActivity extends Activity {
         if (remoteGoal != null || remoteTasks.length() > 0) {
             added = true;
         }
-        String background = RemoteWorkStatus.background(displayedConversation, chinese);
-        if (!background.isEmpty()) {
+        String workBackground = RemoteWorkStatus.background(displayedConversation, chinese);
+        if (!workBackground.isEmpty()) {
             added = true;
-            panel.addView(sheetSection(background));
-            String descriptions = RemoteWorkStatus.backgroundDescriptions(displayedConversation);
+            panel.addView(sheetSection(workBackground));
+            ArrayList<String> descriptions = RemoteWorkStatus.backgroundRows(displayedConversation);
             if (!descriptions.isEmpty()) {
-                TextView detail = text(descriptions, Palette.TEXT_SMALL, muted);
-                detail.setTag("workBackgroundDescriptions");
-                detail.setPadding(0, dp(6), 0, dp(8));
-                makeReadableCopyable(detail, tr("后台任务说明", "Background task details"));
-                panel.addView(detail);
+                // The section header already names the task block. This card
+                // is the reading surface for the original command text; keep
+                // the stop action outside it so neither can squeeze the other.
+                GradientDrawable taskFace = rounded(Palette.of(this).controlFill);
+                taskFace.setCornerRadius(dp(Palette.RADIUS_SETTINGS_CARD));
+                taskFace.setStroke(dp(1), Palette.of(this).cardBorder);
+                LinearLayout tasks = column();
+                tasks.setTag("workBackgroundTasks");
+                tasks.setBackground(taskFace);
+                tasks.setClipToOutline(true);
+                for (int index = 0; index < descriptions.size(); index++) {
+                    if (index > 0) {
+                        View rule = new View(this);
+                        rule.setBackgroundColor(Palette.of(this).divider);
+                        LinearLayout.LayoutParams ruleParams = new LinearLayout.LayoutParams(-1, dp(1));
+                        ruleParams.setMargins(dp(12), 0, dp(12), 0);
+                        tasks.addView(rule, ruleParams);
+                    }
+                    TextView detail = text(descriptions.get(index), Palette.TEXT_SMALL, muted);
+                    detail.setTag(index == 0 ? "workBackgroundDescriptions" : "workBackgroundTask:" + index);
+                    detail.setPadding(dp(12), dp(10), dp(12), dp(10));
+                    makeReadableCopyable(detail, tr("后台任务说明", "Background task details"));
+                    tasks.addView(detail, new LinearLayout.LayoutParams(-1, -2));
+                }
+                LinearLayout.LayoutParams tasksParams = new LinearLayout.LayoutParams(-1, -2);
+                tasksParams.bottomMargin = dp(8);
+                panel.addView(tasks, tasksParams);
             }
             Button stop = button(tr("停止后台任务", "Stop background tasks"), () -> {
                 dialog.dismiss();
                 stopBackgroundWork();
             }, false);
             stop.setTag("remoteWorkStop");
-            panel.addView(stop);
+            LinearLayout stopRow = column();
+            stopRow.setTag("workBackgroundStopRow");
+            stopRow.addView(stop);
+            panel.addView(stopRow);
         }
         if (remoteQueue.length() > 0) {
             added = true;
@@ -8296,6 +8323,7 @@ public final class MainActivity extends Activity {
         }
         ScrollView sheetScroll = ScrollViews.plain(this);
         sheetScroll.setVerticalScrollBarEnabled(false);
+        sheetScroll.setFillViewport(false);
         sheetScroll.addView(panel);
         workOverviewScroll = sheetScroll;
         android.widget.FrameLayout content = new android.widget.FrameLayout(this);
@@ -8318,6 +8346,16 @@ public final class MainActivity extends Activity {
         });
         style.adaptiveContentSheetWindow(dialog.getWindow(), content);
         dialog.show();
+        // The scroll child is measured after the dialog's first layout. Repeat
+        // the height request once attached so the overview can report the
+        // wrapped height of the task card instead of the window's first pass.
+        if (workDialog == dialog && !isFinishing() && !isDestroyed()) {
+            handler.postDelayed(() -> {
+                if (workDialog != dialog || !dialog.isShowing() || workSheetContent == null
+                        || workQuestionView != null && workQuestionView.getVisibility() == View.VISIBLE) return;
+                new SettingsStyle(this).fitContentHeight(dialog.getWindow(), workSheetContent, 0f);
+            }, 120);
+        }
     }
 
     private void addApprovalSummary(LinearLayout parent, JSONObject request, boolean compact) {
@@ -9713,7 +9751,7 @@ public final class MainActivity extends Activity {
             queueSheetPanel.addView(resumeRow, resumeParams);
         }
 
-        android.widget.ScrollView list = ScrollViews.capped(this, () -> dp(getResources().getConfiguration().fontScale > 1.15f ? 260 : 320));
+        android.widget.ScrollView list = ScrollViews.plain(this);
         list.setVerticalScrollBarEnabled(false);
         list.setTag("remoteQueueList");
         LinearLayout rows = column();

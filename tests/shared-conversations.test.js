@@ -1436,7 +1436,7 @@ test('Codex thread token updates time the streamed step without inventing a cloc
     session_id: session.sessionId, runId: session.gen, ...event });
   emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0,
     delta: { type: 'text_delta', text: 'Measured' } } });
-  await new Promise(resolve => setTimeout(resolve, 15));
+  await new Promise(resolve => setTimeout(resolve, 30));
   emit({ type: 'gui:usage', stepUsage: { input_tokens: 100, output_tokens: 40, cache_read_input_tokens: 20 },
     usage: { input_tokens: 100, output_tokens: 40, cache_read_input_tokens: 20 } });
   session.running = false;
@@ -1464,7 +1464,7 @@ test('Grok completed response usage times the streamed step', async t => {
     session_id: session.sessionId, runId: session.gen, ...event });
   emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0,
     delta: { type: 'text_delta', text: 'Measured' } } });
-  await new Promise(resolve => setTimeout(resolve, 15));
+  await new Promise(resolve => setTimeout(resolve, 30));
   emit({ type: 'gui:usage', stepUsage: { input_tokens: 50, output_tokens: 10,
     cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, usage: {} });
   session.running = false;
@@ -1483,7 +1483,7 @@ test('Claude assistant usage times its streamed step', async t => {
     session_id: session.sessionId, runId: session.gen, ...event });
   emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0,
     delta: { type: 'text_delta', text: 'Measured' } } });
-  await new Promise(resolve => setTimeout(resolve, 15));
+  await new Promise(resolve => setTimeout(resolve, 30));
   emit({ type: 'assistant', message: { content: [{ type: 'text', text: 'Measured' }],
     usage: { input_tokens: 100, output_tokens: 30 } } });
   session.running = false;
@@ -1502,7 +1502,7 @@ test('a new turn keeps the previous settled speed until its own step settles', a
     session_id: owner.sessionId, runId: owner.gen, ...event });
   emit(session, { type: 'stream_event', event: { type: 'content_block_delta', index: 0,
     delta: { type: 'text_delta', text: 'One' } } });
-  await new Promise(resolve => setTimeout(resolve, 15));
+  await new Promise(resolve => setTimeout(resolve, 30));
   emit(session, { type: 'gui:usage', stepUsage: { input_tokens: 100, output_tokens: 40 },
     usage: { input_tokens: 100, output_tokens: 40 } });
   session.running = false;
@@ -1521,7 +1521,7 @@ test('a new turn keeps the previous settled speed until its own step settles', a
   const streaming = h.manager.load('codex', first.sessionId).composerMetrics;
   assert.equal(streaming.speedPending, undefined, 'streaming never invents a pending speed state');
   assert.deepEqual(streaming.speedStats, settled);
-  await new Promise(resolve => setTimeout(resolve, 15));
+  await new Promise(resolve => setTimeout(resolve, 30));
   emit(secondSession, { type: 'gui:usage', stepUsage: { input_tokens: 100, output_tokens: 60 },
     usage: { input_tokens: 100, output_tokens: 60 } });
   const updated = h.manager.load('codex', first.sessionId).composerMetrics;

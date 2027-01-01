@@ -178,6 +178,10 @@ public final class RemoteDiscussionsActivity extends Activity {
         super.onWindowFocusChanged(focused);
         if (focused) notifyApprovalRequests();
     }
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        ComposerSpeech.permissionResult(this, requestCode, grantResults, chinese);
+    }
     @Override protected void onStop() {
         dismissMenus();
         saveDraft(); foreground = false; disconnect();
@@ -1146,7 +1150,7 @@ public final class RemoteDiscussionsActivity extends Activity {
         LinearLayout labels = column(); labels.setPadding(dp(10), 0, dp(8), 0);
         TextView nameView = text(name, Palette.TEXT_ROW, style.ink); nameView.setTag("discussionMemberName:" + id);
         nameView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        nameView.setSingleLine(true); nameView.setEllipsize(TextUtils.TruncateAt.END); labels.addView(nameView);
+        nameView.setMaxLines(2); nameView.setEllipsize(TextUtils.TruncateAt.END); labels.addView(nameView);
         TextView metadata = text(RemoteEngines.label(participant.optString("engine")) + " · " + participant.optString("connection")
             + " · " + participant.optString("model"), Palette.TEXT_SMALL, style.muted);
         metadata.setSingleLine(true); metadata.setEllipsize(TextUtils.TruncateAt.END); labels.addView(metadata);

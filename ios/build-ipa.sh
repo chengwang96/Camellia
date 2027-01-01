@@ -52,7 +52,7 @@ esac
 
 MINIMUM_IOS="15.0"
 FRAMEWORK="Frameworks/tailnet.xcframework/ios-arm64"
-ICON_SOURCE="../assets/icon-1024.png"
+ICON_SOURCE="../assets/icon-fullbleed-1024.png"
 OUT="${CAMELLIA_IPA_OUT:-$PWD/dist}"
 
 export DEVELOPER_DIR="${DEVELOPER_DIR:-$(xcode-select -p 2>/dev/null || true)}"
@@ -127,13 +127,12 @@ if [ ! -f "$ICON_SOURCE" ]; then
   echo "error: $ICON_SOURCE is missing; refusing to package a blank icon." >&2
   exit 1
 fi
-# The shared artwork is a rounded square sitting inside a transparent canvas,
-# which is what a launcher that composites its own background wants. iOS does
-# not: it draws the icon as an opaque square and fills every transparent pixel
-# with black, so the canvas margin shows up as a black ring around the icon.
-# It is composited over its own background once, here, and the resize is done
-# from that instead. `sips` cannot flatten, so the helper does it. A failed
-# flatten must fail the package rather than silently reintroduce that bug.
+# iOS applies its own continuous squircle mask and fills any transparent pixel
+# with black. The full-bleed artwork extends its satin porcelain gradient to
+# every corner so the Home Screen icon never shows a margin seam or black ring,
+# while CamelliaBrand.png keeps the rounded desktop artwork for in-app views.
+# `flatten-icon` still runs here to strip any alpha channel defensively; `sips`
+# cannot flatten, and a failed flatten must fail the package.
 swiftc -O -o "$BUILD/flatten-icon" tools/flatten-icon.swift
 "$BUILD/flatten-icon" "$ICON_SOURCE" "$BUILD/icon-opaque.png"
 # Loose PNGs rather than an asset catalog: assembling a `Assets.car` needs

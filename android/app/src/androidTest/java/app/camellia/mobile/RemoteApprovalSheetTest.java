@@ -301,6 +301,31 @@ public class RemoteApprovalSheetTest extends InstrumentationTestCase {
         });
     }
 
+    public void testAdaptiveWorkSheetDoesNotClipTheLastActionAtLargeFont() throws Exception {
+        ui(() -> openSheet());
+        getInstrumentation().waitForIdleSync();
+        android.os.SystemClock.sleep(400);
+        getInstrumentation().waitForIdleSync();
+        ui(() -> {
+            View root = sheet().getWindow().getDecorView();
+            View content = sheet().getWindow().getDecorView().findViewWithTag("workSheetContent");
+            assertNotNull(content);
+            // The sheet keeps its real 12dp gap above the visible frame, not
+            // the old 58% fraction that cut off the action above the navigation
+            // bar at a large font.
+            android.graphics.Rect visible = new android.graphics.Rect();
+            root.getWindowVisibleDisplayFrame(visible);
+            int[] location = new int[2];
+            content.getLocationOnScreen(location);
+            int bottom = location[1] + content.getHeight();
+            assertTrue("Sheet bottom " + bottom + " must clear the visible frame " + visible,
+                bottom <= visible.bottom);
+            View done = root.findViewWithTag("workSheetDone");
+            assertNotNull(done);
+            assertTrue(done.isShown());
+        });
+    }
+
     public void testWorkStatusPagesShareOneHeaderAndActionSystem() throws Exception {
         ui(() -> {
             View root = openSheet();

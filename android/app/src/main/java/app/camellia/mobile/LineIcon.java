@@ -27,11 +27,23 @@ final class LineIcon extends Drawable {
         return icon;
     }
 
+    @Override protected boolean onLevelChange(int level) {
+        if (!kind.equals("voice")) return false;
+        invalidateSelf();
+        return true;
+    }
+
     @Override public void draw(Canvas canvas) {
         canvas.save(); canvas.translate(getBounds().left, getBounds().top);
         canvas.scale(getBounds().width() / 24f, getBounds().height() / 24f);
         Path path = new Path();
         switch (kind) {
+            case "voice":
+                for (int i = -2; i <= 2; i++) {
+                    float radius = (3 - Math.abs(i)) * (1 + getLevel() / 5000f);
+                    canvas.drawLine(12 + 4 * i, 12 - radius, 12 + 4 * i, 12 + radius, paint);
+                }
+                break;
             case "refresh":
                 canvas.drawArc(4, 4, 20, 20, 45, 285, false, paint);
                 path.moveTo(20, 3); path.lineTo(20, 9); path.lineTo(14, 9); canvas.drawPath(path, paint); break;

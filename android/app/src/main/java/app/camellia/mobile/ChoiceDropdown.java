@@ -28,7 +28,7 @@ final class ChoiceDropdown {
     private int selected;
     private final boolean chinese;
     private final IntConsumer choose;
-    private final LinearLayout rows, options;
+    private final LinearLayout content, rows, options;
     private final int alignment;
     private EditText search;
     private final ViewTreeObserver.OnGlobalLayoutListener layout = this::position;
@@ -54,7 +54,7 @@ final class ChoiceDropdown {
         Context context = anchor.getContext(); style = new SettingsStyle(context);
         chinese = context.getResources().getConfiguration().getLocales().get(0).getLanguage().equals("zh");
         panel = new PopupSurface(context, style.card); panel.setTag("choiceDropdown"); panel.setContentDescription(title);
-        LinearLayout content = new LinearLayout(context); content.setOrientation(LinearLayout.VERTICAL);
+        content = new LinearLayout(context); content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(6), dp(6), dp(6), dp(6)); content.setFocusableInTouchMode(true);
         panel.addView(content, new FrameLayout.LayoutParams(-1, -2));
         rows = new LinearLayout(context); rows.setOrientation(LinearLayout.VERTICAL);
@@ -65,7 +65,10 @@ final class ChoiceDropdown {
             search.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
             search.setBackground(style.fieldBackground(style.fieldBorder)); search.setPadding(dp(12), dp(8), dp(12), dp(8));
             search.setSaveEnabled(false); search.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(44)); params.bottomMargin = dp(6);
+            // Keep the familiar 44dp touch target, but let the field grow when
+            // the system font scale makes the text taller than that.
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.bottomMargin = dp(6);
+            search.setMinHeight(dp(44));
             content.addView(search, params);
             search.addTextChangedListener(new TextWatcher() {
                 public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
@@ -133,9 +136,18 @@ final class ChoiceDropdown {
         int limit = Math.max(1, Math.min(dp(420), below ? belowSpace : aboveSpace));
         // Glass backdrop layers fill their parent. Measure the options themselves
         // so a short menu, or a filtered result, never expands to the height cap.
+        int searchHeight = 0;
+        if (search != null) {
+            search.measure(View.MeasureSpec.makeMeasureSpec(
+                Math.max(1, width - content.getPaddingLeft() - content.getPaddingRight()), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            int searchParams = ((LinearLayout.LayoutParams) search.getLayoutParams()).bottomMargin;
+            searchHeight = Math.max(dp(44), search.getMeasuredHeight()) + searchParams;
+        }
         options.measure(View.MeasureSpec.makeMeasureSpec(Math.max(1, width - dp(12)), View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-        int nextHeight = Math.max(1, Math.min(limit, options.getMeasuredHeight() + dp(search == null ? 12 : 62)));
+        int nextHeight = Math.max(1, Math.min(limit, options.getMeasuredHeight()
+            + content.getPaddingTop() + content.getPaddingBottom() + searchHeight));
         panel.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(nextHeight, View.MeasureSpec.EXACTLY));
         int edge = Gravity.getAbsoluteGravity(alignment, anchor.getLayoutDirection());
         int alignedLeft = origin[0];

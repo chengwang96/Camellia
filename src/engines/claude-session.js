@@ -6,6 +6,7 @@ const { nativeMode } = require('./permission-levels');
 const { NativeSubagents, ACTIVE, nativeStatus, contentText } = require('./native-subagents');
 const { claudeEditBoundary } = require('./native-edit-boundary');
 const { BackgroundTaskMonitor } = require('./background-task-monitor');
+const { isOutputTruncation } = require('../shared/output-truncation');
 const TERMINAL_TASK_STATES = new Set(['completed', 'failed', 'stopped']);
 
 // The CLI writes synthetic user turns for native notifications (an unfinished
@@ -153,6 +154,11 @@ class ClaudeSession {
 
   complete(obj) {
     if (!this.running) return;
+    if (!this.compaction && !this.cancelled && obj.subtype === 'success' && !obj.is_error
+        && (isOutputTruncation(obj.stop_reason || obj.stopReason) || this.messageTruncated)) {
+      obj = { ...obj, subtype: 'incomplete', is_error: true,
+        result: 'Claude output was truncated before the answer was complete.' };
+    }
     if (!this.compaction && !this.cancelled && obj.subtype === 'success' && !obj.is_error && !this.turnHasActivity && !String(obj.result || '').trim()) {
       // A resumed CLI closes out native notification turns it injected itself
       // (for example an unfinished background shell) before it starts the
@@ -225,6 +231,7 @@ class ClaudeSession {
     if (this.running || this.cancelled || this.dead) return false;
     this.running = true;
     this.turnHasActivity = false;
+    this.messageTruncated = false;
     this.nativeTurns = 0;
     this.subagents.begin(); this.agentCalls.clear();
     const originUserSeq = Number.isSafeInteger(this.taskUserSeq.get(taskId)) ? this.taskUserSeq.get(taskId) : this.subagentUserSeq;
@@ -273,6 +280,10 @@ class ClaudeSession {
     if (parentEvent && obj.type === 'assistant' && Array.isArray(content) && content.some(block =>
       ['tool_use', 'server_tool_use'].includes(block.type) || block.type === 'text' && String(block.text || '').trim())) this.turnHasActivity = true;
     if (parentEvent && obj.type === 'stream_event' && obj.event?.delta?.type === 'text_delta' && String(obj.event.delta.text || '').trim()) this.turnHasActivity = true;
+    if (parentEvent && obj.type === 'assistant' && content && !Array.isArray(content)
+        && isOutputTruncation(content.stop_reason || content.stopReason)) this.messageTruncated = true;
+    if (parentEvent && obj.type === 'assistant' && obj.message && isOutputTruncation(obj.message.stop_reason || obj.message.stopReason))
+      this.messageTruncated = true;
     if (obj.type === 'result') { this.complete(obj); return; }
     if (obj.type === 'system' && obj.subtype === 'compact_boundary') {
       if (this.compaction) this.compaction.boundary = true;
@@ -459,6 +470,7 @@ class ClaudeSession {
       content.push({ type: 'image', source: { type: 'base64', media_type, data: require('node:fs').readFileSync(file.path).toString('base64') } });
     }
     this.turnHasActivity = false;
+    this.messageTruncated = false;
     this.nativeTurns = 0;
     this.cancelled = false;
     this.running = true;

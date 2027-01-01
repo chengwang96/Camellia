@@ -56,8 +56,9 @@ test('only a same-day message omits the date from its footer clock', () => {
   const clock = { hour: '2-digit', minute: '2-digit', hour12: false };
   assert.equal(context.messageClock(now), now.toLocaleTimeString(undefined, clock));
   const otherDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 8, 5);
-  assert.equal(context.messageClock(otherDay),
-    otherDay.toLocaleString(undefined, { month: 'short', day: 'numeric', ...clock }));
+  const otherDayOptions = { month: 'short', day: 'numeric', ...clock };
+  if (otherDay.getFullYear() !== now.getFullYear()) otherDayOptions.year = 'numeric';
+  assert.equal(context.messageClock(otherDay), otherDay.toLocaleString(undefined, otherDayOptions));
   // A message from a different year must show the year as well.
   const lastYear = new Date(now.getFullYear() - 1, 5, 15, 14, 30);
   assert.equal(context.messageClock(lastYear),
